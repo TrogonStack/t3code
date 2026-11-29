@@ -49,7 +49,7 @@ Each entry uses these sections:
   active, [#219](https://github.com/TrogonStack/t3code/pull/219)
 - **0038** [Wide tables in a reply stay readable](./0038-wide-chat-tables-stay-readable.md)
   active, [#236](https://github.com/TrogonStack/t3code/pull/236)
-- **0039** [Turn, session, and command metrics are recorded again](./0039-orchestrator-metrics-come-back.md)
+- **0039** [Command latency and event throughput are recorded again](./0039-orchestrator-metrics-come-back.md)
   active, [#76](https://github.com/TrogonStack/t3code/pull/76)
 - **0040** [A lost provider session only stops its own work](./0040-a-released-session-leaves-other-work-alone.md)
   active, [#77](https://github.com/TrogonStack/t3code/pull/77)
