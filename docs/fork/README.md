@@ -63,3 +63,5 @@ Each entry uses these sections:
   active, [#256](https://github.com/TrogonStack/t3code/pull/256)
 - **0045** [Watch Dog babysits a pull request until it is green](./0045-watch-dog-babysits-a-pull-request.md)
   active, [#177](https://github.com/TrogonStack/t3code/pull/177)
+- **0046** [An unreadable secret never falls back to another account](./0046-an-unreadable-secret-never-falls-back-to-another-account.md)
+  active, [#242](https://github.com/TrogonStack/t3code/pull/242)
