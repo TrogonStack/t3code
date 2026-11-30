@@ -562,6 +562,8 @@ function decodeSettingsFile(
           enablePreviewTunnel: false,
           enableAgentBrowserAccess: false,
           defaultRuntimeMode: "approval-required",
+          sidebarAutoSettleAfterDays: null,
+          sidebarAutoSettleOnMerge: false,
         };
   return {
     settings,
