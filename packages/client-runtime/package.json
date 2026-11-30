@@ -719,6 +719,7 @@
     "remark-gfm": "catalog:",
     "remark-parse": "catalog:",
     "unified": "catalog:",
-    "vite-plus": "catalog:"
+    "vite-plus": "catalog:",
+    "vitest": "catalog:"
   }
 }

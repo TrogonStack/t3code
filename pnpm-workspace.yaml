@@ -101,6 +101,8 @@ catalog:
   remark-parse: 11.0.0
   remark-rehype: 11.1.2
   unified: 11.0.5
+  vitest: 5.1.1
+  "@vitest/browser-playwright": 5.1.1
 
 overrides:
   # Pin every patched package, including transitive dependencies, so lockfile-free
@@ -126,7 +128,6 @@ overrides:
   "@react-navigation/native-stack": 7.21.0
   dbus-next: 0.10.2
   node-pty: 1.2.0-beta.15
-  "@vitest/browser": 5.1.1
   react-native-gesture-handler: 3.5.0
   react-native-reanimated: 4.8.0
   react-native-worklets: 0.14.0
@@ -212,7 +213,6 @@ overrides:
   "@types/ws@^8": "catalog:"
   "undici@^8": "catalog:"
   "ws@^8": "catalog:"
-  vite: "catalog:"
   vite-plus: "catalog:"
   yaml: "catalog:"
   # @vercel/routing-utils pins exactly 6.1.0, which has a ReDoS advisory (GHSA-9wv6-86v2-598j).
@@ -229,6 +229,8 @@ overrides:
   "dbus-next>xml2js": 0.6.2
   # KaTeX before 0.18.2 has a trust bypass advisory, and the web app already renders with 0.18.
   "katex@<0.18.2": 0.18.10
+  vite@*: "catalog:"
+  vitest@*: "catalog:"
 
 packageExtensions:
   "@clerk/expo@*":
@@ -337,13 +339,13 @@ strictPeerDependencies: true
 peerDependencyRules:
   allowAny:
     - typescript
-    - vite
+    - vitest
   allowedVersions:
-    vite: "*"
     # Our react-native-screens fork is a 5.x prerelease, which ">= 4.0.0" excludes.
     "@react-navigation/native-stack>react-native-screens": "*"
     # ws 7 (React Native dev tooling) only calls isValidUTF8, unchanged in v6.
     "ws@7>utf-8-validate": "6"
+    vitest: "*"
 
 # pnpm 12 links agent skills that dependencies ship into .claude/skills once
 # approved. We curate our own skills, so deny these to keep installs quiet.

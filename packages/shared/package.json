@@ -739,6 +739,7 @@
     "@types/node": "catalog:",
     "hast-util-to-html": "^9.0.5",
     "micromark-util-types": "catalog:",
-    "vite-plus": "catalog:"
+    "vite-plus": "catalog:",
+    "vitest": "catalog:"
   }
 }
