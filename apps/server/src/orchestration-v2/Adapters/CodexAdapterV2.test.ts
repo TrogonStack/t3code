@@ -3433,6 +3433,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 headers: [{ name: "Authorization", value: "Bearer lin", sensitive: true }],
               },
             },
+            {
+              name: "gmail",
+              transport: {
+                type: "http",
+                url: "https://gmailmcp.googleapis.com/mcp/v1",
+                headers: [],
+                oauth: {
+                  clientId: "client-id",
+                  clientSecret: { value: "client-secret", sensitive: true },
+                },
+              },
+            },
           ],
           disabledSkills: ["grill-me"],
           fingerprint: "a",
@@ -3480,6 +3492,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.deepEqual(config["mcp_servers.linear"], {
         url: "https://mcp.linear.app/mcp",
         http_headers: { Authorization: "Bearer lin" },
+      });
+      // A client the user registered with Google, which offers no self-registration.
+      assert.deepEqual(config["mcp_servers.gmail"], {
+        url: "https://gmailmcp.googleapis.com/mcp/v1",
+        http_headers: {},
+        oauth: { client_id: "client-id", client_secret: "client-secret" },
       });
       assert.isUndefined(config.mcp_servers);
       assert.deepEqual(config.skills, { config: [{ name: "grill-me", enabled: false }] });
@@ -14536,6 +14554,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         // Settles without waiting out the continuation grace.
         yield* harness.firstTerminal;
         assert.deepEqual(providerGoals(harness.events), ["active", "paused"]);
+        assert.isTrue(
+          harness.events.findLast((event) => event.type === "provider_thread.updated")
+            ?.providerThread.goal?.resumeOnWake,
+        );
         assert.deepEqual(
           harness.terminalEvents().map((event) => event.status),
           ["completed"],
@@ -14553,6 +14575,247 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         // Inspecting the goal must not cancel its resume on the wake.
         yield* harness.runtime.startTurn(yield* goalTurnInput(harness, "/goal"));
         yield* harness.runtime.startTurn(yield* goalTurnInput(harness, "Child finished"));
+        yield* harness.until(() => providerGoals(harness.events).at(-1) === "active");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+
+    it.effect.each([
+      { name: "worker wake", resumeOnWake: true, currentStatus: "paused", activates: true },
+      { name: "operator pause", resumeOnWake: false, currentStatus: "paused", activates: false },
+      { name: "provider blocked", resumeOnWake: true, currentStatus: "blocked", activates: false },
+    ])("handles a persisted goal after adapter restart: $name", (scenario) =>
+      Effect.gen(function* () {
+        const text = "Child finished";
+        const wakeTurn = "worker-wake-turn";
+        const requestId = scenario.resumeOnWake ? 4 : 3;
+        const transcript = makeCodexReplayTranscript({
+          scenario: `durable-goal-${scenario.name.replaceAll(" ", "-")}`,
+          entries: [
+            ...sessionStart,
+            ...(scenario.resumeOnWake
+              ? request(
+                  3,
+                  "thread/goal/get",
+                  { threadId: nativeThreadId },
+                  { goal: codexGoal(scenario.currentStatus, 10) },
+                )
+              : []),
+            ...withReplayRequestId(
+              codexReplayPreamble({ nativeThreadId, nativeTurnId: wakeTurn, prompt: text }).slice(
+                5,
+              ),
+              requestId,
+            ),
+            ...(scenario.activates
+              ? [
+                  ...request(
+                    requestId + 1,
+                    "thread/goal/set",
+                    { threadId: nativeThreadId, status: "active" },
+                    { goal: codexGoal("active", 10) },
+                  ),
+                  notification("goal complete", "thread/goal/updated", {
+                    threadId: nativeThreadId,
+                    turnId: wakeTurn,
+                    goal: codexGoal("complete", 11),
+                  }),
+                ]
+              : []),
+            notification("wake done", "turn/completed", {
+              threadId: nativeThreadId,
+              turn: makeCodexReplayTurn({ id: wakeTurn, status: "completed" }),
+            }),
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript);
+        const providerThread = {
+          ...harness.providerThread,
+          goal: {
+            objective,
+            status: "paused" as const,
+            tokensUsed: 10,
+            tokenBudget: null,
+            timeUsedSeconds: 3,
+            ...(scenario.resumeOnWake ? { resumeOnWake: true as const } : {}),
+          },
+        };
+        yield* harness.runtime.startTurn(
+          yield* goalTurnInput({ ...harness, providerThread }, text),
+        );
+        yield* harness.firstTerminal;
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.status),
+          ["completed"],
+        );
+        if (scenario.activates) {
+          assert.equal(providerGoals(harness.events).at(-1), "complete");
+        } else {
+          assert.notInclude(providerGoals(harness.events), "active");
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+
+    it.effect("keeps a goal waiting for the wake when the wake turn fails to start", () =>
+      Effect.gen(function* () {
+        const text = "Child finished";
+        const wakeTurn = "worker-wake-turn";
+        const preamble = codexReplayPreamble({
+          nativeThreadId,
+          nativeTurnId: wakeTurn,
+          prompt: text,
+        });
+        const transcript = makeCodexReplayTranscript({
+          scenario: "durable-goal-failed-wake-start",
+          entries: [
+            ...sessionStart,
+            ...request(
+              3,
+              "thread/goal/get",
+              { threadId: nativeThreadId },
+              { goal: codexGoal("paused", 10) },
+            ),
+            ...withReplayRequestId(preamble.slice(5, 6), 4),
+            {
+              type: "emit_inbound",
+              label: "turn/start",
+              frame: { id: 4, error: { code: -32600, message: "turn start failed" } },
+            },
+            ...withReplayRequestId(preamble.slice(5), 5),
+            ...request(
+              6,
+              "thread/goal/set",
+              { threadId: nativeThreadId, status: "active" },
+              { goal: codexGoal("active", 10) },
+            ),
+            notification("goal resumed", "thread/goal/updated", {
+              threadId: nativeThreadId,
+              turnId: wakeTurn,
+              goal: codexGoal("active", 10),
+            }),
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript);
+        const input = yield* goalTurnInput(
+          {
+            ...harness,
+            providerThread: {
+              ...harness.providerThread,
+              goal: { objective, status: "paused", resumeOnWake: true },
+            },
+          },
+          text,
+        );
+        yield* Effect.flip(harness.runtime.startTurn(input));
+        yield* harness.runtime.startTurn(input);
+        yield* harness.until(() => providerGoals(harness.events).at(-1) === "active");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    );
+
+    it.effect.each(["paused", "clear", "active", "blocked"])("failed wake after %s", (kind) =>
+      Effect.gen(function* () {
+        const text = "Child finished";
+        const wakeTurn = "worker-wake-turn";
+        const threadId = nativeThreadId;
+        const activeGoal = codexGoal("active", 11);
+        const goalUpdate = (goal: ReturnType<typeof codexGoal>) =>
+          notification("goal updated", "thread/goal/updated", { threadId, turnId: null, goal });
+        const next = { nativeThreadId, nativeTurnId: "next-turn", prompt: text };
+        const transcript = makeCodexReplayTranscript({
+          scenario: "durable-goal-failed-wake-activation",
+          entries: [
+            ...sessionStart,
+            ...request(
+              3,
+              "thread/goal/get",
+              { threadId: nativeThreadId },
+              { goal: codexGoal("paused", 10) },
+            ),
+            ...withReplayRequestId(
+              codexReplayPreamble({ nativeThreadId, nativeTurnId: wakeTurn, prompt: text }).slice(
+                5,
+              ),
+              4,
+            ),
+            {
+              type: "expect_outbound",
+              label: "resume goal",
+              frame: {
+                id: 5,
+                method: "thread/goal/set",
+                params: { threadId: nativeThreadId, status: "active" },
+              },
+            },
+            ...(kind === "clear" ? [notification(kind, "thread/goal/cleared", { threadId })] : []),
+            ...(kind === "active" || kind === "blocked" ? [goalUpdate(codexGoal(kind, 11))] : []),
+            goalUpdate(codexGoal("paused", 11)),
+            notification("wake done", "turn/completed", {
+              threadId: nativeThreadId,
+              turn: makeCodexReplayTurn({ id: wakeTurn, status: "completed" }),
+            }),
+            {
+              type: "emit_inbound",
+              label: "resume goal failed",
+              frame: { id: 5, error: { code: -32603, message: "goal update failed" } },
+            },
+            ...withReplayRequestId(codexReplayPreamble(next).slice(5), 6),
+            ...request(7, "thread/goal/set", { threadId, status: "active" }, { goal: activeGoal }),
+            goalUpdate(activeGoal),
+          ],
+        });
+        const harness = yield* makeCodexReplayHarness(transcript);
+        const waitingGoal = {
+          objective,
+          status: "paused" as const,
+          tokensUsed: 10,
+          tokenBudget: null,
+          timeUsedSeconds: 3,
+          resumeOnWake: true as const,
+        };
+        const input = yield* goalTurnInput(
+          { ...harness, providerThread: { ...harness.providerThread, goal: waitingGoal } },
+          text,
+        );
+        const failure = yield* Effect.flip(harness.runtime.startTurn(input));
+        assert.include(String(failure.cause), "goal update failed");
+        yield* harness.firstTerminal;
+
+        const update = harness.events.findLast((event) => event.type === "provider_thread.updated");
+        const latestGoal = update?.providerThread.goal;
+        assert.equal(latestGoal?.status, "paused");
+        if (kind === "clear" || kind === "active")
+          return assert.isUndefined(latestGoal?.resumeOnWake);
+        assert.equal(latestGoal?.resumeOnWake, true);
+        yield* harness.runtime.startTurn(yield* goalTurnInput(harness, text));
         yield* harness.until(() => providerGoals(harness.events).at(-1) === "active");
       }).pipe(
         Effect.scoped,

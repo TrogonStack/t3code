@@ -1911,6 +1911,73 @@ describe("UsageService", () => {
         assert.strictEqual(totalOutputTokens(summary), 0);
       }),
     );
+
+    const grokSummaryWith = (
+      readSecrets: (home: string) => Parameters<typeof SecretResolverTestkit.layerTest>[0],
+    ) =>
+      Effect.gen(function* () {
+        const { home, settings } = yield* setup;
+        const writeGrok = (grokHome: string, outputTokens: number) =>
+          Effect.promise(async () => {
+            await NodeFSP.mkdir(NodePath.join(grokHome, "sessions", "session"), {
+              recursive: true,
+            });
+            await NodeFSP.writeFile(
+              NodePath.join(grokHome, "sessions", "session", "updates.jsonl"),
+              encodeUnknownJsonString({
+                timestamp: Date.parse("2026-08-01T10:00:00Z") / 1000,
+                method: "_x.ai/session/update",
+                params: {
+                  sessionId: `grok-${outputTokens}`,
+                  update: {
+                    sessionUpdate: "turn_completed",
+                    prompt_id: "prompt-1",
+                    usage: { inputTokens: 10, outputTokens },
+                  },
+                },
+              }) + "\n",
+            );
+          });
+        yield* writeGrok(NodePath.join(home, "grok"), 13);
+        yield* writeGrok(NodePath.join(home, "secret-grok"), 29);
+        const service = yield* UsageService.make.pipe(
+          Effect.provide(
+            layerService({
+              prefix: "usage-secret-grok-home",
+              home,
+              readSecrets: readSecrets(home),
+              settings: {
+                ...settings,
+                providerInstances: {
+                  [ProviderInstanceId.make("grok-secret")]: {
+                    driver: ProviderDriverKind.make("grok"),
+                    enabled: true,
+                    usageAccess: "allowed",
+                    environment: [{ name: "GROK_HOME", value: secretHome, sensitive: true }],
+                  },
+                },
+              },
+            }),
+          ),
+        );
+        return yield* service.readSummary(WINDOW);
+      }).pipe(Effect.scoped);
+
+    it.effect("counts retired Grok history from a home read from a secret", () =>
+      Effect.gen(function* () {
+        const summary = yield* grokSummaryWith((home) => () => [
+          NodePath.join(home, "secret-grok"),
+        ]);
+        assert.strictEqual(totalOutputTokens(summary), 29);
+      }),
+    );
+
+    it.effect("skips retired Grok history instead of the default home when its secret fails", () =>
+      Effect.gen(function* () {
+        const summary = yield* grokSummaryWith(() => () => [undefined]);
+        assert.strictEqual(totalOutputTokens(summary), 0);
+      }),
+    );
   });
 
   it.effect("reads shared managed default and disabled extra account history once", () =>
