@@ -17615,6 +17615,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const interruptRunFollowingRestart: OrchestratorV2Shape["interruptRunFollowingRestart"] =
     Effect.fn("Orchestrator.interruptRunFollowingRestart")(function* (command) {
+      const dispatchStartedAtMs = yield* Clock.currentTimeMillis;
       return yield* threadDispatch.withLock(
         command.threadId,
         Effect.gen(function* () {
@@ -17630,12 +17631,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const run = latestRestartContinuation(projection.runs, source);
           const target = { ...command, runId: run.id };
           if (run.status === "queued") {
-            const dispatch = yield* dispatchWithReceiptEffect({
-              type: "queued-run.cancel",
-              commandId: command.commandId,
-              threadId: command.threadId,
-              runId: run.id,
-            });
+            const dispatch = yield* dispatchWithReceiptEffect(
+              {
+                type: "queued-run.cancel",
+                commandId: command.commandId,
+                threadId: command.threadId,
+                runId: run.id,
+              },
+              dispatchStartedAtMs,
+            );
             return { run, dispatch };
           }
           if (isActiveRun(run)) {
@@ -17644,7 +17648,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ) {
               return { run };
             }
-            const dispatch = yield* dispatchWithReceiptEffect(target);
+            const dispatch = yield* dispatchWithReceiptEffect(target, dispatchStartedAtMs);
             return { run, dispatch };
           }
           const continuation = yield* getRestartContinuation(run).pipe(mapDispatchError(command));
@@ -17664,10 +17668,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               cause: `Run ${run.id} is not interruptible.`,
             });
           }
-          const dispatch = yield* dispatchWithReceiptEffect(target, [], undefined, {
-            thread: projection.thread,
-            run,
-          });
+          const dispatch = yield* dispatchWithReceiptEffect(
+            target,
+            dispatchStartedAtMs,
+            [],
+            undefined,
+            {
+              thread: projection.thread,
+              run,
+            },
+          );
           return { run, dispatch };
         }),
       );
