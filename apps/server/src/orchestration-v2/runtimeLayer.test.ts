@@ -5441,6 +5441,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             NodeServices.layer,
             NodeCrypto.layer,
             Layer.mock(PullRequestService.PullRequestService)({
+              watchFingerprint: () => Effect.succeed(null),
+              invalidate: () => Effect.void,
               detail: (reference) =>
                 Effect.succeed({
                   ...watchedPullRequestDetail({
