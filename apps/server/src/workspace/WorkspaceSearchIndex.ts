@@ -38,6 +38,7 @@ import { PROJECT_FAVICON_EXTENSIONS, isProjectFaviconPath } from "@t3tools/share
 import { scoreSubsequenceMatch } from "@t3tools/shared/searchRanking";
 
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as WorkspaceHostAccess from "./WorkspaceHostAccess.ts";
 import { type IgnoreDecision, type IgnoreFile, parseIgnoreFile } from "./IgnorePatterns.ts";
 
 // fff-node's native library stays external; single-executables require disk packages instead of importing them.
@@ -525,6 +526,7 @@ const scanDirectory = Effect.fn("WorkspaceSearchIndex.scanDirectory")(function* 
     const entryPath = joinEntryPath(directory, child.name);
     linkPaths.push(entryPath);
     const absolutePath = path.join(cwd, entryPath);
+    if (!(yield* WorkspaceHostAccess.isHostPath(absolutePath))) continue;
     const target = yield* Effect.all([
       fileSystem.realPath(absolutePath),
       fileSystem.stat(absolutePath),
@@ -719,6 +721,16 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   cwd: string,
   variant: WorkspaceSearchIndexVariant = "paths",
 ) {
+  yield* WorkspaceHostAccess.assertPath(cwd, "subtree").pipe(
+    Effect.mapError(
+      (cause) =>
+        new WorkspaceSearchIndexCreateFailed({
+          cwd,
+          reason: "Host indexing is unavailable for this workspace.",
+          cause,
+        }),
+    ),
+  );
   const hostIsWindows = yield* HostProcess.isWindows;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -741,9 +753,10 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       directory: string,
     ) {
       if (ignoreFiles.has(directory)) return ignoreFiles.get(directory);
-      const contents = yield* fileSystem
-        .readFileString(path.join(cwd, directory, ".ignore"))
-        .pipe(Effect.option);
+      const target = path.join(cwd, directory, ".ignore");
+      const contents = (yield* WorkspaceHostAccess.isHostPath(target))
+        ? yield* fileSystem.readFileString(target).pipe(Effect.option)
+        : Option.none<string>();
       const file = Option.isSome(contents) ? parseIgnoreFile(contents.value) : undefined;
       ignoreFiles.set(directory, file);
       return file;

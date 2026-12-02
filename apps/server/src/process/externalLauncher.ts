@@ -33,6 +33,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { makeStaleWhileRevalidate } from "../environment/staleWhileRevalidate.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
+import * as WorkspaceHostAccess from "../workspace/WorkspaceHostAccess.ts";
 import { WindowsVerbatimSpawn } from "./windowsVerbatimSpawn.ts";
 export {
   ExternalLauncherError,
@@ -536,6 +537,14 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
   ExternalLauncherError,
   FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 > {
+  yield* WorkspaceHostAccess.assertPath(input.cwd).pipe(
+    Effect.andThen(
+      input.projectRoot === undefined
+        ? Effect.void
+        : WorkspaceHostAccess.assertPath(input.projectRoot),
+    ),
+    Effect.mapError(() => new ExternalLauncherUnsupportedTargetError({ editor: input.editor })),
+  );
   const platform = yield* HostProcess.Platform;
   const env = yield* readEditorEnv();
   yield* Effect.annotateCurrentSpan({

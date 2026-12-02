@@ -6,7 +6,7 @@ import type {
   ContextMenuItem as TreeContextMenuItem,
   ContextMenuOpenContext as TreeContextMenuOpenContext,
 } from "@pierre/trees";
-import type { ContextMenuSource, EnvironmentId, ProjectEntry } from "@t3tools/contracts";
+import type { ContextMenuSource, EnvironmentId, ProjectEntry, ThreadId } from "@t3tools/contracts";
 import { FileTree, useFileTree, useFileTreeSearch, useFileTreeSelector } from "@pierre/trees/react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
@@ -56,6 +56,7 @@ import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 interface FileBrowserPanelProps {
   environmentId: EnvironmentId;
   cwd: string;
+  threadId?: ThreadId | undefined;
   projectName: string;
   selectedPath: string | null;
   selectedPathRevealId: number;
@@ -173,6 +174,7 @@ const MAX_FOLDERS_OPENED_WITH_PARENT = 16;
 export default function FileBrowserPanel({
   environmentId,
   cwd,
+  threadId,
   projectName,
   selectedPath,
   selectedPathRevealId,
@@ -200,7 +202,7 @@ export default function FileBrowserPanel({
     error,
     isPending,
     loadingDirectories,
-  } = useDirectoryEntries(environmentId, cwd);
+  } = useDirectoryEntries(environmentId, cwd, threadId);
   const [query, setQuery] = useState("");
   const [expandAll, setExpandAll] = useState(false);
   const pathSearch = useProjectPathSearch(

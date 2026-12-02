@@ -36,13 +36,13 @@ const layer = (generator: Partial<TextGeneratorConfig>, policy?: ManagedPolicySu
     Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
   );
 
-const request = {
+const promptRequest = {
   operation: "generateThreadTitle",
-  cwd: "/unused",
   prompt: "Name this thread.",
   outputSchema: Schema.Struct({ title: Schema.String }),
   modelSelection: { instanceId: ID, model: "some/model" },
 } as const;
+const request = { ...promptRequest, cwd: "/unused" };
 
 it.effect.each([
   {
@@ -66,6 +66,8 @@ it.effect.each([
       const body = JSON.parse(String(init?.body));
       expect(body.model).toBe("some/model");
       expect(body.messages).toEqual([{ role: "user", content: "Name this thread." }]);
+      expect(body).not.toHaveProperty("cwd");
+      expect(body).not.toHaveProperty("tools");
       return Response.json(api.reply);
     });
     const generators = yield* TextGenerators.TextGenerators.pipe(
@@ -78,6 +80,11 @@ it.effect.each([
     );
     expect(result).toEqual({ title: "Fix login" });
     expect(yield* generators.runner(ProviderInstanceId.make("codex"))).toBeUndefined();
+    const runPrompt = yield* generators.promptRunner(ID);
+    expect(
+      yield* runPrompt!(promptRequest).pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
+    ).toEqual(result);
+    expect(yield* generators.promptRunner(ProviderInstanceId.make("codex"))).toBeUndefined();
 
     upstream.mockResolvedValueOnce(
       Response.json({ error: { message: "Incorrect API key provided" } }, { status: 401 }),

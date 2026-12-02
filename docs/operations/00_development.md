@@ -51,6 +51,48 @@ With `origin` on the mirror, use `src` instead of `gh`. PRs into `main` still me
 
 `vp run dev` registers `Replay (dev)` ([dev-replay-agent.ts](../../apps/server/scripts/dev-replay-agent.ts)), a local ACP agent that streams recorded transcripts without calling a paid model. Add scenarios under `SCENARIOS` pointing at a generic ACP fixture (`registry_transcript.ndjson`) or a file in `apps/server/scripts/dev-replay`.
 
+### TrogoN workspace slots (fork)
+
+To use a host workspace pool for a project, install `trogon-sandbox-workspace-slots` for the account that runs the T3 server and initialize a pool with its `init` command. Set `T3CODE_MANAGED_WORKSPACE_CONFIG` on the server to the absolute path of an operator-controlled JSON file:
+
+```json
+{
+  "projects": [
+    {
+      "projectRoot": "/Volumes/Projects/example",
+      "binary": "/usr/local/bin/trogon-sandbox-workspace-slots",
+      "poolConfig": "/Volumes/Workspaces/example-pool.json",
+      "repository": "example"
+    }
+  ]
+}
+```
+
+Use the project's canonical repository path and an alias from the pool configuration. A new worktree thread that starts from the remote can reserve a standalone checkout when it needs a full checkout of a single repository. Requests for local commits, sparse checkouts, and repositories with submodules continue through the regular Git worktree path. With the configuration above, the agent runs on the T3 server host. Deleting the checkout releases the reservation so another thread can use the slot.
+
+To run the agent in a native Darwin guest, register an ACP Registry provider instance in T3 and add a `guest` object to the project entry.
+
+```json
+{
+  "guest": {
+    "binary": "/usr/local/bin/sandbox",
+    "profile": "darwin-worker",
+    "image": "registry.example/sandbox/darwin@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "providerInstanceId": "acpRegistry-darwin",
+    "command": "/usr/local/bin/opencode",
+    "gitCommand": "/usr/local/bin/git",
+    "args": ["acp"],
+    "modelRelay": true
+  }
+}
+```
+
+Use the configured T3 provider instance for the thread. The sandbox profile points to the worker's gateway and tenant, and the pinned image supplies the provider command and its server configuration. Enable `modelRelay` when the guest uses the worker's tenant-scoped model relay. Guest pools are dedicated to guest execution. Restart the T3 server after editing the operator configuration.
+
+Set `gitCommand` to the absolute Git executable in the pinned image to enable thread-scoped Git status. Enable structured file operations on the Darwin image to browse, read, and edit workspace files from T3. These operations use the live lease owned by the thread.
+
+Guest slots support provider turns over ACP. Host-side terminals, project setup, and checkpoints are disabled for guest slots. T3 confirms deletion of the guest lease before releasing its slot when you remove the workspace.
+
 ### Reusable dev credential
 
 Only use this on a hostname where you trust every service (browsers share cookies across ports on the same hostname). Generate one secret once and put it in the main checkout's gitignored `.env` (which `t3.json` links into worktrees):

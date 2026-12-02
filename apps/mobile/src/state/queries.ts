@@ -291,11 +291,7 @@ export function useThreadSearch(
   };
 }
 
-export function useBranches(input: {
-  readonly environmentId: EnvironmentId | null;
-  readonly cwd: string | null;
-  readonly query?: string | null;
-}) {
+export function useBranches(input: VcsRefTarget) {
   const query = trimAsciiWhitespace(input.query ?? "");
   return useEnvironmentQuery(
     input.environmentId !== null && input.cwd !== null
@@ -303,6 +299,7 @@ export function useBranches(input: {
           environmentId: input.environmentId,
           input: {
             cwd: input.cwd,
+            ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
             ...(query.length > 0 ? { query } : {}),
             limit: VCS_REF_LIST_LIMIT,
           },
@@ -319,7 +316,7 @@ export function usePaginatedBranches(
   const { refKind } = target;
   const targetKey =
     target.environmentId !== null && target.cwd !== null
-      ? JSON.stringify([target.environmentId, target.cwd, query, refKind])
+      ? JSON.stringify([target.environmentId, target.cwd, query, refKind, target.threadId])
       : null;
   const [pagination, setPagination] = useState<{
     readonly targetKey: string | null;
@@ -337,6 +334,7 @@ export function usePaginatedBranches(
               environmentId: target.environmentId!,
               input: {
                 cwd: target.cwd!,
+                ...(target.threadId === undefined ? {} : { threadId: target.threadId }),
                 ...(query.length > 0 ? { query } : {}),
                 ...(cursor === undefined ? {} : { cursor }),
                 ...(refKind === undefined ? {} : { refKind }),
@@ -345,7 +343,7 @@ export function usePaginatedBranches(
             }),
           )
         : [],
-    [target.environmentId, target.cwd, query, refKind, cursors],
+    [target.environmentId, target.cwd, target.threadId, query, refKind, cursors],
   );
   const pagesAtom = useMemo(
     () =>

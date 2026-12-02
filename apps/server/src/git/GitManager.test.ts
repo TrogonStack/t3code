@@ -55,6 +55,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { TextGenerators } from "../textGeneration/TextGenerators.ts";
 import {
   fromRunner,
   decodeJsonReply,
@@ -63,6 +64,11 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "../vcs/VcsProjectConfig.ts";
+import {
+  ManagedGuestWorkspace,
+  ManagedGuestWorkspaceError,
+  type GuestWorkspace,
+} from "../workspace/ManagedGuestWorkspace.ts";
 import * as GitWorkflowService from "./GitWorkflowService.ts";
 import type {
   SourceControlProvider,
@@ -663,6 +669,7 @@ function makeManager(input?: {
   pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   sourceControlProvider?: SourceControlProvider["Service"];
   textGeneration?: Partial<FakeGitTextGeneration>;
+  promptRunner?: TextGenerators["Service"]["promptRunner"];
   providers?: ReadonlyArray<ServerProvider>;
   serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   setupScriptRunner?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"];
@@ -770,6 +777,7 @@ function makeManager(input?: {
 
   const layerManager = Layer.mergeAll(
     Layer.succeed(TextGeneration.TextGeneration, textGeneration),
+    Layer.mock(TextGenerators)({ promptRunner: input?.promptRunner ?? (() => Effect.undefined) }),
     Layer.mock(PullRequestService.PullRequestService)(input?.pullRequests ?? {}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({
       getProviders: Effect.succeed(input?.providers ?? []),
@@ -813,6 +821,299 @@ const layerGitManagerTest = layerGitFixtureTemplates.pipe(
 );
 
 it.layer(layerGitManagerTest)("GitManager", (it) => {
+  it.effect("reports owner-scoped commit progress without inspecting host Git", () =>
+    Effect.gen(function* () {
+      let enableGeneration = false;
+      let failAfterBranch = false;
+      let staleBeforeBranch = false;
+      let authorizePush = false;
+      let snapshotReads = 0;
+      let current = "guest-branch";
+      const branches = new Set([current, "feature/selected-changes"]);
+      const prompts: string[] = [];
+      const { manager, providerCalls } = yield* makeManager({
+        promptRunner: () =>
+          Effect.succeed(
+            enableGeneration
+              ? (request) => {
+                  expect("cwd" in request).toBe(false);
+                  prompts.push(request.prompt);
+                  return decodeJsonReply(
+                    request,
+                    "Mock text generator",
+                    '{"subject":"Generate subject","body":"Body","branch":"feature/model-suggestion"}',
+                  );
+                }
+              : undefined,
+          ),
+      });
+      const cwd = "/host/pool/slots/slot-01";
+      const threadId = ThreadId.make("guest-owner");
+      const commitSha = "1".repeat(40);
+      const events: GitActionProgressEvent[] = [];
+      const requests: Array<ReadonlyArray<string>> = [];
+      const gitCalls: Array<ReadonlyArray<string>> = [];
+      const guestResult = (stdout: string, code = 0) => ({
+        code: ChildProcessSpawner.ExitCode(code),
+        stdout,
+        stderr: "",
+        timedOut: false,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        stdoutInvalidUtf8: false,
+        stderrInvalidUtf8: false,
+      });
+      const guest: GuestWorkspace = {
+        workspaceRoot: cwd,
+        get gitRelay() {
+          return { push: authorizePush };
+        },
+        fileOp: () => Effect.die("Unexpected guest file operation"),
+        git: ({ args, relay, stdin }) =>
+          Effect.sync(() => {
+            gitCalls.push(args);
+            switch (args[0]) {
+              case "for-each-ref":
+                return guestResult([...branches].join("\n") + "\n");
+              case "show-ref":
+                return guestResult("", args[3]?.startsWith("refs/heads/") ? 0 : 1);
+              case "checkout":
+                current = args[1]!;
+                return guestResult("");
+              case "branch":
+                if (args[1] === "--show-current") return guestResult(current + "\n");
+                expect(args[3]).toBe("2".repeat(40));
+                branches.add(args[2]!);
+                return guestResult("");
+              case "-C": {
+                expect(args[1]).toBe("/workspace");
+                if (relay === "push") {
+                  expect(args.slice(-8)).toEqual([
+                    "push",
+                    "--porcelain",
+                    "--no-verify",
+                    "--no-follow-tags",
+                    "--recurse-submodules=no",
+                    "--",
+                    "http://192.0.2.1:8182/repository.git",
+                    `${commitSha}:refs/heads/${current}`,
+                  ]);
+                  return guestResult(`*\t${commitSha}:refs/heads/${current}\t[new branch]\n`);
+                }
+                switch (args[2]) {
+                  case "symbolic-ref":
+                    return guestResult(`refs/heads/${current}\n`);
+                  case "remote":
+                    return guestResult("origin\n");
+                  case "-c":
+                    expect(args).toContain("for-each-ref");
+                    return guestResult(`refs/remotes/origin/${current}\n`);
+                  case "config":
+                    return guestResult("", 1);
+                  case "rev-parse":
+                    return guestResult(commitSha + "\n");
+                  case "update-ref":
+                    if (args[3] === "--stdin") {
+                      expect(stdin).toBe(
+                        `start\nupdate refs/remotes/origin/${current} ${commitSha}\nprepare\nabort\n`,
+                      );
+                      return guestResult("start: ok\nprepare: ok\nabort: ok\n");
+                    }
+                    expect(args.slice(3)).toEqual([`refs/remotes/origin/${current}`, commitSha]);
+                    return guestResult("");
+                  case "branch":
+                    expect(args.slice(3)).toEqual([
+                      `--set-upstream-to=refs/remotes/origin/${current}`,
+                      "--",
+                      current,
+                    ]);
+                    return guestResult("");
+                }
+                throw new Error("Unexpected Git relay fixture command");
+              }
+              default:
+                throw new Error("Unexpected guest Git fixture command");
+            }
+          }),
+        gitScript: ({ args, stdin }) =>
+          Effect.sync(() => {
+            requests.push(args);
+            const mode = args[0];
+            if (mode === "prepare" || mode === "snapshot") {
+              expect(stdin).toBeUndefined();
+              snapshotReads += 1;
+              return guestResult(
+                [
+                  "prepared",
+                  "2".repeat(40),
+                  (staleBeforeBranch && snapshotReads === 2 ? "4" : "3").repeat(40),
+                  current,
+                  mode === "prepare"
+                    ? " file.txt | 1 +\n\ndiff --git a/file.txt b/file.txt\n+new content\n"
+                    : "",
+                ].join("\0"),
+              );
+            }
+            expect(["Generate subject\n\nBody\n", "Selected changes\n\nBody\n"]).toContain(stdin);
+            return failAfterBranch ? guestResult("", 1) : guestResult(`${commitSha}\n`);
+          }),
+      };
+      const workflow = yield* GitWorkflowService.make.pipe(
+        Effect.provideService(GitManager.GitManager, manager),
+        Effect.provideService(ManagedGuestWorkspace, {
+          resolve: (input) =>
+            input.threadId === threadId && input.cwd === cwd
+              ? Effect.succeed(guest)
+              : Effect.fail(new ManagedGuestWorkspaceError({ stage: "custody" })),
+        }),
+        Effect.provide(
+          Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
+            detect: () => Effect.die("Attempted host Git detection"),
+            resolve: () => Effect.die("Attempted to resolve a host checkout"),
+          }),
+        ),
+      );
+      const input = {
+        cwd,
+        actionId: "local-commit",
+        action: "commit",
+        commitMessage: " Selected changes\r\n\r\nBody ",
+        filePaths: ["file.txt"],
+        threadId,
+      } as const;
+      const result = yield* workflow.runStackedAction(input, {
+        actionId: input.actionId,
+        progressReporter: { publish: (event) => Effect.sync(() => void events.push(event)) },
+      });
+      expect(result.commit).toEqual({ status: "created", commitSha, subject: "Selected changes" });
+      expect(result.toast.cta).toEqual({ kind: "none" });
+      expect(events.map((event) => event.kind)).toEqual([
+        "action_started",
+        "phase_started",
+        "action_finished",
+      ]);
+      const denied = yield* workflow
+        .runStackedAction({
+          ...input,
+          threadId: ThreadId.make("wrong-owner"),
+        })
+        .pipe(Effect.flip);
+      expect(denied._tag).toBe("GitCommandError");
+      const generated = yield* workflow
+        .runStackedAction({
+          ...input,
+          commitMessage: undefined,
+        })
+        .pipe(Effect.flip);
+      expect(generated.message).toContain("Enter a commit message");
+      enableGeneration = true;
+      const generatedCommit = yield* workflow.runStackedAction({
+        ...input,
+        commitMessage: undefined,
+      });
+      expect(generatedCommit.commit).toEqual({
+        status: "created",
+        commitSha,
+        subject: "Generate subject",
+      });
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain("Branch: guest-branch");
+      expect(prompts[0]).toContain("+new content");
+      expect(prompts[0]).not.toContain(cwd);
+      const pushed = yield* workflow
+        .runStackedAction({ ...input, action: "commit_push" })
+        .pipe(Effect.flip);
+      expect(pushed.message).toContain("Git push is not enabled");
+      expect(requests).toEqual([
+        ["commit", "", "", "", "file.txt"],
+        ["prepare", "", "", "", "file.txt"],
+        ["prepare", "", "", "", "file.txt"],
+        ["commit", "2".repeat(40), "3".repeat(40), "guest-branch", "file.txt"],
+      ]);
+      expect(gitCalls).toEqual([]);
+      const feature = yield* workflow.runStackedAction({ ...input, featureBranch: true });
+      expect(feature.branch).toEqual({ status: "created", name: "feature/selected-changes-2" });
+      expect(feature.commit.status).toBe("created");
+      expect(requests.at(-1)?.[3]).toBe(feature.branch.name);
+
+      const generatedFeature = yield* workflow.runStackedAction({
+        ...input,
+        featureBranch: true,
+        commitMessage: undefined,
+      });
+      expect(generatedFeature.branch).toEqual({
+        status: "created",
+        name: "feature/model-suggestion",
+      });
+      expect(prompts.at(-1)).toContain("subject, body, branch");
+      expect(requests.at(-1)?.[3]).toBe(generatedFeature.branch.name);
+
+      snapshotReads = 0;
+      staleBeforeBranch = true;
+      const count = branches.size;
+      const staleBranch = yield* workflow
+        .runStackedAction({
+          ...input,
+          featureBranch: true,
+          commitMessage: undefined,
+        })
+        .pipe(Effect.flip);
+      expect(staleBranch.message).toContain("changed before the feature branch was created");
+      expect(branches.size).toBe(count);
+      staleBeforeBranch = false;
+
+      failAfterBranch = true;
+      events.length = 0;
+      yield* workflow
+        .runStackedAction(
+          { ...input, featureBranch: true },
+          {
+            actionId: input.actionId,
+            progressReporter: { publish: (event) => Effect.sync(() => void events.push(event)) },
+          },
+        )
+        .pipe(Effect.flip);
+      expect(events.map((event) => event.kind)).toEqual([
+        "action_started",
+        "phase_started",
+        "phase_started",
+        "action_failed",
+      ]);
+      expect(events.at(-1)).toMatchObject({
+        phase: "commit",
+        createdBranch: "feature/selected-changes-3",
+      });
+      failAfterBranch = false;
+      authorizePush = true;
+      const beforePr = gitCalls.length;
+      const pr = yield* workflow
+        .runStackedAction({ ...input, action: "commit_push_pr" })
+        .pipe(Effect.flip);
+      expect(pr.message).toContain("separate source control integration");
+      expect(gitCalls).toHaveLength(beforePr);
+      const push = yield* workflow.runStackedAction({ ...input, action: "push" });
+      expect(push).toMatchObject({
+        commit: { status: "skipped_not_requested" },
+        push: {
+          status: "pushed",
+          branch: current,
+          upstreamBranch: `origin/${current}`,
+          setUpstream: true,
+        },
+        pr: { status: "skipped_not_requested" },
+      });
+      events.length = 0;
+      const commitPush = yield* workflow.runStackedAction(
+        { ...input, action: "commit_push" },
+        { progressReporter: { publish: (event) => Effect.sync(() => void events.push(event)) } },
+      );
+      expect(events[0]).toMatchObject({ kind: "action_started", phases: ["commit", "push"] });
+      expect(commitPush.commit).toMatchObject({ status: "created", commitSha });
+      expect(commitPush.push).toMatchObject({ status: "pushed", branch: current });
+      expect(providerCalls).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect(
     "publishes local Git changes during a held PR lookup without caching its old branch",
     () =>

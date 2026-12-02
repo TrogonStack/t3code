@@ -887,6 +887,7 @@ describe("rendered Markdown task saves", () => {
       environmentId,
       input: {
         cwd: "/workspace",
+        threadId: threadRef.threadId,
         relativePath: "tasks.md",
         contents: "- [x] Keep the rest of this file\n",
       },

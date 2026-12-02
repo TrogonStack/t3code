@@ -150,6 +150,47 @@ function makeAcpRegistryRuntime(
   > =>
     Effect.gen(function* () {
       const { processEnvironment, ...runtimeInput } = input;
+      const guest = input.runtimePolicy.guestLaunch;
+      if (guest !== undefined) {
+        const hostEnvironment = yield* HostProcess.Environment;
+        const homeDirectory = yield* HostProcess.HomeDirectory;
+        const context = yield* Layer.build(
+          AcpSessionRuntime.layer({
+            ...runtimeInput,
+            cwd: guest.guestCwd,
+            spawn: {
+              command: guest.binary,
+              args: [
+                "--profile",
+                guest.profile,
+                "exec",
+                guest.leaseId,
+                "--stdio",
+                "--cwd",
+                guest.guestCwd,
+                "--",
+                guest.command,
+                ...guest.args,
+              ],
+              cwd: guest.hostCwd,
+              env: {
+                HOME: homeDirectory,
+                SANDBOX_API_KEY: hostEnvironment.SANDBOX_API_KEY,
+                SANDBOX_CLI_CONFIG_HOME: hostEnvironment.SANDBOX_CLI_CONFIG_HOME,
+                XDG_CONFIG_HOME: hostEnvironment.XDG_CONFIG_HOME,
+              },
+              extendEnv: false,
+              shell: false,
+            },
+            customModels: readCustomModelEntries(options.settings.customModels).map(
+              (entry) => entry.slug,
+            ),
+          }),
+        );
+        return yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
+          Effect.provide(context),
+        );
+      }
       const resolved = yield* catalog
         .resolve(options.settings, input.cwd, options.environment)
         .pipe(

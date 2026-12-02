@@ -40,6 +40,7 @@ import {
   type ReviewDiffPreviewSource,
   trimAsciiWhitespace,
   type VcsRef,
+  type VcsListRefsInput,
 } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
@@ -67,6 +68,7 @@ import {
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
+import * as WorkspaceHostAccess from "../workspace/WorkspaceHostAccess.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** T3's record of the branch, named as on the host, that a branch was cut from. */
@@ -88,15 +90,15 @@ const FETCH_REMOTE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const WORKTREE_INDEX_REFRESH_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const REF_SNAPSHOT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
-const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
+export const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
 const PREPARED_COMMIT_PATCH_MAX_OUTPUT_BYTES = 49_000;
 const RANGE_COMMIT_SUMMARY_MAX_OUTPUT_BYTES = 19_000;
 const RANGE_DIFF_SUMMARY_MAX_OUTPUT_BYTES = 19_000;
 const RANGE_DIFF_PATCH_MAX_OUTPUT_BYTES = 59_000;
-const REVIEW_DIFF_PATCH_MAX_OUTPUT_BYTES = 120_000;
-const REVIEW_METADATA_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+export const REVIEW_DIFF_PATCH_MAX_OUTPUT_BYTES = 120_000;
+export const REVIEW_METADATA_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 // Temporary-index git add scales poorly (50k files took ~30 s); report incomplete totals above this cap.
-const REVIEW_UNTRACKED_MAX_FILES = 5_000;
+export const REVIEW_UNTRACKED_MAX_FILES = 5_000;
 const REVIEW_TRACKED_PREVIEW_CAPACITY = 16;
 const REVIEW_TRACKED_PREVIEW_TTL_MS = 30_000;
 // git diff reads every untracked byte (~5 ms/MB), so larger untracked input stays out of the review index.
@@ -105,10 +107,10 @@ const REVIEW_UNTRACKED_MAX_BYTES = 256 * 1024 * 1024;
 // failed (too many files, output limit, timeout) is not listed again on every status poll.
 const UNTRACKED_TOTALS_RETRY_MIN_MS = 60_000;
 const UNTRACKED_TOTALS_RETRY_MAX_MS = 30 * 60_000;
-const REVIEW_DIFF_FILE_MAX_OUTPUT_BYTES = 1024 * 1024;
+export const REVIEW_DIFF_FILE_MAX_OUTPUT_BYTES = 1024 * 1024;
 // Git's ident clean step (convert.c ident_to_git): `$Id:` up to the next `$` on the same line.
 const GIT_IDENT_KEYWORD = /\$Id:[^$\n]*\$/g;
-const REVIEW_BRANCH_COMMIT_LIMIT = 100;
+export const REVIEW_BRANCH_COMMIT_LIMIT = 100;
 const REVIEW_BRANCH_SUBJECT_LIMIT = 300;
 const truncateReviewSubject = (subject: string) =>
   subject.slice(
@@ -117,11 +119,11 @@ const truncateReviewSubject = (subject: string) =>
       ? REVIEW_BRANCH_SUBJECT_LIMIT - 1
       : REVIEW_BRANCH_SUBJECT_LIMIT,
   );
-const REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES = 128 * 1024;
+export const REVIEW_BRANCH_COMMIT_MAX_OUTPUT_BYTES = 128 * 1024;
 // Client patch parsers require a/ and b/ prefixes; override user diff prefix settings.
 export const PATCH_RENDER_PREFIX_ARGS = ["--src-prefix=a/", "--dst-prefix=b/"] as const;
 // Client patch parsers drop blank context lines under diff.suppressBlankEmpty and summaries under diff.submodule.
-const REVIEW_DIFF_ARGS = [
+export const REVIEW_DIFF_ARGS = [
   "-c",
   "diff.suppressBlankEmpty=false",
   "diff",
@@ -270,7 +272,7 @@ function rawChangeType(status: string): ReviewDiffChangeType {
 }
 
 // Parses `--numstat -z`, optionally preceded by `--raw` records that carry each file's change type.
-function parseReviewNumstat(stdout: string): ReviewDiffFileStat[] {
+export function parseReviewNumstat(stdout: string): ReviewDiffFileStat[] {
   const fields = stdout.split("\0");
   const changeTypes = new Map<string, ReviewDiffChangeType>();
   const files: ReviewDiffFileStat[] = [];
@@ -315,6 +317,116 @@ function parsePorcelainPath(record: string): string | null {
   return filePath.length > 0 ? filePath : null;
 }
 
+export function parseStatusPorcelain(stdout: string, includeDivergence = true) {
+  let refName: string | null = null;
+  let upstreamRef: string | null = null;
+  // Git omits branch.ab when the upstream ref is gone, e.g. deleted after its PR merged,
+  // and also for an unborn HEAD, which can still track a fetched upstream.
+  let upstreamRefExists = false;
+  let isUnbornHead = false;
+  let headOid: string | null = null;
+  let aheadCount = 0;
+  let behindCount = 0;
+  let hasWorkingTreeChanges = false;
+  const changedFilesWithoutNumstat = new Set<string>();
+  const untrackedRoots: string[] = [];
+
+  const statusRecords = stdout.split("\0");
+  for (let index = 0; index < statusRecords.length; index++) {
+    const line = statusRecords[index]!;
+    if (line === "# branch.oid (initial)") {
+      isUnbornHead = true;
+      continue;
+    }
+    if (line.startsWith("# branch.oid ")) {
+      headOid = line.slice("# branch.oid ".length).trim();
+      continue;
+    }
+    if (line.startsWith("# branch.head ")) {
+      const value = trimAsciiWhitespace(line.slice("# branch.head ".length));
+      // `(unknown)` is printed while HEAD names no resolvable branch, e.g. mid-`git clone`.
+      refName = value === "(detached)" || value === "(unknown)" ? null : value;
+      continue;
+    }
+    if (line.startsWith("# branch.upstream ")) {
+      const value = trimAsciiWhitespace(line.slice("# branch.upstream ".length));
+      upstreamRef = value.length > 0 ? value : null;
+      continue;
+    }
+    if (line.startsWith("# branch.ab ")) {
+      upstreamRefExists = true;
+      if (includeDivergence) {
+        const parsed = parseBranchAb(line.slice("# branch.ab ".length).trim());
+        aheadCount = parsed.ahead;
+        behindCount = parsed.behind;
+      }
+      continue;
+    }
+    if (line.length > 0 && !line.startsWith("#")) {
+      hasWorkingTreeChanges = true;
+      const pathValue = parsePorcelainPath(line);
+      if (pathValue) {
+        changedFilesWithoutNumstat.add(pathValue);
+        if (line.startsWith("? ")) untrackedRoots.push(pathValue);
+      }
+      // A rename record is followed by its original path as a separate record. Listing it
+      // keeps the deletion selectable when committing only some files.
+      if (line.startsWith("2 ")) {
+        const originalPath = statusRecords[++index];
+        if (originalPath) changedFilesWithoutNumstat.add(originalPath);
+      }
+    }
+  }
+  return {
+    refName,
+    upstreamRef,
+    upstreamRefExists,
+    isUnbornHead,
+    headOid,
+    aheadCount,
+    behindCount,
+    hasWorkingTreeChanges,
+    changedFilesWithoutNumstat,
+    untrackedRoots,
+  };
+}
+
+export function parseReviewBranchCommits(
+  result: Pick<GitVcsDriver.ExecuteGitResult, "stdout" | "stdoutTruncated">,
+) {
+  if (!result.stdoutTruncated && result.stdout.length > 0 && !result.stdout.endsWith("\0")) {
+    return { error: "Could not read branch commit metadata." } as const;
+  }
+  const fields = result.stdout.split("\0");
+  const completeFieldCount = fields.length - 1;
+  const commits: Array<{ sha: string; subject: string; committedAt: string }> = [];
+  for (
+    let index = 0;
+    index + 2 < completeFieldCount && commits.length <= REVIEW_BRANCH_COMMIT_LIMIT;
+    index += 3
+  ) {
+    const sha = fields[index];
+    const subject = fields[index + 1];
+    const committedAt = fields[index + 2];
+    if (
+      !sha ||
+      subject === undefined ||
+      !committedAt ||
+      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha)
+    ) {
+      return { error: "Could not read branch commit metadata." } as const;
+    }
+    commits.push({ sha, subject: truncateReviewSubject(subject), committedAt });
+  }
+  if (result.stdoutTruncated && commits.length === 0) {
+    return { error: "Branch commit metadata exceeds the response limit." } as const;
+  }
+  return {
+    commits: commits.slice(0, REVIEW_BRANCH_COMMIT_LIMIT),
+    truncated: result.stdoutTruncated || commits.length > REVIEW_BRANCH_COMMIT_LIMIT,
+  };
+}
+
 function filterBranchesForListQuery(
   refs: ReadonlyArray<VcsRef>,
   query?: string,
@@ -346,6 +458,99 @@ function paginateBranches(input: {
     refs,
     nextCursor,
     totalCount,
+  };
+}
+
+export function pageGitRefs(
+  input: VcsListRefsInput,
+  localBranches: ReadonlyArray<VcsRef>,
+  remoteBranches: ReadonlyArray<VcsRef>,
+) {
+  const localNames = new Set(localBranches.map((ref) => ref.name));
+  // A mixed list follows checkout's precedence for ambiguous short names.
+  const candidates =
+    input.includeMatchingRemoteRefs || input.refKind === "remote"
+      ? remoteBranches
+      : remoteBranches.filter((ref) => !localNames.has(ref.name));
+  const combined = input.includeMatchingRemoteRefs
+    ? [...localBranches, ...candidates]
+    : dedupeRemoteBranchesWithLocalMatches([...localBranches, ...candidates]);
+  const priority = (ref: VcsRef) => (ref.current ? 0 : ref.isDefault ? 1 : 2);
+  const ordered = combined.toSorted((left, right) => priority(left) - priority(right));
+  const kind = input.refKind;
+  return paginateBranches({
+    refs: filterBranchesForListQuery(
+      kind === "local" || kind === "remote"
+        ? ordered.filter((ref) => Boolean(ref.isRemote) === (kind === "remote"))
+        : ordered,
+      input.query,
+    ),
+    cursor: input.cursor,
+    limit: input.limit,
+  });
+}
+
+export function parseGitRefsSnapshotRows(input: {
+  readonly stdout: string;
+  readonly defaultBranch: string | null;
+  readonly defaultRemoteName: string;
+  readonly remoteNames: ReadonlyArray<string>;
+  readonly worktreePaths?: ReadonlyMap<string, string> | undefined;
+}) {
+  const localBranches: Array<{ readonly ref: VcsRef; readonly lastCommit: number }> = [];
+  const remoteBranches: Array<{ readonly ref: VcsRef; readonly lastCommit: number }> = [];
+
+  for (const line of input.stdout.split("\n")) {
+    if (line.length === 0) continue;
+    const [fullRefName, lastCommitRaw, symbolicTarget, upstreamRef] = line.split("\t");
+    if (!fullRefName || symbolicTarget) continue;
+    const parsedLastCommit = Number.parseInt(lastCommitRaw ?? "0", 10);
+    const lastCommit = Number.isFinite(parsedLastCommit) ? parsedLastCommit : 0;
+
+    if (fullRefName.startsWith("refs/heads/")) {
+      const name = fullRefName.slice("refs/heads/".length);
+      localBranches.push({
+        ref: {
+          name,
+          current: false,
+          isRemote: false,
+          isDefault: name === input.defaultBranch,
+          worktreePath: input.worktreePaths?.get(name) ?? null,
+          ...(upstreamRef ? { upstreamRef } : {}),
+        },
+        lastCommit,
+      });
+      continue;
+    }
+    if (!fullRefName.startsWith("refs/remotes/")) continue;
+
+    const name = fullRefName.slice("refs/remotes/".length);
+    const parsedRemoteRef = parseRemoteRefWithRemoteNames(name, input.remoteNames);
+    const remoteBranch: VcsRef = {
+      name,
+      current: false,
+      isRemote: true,
+      isDefault:
+        input.defaultBranch !== null &&
+        parsedRemoteRef?.remoteName === input.defaultRemoteName &&
+        parsedRemoteRef.branchName === input.defaultBranch,
+      worktreePath: null,
+      ...(parsedRemoteRef ? { remoteName: parsedRemoteRef.remoteName } : {}),
+    };
+    remoteBranches.push({ ref: remoteBranch, lastCommit });
+  }
+
+  const byRecencyThenName = (
+    left: { readonly ref: VcsRef; readonly lastCommit: number },
+    right: { readonly ref: VcsRef; readonly lastCommit: number },
+  ) =>
+    left.lastCommit !== right.lastCommit
+      ? right.lastCommit - left.lastCommit
+      : left.ref.name.localeCompare(right.ref.name);
+
+  return {
+    localBranches: localBranches.toSorted(byRecencyThenName).map(({ ref }) => ref),
+    remoteBranches: remoteBranches.toSorted(byRecencyThenName).map(({ ref }) => ref),
   };
 }
 
@@ -407,7 +612,11 @@ export function splitNullSeparatedGitStdoutPaths(
 
 // Checkout/worktree add parse leading dashes as options; pre-2.44 Git cannot guard with --end-of-options.
 // A lone - still means previous checkout.
-const refuseOptionLikeRefName = (operation: string, cwd: string, refName: string | undefined) =>
+export const refuseOptionLikeRefName = (
+  operation: string,
+  cwd: string,
+  refName: string | undefined,
+) =>
   refName !== undefined && refName !== "-" && refName.startsWith("-")
     ? Effect.fail(
         new GitCommandError({
@@ -569,7 +778,10 @@ const GIT_FAILURE_REASON_DETAILS: Partial<Record<GitCommandFailureReason, string
     "A Git hook ran mise, and mise refused a config file it does not trust. Run `mise trust` for that project, then retry.",
 };
 
-function gitFailureDetail(reason: GitCommandFailureReason | null, fallback?: string): string {
+export function gitFailureDetail(
+  reason: GitCommandFailureReason | null,
+  fallback?: string,
+): string {
   return (
     (reason === null ? undefined : GIT_FAILURE_REASON_DETAILS[reason]) ??
     fallback ??
@@ -591,7 +803,7 @@ const SSH_TRANSPORT_REFUSAL_PATTERN =
 // A hook's tool runs through a mise shim, and mise's refusal is not a Git diagnostic line.
 const MISE_UNTRUSTED_CONFIG_PATTERN = /^mise ERROR Config files? in .+ (?:is|are) not trusted\./im;
 
-function classifyGitFailure(stderr: string): GitCommandFailureReason | null {
+export function classifyGitFailure(stderr: string): GitCommandFailureReason | null {
   const diagnostics = stderr
     .split(/\r?\n/)
     .filter(
@@ -1403,8 +1615,63 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     });
   });
 
+  const assertGitHostPaths = Effect.fnUntraced(function* (input: GitVcsDriver.ExecuteGitInput) {
+    let cwd = input.cwd;
+    const targets = new Set([cwd]);
+    const selectedPaths: string[] = [];
+    // Git's global options can select a different working tree or Git directory.
+    const atCwd = (target: string) => (path.isAbsolute(target) ? target : cwd + path.sep + target);
+    for (let index = 0; index < input.args.length; index++) {
+      const option = input.args[index]!;
+      if (!option.startsWith("-") || option === "--") break;
+      if (option === "-c" || option === "--config-env" || option === "--namespace") {
+        index++;
+        continue;
+      }
+      if (option === "-C") {
+        const nextCwd = input.args[++index];
+        if (nextCwd) {
+          cwd = atCwd(nextCwd);
+          targets.add(cwd);
+        }
+        continue;
+      }
+      if (option === "--git-dir" || option === "--work-tree") {
+        const target = input.args[++index];
+        if (target) selectedPaths.push(target);
+      } else if (option.startsWith("--git-dir=") || option.startsWith("--work-tree=")) {
+        selectedPaths.push(option.slice(option.indexOf("=") + 1));
+      }
+    }
+    for (const [name, selected] of Object.entries(input.env ?? {})) {
+      if (
+        selected &&
+        /^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR|GIT_INDEX_FILE|GIT_OBJECT_DIRECTORY|GIT_CONFIG)$/i.test(
+          name,
+        )
+      ) {
+        selectedPaths.push(selected);
+      }
+    }
+    for (const selected of selectedPaths) targets.add(atCwd(selected));
+    targets.add(cwd + path.sep + ".git");
+    yield* Effect.forEach(targets, (target) => WorkspaceHostAccess.assertPath(target), {
+      discard: true,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new GitCommandError({
+            ...gitCommandContext(input),
+            detail: "Host Git access to this workspace was refused.",
+            cause,
+          }),
+      ),
+    );
+  });
+
   const executeRaw: GitVcsDriver.GitVcsDriver["Service"]["execute"] = Effect.fnUntraced(
     function* (input) {
+      yield* assertGitHostPaths(input);
       const commandInput = {
         ...input,
         args: [...input.args],
@@ -3658,66 +3925,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const numstatEntries = yield* Effect.fromResult(numstatResult);
     const statusStdout = statusResult.stdout;
 
-    let refName: string | null = null;
-    let upstreamRef: string | null = null;
-    // Git omits branch.ab when the upstream ref is gone, e.g. deleted after its PR merged,
-    // and also for an unborn HEAD, which can still track a fetched upstream.
-    let upstreamRefExists = false;
-    let isUnbornHead = false;
-    let headOid: string | null = null;
-    let aheadCount = 0;
-    let behindCount = 0;
+    const parsed = parseStatusPorcelain(statusStdout, includeDivergence);
+    let { aheadCount, behindCount, upstreamRef } = parsed;
+    const {
+      refName,
+      upstreamRefExists,
+      isUnbornHead,
+      headOid,
+      hasWorkingTreeChanges,
+      changedFilesWithoutNumstat,
+      untrackedRoots,
+    } = parsed;
     let aheadOfDefaultCount = 0;
-    let hasWorkingTreeChanges = false;
-    const changedFilesWithoutNumstat = new Set<string>();
-    const untrackedRoots: string[] = [];
-
-    const statusRecords = statusStdout.split("\0");
-    for (let index = 0; index < statusRecords.length; index++) {
-      const line = statusRecords[index]!;
-      if (line === "# branch.oid (initial)") {
-        isUnbornHead = true;
-        continue;
-      }
-      if (line.startsWith("# branch.oid ")) {
-        headOid = line.slice("# branch.oid ".length).trim();
-        continue;
-      }
-      if (line.startsWith("# branch.head ")) {
-        const value = trimAsciiWhitespace(line.slice("# branch.head ".length));
-        // `(unknown)` is printed while HEAD names no resolvable branch, e.g. mid-`git clone`.
-        refName = value === "(detached)" || value === "(unknown)" ? null : value;
-        continue;
-      }
-      if (line.startsWith("# branch.upstream ")) {
-        const value = trimAsciiWhitespace(line.slice("# branch.upstream ".length));
-        upstreamRef = value.length > 0 ? value : null;
-        continue;
-      }
-      if (line.startsWith("# branch.ab ")) {
-        upstreamRefExists = true;
-        if (includeDivergence) {
-          const parsed = parseBranchAb(line.slice("# branch.ab ".length).trim());
-          aheadCount = parsed.ahead;
-          behindCount = parsed.behind;
-        }
-        continue;
-      }
-      if (line.length > 0 && !line.startsWith("#")) {
-        hasWorkingTreeChanges = true;
-        const pathValue = parsePorcelainPath(line);
-        if (pathValue) {
-          changedFilesWithoutNumstat.add(pathValue);
-          if (line.startsWith("? ")) untrackedRoots.push(pathValue);
-        }
-        // A rename record is followed by its original path as a separate record. Listing it
-        // keeps the deletion selectable when committing only some files.
-        if (line.startsWith("2 ")) {
-          const originalPath = statusRecords[++index];
-          if (originalPath) changedFilesWithoutNumstat.add(originalPath);
-        }
-      }
-    }
 
     if (commonDir && root && repositoryPaths?.worktreeRoot) {
       const { gitCommonDir, worktreeRoot } = repositoryPaths;
@@ -5447,37 +5666,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         appendTruncationMarker: true,
       },
     );
-    if (!result.stdoutTruncated && result.stdout.length > 0 && !result.stdout.endsWith("\0")) {
-      return yield* reviewCommitError(cwd, "Could not read branch commit metadata.");
-    }
-    const fields = result.stdout.split("\0");
-    const completeFieldCount = fields.length - 1;
-    const commits: Array<{ sha: string; subject: string; committedAt: string }> = [];
-    for (
-      let index = 0;
-      index + 2 < completeFieldCount && commits.length <= REVIEW_BRANCH_COMMIT_LIMIT;
-      index += 3
-    ) {
-      const sha = fields[index];
-      const subject = fields[index + 1];
-      const committedAt = fields[index + 2];
-      if (
-        !sha ||
-        subject === undefined ||
-        !committedAt ||
-        !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(sha)
-      ) {
-        return yield* reviewCommitError(cwd, "Could not read branch commit metadata.");
-      }
-      commits.push({ sha, subject: truncateReviewSubject(subject), committedAt });
-    }
-    if (result.stdoutTruncated && commits.length === 0) {
-      return yield* reviewCommitError(cwd, "Branch commit metadata exceeds the response limit.");
-    }
-    return {
-      commits: commits.slice(0, REVIEW_BRANCH_COMMIT_LIMIT),
-      truncated: result.stdoutTruncated || commits.length > REVIEW_BRANCH_COMMIT_LIMIT,
-    };
+    const parsed = parseReviewBranchCommits(result);
+    return "error" in parsed ? yield* reviewCommitError(cwd, parsed.error) : parsed;
   });
 
   type ReviewTrackedDiff = {
@@ -6201,61 +6391,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ? originDefaultBranch
         : yield* resolveDefaultBranchName(fetchCwd, fallbackRemoteName, gitDirArgs);
     const defaultRemoteName = fallbackRemoteName ?? "origin";
-    const localBranches: Array<{ readonly ref: VcsRef; readonly lastCommit: number }> = [];
-    const remoteBranches: Array<{ readonly ref: VcsRef; readonly lastCommit: number }> = [];
-
-    for (const line of refsResult.stdout.split("\n")) {
-      if (line.length === 0) continue;
-      const [fullRefName, lastCommitRaw, symbolicTarget, upstreamRef] = line.split("\t");
-      if (!fullRefName || symbolicTarget) continue;
-      const parsedLastCommit = Number.parseInt(lastCommitRaw ?? "0", 10);
-      const lastCommit = Number.isFinite(parsedLastCommit) ? parsedLastCommit : 0;
-
-      if (fullRefName.startsWith("refs/heads/")) {
-        const name = fullRefName.slice("refs/heads/".length);
-        localBranches.push({
-          ref: {
-            name,
-            current: false,
-            isRemote: false,
-            isDefault: name === defaultBranch,
-            worktreePath: worktrees?.paths.get(name) ?? null,
-            ...(upstreamRef ? { upstreamRef } : {}),
-          },
-          lastCommit,
-        });
-        continue;
-      }
-      if (!fullRefName.startsWith("refs/remotes/")) continue;
-
-      const name = fullRefName.slice("refs/remotes/".length);
-      const parsedRemoteRef = parseRemoteRefWithRemoteNames(name, remoteNames);
-      const remoteBranch: VcsRef = {
-        name,
-        current: false,
-        isRemote: true,
-        isDefault:
-          defaultBranch !== null &&
-          parsedRemoteRef?.remoteName === defaultRemoteName &&
-          parsedRemoteRef.branchName === defaultBranch,
-        worktreePath: null,
-        ...(parsedRemoteRef ? { remoteName: parsedRemoteRef.remoteName } : {}),
-      };
-      remoteBranches.push({ ref: remoteBranch, lastCommit });
-    }
-
-    const byRecencyThenName = (
-      left: { readonly ref: VcsRef; readonly lastCommit: number },
-      right: { readonly ref: VcsRef; readonly lastCommit: number },
-    ) =>
-      left.lastCommit !== right.lastCommit
-        ? right.lastCommit - left.lastCommit
-        : left.ref.name.localeCompare(right.ref.name);
-
     return {
       defaultBranch,
-      localBranches: localBranches.toSorted(byRecencyThenName).map(({ ref }) => ref),
-      remoteBranches: remoteBranches.toSorted(byRecencyThenName).map(({ ref }) => ref),
+      ...parseGitRefsSnapshotRows({
+        stdout: refsResult.stdout,
+        defaultBranch,
+        defaultRemoteName,
+        remoteNames,
+        worktreePaths: worktrees?.paths,
+      }),
       hasPrimaryRemote: remoteNames.length > 0,
       worktreeStamp: worktrees?.stamp ?? null,
     } satisfies GitRefsSnapshot;
@@ -6461,32 +6605,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           current,
         };
       });
-      const localBranches = [...unlistedCurrentBranch, ...listedBranches];
-      const localNames = new Set(localBranches.map((ref) => ref.name));
-      // A mixed list follows checkout's precedence for ambiguous short names.
-      const remoteBranches =
-        input.includeMatchingRemoteRefs || input.refKind === "remote"
-          ? snapshot.remoteBranches
-          : snapshot.remoteBranches.filter((ref) => !localNames.has(ref.name));
-      const combinedBranches = input.includeMatchingRemoteRefs
-        ? [...localBranches, ...remoteBranches]
-        : dedupeRemoteBranchesWithLocalMatches([...localBranches, ...remoteBranches]);
-      const allBranches = combinedBranches.toSorted((left, right) => {
-        const leftPriority = left.current ? 0 : left.isDefault ? 1 : 2;
-        const rightPriority = right.current ? 0 : right.isDefault ? 1 : 2;
-        return leftPriority - rightPriority;
-      });
-      const branchesForKind =
-        input.refKind === "local"
-          ? allBranches.filter((ref) => !ref.isRemote)
-          : input.refKind === "remote"
-            ? allBranches.filter((ref) => ref.isRemote)
-            : allBranches;
-      const refs = paginateBranches({
-        refs: filterBranchesForListQuery(branchesForKind, input.query),
-        cursor: input.cursor,
-        limit: input.limit,
-      });
+      const refs = pageGitRefs(
+        input,
+        [...unlistedCurrentBranch, ...listedBranches],
+        snapshot.remoteBranches,
+      );
 
       return {
         ...(repositoryPaths.isAtRepositoryRoot === undefined
@@ -6702,6 +6825,39 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         detail: `Cannot create a worktree from "${input.cwd}" because it is not tracked by the Git repository at "${repositoryRoot ?? "an ancestor folder"}" that contains it. Add the repository root as a project to create a worktree of that repository, or run git init in the project folder to give it its own repository.`,
       });
     }
+    // Read before the branch exists, so a missing pattern file leaves nothing behind.
+    const sparsePatterns = yield* readWorktreeSparsePatterns(input.cwd, input.refName);
+    const tryCreateStandalone = options?.tryCreateStandalone;
+    if (
+      tryCreateStandalone !== undefined &&
+      prefix.stdout.trim() === "" &&
+      input.path === null &&
+      input.newRefName !== null &&
+      sparsePatterns === null
+    ) {
+      const [sparseConfig, submodules] = yield* Effect.all([
+        executeGit(
+          "GitVcsDriver.createWorktree.readSparseConfig",
+          input.cwd,
+          ["config", "--bool", "--get", "core.sparseCheckout"],
+          { allowNonZeroExit: true },
+        ),
+        executeGit(
+          "GitVcsDriver.createWorktree.readSubmoduleConfig",
+          input.cwd,
+          ["cat-file", "-e", `${input.refName}:.gitmodules`],
+          { allowNonZeroExit: true },
+        ),
+      ]);
+      if (
+        (sparseConfig.exitCode === 1 ||
+          (sparseConfig.exitCode === 0 && sparseConfig.stdout.trim() === "false")) &&
+        submodules.exitCode === 128
+      ) {
+        const standalone = yield* tryCreateStandalone();
+        if (standalone !== null) return { worktree: standalone };
+      }
+    }
     const targetBranch = input.newRefName ?? input.refName;
     // Resolve sub/.. before taking the basename.
     const repoName = path.basename(path.resolve(input.cwd));
@@ -6721,6 +6877,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           detail: `The worktree location "${options?.worktreesDirectory}" must be an absolute folder on this machine, not a drive root. Change it in Settings → Worktrees.`,
         });
       }
+      yield* WorkspaceHostAccess.assertPath(parentDir).pipe(
+        Effect.mapError(
+          (cause) =>
+            new GitCommandError({
+              operation: "GitVcsDriver.createWorktree",
+              command: "git worktree add",
+              cwd: input.cwd,
+              detail: "A linked worktree cannot be created in a managed slot.",
+              cause,
+            }),
+        ),
+      );
       const identity = `${yield* readGitCommonDir(input.cwd)}\0${targetBranch}`;
       const hash = yield* digest.digest(Digest.sha256, new TextEncoder().encode(identity));
       // UTF-8 bytes bound UTF-16 length too, leaving room for files on Windows.
@@ -6742,8 +6910,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
     // Later steps run git inside the worktree, so resolve a relative path the way worktree add does.
     worktreePath = path.resolve(input.cwd, worktreePath);
-    // Read before the branch exists, so a missing pattern file leaves nothing behind.
-    const sparsePatterns = yield* readWorktreeSparsePatterns(input.cwd, input.refName);
+    yield* WorkspaceHostAccess.assertPath(worktreePath, "subtree").pipe(
+      Effect.mapError(
+        (cause) =>
+          new GitCommandError({
+            operation: "GitVcsDriver.createWorktree",
+            command: "git worktree add",
+            cwd: input.cwd,
+            detail: "A linked worktree cannot be created in a managed slot.",
+            cause,
+          }),
+      ),
+    );
     const newRefName = input.newRefName;
     // Older Git still creates worktrees normally, but cannot prove ownership for cancellation.
     const addHelp = newRefName
@@ -7505,6 +7683,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // folder than this path. Resolving it once keeps Git, the folder deletion
     // in removeLinkedWorktree, and the leftover cleanup below on one directory.
     const target = path.resolve(input.cwd, input.path);
+    yield* WorkspaceHostAccess.assertPath(input.cwd).pipe(
+      Effect.andThen(WorkspaceHostAccess.assertPath(target, "subtree")),
+      Effect.mapError(
+        (cause) =>
+          new GitCommandError({
+            ...gitCommandContext({
+              operation: "GitVcsDriver.removeWorktree",
+              cwd: input.cwd,
+              args: [],
+            }),
+            detail: "This workspace requires managed slot release.",
+            cause,
+          }),
+      ),
+    );
     yield* FiberMap.remove(indexRefreshes, target);
     const result = yield* removeLinkedWorktree({
       operation: "GitVcsDriver.removeWorktree",

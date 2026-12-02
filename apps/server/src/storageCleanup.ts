@@ -64,6 +64,7 @@ import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
 import { isLinkedWorktree, removeLinkedWorktree } from "./vcs/worktreeRemoval.ts";
+import * as ManagedWorkspaceSlots from "./workspace/ManagedWorkspaceSlots.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -344,6 +345,9 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const managedWorkspaceSlots = Option.getOrUndefined(
+    yield* Effect.serviceOption(ManagedWorkspaceSlots.ManagedWorkspaceSlots),
+  );
   const orphanSizes = new Map<string, number | null>();
 
   const isWindows = yield* HostProcess.isWindows;
@@ -1471,6 +1475,17 @@ const make = Effect.gen(function* () {
         return reason;
       };
       yield* Effect.gen(function* () {
+        const managed =
+          managedWorkspaceSlots !== undefined &&
+          (yield* managedWorkspaceSlots.isManagedPath(worktreePath))
+            ? managedWorkspaceSlots
+            : undefined;
+        if (managed !== undefined) {
+          if (!deleted) return keep("managed workspace stays with its owner thread");
+          if (!(yield* managed.ownsActiveCheckout(thread.id, worktreePath))) return;
+          if (group.length > 0)
+            return keep(waitForStop("managed workspace is shared by a live thread"));
+        }
         const taskFolder = yield* taskFolders.find(worktreePath);
         // Terminals, sessions and project folders anywhere in a task folder protect all of it.
         const guardedPath = taskFolder?.root ?? worktreePath;
@@ -1659,6 +1674,30 @@ const make = Effect.gen(function* () {
             )
           );
         });
+        if (managed !== undefined) {
+          return yield* withWorkspaceLease(
+            worktreePath,
+            Effect.gen(function* () {
+              if (!(yield* managed.ownsActiveCheckout(thread.id, worktreePath))) return;
+              const changes = yield* localChangesReason(worktreePath, settings);
+              if (changes !== null) return keep(changes);
+              const blocked = yield* blockedSinceCheck();
+              if (blocked !== null) return keep(blocked);
+              if (yield* settingsChangedSinceCheck) return keep("settings changed since check");
+              if (
+                !(yield* managed.removeForDeletedThread({
+                  cwd: project.workspaceRoot,
+                  path: worktreePath,
+                  threadId: thread.id,
+                  force: true,
+                }))
+              )
+                return keep("managed workspace ownership changed");
+              entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason) });
+              yield* gitManager.invalidateStatus(project.workspaceRoot);
+            }),
+          );
+        }
         if (scratch) {
           const threadIds = group.map((member) => member.id);
           const blocked =

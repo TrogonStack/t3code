@@ -27,7 +27,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
   const gt = useGT();
   const navigation = useNavigation();
   const { selectedThread } = useThreadSelection();
-  const { selectedThreadCwd } = useSelectedThreadWorktree();
+  const { selectedThreadCwd, selectedThreadWorktreePath } = useSelectedThreadWorktree();
   useRefreshBranchesOnFocus(selectedThread?.environmentId, selectedThreadCwd);
   const gitState = useSelectedThreadGitState();
   const gitActions = useSelectedThreadGitActions();
@@ -37,7 +37,12 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
     selectedThread !== null && selectedThreadCwd !== null
       ? vcsEnvironment.branch({
           environmentId: selectedThread.environmentId,
-          input: { cwd: selectedThreadCwd },
+          input: {
+            cwd: selectedThreadCwd,
+            ...(selectedThreadCwd === selectedThreadWorktreePath
+              ? { threadId: selectedThread.id }
+              : {}),
+          },
         })
       : null,
   );
@@ -47,6 +52,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
   const branchPages = usePaginatedBranches({
     environmentId: selectedThread?.environmentId ?? null,
     cwd: selectedThreadCwd,
+    threadId: selectedThreadCwd === selectedThreadWorktreePath ? selectedThread?.id : undefined,
     query: null,
     refKind: "local",
   });

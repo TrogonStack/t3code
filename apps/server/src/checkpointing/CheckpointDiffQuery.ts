@@ -125,6 +125,7 @@ export const make = Effect.gen(function* () {
 
   interface Comparison {
     readonly cwd: string;
+    readonly threadId: ThreadId;
     readonly fromCheckpointRef: CheckpointRef;
     readonly toCheckpointRef: CheckpointRef;
     readonly fallbackFromToHead: false;
@@ -192,6 +193,7 @@ export const make = Effect.gen(function* () {
   // before any patch is built, and those patches then share what the thread's own patch left.
   const repositoryDiffs = Effect.fn("CheckpointDiffQuery.repositoryDiffs")(function* (input: {
     readonly projection: ProjectionCheckpointContext;
+    readonly threadId: ThreadId;
     readonly threadCwd: string;
     readonly fromTurnCount: number;
     readonly toTurnCount: number;
@@ -210,6 +212,7 @@ export const make = Effect.gen(function* () {
         const excludePaths = input.nested.get(scope.id);
         const comparison: Comparison = {
           cwd: scope.cwd,
+          threadId: input.threadId,
           fromCheckpointRef: range.from.ref,
           toCheckpointRef: range.to.ref,
           fallbackFromToHead: false,
@@ -360,6 +363,7 @@ export const make = Effect.gen(function* () {
             ? undefined
             : yield* repositoryDiffs({
                 projection,
+                threadId: input.threadId,
                 threadCwd: toScope.cwd,
                 fromTurnCount: input.fromTurnCount,
                 toTurnCount: input.toTurnCount,
@@ -421,6 +425,7 @@ export const make = Effect.gen(function* () {
       const diff = yield* patchBetween(
         {
           cwd: toScope.cwd,
+          threadId: input.threadId,
           fromCheckpointRef,
           toCheckpointRef: toCheckpoint.ref,
           fallbackFromToHead: false,

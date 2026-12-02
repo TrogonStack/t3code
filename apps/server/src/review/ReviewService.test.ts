@@ -1,10 +1,12 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import { ChildProcessSpawner } from "effect/process";
 import * as SqlClient from "effect/sql/SqlClient";
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -13,6 +15,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
+import * as ManagedGuestWorkspace from "../workspace/ManagedGuestWorkspace.ts";
 import * as ReviewService from "./ReviewService.ts";
 
 function layer(input: {
@@ -101,11 +104,91 @@ function layer(input: {
       }),
     ),
     Layer.provide(ServerConfig.layerTest(input.workspaceRoot, input.baseDir)),
-    Layer.provideMerge(NodeServices.layer),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 }
 
 describe("ReviewService", () => {
+  it.effect("routes an owning thread's review to its guest and propagates a custody failure", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-workspace-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-base-" });
+      const cwd = "/host/pool/slots/slot-01";
+      const threadId = ThreadId.make("guest-owner");
+      const otherThreadId = ThreadId.make("different-thread");
+      const sha = "1".repeat(40);
+      const requests: Array<ReadonlyArray<string>> = [];
+      const detectCalls: Array<{ readonly cwd: string }> = [];
+      const checkout: ManagedGuestWorkspace.GuestWorkspace = {
+        workspaceRoot: cwd,
+        fileOp: () => Effect.die("Unexpected file operation"),
+        git: ({ args }) =>
+          Effect.sync(() => {
+            requests.push(args);
+            const stdout = args.includes("rev-parse")
+              ? `${sha}\n`
+              : args.includes("--numstat")
+                ? [":100644 100644 0000000 0000000 M", "file.txt", "1\t0\tfile.txt", ""].join("\0")
+                : "";
+            return {
+              code: ChildProcessSpawner.ExitCode(0),
+              stdout,
+              stderr: "",
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            };
+          }),
+      };
+      const reviewLayer = layer({ workspaceRoot, baseDir, detectCalls }).pipe(
+        Layer.provide(
+          Layer.succeed(ManagedGuestWorkspace.ManagedGuestWorkspace, {
+            resolve: (request) =>
+              request.threadId === threadId && request.cwd === cwd
+                ? Effect.succeed(checkout)
+                : Effect.fail(
+                    new ManagedGuestWorkspace.ManagedGuestWorkspaceError({ stage: "custody" }),
+                  ),
+          }),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const review = yield* ReviewService.ReviewService;
+        const result = yield* review.getDiffPreview({
+          cwd,
+          threadId,
+          sourceKind: "working-tree",
+          metadataOnly: true,
+        });
+        assert.strictEqual(result.sources[0]?.kind, "working-tree");
+        assert.deepStrictEqual(result.sources[0]?.files, [
+          {
+            path: "file.txt",
+            previousPath: null,
+            changeType: "change",
+            additions: 1,
+            deletions: 0,
+          },
+        ]);
+        assert.isTrue(result.sources[0]?.patchesDeferred);
+        const error = yield* review
+          .getDiffPreview({
+            cwd,
+            threadId: otherThreadId,
+            sourceKind: "working-tree",
+          })
+          .pipe(Effect.flip);
+        assert.strictEqual(error._tag, "GitCommandError");
+      }).pipe(Effect.provide(reviewLayer));
+      assert.deepStrictEqual(detectCalls, []);
+      assert.strictEqual(requests.length, 3);
+      assert.isTrue(requests.every((args) => args[0] === "-C" && args[1] === "/workspace"));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("rejects diff preview cwd outside the configured workspace roots", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

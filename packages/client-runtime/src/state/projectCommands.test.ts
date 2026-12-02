@@ -339,7 +339,7 @@ describe("writeFile metadata", () => {
         h.registry,
         h.commands.readFile({
           environmentId: ENVIRONMENT_ID,
-          input: { cwd: "/repo", relativePath: "foo" },
+          input: { cwd: "/repo", relativePath: "foo", threadId },
         }),
         { suspendOnWaiting: true },
       ).pipe(Effect.forkChild);
@@ -347,7 +347,7 @@ describe("writeFile metadata", () => {
       const write = yield* Effect.exit(
         h.commands.writeFile.run(h.registry, {
           environmentId: ENVIRONMENT_ID,
-          input: { cwd: "/repo", relativePath: "foo", contents: "new" },
+          input: { cwd: "/repo", relativePath: "foo", contents: "new", threadId },
         }),
       );
       expect(write._tag).toBe("Success");
@@ -382,7 +382,7 @@ describe("writeFile metadata", () => {
       const result = yield* Effect.exit(
         h.commands.writeFile.run(h.registry, {
           environmentId: ENVIRONMENT_ID,
-          input: { cwd: "/repo", relativePath: "./foo", contents: "new" },
+          input: { cwd: "/repo", relativePath: "./foo", contents: "new", threadId },
         }),
       );
       expect(result).toMatchObject({ _tag: "Success", value: { relativePath: "foo" } });

@@ -12,6 +12,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
+import * as WorkspaceHostAccess from "../workspace/WorkspaceHostAccess.ts";
 import * as CheckpointCapture from "./CheckpointCaptureService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -164,7 +165,10 @@ export const layerObserver = Layer.effect(
         yield* Effect.forEach(
           cwds,
           (cwd) =>
-            vcsStatus.refreshLocalStatus(cwd).pipe(
+            Effect.gen(function* () {
+              if (!(yield* WorkspaceHostAccess.isHostPath(cwd, "subtree"))) return;
+              yield* vcsStatus.refreshLocalStatus(cwd);
+            }).pipe(
               Effect.catch((error) =>
                 Effect.logWarning("failed to refresh repository status after run completion", {
                   threadId,
@@ -178,6 +182,8 @@ export const layerObserver = Layer.effect(
       }),
       refresh: Effect.fn("RunFinalizationService.refresh")(
         function* ({ cwd, threadId, runId }) {
+          // Guest status subscriptions read through their owning lease.
+          if (!(yield* WorkspaceHostAccess.isHostPath(cwd, "subtree"))) return;
           const [, local] = yield* Effect.all(
             [workspaceEntries.refresh(cwd, "passive"), vcsStatus.refreshLocalStatus(cwd)],
             { concurrency: "unbounded" },

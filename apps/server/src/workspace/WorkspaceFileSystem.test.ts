@@ -5,6 +5,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ThreadId } from "@t3tools/contracts";
 import { it, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,9 +17,12 @@ import { makeFakeWslHost } from "../testUtils/fakeWsl.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
+import * as ManagedGuestWorkspace from "./ManagedGuestWorkspace.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./WorkspaceFileSystem.ts";
+import * as WorkspaceHostAccess from "./WorkspaceHostAccess.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
+import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import { vi } from "vite-plus/test";
@@ -106,6 +110,206 @@ const makeWslHost = Effect.gen(function* () {
 });
 
 it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (it) => {
+  it.effect("routes file operations through the current thread's guest workspace", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* makeTempDir;
+      const cwd = path.join(workspaceRoot, "nested");
+      yield* writeTextFile(cwd, "notes.txt", "host copy");
+      const threadId = ThreadId.make("live-guest");
+      const stale = ThreadId.make("stale-guest");
+      const host = ThreadId.make("host");
+      const operations: Array<ManagedGuestWorkspace.WorkspaceFileOp> = [];
+      const fileOp = (operation: ManagedGuestWorkspace.WorkspaceFileOp) =>
+        Effect.sync((): ManagedGuestWorkspace.WorkspaceFileReply => {
+          operations.push(operation);
+          switch (operation.op) {
+            case "read":
+              return operation.path.endsWith("missing.txt")
+                ? { outcome: "not_found", path: operation.path }
+                : {
+                    outcome: "content",
+                    offset: 0,
+                    data:
+                      operation.length === 3
+                        ? "77u/"
+                        : Buffer.from("guest copy").toString("base64"),
+                    total_size: 300 * 1024,
+                    truncated: true,
+                    eof: false,
+                  };
+            case "write": {
+              const bytes = Buffer.from(operation.data, "base64").byteLength;
+              return { outcome: "written", bytes, size: bytes };
+            }
+            case "stat":
+              return {
+                outcome: "stat",
+                stat: { path: operation.path, name: "notes.txt", kind: "file", size: 24 },
+              };
+            case "list":
+              return {
+                outcome: "listing",
+                truncated: false,
+                entries: [
+                  { path: "notes.txt", name: "notes.txt", kind: "file", size: 24 },
+                  { path: ".git", name: ".git", kind: "directory", size: 0 },
+                ],
+              };
+            default:
+              return { outcome: "unsupported", message: "Unexpected file operation." };
+          }
+        });
+      const guestService = ManagedGuestWorkspace.ManagedGuestWorkspace.of({
+        resolve: (input) =>
+          input.threadId === threadId
+            ? Effect.succeed({
+                workspaceRoot,
+                fileOp,
+                git: () => Effect.die("Unexpected GuestWorkspace.git call"),
+              })
+            : input.threadId === host
+              ? Effect.succeed(null)
+              : Effect.fail(
+                  new ManagedGuestWorkspace.ManagedGuestWorkspaceError({ stage: "custody" }),
+                ),
+      });
+      const guests = Layer.succeed(ManagedGuestWorkspace.ManagedGuestWorkspace, guestService);
+      const entries = yield* WorkspaceEntries.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            WorkspaceSearchIndex.WorkspaceSearchIndexMap.layer.pipe(
+              Layer.provideMerge(VcsProcess.layer),
+            ),
+            guests,
+          ),
+        ),
+      );
+      const service = yield* WorkspaceFileSystem.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(WorkspaceEntries.WorkspaceEntries, entries),
+            guests,
+            layerKnownWorkspacesTest,
+          ),
+        ),
+      );
+
+      expect(yield* service.readFile({ cwd, relativePath: "notes.txt", threadId })).toEqual({
+        relativePath: "notes.txt",
+        contents: "guest copy",
+        byteLength: 300 * 1024,
+        truncated: true,
+      });
+      expect(
+        yield* service.readFile({ cwd, relativePath: "missing.txt", threadId, allowMissing: true }),
+      ).toMatchObject({ exists: false });
+      expect(yield* entries.list({ cwd, directoryPath: "", threadId })).toEqual({
+        entries: [{ path: "notes.txt", kind: "file" }],
+        truncated: false,
+      });
+      expect(
+        yield* service.getMetadata({
+          paths: [
+            path.join(cwd, "notes.txt"),
+            "/workspace/nested/notes.txt",
+            "/elsewhere/notes.txt",
+          ],
+          threadId,
+        }),
+      ).toEqual({
+        entries: [{ kind: "file", byteLength: 24 }, { kind: "file", byteLength: 24 }, null],
+      });
+      expect(
+        yield* service.writeFile({ cwd, relativePath: "notes.txt", contents: "saved", threadId }),
+      ).toEqual({ relativePath: "notes.txt" });
+      expect(operations).toContainEqual({
+        op: "read",
+        path: "nested/notes.txt",
+        max_bytes: 256 * 1024,
+      });
+      expect(operations).toContainEqual({
+        op: "list",
+        path: "nested",
+        recursive: false,
+        max_entries: 512,
+      });
+      expect(operations).toContainEqual({
+        op: "write",
+        path: "nested/notes.txt",
+        data: Buffer.from("\uFEFFsaved").toString("base64"),
+        truncate: true,
+        create_parents: true,
+      });
+      const before = operations.length;
+      expect(
+        yield* service
+          .readFile({ cwd, relativePath: "notes.txt", threadId: stale })
+          .pipe(Effect.flip),
+      ).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileSystemOperationError);
+      expect(
+        yield* service.getMetadata({ paths: [path.join(cwd, "notes.txt")], threadId: stale }),
+      ).toEqual({ entries: [null] });
+      expect(
+        yield* service
+          .readFile({ cwd: path.dirname(workspaceRoot), relativePath: "notes.txt", threadId })
+          .pipe(Effect.flip),
+      ).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+      expect(
+        yield* service
+          .writeFile({ cwd, relativePath: ".git/config", contents: "blocked", threadId })
+          .pipe(Effect.flip),
+      ).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+      expect(
+        yield* service
+          .writeFile({
+            cwd,
+            relativePath: "notes.txt",
+            contents: "x".repeat(512 * 1024 + 1),
+            threadId,
+          })
+          .pipe(Effect.flip),
+      ).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileSystemOperationError);
+      expect(operations).toHaveLength(before);
+      expect(
+        yield* service.readFile({ cwd, relativePath: "notes.txt", threadId: host }),
+      ).toMatchObject({ contents: "host copy" });
+      expect(yield* fs.readFileString(path.join(cwd, "notes.txt"))).toBe("host copy");
+    }),
+  );
+
+  it.effect("refuses host file operations for a guest-controlled checkout", () =>
+    Effect.gen(function* () {
+      const service = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* makeTempDir;
+      const file = path.join(cwd, "readme.txt");
+      yield* fs.writeFileString(file, "managed workspace fixture");
+      const reportGuestPath = (target: string) => Effect.succeed(target === cwd || target === file);
+      const read = yield* service
+        .readFile({ cwd, relativePath: "readme.txt" })
+        .pipe(
+          Effect.provideService(WorkspaceHostAccess.WorkspaceHostAccess, reportGuestPath),
+          Effect.flip,
+        );
+      const write = yield* service
+        .writeFile({ cwd, relativePath: "readme.txt", contents: "new" })
+        .pipe(
+          Effect.provideService(WorkspaceHostAccess.WorkspaceHostAccess, reportGuestPath),
+          Effect.flip,
+        );
+      const metadata = yield* service
+        .getMetadata({ paths: [file] })
+        .pipe(Effect.provideService(WorkspaceHostAccess.WorkspaceHostAccess, reportGuestPath));
+      expect(read._tag).toBe("WorkspaceHostAccessError");
+      expect(write._tag).toBe("WorkspaceHostAccessError");
+      expect(metadata.entries).toEqual([null]);
+      expect(yield* fs.readFileString(file)).toBe("managed workspace fixture");
+    }),
+  );
+
   describe("getMetadata", () => {
     it.effect(
       "reports actual kinds for extensionless files, dotfiles, and dotted directories",

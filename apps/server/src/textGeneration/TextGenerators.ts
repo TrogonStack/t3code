@@ -35,6 +35,9 @@ export class TextGenerators extends Context.Service<
     readonly runner: (
       id: ProviderInstanceId,
     ) => Effect.Effect<TextGenerationOperations.Runner | undefined>;
+    readonly promptRunner: (
+      id: ProviderInstanceId,
+    ) => Effect.Effect<TextGenerationOperations.PromptRunner | undefined>;
     readonly listModels: (
       input: ListTextGeneratorModelsInput,
     ) => Effect.Effect<ListTextGeneratorModelsResult, TextGeneratorError>;
@@ -85,7 +88,7 @@ export const make = Effect.gen(function* () {
   });
 
   const runnerFor =
-    (config: TextGeneratorConfig): TextGenerationOperations.Runner =>
+    (config: TextGeneratorConfig): TextGenerationOperations.PromptRunner =>
     (request) => {
       const driver = TEXT_GENERATOR_DRIVERS[config.kind];
       const label = generatorLabel(config);
@@ -106,21 +109,35 @@ export const make = Effect.gen(function* () {
       );
     };
 
-  const runner = Effect.fn("TextGenerators.runner")(function* (id: ProviderInstanceId) {
+  const configuredRunner = Effect.fn("TextGenerators.configuredRunner")(function* (
+    id: ProviderInstanceId,
+  ) {
     const config = yield* readConfig(id).pipe(Effect.orElseSucceed(() => undefined));
     if (config === undefined) return undefined;
     const label = generatorLabel(config);
     if (!config.enabled) {
-      return ((request) =>
+      const run: TextGenerationOperations.PromptRunner = (request) =>
         Effect.fail(
           new TextGenerationError({
             operation: request.operation,
             detail: `${label} is off. Turn it on in Settings → Providers.`,
           }),
-        )) satisfies TextGenerationOperations.Runner;
+        );
+      return { label, run, enabled: false };
     }
-    return TextGenerationOperations.withoutInvestigation(label, runnerFor(config));
+    return { label, run: runnerFor(config), enabled: true };
   });
+
+  const runner = (id: ProviderInstanceId) =>
+    configuredRunner(id).pipe(
+      Effect.map((configured) =>
+        configured?.enabled
+          ? TextGenerationOperations.withoutInvestigation(configured.label, configured.run)
+          : configured?.run,
+      ),
+    );
+  const promptRunner = (id: ProviderInstanceId) =>
+    configuredRunner(id).pipe(Effect.map((configured) => configured?.run));
 
   const listModels = Effect.fn("TextGenerators.listModels")(
     function* (input: ListTextGeneratorModelsInput) {
@@ -186,7 +203,7 @@ export const make = Effect.gen(function* () {
     Effect.mapError((error) => new TextGeneratorError({ detail: error.detail })),
   );
 
-  return TextGenerators.of({ runner, listModels });
+  return TextGenerators.of({ runner, promptRunner, listModels });
 });
 
 export const layer = Layer.effect(TextGenerators, make).pipe(

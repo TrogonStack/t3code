@@ -5,7 +5,7 @@ import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
-import type { ProviderTextGeneration } from "./textGeneration.ts";
+import type { CommitMessageGenerationInput, ProviderTextGeneration } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
@@ -52,6 +52,10 @@ export type Runner = <S extends Schema.Top>(
   request: Request<S>,
 ) => Effect.Effect<S["Type"], TextGenerationError, S["DecodingServices"]>;
 
+export type PromptRunner = <S extends Schema.Top>(
+  request: Pick<Request<S>, "operation" | "prompt" | "outputSchema" | "modelSelection">,
+) => Effect.Effect<S["Type"], TextGenerationError, S["DecodingServices"]>;
+
 export const withoutInvestigation =
   (provider: string, run: Runner): Runner =>
   (request) =>
@@ -90,13 +94,10 @@ export const generatedThreadTitle = (raw: string) => {
     : Effect.succeed(title);
 };
 
-export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
-  const generateCommitMessage: ProviderTextGeneration["generateCommitMessage"] = Effect.fn(
-    `${name}.generateCommitMessage`,
-  )(function* (input) {
+export const generateCommitMessage = Effect.fn("TextGenerationOperations.generateCommitMessage")(
+  function* (input: Omit<CommitMessageGenerationInput, "cwd">, run: PromptRunner) {
     const generated = yield* run({
       operation: "generateCommitMessage",
-      cwd: input.cwd,
       modelSelection: input.modelSelection,
       ...buildCommitMessagePrompt({
         branch: input.branch,
@@ -113,6 +114,14 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
         ? { branch: sanitizeFeatureBranchName(generated.branch) }
         : {}),
     };
+  },
+);
+
+export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
+  const generateCommit: ProviderTextGeneration["generateCommitMessage"] = Effect.fn(
+    `${name}.generateCommitMessage`,
+  )(function (input) {
+    return generateCommitMessage(input, (request) => run({ ...request, cwd: input.cwd }));
   });
 
   const generatePrContent: ProviderTextGeneration["generatePrContent"] = Effect.fn(
@@ -202,7 +211,7 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
   });
 
   return {
-    generateCommitMessage,
+    generateCommitMessage: generateCommit,
     generatePrContent,
     generateBranchName,
     generateThreadTitle,

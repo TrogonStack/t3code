@@ -1,6 +1,6 @@
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { Spinner } from "~/components/ui/spinner";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { ArrowLeftIcon, ChevronRightIcon } from "lucide-react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
@@ -34,6 +34,7 @@ import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 interface FileBreadcrumbsProps {
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
+  readonly threadId?: ThreadId | undefined;
   /** Navigates to a folder; an empty path is the workspace root. */
   readonly onNavigateFolder: (relativePath: string) => void;
   readonly onOpenFile: (relativePath: string) => void;
@@ -76,6 +77,7 @@ function BreadcrumbMenuContent(props: {
   readonly currentFilePath: string;
   readonly directoryPath: string;
   readonly environmentId: EnvironmentId;
+  readonly threadId?: ThreadId | undefined;
   readonly onDirectoryChange: (path: string) => void;
   readonly onOpenChange: (open: boolean) => void;
   readonly onOpenFile: (path: string) => void;
@@ -90,6 +92,7 @@ function BreadcrumbMenuContent(props: {
     props.directoryPath,
     props.workspaceMutationId,
     messages,
+    props.threadId,
   );
   const gt = useGT();
   const { resolvedTheme } = useTheme();
@@ -263,6 +266,7 @@ function FolderContentsMenu(props: FileBreadcrumbsProps & { readonly crumb: File
           currentFilePath={props.relativePath}
           directoryPath={directoryPath}
           environmentId={props.environmentId}
+          threadId={props.threadId}
           onDirectoryChange={setDirectoryPath}
           onOpenChange={handleOpenChange}
           onOpenFile={props.onOpenFile}

@@ -60,6 +60,7 @@ import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import * as WorkspaceHostAccess from "../workspace/WorkspaceHostAccess.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
@@ -329,11 +330,13 @@ const canonicalPath = Effect.fn("AssetAccess.canonicalPath")(function* (filePath
 const resolveCanonicalFile = Effect.fn("AssetAccess.resolveCanonicalFile")(function* (
   filePath: string,
 ) {
+  if (!(yield* WorkspaceHostAccess.isHostPath(filePath))) return null;
   const fileSystem = yield* FileSystem.FileSystem;
   const canonicalFile = Option.getOrNull(
     yield* ProjectFaviconResolver.optionOnNotFound(canonicalPath(filePath)),
   );
-  if (canonicalFile === null) return null;
+  if (canonicalFile === null || !(yield* WorkspaceHostAccess.isHostPath(canonicalFile)))
+    return null;
 
   const info = yield* ProjectFaviconResolver.optionOnNotFound(fileSystem.stat(canonicalFile));
   if (Option.isNone(info) || info.value.type !== "File") return null;
@@ -350,6 +353,7 @@ const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanonicalWor
     /** The request is for the opened page itself, which may be a link to elsewhere in the root. */
     readonly previewEntry?: boolean;
   }) {
+    if (!(yield* WorkspaceHostAccess.isHostPath(input.workspaceRoot))) return null;
     const fileSystem = yield* FileSystem.FileSystem;
     const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
     const resolved = yield* workspacePaths.resolveRelativePathWithinRoot(input).pipe(
@@ -359,12 +363,14 @@ const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanonicalWor
       }),
     );
     if (Option.isNone(resolved)) return null;
+    if (!(yield* WorkspaceHostAccess.isHostPath(resolved.value.absolutePath))) return null;
 
     const [canonicalRoot, canonicalFile] = yield* Effect.all([
       ProjectFaviconResolver.optionOnNotFound(canonicalPath(input.workspaceRoot)),
       ProjectFaviconResolver.optionOnNotFound(canonicalPath(resolved.value.absolutePath)),
     ]);
     if (Option.isNone(canonicalRoot) || Option.isNone(canonicalFile)) return null;
+    if (!(yield* WorkspaceHostAccess.isHostPath(canonicalFile.value))) return null;
 
     const path = yield* Path.Path;
     const relative = path.relative(canonicalRoot.value, canonicalFile.value);
@@ -443,9 +449,11 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
     // the resolved path this check approved.
     const requestedPath = path.resolve(input.requestedPath);
     if (
-      isNetworkPath(input.requestedPath) &&
-      (input.workspaceRoot === undefined ||
-        !isWithinRoot(path, requestedPath, path.resolve(input.workspaceRoot)))
+      (input.workspaceRoot !== undefined &&
+        !(yield* WorkspaceHostAccess.isHostPath(input.workspaceRoot))) ||
+      (isNetworkPath(input.requestedPath) &&
+        (input.workspaceRoot === undefined ||
+          !isWithinRoot(path, requestedPath, path.resolve(input.workspaceRoot))))
     ) {
       return yield* new AssetWorkspaceAssetNotFoundError({
         resource: input.resource,
@@ -1031,6 +1039,9 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
 
   const claims = decodeClaims(encodedPayload);
   if (!claims || claims.expiresAt <= (yield* Clock.currentTimeMillis)) return null;
+  if ("workspaceRoot" in claims && !(yield* WorkspaceHostAccess.isHostPath(claims.workspaceRoot))) {
+    return null;
+  }
 
   if (claims.kind === "attachment") {
     const config = yield* ServerConfig.ServerConfig;

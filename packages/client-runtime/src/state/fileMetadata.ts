@@ -42,9 +42,13 @@ interface FileMetadataInput {
   threadId?: ThreadId;
 }
 
+const metadataKey = (path: string, threadId?: ThreadId) =>
+  JSON.stringify([threadId, normalizeProjectPathForComparison(path)]);
+
 class FileMetadataRequest extends Request.Class<
   {
     path: string;
+    threadId?: ThreadId;
     session: RpcSession;
     supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"];
     retained?: RetainedMetadata;
@@ -59,6 +63,7 @@ export function createFileMetadataAtoms<R, E>(
   const cache = new WeakMap<RpcSession, Map<string, CachedMetadata>>();
   const invalidationVersions = new WeakMap<RpcSession, number>();
   const inFlight = new WeakMap<RpcSession, Map<string, Set<{ valid: boolean }>>>();
+  const batchKeys = new WeakMap<RpcSession, Map<ThreadId, object>>();
   const retainedThreads = new Map<
     string,
     { readers: number; sessions: WeakMap<RpcSession, RetainedMetadata> }
@@ -80,16 +85,15 @@ export function createFileMetadataAtoms<R, E>(
   const revisions = Atom.family((key: string) =>
     Atom.make(0).pipe(Atom.withLabel(`file-metadata-revision:${key}`)),
   );
-  const revision = (environmentId: EnvironmentId, path: string) =>
-    revisions(JSON.stringify([environmentId, normalizeProjectPathForComparison(path)]));
-  const knownEntry = (session: RpcSession, path: string, now: number) => {
-    const key = normalizeProjectPathForComparison(path);
+  const revision = (environmentId: EnvironmentId, key: string) =>
+    revisions(JSON.stringify([environmentId, key]));
+  const knownEntry = (session: RpcSession, key: string, now: number) => {
     const cached = cache.get(session)?.get(key);
     return cached && cached.expires > now ? cached : undefined;
   };
   const remember = (
     session: RpcSession,
-    path: string,
+    key: string,
     value: FilesystemEntryMetadata | null,
     now: number,
     partial = false,
@@ -99,7 +103,6 @@ export function createFileMetadataAtoms<R, E>(
       entries = new Map();
       cache.set(session, entries);
     }
-    const key = normalizeProjectPathForComparison(path);
     entries.delete(key);
     const entry = { value, expires: now + METADATA_STALE_TIME_MS };
     entries.set(key, entry);
@@ -121,11 +124,18 @@ export function createFileMetadataAtoms<R, E>(
     }
   };
   const resolver = RequestResolver.makeWith<FileMetadataRequest>({
-    batchKey: (entry) => entry.request.session,
+    batchKey: ({ request: { session, threadId } }) => {
+      if (threadId === undefined) return session;
+      let byThread = batchKeys.get(session);
+      if (!byThread) batchKeys.set(session, (byThread = new Map()));
+      let key = byThread.get(threadId);
+      if (!key) byThread.set(threadId, (key = {}));
+      return key;
+    },
     delay: Effect.yieldNow,
     collectWhile: (entries) => entries.size < FILESYSTEM_METADATA_BATCH_LIMIT,
     runAll: Effect.fnUntraced(function* (entries) {
-      const session = entries[0].request.session;
+      const { session, supervisor, threadId } = entries[0].request;
       let pending = [...entries];
       while (pending.length > 0) {
         const paths = [...new Set(pending.map((entry) => entry.request.path))];
@@ -134,33 +144,32 @@ export function createFileMetadataAtoms<R, E>(
           requests = new Map();
           inFlight.set(session, requests);
         }
-        const tokens = new Map(paths.map((path) => [path, { valid: true }]));
-        for (const [path, token] of tokens) {
-          let active = requests.get(path);
-          if (!active) requests.set(path, (active = new Set()));
+        const tokens = new Map(paths.map((path) => [metadataKey(path, threadId), { valid: true }]));
+        for (const [key, token] of tokens) {
+          let active = requests.get(key);
+          if (!active) requests.set(key, (active = new Set()));
           active.add(token);
         }
         const activeRequests = requests;
         pending = yield* Effect.gen(function* () {
-          const result = yield* request(WS_METHODS.filesystemGetMetadata, { paths }).pipe(
-            Effect.provideService(
-              EnvironmentSupervisor.EnvironmentSupervisor,
-              entries[0].request.supervisor,
-            ),
-          );
+          const result = yield* request(WS_METHODS.filesystemGetMetadata, {
+            paths,
+            ...(threadId === undefined ? {} : { threadId }),
+          }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
           const now = yield* Clock.currentTimeMillis;
           const byPath = new Map(paths.map((path, index) => [path, result.entries[index] ?? null]));
           const retry: typeof pending = [];
           for (const entry of pending) {
+            const key = metadataKey(entry.request.path, threadId);
             // Retry only paths invalidated during this request. Never retain the
             // old response or complete a waiting chip with pre-write metadata.
-            if (!tokens.get(entry.request.path)!.valid) {
+            if (!tokens.get(key)!.valid) {
               retry.push(entry);
               continue;
             }
             const value = byPath.get(entry.request.path) ?? null;
-            remember(session, entry.request.path, value, now);
-            entry.request.retained?.set(entry.request.path, {
+            remember(session, key, value, now);
+            entry.request.retained?.set(key, {
               value,
               expires: now + METADATA_STALE_TIME_MS,
             });
@@ -170,10 +179,10 @@ export function createFileMetadataAtoms<R, E>(
         }).pipe(
           Effect.ensuring(
             Effect.sync(() => {
-              for (const [path, token] of tokens) {
-                const active = activeRequests.get(path);
+              for (const [key, token] of tokens) {
+                const active = activeRequests.get(key);
                 active?.delete(token);
-                if (active?.size === 0) activeRequests.delete(path);
+                if (active?.size === 0) activeRequests.delete(key);
               }
             }),
           ),
@@ -200,14 +209,15 @@ export function createFileMetadataAtoms<R, E>(
         retained = new Map();
         thread.sessions.set(session.value, retained);
       }
-      const retainedEntry = retained?.get(input.path);
+      const key = metadataKey(input.path, input.threadId);
+      const retainedEntry = retained?.get(key);
       const now = yield* Clock.currentTimeMillis;
       // Agents mention paths before creating them, so misses must still expire within a thread.
       if (retainedEntry && (retainedEntry.value !== null || retainedEntry.expires > now))
         return retainedEntry.value;
-      const cached = knownEntry(session.value, input.path, now);
+      const cached = knownEntry(session.value, key, now);
       if (cached) {
-        retained?.set(input.path, cached);
+        retained?.set(key, cached);
         return cached.value;
       }
       return yield* Effect.request(
@@ -215,6 +225,7 @@ export function createFileMetadataAtoms<R, E>(
           path: input.path,
           session: session.value,
           supervisor,
+          ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
           ...(retained ? { retained } : {}),
         }),
         resolver,
@@ -226,7 +237,7 @@ export function createFileMetadataAtoms<R, E>(
     }: {
       environmentId: EnvironmentId;
       input: FileMetadataInput;
-    }) => revision(environmentId, input.path),
+    }) => revision(environmentId, metadataKey(input.path, input.threadId)),
   });
   const refreshMissing = Atom.family((query: ReturnType<typeof metadataFamily>) => {
     const retry = query.pipe(Atom.withRefresh(METADATA_STALE_TIME_MS), Atom.setIdleTTL(0));
@@ -256,6 +267,7 @@ export function createFileMetadataAtoms<R, E>(
     cwd: string,
     entries: ReadonlyArray<ProjectEntry>,
     isCurrent?: (session: RpcSession) => boolean,
+    threadId?: ThreadId,
   ) {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const session = yield* SubscriptionRef.get(supervisor.session);
@@ -263,15 +275,14 @@ export function createFileMetadataAtoms<R, E>(
     const now = yield* Clock.currentTimeMillis;
     if (isCurrent && !isCurrent(session.value)) return;
     for (const entry of entries) {
-      const path = resolveWorkspaceFilePath(entry.path, cwd);
+      const key = metadataKey(resolveWorkspaceFilePath(entry.path, cwd), threadId);
       if (entry.kind === "directory") {
-        if (knownEntry(session.value, path, now)?.value?.kind !== "directory")
-          remember(session.value, path, { kind: "directory" }, now, true);
+        if (knownEntry(session.value, key, now)?.value?.kind !== "directory")
+          remember(session.value, key, { kind: "directory" }, now, true);
         continue;
       }
 
       // A file listing can invalidate the cached kind but only a stat supplies full metadata.
-      const key = normalizeProjectPathForComparison(path);
       const cached = cache.get(session.value);
       if (cached?.get(key)?.value?.kind === "file") continue;
       cached?.delete(key);
@@ -283,16 +294,16 @@ export function createFileMetadataAtoms<R, E>(
     }
   });
 
-  const invalidate = Effect.fnUntraced(function* (path: string) {
+  const invalidate = Effect.fnUntraced(function* (path: string, threadId?: ThreadId) {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const session = yield* SubscriptionRef.get(supervisor.session);
     if (session._tag === "Some") {
       invalidationVersions.set(session.value, (invalidationVersions.get(session.value) ?? 0) + 1);
-      const key = normalizeProjectPathForComparison(path);
+      const key = metadataKey(path, threadId);
       for (const token of inFlight.get(session.value)?.get(key) ?? []) token.valid = false;
       cache.get(session.value)?.delete(key);
       for (const thread of retainedThreads.values())
-        thread.sessions.get(session.value)?.delete(normalizeProjectPathForComparison(path));
+        thread.sessions.get(session.value)?.delete(key);
     }
   });
 
@@ -300,17 +311,18 @@ export function createFileMetadataAtoms<R, E>(
     cwd: string,
     file: { relativePath: string; byteLength: number },
     isCurrent?: (session: RpcSession) => boolean,
+    threadId?: ThreadId,
   ) {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     const session = yield* SubscriptionRef.get(supervisor.session);
     if (session._tag === "None") return;
-    const path = resolveWorkspaceFilePath(file.relativePath, cwd);
+    const key = metadataKey(resolveWorkspaceFilePath(file.relativePath, cwd), threadId);
     const now = yield* Clock.currentTimeMillis;
     if (isCurrent && !isCurrent(session.value)) return;
-    const previous = knownEntry(session.value, path, now)?.value;
+    const previous = knownEntry(session.value, key, now)?.value;
     remember(
       session.value,
-      path,
+      key,
       {
         ...previous,
         kind: "file",
@@ -350,8 +362,9 @@ export function createFileMetadataAtoms<R, E>(
     environmentId: EnvironmentId,
     path: string,
     registry: AtomRegistry.AtomRegistry,
+    threadId?: ThreadId,
   ) => {
-    const signal = revision(environmentId, path);
+    const signal = revision(environmentId, metadataKey(path, threadId));
     registry.set(signal, registry.get(signal) + 1);
   };
 

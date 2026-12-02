@@ -23,6 +23,7 @@ import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as WorkspaceHostAccess from "../workspace/WorkspaceHostAccess.ts";
 import {
   withCheckpointRestoreReservation,
   withWorkspaceLease,
@@ -299,7 +300,11 @@ export const layer: Layer.Layer<
               ),
             ),
         });
-      } else if (worktreePath != null && branch != null) {
+      } else if (
+        worktreePath != null &&
+        branch != null &&
+        (yield* WorkspaceHostAccess.isHostPath(worktreePath, "subtree"))
+      ) {
         // Recreated only where the server would have made it, as turn start does.
         // A failed removal can leave the folder without its checkout; only a file restore replaces it.
         const leftover =
