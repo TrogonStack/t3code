@@ -59,6 +59,20 @@ describe("secretProviderFromDraft", () => {
     expect(Result.isSuccess(result) && result.success.id).toBe(id);
   });
 
+  it("gives a name without Latin letters or digits its own id", () => {
+    const draft = { ...EMPTY_SECRET_PROVIDER_DRAFT, name: "Работа", account: "team.1password.com" };
+    const first = secretProviderFromDraft(draft, NO_IDS, ADD);
+    expect(Result.isSuccess(first) && first.success.id).toBe("one-password");
+    const second = secretProviderFromDraft(draft, new Set(["one-password"]), ADD);
+    expect(Result.isSuccess(second) && second.success.id).toBe("one-password-2");
+    const openbao = secretProviderFromDraft(
+      { ...OPENBAO, name: "Работа", address: "https://bao.example:8200", auth: "cli" },
+      NO_IDS,
+      ADD,
+    );
+    expect(Result.isSuccess(openbao) && openbao.success.id).toBe("openbao");
+  });
+
   it("builds an OpenBao provider and defaults the mount", () => {
     const result = secretProviderFromDraft(
       {
