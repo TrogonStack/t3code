@@ -18,7 +18,14 @@ const MAX_LABEL_LENGTH = 100;
 // to trust. Only the number, action and label are read from it, and the number has to belong to a
 // pull request whose head is the commit that run was for. Everything else comes from the API.
 // Returns null, after a notice saying why, when the run should be ignored.
-async function readPullRequestEvent({ github, context, core, dir, runHeadSha, actions = ALL_ACTIONS }) {
+async function readPullRequestEvent({
+  github,
+  context,
+  core,
+  dir,
+  runHeadSha,
+  actions = ALL_ACTIONS,
+}) {
   const skip = (why) => {
     core.notice(`Ignoring this run: ${why}.`);
     return null;

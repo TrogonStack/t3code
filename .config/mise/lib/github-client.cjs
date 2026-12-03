@@ -90,7 +90,10 @@ function createGithub({ env = process.env, fetchImpl = globalThis.fetch } = {}) 
     return {
       method,
       url: url.toString(),
-      init: { method, body: carriesBody && Object.keys(rest).length ? JSON.stringify(rest) : undefined },
+      init: {
+        method,
+        body: carriesBody && Object.keys(rest).length ? JSON.stringify(rest) : undefined,
+      },
     };
   }
 
@@ -115,7 +118,7 @@ function createGithub({ env = process.env, fetchImpl = globalThis.fetch } = {}) 
   async function paginate(method, params = {}) {
     const first = build(method.route, { per_page: 100, ...params });
     const items = [];
-    for (let url = first.url; url; ) {
+    for (let url = first.url; url;) {
       const { data, headers: responseHeaders } = await send(url, first.init);
       if (Array.isArray(data)) {
         items.push(...data);
