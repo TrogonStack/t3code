@@ -1,0 +1,60 @@
+#!/usr/bin/env node
+//MISE description="Collect the pull requests whose author trust needs a check"
+// The repository is an ES module package; the shared code is CommonJS.
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+const path = require("node:path");
+const { createCore, createGithub, repoFromEnv } = require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib/github-client.cjs"));
+const { readPullRequestEvent } = require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib/pr-event.cjs"));
+
+async function main() {
+  const core = createCore();
+  const github = createGithub();
+  const repo = repoFromEnv();
+  const eventName = process.env.GITHUB_EVENT_NAME;
+
+  if (eventName === "workflow_run") {
+    // Only these actions can change the author's trust.
+    const event = await readPullRequestEvent({
+      github,
+      context: { repo },
+      core,
+      dir: process.env.EVENT_DIR,
+      runHeadSha: process.env.RUN_HEAD_SHA,
+      actions: ["opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft"],
+    });
+    if (!event) {
+      core.setOutput("targets", "[]");
+      return;
+    }
+    const { pr } = event;
+    core.setOutput("targets", JSON.stringify([{ number: pr.number, user: pr.user.login }]));
+    return;
+  }
+
+  if (eventName === "issue_comment") {
+    // The comment is untrusted: its body arrives in an environment variable and is only searched.
+    const number = process.env.ISSUE_NUMBER ?? "";
+    const isPull = process.env.ISSUE_IS_PULL_REQUEST === "true";
+    const body = process.env.COMMENT_BODY ?? "";
+    if (!isPull || !/^[1-9][0-9]{0,8}$/.test(number) || !body.includes("/recheck-vouch")) {
+      core.setOutput("targets", "[]");
+      return;
+    }
+    core.setOutput("targets", JSON.stringify([{ number: Number(number), user: process.env.ISSUE_AUTHOR }]));
+    return;
+  }
+
+  const pulls = await github.paginate(github.rest.pulls.list, { ...repo, state: "open" });
+  core.setOutput(
+    "targets",
+    JSON.stringify(pulls.map((pull) => ({ number: pull.number, user: pull.user.login }))),
+  );
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

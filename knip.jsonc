@@ -9,15 +9,16 @@
   "workspaces": {
     ".": {
       // Keep vendored reference repositories outside the root project.
-      "project": ["*.{js,mjs,cjs,ts,mts,cts}", ".github/**/*.cjs"],
+      "project": ["*.{js,mjs,cjs,ts,mts,cts}", ".github/**/*.cjs", ".config/mise/lib/*.cjs"],
       "entry": [
         // CodeRabbit loads its configuration by filename.
         ".coderabbit.config.ts",
         ".github/scripts/thread-transfer-report.cjs",
-        ".github/scripts/pr-limits.cjs",
+        // Loaded by the mise tasks, which have no extension for knip to follow.
+        ".config/mise/lib/*.cjs",
       ],
-      "vite": { "entry": [".github/**/*.test.cjs"] },
-      "vitest": { "entry": [".github/**/*.test.cjs"] },
+      "vite": { "entry": [".github/**/*.test.cjs", ".config/mise/lib/*.test.cjs"] },
+      "vitest": { "entry": [".github/**/*.test.cjs", ".config/mise/lib/*.test.cjs"] },
     },
     "evals": {
       // The grader loads these answers by path, as the server loads a definitions file.

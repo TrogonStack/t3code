@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+//MISE description="Take the preview:mac label so it covers only the commit it was applied to"
+// The repository is an ES module package; the shared code is CommonJS.
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+const path = require("node:path");
+const lib = (name) => require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib", name));
+const { createCore, createGithub, repoFromEnv } = lib("github-client.cjs");
+
+// The label authorized exactly this build, so take it now, before the long signing job. Removing it
+// with GITHUB_TOKEN does not fire the unlabeled cleanup (workflow-token events never start runs),
+// so the download this run publishes survives. If a maintainer removed the label first, that
+// removal wins: the 404 makes this run ineligible.
+async function main() {
+  const core = createCore();
+  try {
+    await createGithub().rest.issues.removeLabel({
+      ...repoFromEnv(),
+      issue_number: Number(process.env.PR_NUMBER),
+      name: "preview:mac",
+    });
+    core.setOutput("consumed", "true");
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    core.info("The preview:mac label was removed before this build could consume it. Skipping.");
+    core.setOutput("consumed", "false");
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

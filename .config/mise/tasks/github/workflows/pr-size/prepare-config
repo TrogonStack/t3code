@@ -1,0 +1,21 @@
+#!/usr/bin/env node
+//MISE description="Build the PR size label definitions"
+// The repository is an ES module package; the shared code is CommonJS.
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+const path = require("node:path");
+const { createCore } = require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib/github-client.cjs"));
+
+const note = "effective changed lines (test files excluded in mixed PRs).";
+const managedLabels = [
+  { name: "size:XS", color: "0e8a16", description: `0-9 ${note}` },
+  { name: "size:S", color: "5ebd3e", description: `10-29 ${note}` },
+  { name: "size:M", color: "fbca04", description: `30-99 ${note}` },
+  { name: "size:L", color: "fe7d37", description: `100-499 ${note}` },
+  { name: "size:XL", color: "d93f0b", description: `500-999 ${note}` },
+  { name: "size:XXL", color: "b60205", description: `1,000+ ${note}` },
+];
+
+createCore().setOutput("labels_json", JSON.stringify(managedLabels));

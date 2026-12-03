@@ -1,0 +1,41 @@
+#!/usr/bin/env node
+//MISE description="Close a pull request that is over the open PR limit"
+// The repository is an ES module package; the shared code is CommonJS.
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+const path = require("node:path");
+const lib = (name) => require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib", name));
+const { createCore, createGithub, repoFromEnv } = lib("github-client.cjs");
+const limits = lib("pr-limits.cjs");
+
+async function main() {
+  const github = createGithub();
+  const repo = repoFromEnv();
+  // The pull request is read again here, and the actor comes from the triggering run, so nothing
+  // the artifact said is used but the number.
+  const { data: pull_request } = await github.rest.pulls.get({
+    ...repo,
+    pull_number: Number(process.env.PR_NUMBER),
+  });
+  const event = {
+    repo,
+    payload: {
+      action: process.env.PR_ACTION,
+      sender: { login: process.env.PR_ACTOR },
+      pull_request,
+    },
+  };
+  await limits.enforceOpenLimit({
+    github,
+    context: event,
+    core: createCore(),
+    dryRun: process.env.DRY_RUN === "true",
+  });
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

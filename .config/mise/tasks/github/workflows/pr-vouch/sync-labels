@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+//MISE description="Leave the vouch label that matches the author's trust on the pull request"
+// The repository is an ES module package; the shared code is CommonJS.
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+const path = require("node:path");
+const lib = (name) => require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib", name));
+const { createCore, createGithub, repoFromEnv } = lib("github-client.cjs");
+const { ensureLabels, setManagedLabel } = lib("pr-labels.cjs");
+
+const MANAGED_LABELS = [
+  {
+    name: "vouch:trusted",
+    color: "1f883d",
+    description: "Author is trusted by repo permissions or the VOUCHED list.",
+  },
+  {
+    name: "vouch:unvouched",
+    color: "fbca04",
+    description: "Author is not yet trusted in the VOUCHED list.",
+  },
+  {
+    name: "vouch:denounced",
+    color: "d1242f",
+    description: "Author is explicitly blocked by the VOUCHED list.",
+  },
+];
+
+async function main() {
+  const github = createGithub();
+  const repo = repoFromEnv();
+  const issueNumber = Number(process.env.PR_NUMBER);
+  const status = process.env.VOUCH_STATUS;
+
+  await ensureLabels(github, repo, MANAGED_LABELS);
+
+  const nextLabelName =
+    status === "denounced"
+      ? "vouch:denounced"
+      : ["bot", "collaborator", "vouched"].includes(status)
+        ? "vouch:trusted"
+        : "vouch:unvouched";
+
+  await setManagedLabel(
+    github,
+    repo,
+    issueNumber,
+    new Set(MANAGED_LABELS.map((label) => label.name)),
+    nextLabelName,
+  );
+  createCore().info(`PR #${issueNumber}: ${status} -> ${nextLabelName}`);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Decide whether a closed pull request's preview stage may be destroyed"
+set -euo pipefail
+
+: "${PR_NUMBER:?PR_NUMBER is required}"
+: "${STAGE:?STAGE is required}"
+: "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+: "${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
+
+# The lock above is taken before this runs, so the state read here is current. An open PR,
+# including one reopened since the listing, is left alone. GitHub reports merged PRs as MERGED, so
+# anything not OPEN counts.
+state=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+  --json state --jq 'if .state == "OPEN" then "no" else "yes" end') \
+  || { echo "Could not read PR $PR_NUMBER" >&2; exit 1; }
+echo "eligible=$state" >> "$GITHUB_OUTPUT"
+[ "$state" = yes ] || echo "PR $PR_NUMBER is open again; leaving $STAGE alone."

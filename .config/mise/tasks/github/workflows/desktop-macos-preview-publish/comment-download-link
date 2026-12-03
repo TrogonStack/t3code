@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+//MISE description="Comment the preview download link on the pull request"
+// The repository is an ES module package; the shared code is CommonJS.
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+const path = require("node:path");
+const lib = (name) => require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib", name));
+const { createCore, createGithub, repoFromEnv } = lib("github-client.cjs");
+
+async function main() {
+  const core = createCore();
+  const github = createGithub();
+  const repo = repoFromEnv();
+  const prNumber = Number(process.env.PR_NUMBER);
+  const { data: pullRequest } = await github.rest.pulls.get({ ...repo, pull_number: prNumber });
+  if (pullRequest.head.sha !== process.env.HEAD_SHA || pullRequest.state !== "open") {
+    core.info("Skipping the outdated macOS preview comment.");
+    return;
+  }
+
+  const marker = "<!-- desktop-macos-preview -->";
+  const body = [
+    marker,
+    "### macOS preview",
+    "",
+    `[Download Apple Silicon DMG](${process.env.DOWNLOAD_URL})`,
+    "",
+    `Version: ${process.env.PREVIEW_VERSION}`,
+    `Commit: ${process.env.HEAD_SHA.slice(0, 7)}`,
+    "",
+    "Signed and notarized, with T3 Connect enabled. The app bundle (server, web client, Electron main) is built from this PR; packaging, native helpers, and desktop dependencies come from `main`.",
+    "",
+    "No GitHub sign-in is needed. The download stays available until this PR closes. The `preview:mac` label was consumed by this build; a maintainer applies it again to build a newer commit.",
+  ].join("\n");
+
+  const comments = await github.paginate(github.rest.issues.listComments, {
+    ...repo,
+    issue_number: prNumber,
+  });
+  const existing = comments.find(
+    (comment) => comment.user?.login === "github-actions[bot]" && comment.body?.includes(marker),
+  );
+
+  if (existing) {
+    await github.rest.issues.updateComment({ ...repo, comment_id: existing.id, body });
+  } else {
+    await github.rest.issues.createComment({ ...repo, issue_number: prNumber, body });
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

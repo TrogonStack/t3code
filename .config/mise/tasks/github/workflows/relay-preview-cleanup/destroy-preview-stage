@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Destroy the relay preview stage, including the preview tunnel sweep"
+set -euo pipefail
+
+: "${STAGE:?STAGE is required}"
+
+# Destroy also runs the preview tunnel sweep, which is part of the stack.
+vp run --filter t3code-relay destroy --stage "$STAGE" --yes --no-input
