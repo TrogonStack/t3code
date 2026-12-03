@@ -10,8 +10,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import migration from "../persistence/Migrations/123_ManagedWorkspaceSlots.ts";
-import guestMigration from "../persistence/Migrations/124_ManagedWorkspaceGuestLeases.ts";
+import migration from "../persistence/Migrations/127_ManagedWorkspaceSlots.ts";
+import guestMigration from "../persistence/Migrations/128_ManagedWorkspaceGuestLeases.ts";
 import * as ManagedWorkspaceSlots from "./ManagedWorkspaceSlots.ts";
 
 const fixtureLayer = Layer.mergeAll(
