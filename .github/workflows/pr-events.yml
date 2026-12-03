@@ -1,0 +1,48 @@
+name: PR Events
+
+# Records which pull request an event is about and hands it to the workflows
+# that act on it: PR Limits, PR Size, PR Vouch, Clean up relay preview and
+# Desktop macOS Preview Publish. This is the unprivileged half. It runs the
+# PR's own copy of this file with a read-only token and no secrets, so it only
+# writes the event's identifiers to an artifact. Each receiving workflow runs
+# from the default branch, treats the artifact as untrusted data, and takes
+# everything else from the API.
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+      - converted_to_draft
+      - unlabeled
+      - closed
+
+permissions: {}
+
+jobs:
+  record:
+    name: Record the pull request event
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_ACTION: ${{ github.event.action }}
+      PR_LABEL: ${{ github.event.label.name }}
+    steps:
+      - name: Write the event
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pr-event"
+          printf '%s\n' "$PR_NUMBER" > "$RUNNER_TEMP/pr-event/number"
+          printf '%s\n' "$PR_ACTION" > "$RUNNER_TEMP/pr-event/action"
+          printf '%s\n' "$PR_LABEL" > "$RUNNER_TEMP/pr-event/label"
+
+      - name: Upload the event
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-event
+          path: ${{ runner.temp }}/pr-event
+          if-no-files-found: error
+          retention-days: 1

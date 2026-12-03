@@ -1,22 +1,101 @@
 name: PR Size
 
+# Runs from the default branch once PR Events, the unprivileged half, has recorded the
+# pull request. The PR's commits are only diffed as passive git data.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+  workflow_run:
+    workflows: [PR Events]
+    types: [completed]
 
 permissions:
   contents: read
 
-# Run-level, not job-level: runs join the group when their event arrives, so a newer push
-# always supersedes an older one. A job-level group is joined when the job starts, which
-# let an older run's slower job cancel the newer head's job and label from a stale diff.
-concurrency:
-  group: pr-size-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
+  resolve:
+    name: Resolve the pull request event
+    # The artifact comes from a run of the PR's own copy of PR Events, so it is
+    # data to check, never to trust. Only the number, the action and the label
+    # name are read from it, and the number must be this run's own PR head.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      action: ${{ steps.pr.outputs.action }}
+      label: ${{ steps.pr.outputs.label }}
+      labels: ${{ steps.pr.outputs.labels }}
+      base_sha: ${{ steps.pr.outputs.base_sha }}
+      head_sha: ${{ steps.pr.outputs.head_sha }}
+    steps:
+      - name: Download the event
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pr-event
+          path: ${{ runner.temp }}/pr-event
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - id: pr
+        name: Validate the event against the pull request
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          EVENT_DIR: ${{ runner.temp }}/pr-event
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        with:
+          script: |
+            const fs = require("node:fs");
+            const skip = (why) => {
+              core.notice(`Ignoring this run: ${why}.`);
+              core.setOutput("number", "");
+            };
+            let number;
+            let action;
+            let label;
+            try {
+              const read = (name) => fs.readFileSync(`${process.env.EVENT_DIR}/${name}`, "utf8").trim();
+              number = read("number");
+              action = read("action");
+              label = read("label").slice(0, 100);
+            } catch {
+              return skip("the artifact is incomplete");
+            }
+            if (!/^[1-9][0-9]{0,8}$/.test(number)) {
+              return skip("the pull request number is not numeric");
+            }
+            if (
+              !/^(opened|reopened|synchronize|ready_for_review|converted_to_draft|unlabeled|closed)$/.test(
+                action,
+              )
+            ) {
+              return skip("the action is not one this repository handles");
+            }
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: Number(number),
+            });
+            if (pr.head.sha !== process.env.RUN_HEAD_SHA) {
+              return skip(`the head of pull request ${number} is not the commit this run was for`);
+            }
+            core.setOutput("number", number);
+            core.setOutput("action", action);
+            core.setOutput("label", label);
+            core.setOutput("labels", JSON.stringify(pr.labels.map((entry) => entry.name)));
+            core.setOutput("base_sha", pr.base.sha);
+            core.setOutput("head_sha", pr.head.sha);
+
   prepare-config:
     name: Prepare PR size config
+    needs: resolve
+    if: >-
+      needs.resolve.outputs.action != 'closed' &&
+      needs.resolve.outputs.action != 'unlabeled' &&
+      needs.resolve.outputs.number != ''
     runs-on: ubuntu-24.04
     outputs:
       labels_json: ${{ steps.config.outputs.labels_json }}
@@ -64,7 +143,7 @@ jobs:
   sync-label-definitions:
     name: Sync PR size label definitions
     needs: prepare-config
-    if: github.event_name != 'pull_request_target'
+    if: github.event_name == 'workflow_run'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -120,17 +199,25 @@ jobs:
             }
   label:
     name: Label PR size
-    needs: prepare-config
-    if: github.event_name == 'pull_request_target'
+    needs: [prepare-config, resolve]
+    if: >-
+      needs.resolve.outputs.action != 'closed' &&
+      needs.resolve.outputs.action != 'unlabeled' &&
+      needs.resolve.outputs.number != ''
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       issues: read
       pull-requests: write
+    # Job-level, so a newer run for the same pull request replaces an older one
+    # that has not finished, instead of labeling from a stale diff.
+    concurrency:
+      group: pr-size-${{ needs.resolve.outputs.number }}
+      cancel-in-progress: true
     steps:
-      # This pull_request_target job may fetch untrusted PR commits only as passive
+      # This job has a write token and may fetch untrusted PR commits only as passive
       # git data. Do not add dependency installs, build/test scripts, or cache
-      # actions here; use pull_request plus workflow_run for that pattern instead.
+      # actions here.
       - name: Checkout base repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -139,13 +226,16 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           PR_SIZE_LABELS_JSON: ${{ needs.prepare-config.outputs.labels_json }}
+          PR_NUMBER: ${{ needs.resolve.outputs.number }}
+          PR_BASE_SHA: ${{ needs.resolve.outputs.base_sha }}
+          PR_HEAD_SHA: ${{ needs.resolve.outputs.head_sha }}
         with:
           script: |
             const { execFileSync } = require("node:child_process");
 
-            const issueNumber = context.payload.pull_request.number;
-            const baseSha = context.payload.pull_request.base.sha;
-            const headSha = context.payload.pull_request.head.sha;
+            const issueNumber = Number(process.env.PR_NUMBER);
+            const baseSha = process.env.PR_BASE_SHA;
+            const headSha = process.env.PR_HEAD_SHA;
             const headTrackingRef = `refs/remotes/pr-size/${issueNumber}`;
             const managedLabels = JSON.parse(process.env.PR_SIZE_LABELS_JSON ?? "[]");
             const managedLabelNames = new Set(managedLabels.map((label) => label.name));
@@ -300,6 +390,9 @@ jobs:
       # Reads the script from the base checkout above; the PR's own commits are only diffed.
       - name: Report test suite growth
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          PR_NUMBER: ${{ needs.resolve.outputs.number }}
+          PR_BASE_SHA: ${{ needs.resolve.outputs.base_sha }}
         with:
           script: |
             const { execFileSync } = require("node:child_process");
@@ -307,10 +400,10 @@ jobs:
               `${process.env.GITHUB_WORKSPACE}/.github/scripts/test-delta.cjs`,
             );
 
-            const issueNumber = context.payload.pull_request.number;
+            const issueNumber = Number(process.env.PR_NUMBER);
             const diff = execFileSync(
               "git",
-              ["diff", "-U0", `${context.payload.pull_request.base.sha}...refs/remotes/pr-size/${issueNumber}`],
+              ["diff", "-U0", `${process.env.PR_BASE_SHA}...refs/remotes/pr-size/${issueNumber}`],
               { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
             );
             const delta = countTestDelta(diff);

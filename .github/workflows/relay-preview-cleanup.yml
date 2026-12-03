@@ -5,12 +5,17 @@ name: Clean up relay preview
 # PR only while its teardown is outstanding, so the scheduled retry lists
 # exactly the failures.
 #
-# This runs under pull_request_target, so the workflow and the Alchemy program
-# come from the default branch. No PR code runs here, which is why it needs no
-# reviewer approval and why a PR cannot edit its own teardown to reach secrets.
+# The pull request event arrives from PR Events, which records it with no
+# privileges. This workflow runs from the default branch, so the workflow and
+# the Alchemy program come from there. No PR code runs here, which is why it
+# needs no reviewer approval and why a PR cannot edit its own teardown to reach
+# secrets. The recorded event is checked against the pull request before use.
+# A first run by a new fork contributor waits for approval upstream, so a
+# teardown that never arrived is picked up by the scheduled retry.
 on:
-  pull_request_target:
-    types: [unlabeled, closed]
+  workflow_run:
+    workflows: [PR Events]
+    types: [completed]
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
@@ -21,20 +26,106 @@ permissions:
   pull-requests: read
 
 jobs:
+  resolve:
+    name: Resolve the pull request event
+    # The artifact comes from a run of the PR's own copy of PR Events, so it is
+    # data to check, never to trust. Only the number, the action and the label
+    # name are read from it, and the number must be this run's own PR head.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      action: ${{ steps.pr.outputs.action }}
+      label: ${{ steps.pr.outputs.label }}
+      labels: ${{ steps.pr.outputs.labels }}
+      base_sha: ${{ steps.pr.outputs.base_sha }}
+      head_sha: ${{ steps.pr.outputs.head_sha }}
+    steps:
+      - name: Download the event
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pr-event
+          path: ${{ runner.temp }}/pr-event
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - id: pr
+        name: Validate the event against the pull request
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          EVENT_DIR: ${{ runner.temp }}/pr-event
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        with:
+          script: |
+            const fs = require("node:fs");
+            const skip = (why) => {
+              core.notice(`Ignoring this run: ${why}.`);
+              core.setOutput("number", "");
+            };
+            let number;
+            let action;
+            let label;
+            try {
+              const read = (name) => fs.readFileSync(`${process.env.EVENT_DIR}/${name}`, "utf8").trim();
+              number = read("number");
+              action = read("action");
+              label = read("label").slice(0, 100);
+            } catch {
+              return skip("the artifact is incomplete");
+            }
+            if (!/^[1-9][0-9]{0,8}$/.test(number)) {
+              return skip("the pull request number is not numeric");
+            }
+            if (
+              !/^(opened|reopened|synchronize|ready_for_review|converted_to_draft|unlabeled|closed)$/.test(
+                action,
+              )
+            ) {
+              return skip("the action is not one this repository handles");
+            }
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: Number(number),
+            });
+            if (pr.head.sha !== process.env.RUN_HEAD_SHA) {
+              return skip(`the head of pull request ${number} is not the commit this run was for`);
+            }
+            core.setOutput("number", number);
+            core.setOutput("action", action);
+            core.setOutput("label", label);
+            core.setOutput("labels", JSON.stringify(pr.labels.map((entry) => entry.name)));
+            core.setOutput("base_sha", pr.base.sha);
+            core.setOutput("head_sha", pr.head.sha);
+
   cleanup_pr:
     name: Tear down relay preview
+    needs: resolve
     if: >-
       github.ref == 'refs/heads/main' &&
-      github.event_name == 'pull_request_target' &&
+      needs.resolve.outputs.number != '' &&
       (
-        (github.event.action == 'unlabeled' && github.event.label.name == 'relay:preview') ||
-        (github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, 'relay:preview'))
+        (
+          needs.resolve.outputs.action == 'unlabeled' &&
+          needs.resolve.outputs.label == 'relay:preview' &&
+          !contains(fromJSON(needs.resolve.outputs.labels), 'relay:preview')
+        ) ||
+        (
+          needs.resolve.outputs.action == 'closed' &&
+          contains(fromJSON(needs.resolve.outputs.labels), 'relay:preview')
+        )
       )
     # Job-level so that events which skip this job, such as a closed PR without
     # the label, never take the group's pending slot. GitHub replaces a pending
     # run in a group with a newer one, which would drop a queued teardown.
     concurrency:
-      group: relay-preview-${{ github.event.pull_request.number }}
+      group: relay-preview-${{ needs.resolve.outputs.number }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -45,7 +136,7 @@ jobs:
       name: relay-preview-cleanup
     env:
       GH_TOKEN: ${{ github.token }}
-      STAGE: pr-${{ github.event.pull_request.number }}
+      STAGE: pr-${{ needs.resolve.outputs.number }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       PLANETSCALE_ORGANIZATION: ${{ vars.PLANETSCALE_ORGANIZATION }}
       AXIOM_ORG_ID: ${{ vars.AXIOM_ORG_ID }}
@@ -87,19 +178,19 @@ jobs:
       # Only reached after a successful destroy. A failed one keeps the label,
       # so the scheduled retry picks the PR up again.
       - name: Clear the teardown marker
-        if: github.event.action == 'closed'
-        run: gh pr edit "${{ github.event.pull_request.number }}" --repo "$GITHUB_REPOSITORY" --remove-label relay:preview
+        if: needs.resolve.outputs.action == 'closed'
+        run: gh pr edit "${{ needs.resolve.outputs.number }}" --repo "$GITHUB_REPOSITORY" --remove-label relay:preview
 
       # An unlabeled event has already removed the label, so a failed teardown
       # must put it back or no retry will ever see the stage. Labels added with
       # GITHUB_TOKEN do not start new runs, so this does not redeploy.
       - name: Restore the teardown marker after a failed destroy
-        if: failure() && github.event.action == 'unlabeled'
-        run: gh pr edit "${{ github.event.pull_request.number }}" --repo "$GITHUB_REPOSITORY" --add-label relay:preview
+        if: failure() && needs.resolve.outputs.action == 'unlabeled'
+        run: gh pr edit "${{ needs.resolve.outputs.number }}" --repo "$GITHUB_REPOSITORY" --add-label relay:preview
 
   list_closed_previews:
     name: List closed relay previews
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'workflow_run'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:

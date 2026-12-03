@@ -1,8 +1,11 @@
 name: PR Vouch
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+  # Pull request events arrive from PR Events, which records the event with no
+  # privileges. This workflow runs from the default branch.
+  workflow_run:
+    workflows: [PR Events]
+    types: [completed]
   issue_comment:
     types: [created]
   push:
@@ -15,14 +18,14 @@ on:
 permissions:
   contents: read
 
-# Per-PR events supersede each other at the run level, in arrival order (a job-level group
-# is joined when the job starts, so an older run's slower job could cancel the newer one).
-# Other comments and pushes get a unique group so they never cancel a PR's run.
+# Rechecks of one PR supersede each other at the run level, in arrival order. Other
+# comments, pushes and recorded pull request events get a unique group so they never
+# cancel a PR's run; the label job serializes per PR instead, since the number of a
+# recorded event is only known once its artifact is read.
 concurrency:
   group: >-
-    ${{ (github.event_name == 'pull_request_target' ||
-      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '/recheck-vouch')))
-      && format('pr-vouch-run-{0}', github.event.pull_request.number || github.event.issue.number)
+    ${{ (github.event_name == 'issue_comment' && contains(github.event.comment.body, '/recheck-vouch'))
+      && format('pr-vouch-run-{0}', github.event.issue.number)
       || format('pr-vouch-run-{0}', github.run_id) }}
   cancel-in-progress: true
 
@@ -31,20 +34,66 @@ jobs:
     name: Collect PR targets
     # Most comments are not recheck commands; skip them before a runner starts.
     if: >-
-      github.event_name != 'issue_comment' ||
-      (github.event.issue.pull_request && contains(github.event.comment.body, '/recheck-vouch'))
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request && contains(github.event.comment.body, '/recheck-vouch'))
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       pull-requests: read
     outputs:
       targets: ${{ steps.collect.outputs.targets }}
     steps:
+      - name: Download the event
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pr-event
+          path: ${{ runner.temp }}/pr-event
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
       - id: collect
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          EVENT_DIR: ${{ runner.temp }}/pr-event
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         with:
           script: |
-            if (context.eventName === "pull_request_target") {
-              const pr = context.payload.pull_request;
+            if (context.eventName === "workflow_run") {
+              // The artifact comes from a run of the PR's own copy of PR Events, so it is
+              // data to check. Only the number and the action are read from it; the author
+              // comes from the API, and the number must be this run's own PR head.
+              const fs = require("node:fs");
+              const none = (why) => {
+                core.notice(`Ignoring this run: ${why}.`);
+                core.setOutput("targets", "[]");
+              };
+              let number;
+              let action;
+              try {
+                const read = (name) => fs.readFileSync(`${process.env.EVENT_DIR}/${name}`, "utf8").trim();
+                number = read("number");
+                action = read("action");
+              } catch {
+                return none("the artifact is incomplete");
+              }
+              if (!/^[1-9][0-9]{0,8}$/.test(number)) {
+                return none("the pull request number is not numeric");
+              }
+              if (!/^(opened|reopened|synchronize|ready_for_review|converted_to_draft)$/.test(action)) {
+                return none("the action does not change the author's trust");
+              }
+              const { data: pr } = await github.rest.pulls.get({
+                ...context.repo,
+                pull_number: Number(number),
+              });
+              if (pr.head.sha !== process.env.RUN_HEAD_SHA) {
+                return none(`the head of pull request ${number} is not the commit this run was for`);
+              }
               core.setOutput("targets", JSON.stringify([{ number: pr.number, user: pr.user.login }]));
               return;
             }
@@ -85,6 +134,10 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
+    # Serializes the labeling of one pull request, newest request last.
+    concurrency:
+      group: pr-vouch-label-${{ matrix.target.number }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
