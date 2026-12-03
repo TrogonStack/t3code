@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+//MISE description="Label the pull request with its size, from a diff read as passive git data"
+// The repository is an ES module package; the shared code is CommonJS.
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+// The checkout step left the token in the git config, so the fetches below are authenticated.
+// The PR's commits are only fetched and diffed, never checked out or run.
+
+const { execFileSync } = require("node:child_process");
+const path = require("node:path");
+const lib = (name) => require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib", name));
+const { createCore, createGithub, repoFromEnv } = lib("github-client.cjs");
+const { setManagedLabel } = lib("pr-labels.cjs");
+
+// Keep this aligned with the repo's test entrypoints and test-only support files.
+const testExcludePathspecs = [
+  ":(glob,exclude)**/__tests__/**",
+  ":(glob,exclude)**/test/**",
+  ":(glob,exclude)**/tests/**",
+  ":(glob,exclude)apps/server/integration/**",
+  ":(glob,exclude)**/*.test.*",
+  ":(glob,exclude)**/*.spec.*",
+  ":(glob,exclude)**/*.browser.*",
+  ":(glob,exclude)**/*.integration.*",
+];
+
+const sumNumstat = (text) =>
+  text
+    .split("\n")
+    .filter(Boolean)
+    .reduce((total, line) => {
+      const [insertionsRaw = "0", deletionsRaw = "0"] = line.split("\t");
+      const additions = insertionsRaw === "-" ? 0 : Number.parseInt(insertionsRaw, 10) || 0;
+      const deletions = deletionsRaw === "-" ? 0 : Number.parseInt(deletionsRaw, 10) || 0;
+      return total + additions + deletions;
+    }, 0);
+
+const resolveSizeLabel = (totalChangedLines) => {
+  if (totalChangedLines < 10) return "size:XS";
+  if (totalChangedLines < 30) return "size:S";
+  if (totalChangedLines < 100) return "size:M";
+  if (totalChangedLines < 500) return "size:L";
+  if (totalChangedLines < 1000) return "size:XL";
+  return "size:XXL";
+};
+
+const git = (args, options = {}) => execFileSync("git", args, { encoding: "utf8", ...options });
+
+async function main() {
+  const core = createCore();
+  const github = createGithub();
+  const repo = repoFromEnv();
+  const issueNumber = Number(process.env.PR_NUMBER);
+  const baseSha = process.env.PR_BASE_SHA;
+  const headSha = process.env.PR_HEAD_SHA;
+  const headTrackingRef = `refs/remotes/pr-size/${issueNumber}`;
+  const managedLabels = JSON.parse(process.env.PR_SIZE_LABELS_JSON ?? "[]");
+
+  git(["fetch", "--no-tags", "origin", baseSha], { stdio: "inherit" });
+  git(
+    ["fetch", "--no-tags", "origin", `+refs/pull/${issueNumber}/head:${headTrackingRef}`],
+    { stdio: "inherit" },
+  );
+  const resolvedHeadSha = git(["rev-parse", headTrackingRef]).trim();
+  if (resolvedHeadSha !== headSha) {
+    core.warning(
+      `Fetched head SHA ${resolvedHeadSha} does not match pull request head SHA ${headSha}; using fetched ref for sizing.`,
+    );
+  }
+  git(["cat-file", "-e", `${baseSha}^{commit}`], { stdio: "inherit" });
+
+  const diffArgs = [
+    "diff",
+    "--numstat",
+    "--ignore-all-space",
+    "--ignore-blank-lines",
+    `${baseSha}...${resolvedHeadSha}`,
+  ];
+  const totalChangedLines = sumNumstat(git(diffArgs));
+  const nonTestChangedLines = sumNumstat(git([...diffArgs, "--", ".", ...testExcludePathspecs]));
+  const testChangedLines = Math.max(0, totalChangedLines - nonTestChangedLines);
+
+  const changedLines = nonTestChangedLines === 0 ? testChangedLines : nonTestChangedLines;
+  const nextLabelName = resolveSizeLabel(changedLines);
+
+  await setManagedLabel(
+    github,
+    repo,
+    issueNumber,
+    new Set(managedLabels.map((label) => label.name)),
+    nextLabelName,
+  );
+
+  const classification =
+    nonTestChangedLines === 0
+      ? testChangedLines > 0
+        ? "test-only PR"
+        : "no line changes"
+      : testChangedLines > 0
+        ? "test lines excluded"
+        : "all non-test changes";
+
+  core.info(
+    `PR #${issueNumber}: ${nonTestChangedLines} non-test lines, ${testChangedLines} test lines, ${changedLines} effective lines -> ${nextLabelName} (${classification})`,
+  );
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

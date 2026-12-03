@@ -30,14 +30,26 @@ jobs:
       PR_ACTION: ${{ github.event.action }}
       PR_LABEL: ${{ github.event.label.name }}
     steps:
+      # The PR's own copy of this workflow and its task run here with a read-only token and no
+      # secrets, and write data only. The credentials stay in place: the repository carries
+      # gitlinks without a .gitmodules, which makes checkout's credential removal fail when
+      # persist-credentials is false.
+      - name: Checkout the pull request
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            .config/mise
+
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
+
       - name: Write the event
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/pr-event"
-          printf '%s\n' "$PR_NUMBER" > "$RUNNER_TEMP/pr-event/number"
-          printf '%s\n' "$PR_ACTION" > "$RUNNER_TEMP/pr-event/action"
-          printf '%s\n' "$PR_LABEL" > "$RUNNER_TEMP/pr-event/label"
+        env:
+          EVENT_DIR: ${{ runner.temp }}/pr-event
+        run: mise run github:workflows:pr-events:write-event
 
       - name: Upload the event
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

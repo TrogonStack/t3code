@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+#MISE description="Upload the DMG to the rolling preview release, unless the pull request moved on"
+set -euo pipefail
+
+tag="desktop-preview"
+
+# True while the PR is open and still points at the commit this
+# build came from. The label was consumed in resolve, so it is not
+# part of this check. A push does not cancel an already-running
+# signing job, so this is what keeps a superseded commit's DMG off
+# the release.
+preview_eligible() {
+  [[ "$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+    --json state,headRefOid \
+    --jq '.state + " " + .headRefOid')" == "OPEN $HEAD_SHA" ]]
+}
+
+# The build ran for many minutes. If the PR closed or moved on
+# meanwhile, cleanup already ran in its own concurrency group or a
+# newer build owns the asset, so publishing now would resurrect a
+# deleted download or clobber a newer one.
+if ! preview_eligible; then
+  echo "PR closed or head moved while building. Skipping publish."
+  exit 0
+fi
+
+shopt -s nullglob
+dmg_files=(release/*.dmg)
+if (( ${#dmg_files[@]} != 1 )); then
+  printf 'Expected one DMG, found %s.\n' "${#dmg_files[@]}" >&2
+  exit 1
+fi
+dmg_path="${dmg_files[0]}"
+
+# Requiring this PR's marker keeps a build from clobbering or
+# deleting another PR's asset, since those names carry a different
+# -pr.N. marker.
+if [[ "$(basename "$dmg_path")" != *"-pr.${PR_NUMBER}."* ]]; then
+  echo "DMG name '$(basename "$dmg_path")' does not carry this PR's -pr.${PR_NUMBER}. marker. Refusing to publish." >&2
+  exit 1
+fi
+
+if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+  # "|| true" tolerates a concurrent publish job creating the
+  # release between the check and the create.
+  gh release create "$tag" \
+    --repo "$GITHUB_REPOSITORY" \
+    --target "$DEFAULT_BRANCH" \
+    --prerelease \
+    --title "Desktop preview builds" \
+    --notes "Rolling desktop builds from pull requests with a preview label. Each download is removed when its pull request closes or loses the label. Install stable builds from the latest release instead." \
+    || true
+fi
+
+# Keep one DMG per PR: drop this PR's older builds first. The
+# trailing dot keeps -pr.12. from matching -pr.123. builds.
+gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' \
+  | { grep -F -- "-pr.${PR_NUMBER}." || true; } \
+  | while read -r asset; do
+      gh release delete-asset "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --yes \
+        || echo "Asset $asset was already removed by a concurrent run."
+    done
+
+gh release upload "$tag" "$dmg_path" --repo "$GITHUB_REPOSITORY" --clobber
+
+# Re-check after uploading. A cleanup run that started during the
+# upload listed assets before ours existed, so it cannot delete it.
+# Whichever writer acts last sees the final PR state; if the preview
+# became ineligible, delete what we just uploaded.
+if ! preview_eligible; then
+  gh release delete-asset "$tag" "$(basename "$dmg_path")" --repo "$GITHUB_REPOSITORY" --yes \
+    || echo "Asset was already removed by a concurrent run."
+  echo "PR closed or head moved during upload. Removed the download."
+  exit 0
+fi
+
+echo "dmg_name=$(basename "$dmg_path")" >> "$GITHUB_OUTPUT"
+echo "download_url=https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/$(basename "$dmg_path")" >> "$GITHUB_OUTPUT"

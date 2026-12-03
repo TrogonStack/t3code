@@ -1,0 +1,23 @@
+#!/usr/bin/env node
+//MISE description="Request rebases and close what went unanswered"
+// The repository is an ES module package; the shared code is CommonJS.
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+const path = require("node:path");
+const lib = (name) => require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib", name));
+const { createCore, createGithub, repoFromEnv } = lib("github-client.cjs");
+const limits = lib("pr-limits.cjs");
+
+limits
+  .sweep({
+    github: createGithub(),
+    context: { repo: repoFromEnv() },
+    core: createCore(),
+    dryRun: process.env.DRY_RUN === "true",
+  })
+  .catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });

@@ -49,13 +49,21 @@ jobs:
       base_sha: ${{ steps.pr.outputs.base_sha }}
       head_sha: ${{ steps.pr.outputs.head_sha }}
     steps:
-      # Load the event reader from the default branch; never run PR code here.
-      - name: Checkout trusted scripts
+      # Only the default branch, and only its mise tasks. No PR code is checked out or run here.
+      # The credentials stay in place: the repository carries gitlinks without a .gitmodules, which
+      # makes checkout's credential removal fail when persist-credentials is false.
+      - name: Checkout trusted tasks
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.repository.default_branch }}
-          sparse-checkout: .github/scripts
-          persist-credentials: false
+          sparse-checkout: |
+            .config/mise
+
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
 
       - name: Download the event
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -67,31 +75,11 @@ jobs:
 
       - id: pr
         name: Validate the event against the pull request
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
           EVENT_DIR: ${{ runner.temp }}/pr-event
           RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        with:
-          script: |
-            const { readPullRequestEvent } = require("./.github/scripts/pr-event.cjs");
-            const event = await readPullRequestEvent({
-              github,
-              context,
-              core,
-              dir: process.env.EVENT_DIR,
-              runHeadSha: process.env.RUN_HEAD_SHA,
-            });
-            if (!event) {
-              core.setOutput("number", "");
-              return;
-            }
-            const { pr } = event;
-            core.setOutput("number", String(event.number));
-            core.setOutput("action", event.action);
-            core.setOutput("label", event.label);
-            core.setOutput("labels", JSON.stringify(pr.labels.map((entry) => entry.name)));
-            core.setOutput("base_sha", pr.base.sha);
-            core.setOutput("head_sha", pr.head.sha);
+          GH_TOKEN: ${{ github.token }}
+        run: mise run github:workflows:pr-limits:resolve
 
   open-limit:
     name: Open PR limit
@@ -102,40 +90,30 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      # This job has a write token. Load the script from the default branch and
-      # never run PR code. Cone mode also checks out the files beside
-      # .github/scripts, which is where TRIAGE_EXEMPTIONS.td and VOUCHED.td live.
-      - name: Checkout trusted scripts
+      # This job has a write token. Load the tasks from the default branch and never run PR code.
+      # TRIAGE_EXEMPTIONS.td and VOUCHED.td live in .github, so that is checked out as well.
+      - name: Checkout trusted tasks
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.repository.default_branch }}
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .config/mise
+            .github
+
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
 
       - name: Close PRs over the limit
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
+          GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ vars.PR_LIMITS_ENFORCE != 'true' }}
           PR_NUMBER: ${{ needs.resolve.outputs.number }}
           PR_ACTION: ${{ needs.resolve.outputs.action }}
           PR_ACTOR: ${{ github.event.workflow_run.actor.login }}
-        with:
-          script: |
-            const limits = require("./.github/scripts/pr-limits.cjs");
-            // The pull request is read again here, and the actor comes from the
-            // triggering run, so nothing the artifact said is used but the number.
-            const { data: pull_request } = await github.rest.pulls.get({
-              ...context.repo,
-              pull_number: Number(process.env.PR_NUMBER),
-            });
-            const event = {
-              repo: context.repo,
-              payload: {
-                action: process.env.PR_ACTION,
-                sender: { login: process.env.PR_ACTOR },
-                pull_request,
-              },
-            };
-            await limits.enforceOpenLimit({ github, context: event, core, dryRun: process.env.DRY_RUN === "true" });
+        run: mise run github:workflows:pr-limits:open-limit
 
   sweep:
     name: Conflict and close windows
@@ -148,17 +126,22 @@ jobs:
       group: pr-limits-sweep
       cancel-in-progress: false
     steps:
-      - name: Checkout trusted scripts
+      - name: Checkout trusted tasks
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.event.repository.default_branch }}
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .config/mise
+            .github
+
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
 
       - name: Request rebases and close what went unanswered
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         env:
+          GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ vars.PR_LIMITS_ENFORCE != 'true' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
-        with:
-          script: |
-            const limits = require("./.github/scripts/pr-limits.cjs");
-            await limits.sweep({ github, context, core, dryRun: process.env.DRY_RUN === "true" });
+        run: mise run github:workflows:pr-limits:sweep

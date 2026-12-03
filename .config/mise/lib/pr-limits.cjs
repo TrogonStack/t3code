@@ -1,4 +1,5 @@
 const fs = require("node:fs");
+const path = require("node:path");
 
 const HOUR_MS = 60 * 60 * 1000;
 const OPEN_LIMIT = 3;
@@ -25,6 +26,8 @@ const UNVOUCHED_LABEL = "vouch:unvouched";
 const WRITE_PERMISSIONS = new Set(["admin", "maintain", "write"]);
 const EXEMPTIONS_PATH = ".github/TRIAGE_EXEMPTIONS.td";
 const VOUCHED_PATH = ".github/VOUCHED.td";
+// The lists are read from the checkout of the default branch, wherever the task was started from.
+const listFile = (relative) => path.join(process.env.MISE_PROJECT_ROOT ?? process.cwd(), relative);
 const LOGIN_PATTERN = /^github:([A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38})$/;
 
 // `labels` matches a PR that carries any one of them.
@@ -167,7 +170,7 @@ async function closeWithComment(github, context, number, body) {
 }
 
 async function sweep({ github, context, core, dryRun }) {
-  const exemptions = parseExemptions(fs.readFileSync(EXEMPTIONS_PATH, "utf8"));
+  const exemptions = parseExemptions(fs.readFileSync(listFile(EXEMPTIONS_PATH), "utf8"));
   const repo = { owner: context.repo.owner, repo: context.repo.repo };
 
   const list = async () => {
@@ -285,8 +288,8 @@ async function enforceOpenLimit({ github, context, core, dryRun }) {
   // Who is trusted is decided here rather than by the vouch action, which reports its own failed
   // lookups as "not vouched". Every read below throws on failure, and a throw closes nothing.
   if (pr.user.type === "Bot") return;
-  if (parseExemptions(fs.readFileSync(EXEMPTIONS_PATH, "utf8")).has(author.toLowerCase())) return;
-  const { vouched, denounced } = parseVouchList(fs.readFileSync(VOUCHED_PATH, "utf8"));
+  if (parseExemptions(fs.readFileSync(listFile(EXEMPTIONS_PATH), "utf8")).has(author.toLowerCase())) return;
+  const { vouched, denounced } = parseVouchList(fs.readFileSync(listFile(VOUCHED_PATH), "utf8"));
   if (vouched.has(author.toLowerCase())) return;
   const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({
     ...context.repo,
