@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import * as WorkspaceHostAccess from "../workspace/WorkspaceHostAccess.ts";
 import {
   DEFAULT_TERMINAL_ID,
   DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
@@ -3149,6 +3150,11 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       increment(terminalSessionsTotal, { lifecycle: eventType }).pipe(
         Effect.andThen(
           Effect.gen(function* () {
+            yield* WorkspaceHostAccess.assertPath(session.cwd).pipe(
+              Effect.mapError(
+                (cause) => new PtyAdapter.PtySpawnError({ adapter: "terminal-manager", cause }),
+              ),
+            );
             const shellCandidates = yield* resolveShellCandidates(
               shellResolver,
               platform,

@@ -5,6 +5,7 @@ import {
   ProjectId,
   type ProjectReadFileResult,
   type ScopedProjectRef,
+  type ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -54,10 +55,11 @@ export interface OptimisticProjectFileTarget {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
   readonly relativePath: string;
+  readonly threadId?: ThreadId | undefined;
 }
 
 function optimisticProjectFileKey(target: OptimisticProjectFileTarget): string {
-  return JSON.stringify([target.environmentId, target.cwd, target.relativePath]);
+  return JSON.stringify([target.environmentId, target.threadId, target.cwd, target.relativePath]);
 }
 
 function writtenFilePaths(
@@ -120,7 +122,7 @@ export function createProjectEnvironmentAtoms<R, E>(
       fileMetadata.seedAfterRead(request(WS_METHODS.projectsReadFile, input), (result, isCurrent) =>
         result.exists === false
           ? Effect.void
-          : fileMetadata.rememberFile(input.cwd, result, isCurrent),
+          : fileMetadata.rememberFile(input.cwd, result, isCurrent, input.threadId),
       ),
   });
   const projectConcurrency = {
@@ -133,13 +135,19 @@ export function createProjectEnvironmentAtoms<R, E>(
     fileMetadataThread: fileMetadata.retainThread,
     invalidateFileMetadata: createEnvironmentCommand(runtime, {
       label: "environment-data:filesystem:invalidate-metadata",
-      execute: (input: { paths: ReadonlyArray<string> }, registry, environmentId) =>
+      execute: (
+        input: { paths: ReadonlyArray<string>; threadId?: ThreadId },
+        registry,
+        environmentId,
+      ) =>
         Effect.forEach([...new Set(input.paths)], (path) =>
           fileMetadata
-            .invalidate(path)
+            .invalidate(path, input.threadId)
             .pipe(
               Effect.tap(() =>
-                Effect.sync(() => fileMetadata.refreshPath(environmentId, path, registry)),
+                Effect.sync(() =>
+                  fileMetadata.refreshPath(environmentId, path, registry, input.threadId),
+                ),
               ),
             ),
         ),
@@ -162,7 +170,8 @@ export function createProjectEnvironmentAtoms<R, E>(
       execute: (input) =>
         fileMetadata.seedAfterRead(
           request(WS_METHODS.projectsListEntries, input),
-          (result, isCurrent) => fileMetadata.rememberEntries(input.cwd, result.entries, isCurrent),
+          (result, isCurrent) =>
+            fileMetadata.rememberEntries(input.cwd, result.entries, isCurrent, input.threadId),
         ),
     }),
     listIgnoredFiles: createEnvironmentRpcQueryAtomFamily(runtime, {
@@ -252,13 +261,15 @@ export function createProjectEnvironmentAtoms<R, E>(
       execute: (input) =>
         requestGuarded(WS_METHODS.projectsWriteFile, input).pipe(
           Effect.tap((result) =>
-            Effect.forEach(writtenFilePaths(input, result), fileMetadata.invalidate),
+            Effect.forEach(writtenFilePaths(input, result), (path) =>
+              fileMetadata.invalidate(path, input.threadId),
+            ),
           ),
         ),
       onSuccess: ({ environmentId, input }, registry, result) =>
         Effect.sync(() => {
           for (const path of writtenFilePaths(input, result))
-            fileMetadata.refreshPath(environmentId, path, registry);
+            fileMetadata.refreshPath(environmentId, path, registry, input.threadId);
         }),
     }),
   };

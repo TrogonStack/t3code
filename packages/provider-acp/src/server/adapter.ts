@@ -2597,7 +2597,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
         }),
     ).pipe(Effect.map((pairs) => new Map(pairs)));
-  const readMcpContext = (threadId: ThreadId | null) =>
+  const readHostMcpContext = (threadId: ThreadId | null) =>
     threadId === null
       ? Effect.succeed(
           acpMcpContext(undefined, self, flavor.mcpOverHttp, flavor.deferMcpTools, callLauncher),
@@ -2641,6 +2641,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
     openSession: Effect.fn("AcpAdapterV2.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterV2OpenSessionInput) {
         const sessionScope = yield* Effect.scope;
+        const guestLaunch = input.runtimePolicy.guestLaunch;
+        const readMcpContext = (threadId: ThreadId | null) =>
+          guestLaunch === undefined
+            ? readHostMcpContext(threadId)
+            : Effect.succeed<AcpMcpContext>({ servers: [], acpServers: [], httpServers: [] });
         let itemIdentityVersion: 2 | undefined =
           input.initialProviderItemIdentityVersion ??
           (input.initialNativeThreadId === undefined ? 2 : undefined);
@@ -3607,7 +3612,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             handleRuntimeTerminationAtGeneration(runtimeGeneration),
         ): AcpAdapterV2RuntimeInput => {
           return {
-            cwd: input.runtimePolicy.cwd ?? process.cwd(),
+            cwd: guestLaunch?.guestCwd ?? input.runtimePolicy.cwd ?? process.cwd(),
             runtimePolicy: input.runtimePolicy,
             ...(input.runtimePolicy.workspace === undefined
               ? {}
@@ -3622,10 +3627,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
             clientCapabilities: {
               fs: {
-                readTextFile: flavor.clientFileSystem !== undefined,
-                writeTextFile: flavor.clientFileSystem?.writeTextFile !== undefined,
+                readTextFile: guestLaunch === undefined && flavor.clientFileSystem !== undefined,
+                writeTextFile:
+                  guestLaunch === undefined && flavor.clientFileSystem?.writeTextFile !== undefined,
               },
-              terminal: clientTerminals !== undefined,
+              terminal: guestLaunch === undefined && clientTerminals !== undefined,
               elicitation: { form: {}, ...(flavor.onUrlElicitation ? { url: {} } : {}) },
               ...(flavor.clientCapabilitiesMeta ? { _meta: flavor.clientCapabilitiesMeta } : {}),
             },
@@ -8656,7 +8662,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const wireAcpRuntimeTerminalHandlers = Effect.fnUntraced(function* (
           targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
         ) {
-          if (clientTerminals === undefined) return;
+          if (guestLaunch !== undefined || clientTerminals === undefined) return;
           yield* targetRuntime.handleCreateTerminal((request) =>
             guardClientTerminalCreate.pipe(Effect.andThen(clientTerminals.create(request))),
           );
@@ -8771,7 +8777,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               () => Effect.succeed(request),
               requestContext.requestId,
             );
-          const clientFileSystem = flavor.clientFileSystem;
+          const clientFileSystem = guestLaunch === undefined ? flavor.clientFileSystem : undefined;
           if (clientFileSystem !== undefined) {
             yield* targetRuntime.handleReadTextFile((request) =>
               clientPolicyContext.pipe(
@@ -10630,7 +10636,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           sessionId: string,
         ) {
-          const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const mcpSession =
+            guestLaunch === undefined ? yield* mcpSessions.read(turnInput.threadId) : undefined;
           const toolExposure = mcpToolExposureMode(flavor.deferMcpTools);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
@@ -11509,6 +11516,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const startTurn = Effect.fn("AcpAdapterV2.startTurn.transition")(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
         ) {
+          if (guestLaunch !== undefined && turnInput.message.attachments.length > 0) {
+            return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+              driver,
+              threadId: turnInput.threadId,
+              providerThreadId: turnInput.providerThread.id,
+              runId: turnInput.runId,
+              cause: "File attachments are unavailable in managed guest workspaces.",
+              refusedBeforePrompt: true,
+            });
+          }
           return yield* runtimeTransitionPermit.withPermit(startTurnUnlocked(turnInput));
         });
 
@@ -11983,6 +12000,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             : {}),
           steerTurn: Effect.fn("AcpAdapterV2.steerTurn")(
             function* (turnInput) {
+              if (guestLaunch !== undefined && turnInput.message.attachments.length > 0) {
+                return yield* new ProviderAdapter.ProviderAdapterSteerRunUnsupportedError({
+                  driver,
+                  providerThreadId: turnInput.providerThread.id,
+                });
+              }
               if (steersWithPrompt) return yield* steerWithPrompt(turnInput);
               const steering = flavor.steering;
               // A text-only steer leaves attachments to the orchestrator's restart.

@@ -180,11 +180,17 @@ export function useThreadSearch(
 }
 
 function vcsRefPageAtom(targetKey: string, cursor: number | undefined) {
-  const [environmentId, cwd, query] = JSON.parse(targetKey) as [EnvironmentId, string, string];
+  const [environmentId, cwd, query, threadId] = JSON.parse(targetKey) as [
+    EnvironmentId,
+    string,
+    string,
+    VcsRefTarget["threadId"] | null,
+  ];
   return vcsEnvironment.listRefs({
     environmentId,
     input: {
       cwd,
+      ...(threadId == null ? {} : { threadId }),
       ...(query.length > 0 ? { query } : {}),
       ...(cursor === undefined ? {} : { cursor }),
       limit: VCS_REF_LIST_LIMIT,
@@ -213,10 +219,12 @@ export function usePaginatedBranches(target: VcsRefTarget, resolve: MessageResol
     targetKey: null,
     cursors: INITIAL_BRANCH_CURSORS,
   });
-  const { environmentId, cwd } = target;
+  const { environmentId, cwd, threadId } = target;
   const query = trimAsciiWhitespace(target.query ?? "");
   const targetKey =
-    environmentId !== null && cwd !== null ? JSON.stringify([environmentId, cwd, query]) : null;
+    environmentId !== null && cwd !== null
+      ? JSON.stringify([environmentId, cwd, query, threadId])
+      : null;
   const cursors = pagination.targetKey === targetKey ? pagination.cursors : INITIAL_BRANCH_CURSORS;
   const pagesKey = targetKey === null ? null : JSON.stringify([targetKey, cursors]);
   const results = useAtomValue(

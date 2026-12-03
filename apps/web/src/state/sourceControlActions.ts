@@ -182,13 +182,13 @@ export function useVcsInitAction(scope: SourceControlActionScope) {
   return useAction({ kind: "init", label: msg("Initializing repository"), scope, action });
 }
 
-export function useVcsPullAction(scope: SourceControlActionScope) {
+export function useVcsPullAction(scope: SourceControlActionScope, threadId?: ThreadId) {
   const pull = useAtomCommand(vcsEnvironment.pull, { reportFailure: false });
   const status = useEnvironmentQuery(
     scope.environmentId !== null && scope.cwd !== null
       ? vcsEnvironment.status({
           environmentId: scope.environmentId,
-          input: { cwd: scope.cwd },
+          input: { cwd: scope.cwd, ...(threadId === undefined ? {} : { threadId }) },
         })
       : null,
   );
@@ -207,7 +207,7 @@ export function useVcsPullAction(scope: SourceControlActionScope) {
     }
     return pull({
       environmentId: target.environmentId,
-      input: { cwd: target.cwd },
+      input: { cwd: target.cwd, ...(threadId === undefined ? {} : { threadId }) },
     });
   };
   return useAction({

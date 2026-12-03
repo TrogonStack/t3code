@@ -383,7 +383,7 @@ it.effect(
 );
 
 it.effect.each(["commit", "push", "commit_push", "create_pr", "commit_push_pr"] as const)(
-  "%s needs thread read permission only when generating a PR from a thread",
+  "%s needs thread read permission when scoped to a thread",
   (action) =>
     Effect.gen(function* () {
       const registry = yield* setup;
@@ -398,15 +398,10 @@ it.effect.each(["commit", "push", "commit_push", "create_pr", "commit_push_pr"] 
       registry.set(sessions(env), AsyncResult.success(session));
       expect(registry.get(command.permissionAtom(env, input))).toBe(true);
       yield* command.authorize(registry, env, input);
-      const readsThread = action === "create_pr" || action === "commit_push_pr";
-      expect(registry.get(command.permissionAtom(env, withThread))).toBe(!readsThread);
-      if (readsThread) {
-        expect(yield* command.authorize(registry, env, withThread).pipe(Effect.flip)).toMatchObject(
-          { requiredPermission: AuthOrchestrationReadScope },
-        );
-      } else {
-        yield* command.authorize(registry, env, withThread);
-      }
+      expect(registry.get(command.permissionAtom(env, withThread))).toBe(false);
+      expect(yield* command.authorize(registry, env, withThread).pipe(Effect.flip)).toMatchObject({
+        requiredPermission: AuthOrchestrationReadScope,
+      });
       registry.set(
         sessions(env),
         AsyncResult.success({

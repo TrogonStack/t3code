@@ -45,6 +45,7 @@ import {
 } from "@t3tools/contracts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as ServerConfig from "../config.ts";
+import * as WorkspaceHostAccess from "../workspace/WorkspaceHostAccess.ts";
 import {
   isNonRepositoryGitStderr,
   makeGitVcsDriverCore,
@@ -68,6 +69,48 @@ const layerTest = GitVcsDriver.layer.pipe(
   Layer.provideMerge(layerServerConfig),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
+
+it.layer(layerTest, { excludeTestServices: true })("host Git custody", (it) => {
+  it.effect("does not spawn Git from a guest-controlled checkout", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "managed-workspace-guard-" });
+      const path = yield* Path.Path;
+      const guest = path.join(cwd, "managed");
+      const spawns = yield* Ref.make(0);
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Ref.update(spawns, (count) => count + 1).pipe(
+              Effect.as(makeSuccessfulHandle("fixture")),
+            ),
+          ),
+        ),
+      );
+      for (const input of [
+        { cwd: guest, args: ["--version"] },
+        { cwd, args: ["-C", guest, "status"] },
+        { cwd, args: ["--git-dir", guest, "status"] },
+        { cwd, args: ["status"], env: { GIT_DIR: guest } },
+      ]) {
+        const failure = yield* driver
+          .execute({
+            ...input,
+            operation: "test.guestWorkspace",
+          })
+          .pipe(
+            Effect.provideService(WorkspaceHostAccess.WorkspaceHostAccess, (target) =>
+              Effect.succeed(target === guest),
+            ),
+            Effect.flip,
+          );
+        assert.instanceOf(failure.cause, WorkspaceHostAccess.WorkspaceHostAccessError);
+      }
+      assert.strictEqual(yield* Ref.get(spawns), 0);
+    }),
+  );
+});
 
 const makeNonRepositoryHandle = () =>
   ChildProcessSpawner.makeHandle({
@@ -166,7 +209,7 @@ describe("isNonRepositoryGitStderr", () => {
   });
 });
 
-it.effect("runs background Git in its own lane so user commands never queue behind it", () =>
+it.live("runs background Git in its own lane so user commands never queue behind it", () =>
   Effect.gen(function* () {
     const gate = yield* Deferred.make<void>();
     const starts = yield* Queue.unbounded<string>();
@@ -199,8 +242,10 @@ it.effect("runs background Git in its own lane so user commands never queue behi
       concurrency: "unbounded",
     }).pipe(Effect.forkChild);
 
-    yield* TestClock.adjust("2 seconds");
-    const started = yield* Queue.takeAll(starts);
+    const started = yield* Queue.takeN(starts, 6).pipe(
+      Effect.timeout("2 seconds"),
+      Effect.ensuring(Deferred.succeed(gate, undefined)),
+    );
     assert.deepStrictEqual([...started].toSorted(), [
       "background",
       "background",
@@ -209,7 +254,6 @@ it.effect("runs background Git in its own lane so user commands never queue behi
       "foreground",
       "foreground",
     ]);
-    yield* Deferred.succeed(gate, undefined);
     assert.equal((yield* Fiber.join(background)).length, 12);
     assert.equal((yield* Fiber.join(foreground)).length, 4);
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
@@ -8985,6 +9029,29 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }).pipe(withGitFileProtocol),
     );
 
+    it.effect("uses a standalone checkout without registering a linked worktree", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const repo = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(repo);
+        const root = yield* makeTmpDir();
+        const standalonePath = path.join(root, "standalone");
+        yield* git(root, ["clone", "--", repo, standalonePath]);
+        yield* git(standalonePath, ["switch", "-c", "feature/standalone"]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const created = yield* driver.createWorktree(
+          { cwd: repo, path: null, refName: initialBranch, newRefName: "feature/standalone" },
+          {
+            tryCreateStandalone: () =>
+              Effect.succeed({ path: standalonePath, refName: "feature/standalone" }),
+          },
+        );
+        assert.equal(created.worktree.path, standalonePath);
+        assert.notInclude(yield* git(repo, ["worktree", "list", "--porcelain"]), standalonePath);
+        assert.equal(yield* git(repo, ["branch", "--list", "feature/standalone"]), "");
+      }),
+    );
+
     it.effect("checks out only the t3.json sparse patterns in a new worktree", () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -9025,6 +9092,16 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           newRefName: "feature/sparse",
         });
         yield* assertSparse(sparse, "feature/sparse");
+
+        const automatic = yield* driver.createWorktree(
+          { cwd: repo, path: null, refName: initialBranch, newRefName: "feature/auto-sparse" },
+          {
+            worktreesDirectory: worktrees,
+            tryCreateStandalone: () =>
+              Effect.die("standalone allocation cannot replace sparse checkout"),
+          },
+        );
+        yield* assertSparse(automatic.worktree.path, "feature/auto-sparse");
 
         const fromPrevious = pathService.join(worktrees, "from-previous");
         yield* driver.createWorktree({

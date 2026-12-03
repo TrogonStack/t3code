@@ -524,6 +524,7 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
   const { canReadFiles } = fileAccess;
   const entriesQuery = useFileTreeEntries({
     environmentId,
+    threadId,
     cwd: canReadFiles && !hasFileInspector ? cwd : null,
     searchQuery,
   });
@@ -566,6 +567,7 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
       <ThreadFileNavigatorPane
         cwd={cwd}
         environmentId={environmentId}
+        threadId={threadId}
         projectName={projectName}
         selectedPath={null}
         onSelectFile={handleSelectFile}
@@ -578,6 +580,7 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
     preloadWorkspaceFileContents({
       cwd,
       environmentId,
+      threadId,
       relativePath,
       theme: highlightTheme,
     });
@@ -688,7 +691,10 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     cwd !== null && relativePath !== null ? resolveWorkspaceFilePath(cwd, relativePath) : null;
   const metadata = useEnvironmentQuery(
     canReadFiles && environmentId !== null && targetPath !== null
-      ? projectEnvironment.fileMetadata({ environmentId, input: { path: targetPath } })
+      ? projectEnvironment.fileMetadata({
+          environmentId,
+          input: { path: targetPath, ...(threadId === null ? {} : { threadId }) },
+        })
       : null,
   );
   const metadataPending = !metadata.isSuccess && metadata.error === null;
@@ -696,6 +702,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const entriesQuery = useFileTreeEntries({
     environmentId,
+    threadId,
     cwd: canReadFiles ? directoryPath : null,
     searchQuery,
   });
@@ -705,7 +712,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   } | null>(null);
   const [textSelectionPath, setTextSelectionPath] = useState<string | null>(null);
   const [previewRevision, setPreviewRevision] = useState(0);
-  const previewKey = JSON.stringify([environmentId, cwd, relativePath, previewRevision]);
+  const previewKey = JSON.stringify([environmentId, threadId, cwd, relativePath, previewRevision]);
   const [fullScreenPreview, setFullScreenPreview] = useState<FilePreviewSource | null>(null);
   const isVideoFile = relativePath !== null && isVideoPreviewFile(relativePath);
   const isAudioFile = relativePath !== null && !isVideoFile && isAudioPreviewFile(relativePath);
@@ -745,7 +752,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       needsFileContents
       ? projectEnvironment.readFile({
           environmentId,
-          input: { cwd, relativePath },
+          input: { cwd, relativePath, ...(threadId === null ? {} : { threadId }) },
         })
       : null,
   );
@@ -896,6 +903,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       <ThreadFileNavigatorPane
         cwd={directoryPath ?? cwd}
         environmentId={environmentId}
+        threadId={threadId}
         projectName={directoryPath ?? projectName}
         selectedPath={directoryPath === null ? relativePath : null}
         onSelectFile={(path) => {

@@ -31,6 +31,7 @@ const OTHER_ENVIRONMENT_ID = EnvironmentId.make("metadata-other-environment");
 
 const makeHarness = Effect.fnUntraced(function* () {
   const batches: string[][] = [];
+  const batchThreads: Array<ThreadId | undefined> = [];
   const values = new Map<string, FilesystemEntryMetadata | null>();
   const failure = { denied: false };
   const response = { wait: Effect.void as Effect.Effect<void> };
@@ -40,6 +41,7 @@ const makeHarness = Effect.fnUntraced(function* () {
         [WS_METHODS.filesystemGetMetadata]: (input: FilesystemGetMetadataInput) =>
           Effect.gen(function* () {
             batches.push([...input.paths]);
+            batchThreads.push(input.threadId);
             if (failure.denied)
               return yield* new EnvironmentAuthorizationError({
                 requiredScope: AuthFilesystemReadScope,
@@ -106,12 +108,13 @@ const makeHarness = Effect.fnUntraced(function* () {
     AtomRegistry.getResult(registry, atom(path, environmentId, threadId), {
       suspendOnWaiting: true,
     }).pipe(Effect.tap(() => Effect.yieldNow));
-  const seed = (path: string, kind: "file" | "directory") =>
+  const seed = (path: string, kind: "file" | "directory", threadId?: ThreadId) =>
     atoms
-      .rememberEntries("/workspace", [{ path, kind }])
+      .rememberEntries("/workspace", [{ path, kind }], undefined, threadId)
       .pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
   return {
     batches,
+    batchThreads,
     values,
     registry,
     atom,
@@ -195,12 +198,15 @@ describe("file metadata", () => {
       h.values.set("/workspace/file", { kind: "file", byteLength: 5 });
       h.values.set("/workspace/unchanged", { kind: "directory" });
       const read = yield* Effect.all(
-        [h.read("/workspace/file", ENVIRONMENT_ID, threadId), h.read("/workspace/unchanged")],
+        [
+          h.read("/workspace/file", ENVIRONMENT_ID, threadId),
+          h.read("/workspace/unchanged", ENVIRONMENT_ID, threadId),
+        ],
         { concurrency: "unbounded" },
       ).pipe(Effect.forkChild);
       yield* Deferred.await(started);
       yield* h.atoms
-        .invalidate("/workspace/file")
+        .invalidate("/workspace/file", threadId)
         .pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, h.supervisor));
       h.values.set("/workspace/file", { kind: "file", byteLength: 10 });
       h.response.wait = Effect.void;
@@ -226,9 +232,9 @@ describe("file metadata", () => {
       h.registry.mount(h.atoms.retainThread({ environmentId: ENVIRONMENT_ID, threadId }));
       yield* h.read("/workspace/file", ENVIRONMENT_ID, threadId);
       yield* h.atoms
-        .invalidate("/workspace/file")
+        .invalidate("/workspace/file", threadId)
         .pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, h.supervisor));
-      h.atoms.refreshPath(ENVIRONMENT_ID, "/workspace/file", h.registry);
+      h.atoms.refreshPath(ENVIRONMENT_ID, "/workspace/file", h.registry, threadId);
       yield* Effect.yieldNow;
       expect(h.batches).toHaveLength(1);
       h.values.set("/workspace/file", { kind: "directory" });
@@ -252,9 +258,9 @@ describe("file metadata", () => {
       const before = h.batches.length;
       h.values.set("/workspace/file", { kind: "file", byteLength: 10 });
       yield* h.atoms
-        .invalidate("/workspace/file")
+        .invalidate("/workspace/file", threadId)
         .pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, h.supervisor));
-      h.atoms.refreshPath(ENVIRONMENT_ID, "/workspace/file", h.registry);
+      h.atoms.refreshPath(ENVIRONMENT_ID, "/workspace/file", h.registry, threadId);
       expect(yield* h.read("/workspace/file", ENVIRONMENT_ID, threadId)).toEqual({
         kind: "file",
         byteLength: 10,
@@ -293,6 +299,29 @@ describe("file metadata", () => {
         { concurrency: "unbounded" },
       );
       expect(h.batches.slice(1)).toEqual([["/workspace/new"], ["/workspace/new"]]);
+    }),
+  );
+
+  it.effect("keeps batches and seeded metadata separate across threads and host paths", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const first = ThreadId.make("first");
+      const second = ThreadId.make("second");
+      yield* h.seed("shared", "directory", first);
+      const path = "/workspace/shared";
+      h.values.set(path, { kind: "file", byteLength: 4 });
+      expect(
+        yield* Effect.all(
+          [h.read(path, ENVIRONMENT_ID, first), h.read(path, ENVIRONMENT_ID, second), h.read(path)],
+          { concurrency: "unbounded" },
+        ),
+      ).toEqual([
+        { kind: "directory" },
+        { kind: "file", byteLength: 4 },
+        { kind: "file", byteLength: 4 },
+      ]);
+      expect(h.batches).toEqual([[path], [path]]);
+      expect(h.batchThreads).toEqual([second, undefined]);
     }),
   );
 
@@ -376,8 +405,8 @@ describe("file metadata", () => {
         h.values.set(directory, { kind: "file", byteLength: 2048 });
         h.values.set(missing, { kind: "file", byteLength: 4096 });
         yield* h.seed("was-directory", "file");
-        yield* h.seed("was-missing", "file");
-        yield* h.seed("known-file", "file");
+        yield* h.seed("was-missing", "file", threadId);
+        yield* h.seed("known-file", "file", threadId);
 
         expect(yield* h.read(directory)).toEqual({ kind: "file", byteLength: 2048 });
         h.registry.refresh(h.atom(missing, ENVIRONMENT_ID, threadId));

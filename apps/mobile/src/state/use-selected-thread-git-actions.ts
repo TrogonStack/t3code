@@ -297,7 +297,11 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
       async ({ thread, cwd }) => {
         const result = await switchRef({
           environmentId: thread.environmentId,
-          input: { cwd, refName: branch },
+          input: {
+            cwd,
+            refName: branch,
+            ...(cwd === selectedThreadWorktreePath ? { threadId: thread.id } : {}),
+          },
         });
         if (AsyncResult.isFailure(result)) {
           return result;
@@ -323,7 +327,12 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
       async ({ thread, cwd }) => {
         const result = await createRef({
           environmentId: thread.environmentId,
-          input: { cwd, refName: branch, switchRef: true },
+          input: {
+            cwd,
+            refName: branch,
+            switchRef: true,
+            ...(cwd === selectedThreadWorktreePath ? { threadId: thread.id } : {}),
+          },
         });
         if (AsyncResult.isFailure(result)) {
           return result;

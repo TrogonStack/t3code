@@ -18,18 +18,28 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import {
+  guestAbsolutePath,
+  guestWorkspacePath,
+  isGuestGitMetadata,
+} from "./GuestWorkspacePaths.ts";
 import * as KnownWorkspaces from "./KnownWorkspaces.ts";
+import * as ManagedGuestWorkspace from "./ManagedGuestWorkspace.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
+import * as WorkspaceHostAccess from "./WorkspaceHostAccess.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
 import { toHostDrivePath } from "./hostDrivePath.ts";
 
 const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
+const GUEST_READ_MAX_BYTES = 256 * 1024;
+const GUEST_WRITE_MAX_BYTES = 512 * 1024;
 
 // NTFS reaches .git through trailing dots/spaces, stream suffixes and GIT~1; compare uppercased names.
 const isGitMetadataName = (segment: string) => {
@@ -117,6 +127,7 @@ export const WorkspaceFileSystemError = Schema.Union([
   WorkspaceFilePathEscapeError,
   WorkspacePathNotFileError,
   WorkspaceBinaryFileError,
+  WorkspaceHostAccess.WorkspaceHostAccessError,
 ]);
 export type WorkspaceFileSystemError = typeof WorkspaceFileSystemError.Type;
 
@@ -147,6 +158,21 @@ export class WorkspaceFileSystem extends Context.Service<
 
 const UTF8_BOM = "\uFEFF";
 
+function guestFileError(
+  input: ProjectReadFileInput | ProjectWriteFileInput,
+  operation: "read" | "write-file",
+  cause: unknown,
+) {
+  return new WorkspaceFileSystemOperationError({
+    workspaceRoot: input.cwd,
+    relativePath: input.relativePath,
+    resolvedPath: input.relativePath,
+    operationPath: input.relativePath,
+    operation,
+    cause,
+  });
+}
+
 async function startsWithUtf8Bom(filePath: string): Promise<boolean> {
   const handle = await NodeFSP.open(
     filePath,
@@ -173,6 +199,9 @@ export const make = Effect.gen(function* () {
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+  const managedGuests = Option.getOrUndefined(
+    yield* Effect.serviceOption(ManagedGuestWorkspace.ManagedGuestWorkspace),
+  );
   const isServerInternalPath = yield* makeIsServerInternalPath;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
@@ -189,6 +218,7 @@ export const make = Effect.gen(function* () {
     // Chips ask as soon as an agent's message renders, and touching a network
     // path makes Windows sign in to its host with the user's NTLM credentials.
     if (!path.isAbsolute(expandedPath) || isNetworkPath(expandedPath)) return null;
+    if (!(yield* WorkspaceHostAccess.isHostPath(expandedPath))) return null;
     const stat = yield* fileSystem.stat(expandedPath).pipe(Effect.option);
     // Server state files answer like missing paths, as readFile refuses them.
     if (stat._tag === "None" || (yield* isServerInternalPath(expandedPath))) return null;
@@ -225,7 +255,31 @@ export const make = Effect.gen(function* () {
     "WorkspaceFileSystem.getMetadata",
   )(function* (input) {
     const paths = [...new Set(input.paths)];
-    const entries = yield* Effect.forEach(paths, metadataForPath, { concurrency: 8 });
+    const context = yield* (
+      input.threadId === undefined || managedGuests === undefined
+        ? Effect.succeed(null)
+        : managedGuests.resolve({ threadId: input.threadId })
+    ).pipe(Effect.option);
+    if (Option.isNone(context)) return { entries: input.paths.map(() => null) };
+    const guest = context.value;
+    const entries = yield* Effect.forEach(
+      paths,
+      guest === null
+        ? metadataForPath
+        : Effect.fnUntraced(function* (requestedPath: string) {
+            const target = guestAbsolutePath(path, guest.workspaceRoot, requestedPath);
+            if (target === null) return null;
+            const result = yield* guest
+              .fileOp({ op: "stat", path: target || "." })
+              .pipe(Effect.option);
+            if (Option.isNone(result) || result.value.outcome !== "stat") return null;
+            const stat = result.value.stat;
+            if (stat.kind === "directory") return { kind: "directory" } as const;
+            if (stat.kind !== "file") return { kind: "other" } as const;
+            return { kind: "file", byteLength: stat.size } satisfies FilesystemEntryMetadata;
+          }),
+      { concurrency: 8 },
+    );
     const byPath = new Map(paths.map((value, index) => [value, entries[index] ?? null]));
     return { entries: input.paths.map((value) => byPath.get(value) ?? null) };
   });
@@ -288,6 +342,7 @@ export const make = Effect.gen(function* () {
       // so a network path must be the resolved one the check above approved.
       // Others keep POSIX `link/..` semantics, which resolving first would change.
       const absolutePath = isNetworkPath(hostPath) ? path.resolve(hostPath) : hostPath;
+      yield* WorkspaceHostAccess.assertPath(absolutePath);
       const realTargetPath = yield* Effect.tryPromise({
         try: () => realpathWithFallback(absolutePath),
         catch: (cause) =>
@@ -313,6 +368,7 @@ export const make = Effect.gen(function* () {
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,
     });
+    yield* WorkspaceHostAccess.assertPath(target.absolutePath);
 
     const realWorkspaceRoot = yield* Effect.tryPromise({
       try: () => realpathWithFallback(path.resolve(input.cwd)),
@@ -396,6 +452,79 @@ export const make = Effect.gen(function* () {
   const readFile: WorkspaceFileSystem["Service"]["readFile"] = Effect.fn(
     "WorkspaceFileSystem.readFile",
   )(function* (input) {
+    if (input.threadId !== undefined && managedGuests !== undefined) {
+      const fail = (cause: unknown) => guestFileError(input, "read", cause);
+      const guest = yield* managedGuests
+        .resolve({ threadId: input.threadId })
+        .pipe(Effect.mapError(fail));
+      if (guest !== null) {
+        const target = guestWorkspacePath(
+          path,
+          guest.workspaceRoot,
+          input.cwd,
+          input.relativePath,
+          true,
+        );
+        if (target === null || target.operationPath === "") {
+          return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+          });
+        }
+        const reply = yield* guest
+          .fileOp({
+            op: "read",
+            path: target.operationPath,
+            max_bytes: GUEST_READ_MAX_BYTES,
+          })
+          .pipe(Effect.mapError(fail));
+        if (reply.outcome === "not_found" && input.allowMissing === true) {
+          return {
+            relativePath: target.relativePath,
+            contents: "",
+            byteLength: 0,
+            truncated: false,
+            exists: false,
+          };
+        }
+        if (reply.outcome === "failed" && reply.kind === "is_a_directory") {
+          return yield* new WorkspacePathNotFileError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: target.operationPath,
+          });
+        }
+        if (reply.outcome !== "content") return yield* fail(reply);
+        const bytes = Buffer.from(reply.data, "base64");
+        if (
+          reply.offset !== 0 ||
+          bytes.byteLength > GUEST_READ_MAX_BYTES ||
+          bytes.byteLength > reply.total_size ||
+          bytes.toString("base64") !== reply.data
+        ) {
+          return yield* fail("Invalid workspace file content response.");
+        }
+        const binaryFileError = () =>
+          new WorkspaceBinaryFileError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: target.operationPath,
+          });
+        if (bytes.includes(0)) return yield* binaryFileError();
+        const truncated = reply.truncated || !reply.eof;
+        const contents = yield* Effect.try({
+          try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes, { stream: truncated }),
+          catch: binaryFileError,
+        });
+        return {
+          relativePath: target.relativePath,
+          contents,
+          byteLength: reply.total_size,
+          truncated,
+        };
+      }
+    }
+    yield* WorkspaceHostAccess.assertPath(input.cwd);
     const target = yield* resolveReadTarget(input);
     const absentResult = {
       relativePath: target.relativePath,
@@ -406,6 +535,7 @@ export const make = Effect.gen(function* () {
     };
     const realTargetPath = target.realTargetPath;
     if (realTargetPath === null) return absentResult;
+    yield* WorkspaceHostAccess.assertPath(realTargetPath);
     if (yield* isServerInternalPath(realTargetPath)) {
       return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
         workspaceRoot: input.cwd,
@@ -529,6 +659,7 @@ export const make = Effect.gen(function* () {
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,
     });
+    yield* WorkspaceHostAccess.assertPath(target.absolutePath);
     const realWorkspaceRoot = yield* Effect.tryPromise({
       // Resolve `..` in cwd the way the relative path was resolved, before following links.
       try: () => NodeFSP.realpath(path.resolve(input.cwd)),
@@ -606,9 +737,69 @@ export const make = Effect.gen(function* () {
   const writeFile: WorkspaceFileSystem["Service"]["writeFile"] = Effect.fn(
     "WorkspaceFileSystem.writeFile",
   )(function* (input) {
+    if (input.threadId !== undefined && managedGuests !== undefined) {
+      const fail = (cause: unknown) => guestFileError(input, "write-file", cause);
+      const guest = yield* managedGuests
+        .resolve({ threadId: input.threadId })
+        .pipe(Effect.mapError(fail));
+      if (guest !== null) {
+        const target = guestWorkspacePath(path, guest.workspaceRoot, input.cwd, input.relativePath);
+        if (
+          target === null ||
+          target.operationPath === "" ||
+          isGuestGitMetadata(target.operationPath)
+        ) {
+          return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+          });
+        }
+        if (Buffer.byteLength(input.contents) > GUEST_WRITE_MAX_BYTES) {
+          return yield* fail("The file exceeds the managed workspace write limit.");
+        }
+        let contents = input.contents;
+        if (!contents.startsWith(UTF8_BOM)) {
+          const prefix = yield* guest
+            .fileOp({
+              op: "read",
+              path: target.operationPath,
+              length: 3,
+              max_bytes: 3,
+            })
+            .pipe(Effect.mapError(fail));
+          if (prefix.outcome !== "content" && prefix.outcome !== "not_found")
+            return yield* fail(prefix);
+          if (prefix.outcome === "content" && prefix.data === "77u/")
+            contents = UTF8_BOM + contents;
+        }
+        const bytes = Buffer.from(contents);
+        if (bytes.byteLength > GUEST_WRITE_MAX_BYTES) {
+          return yield* fail("The file exceeds the managed workspace write limit.");
+        }
+        const reply = yield* guest
+          .fileOp({
+            op: "write",
+            path: target.operationPath,
+            data: bytes.toString("base64"),
+            truncate: true,
+            create_parents: true,
+          })
+          .pipe(Effect.mapError(fail));
+        if (
+          reply.outcome !== "written" ||
+          reply.size !== bytes.byteLength ||
+          reply.bytes !== bytes.byteLength
+        ) {
+          return yield* fail(reply);
+        }
+        return { relativePath: target.relativePath };
+      }
+    }
+    yield* WorkspaceHostAccess.assertPath(input.cwd);
     yield* knownWorkspaces.assertContains(input.cwd);
     const target = yield* resolveWriteTarget(input);
     const realTargetPath = target.realTargetPath;
+    yield* WorkspaceHostAccess.assertPath(realTargetPath);
     const replacesFile = yield* fileSystem
       .exists(realTargetPath)
       .pipe(Effect.orElseSucceed(() => false));

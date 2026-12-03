@@ -21,7 +21,7 @@ import {
   type RunId,
   type RuntimeMode,
   type ScheduledTaskId,
-  type GitCommandError,
+  GitCommandError,
   type GitManagerServiceError,
   TaskFolderError,
   TextGenerationError,
@@ -71,6 +71,7 @@ import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
+import * as ManagedWorkspaceSlots from "../workspace/ManagedWorkspaceSlots.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
@@ -318,6 +319,9 @@ const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const managedWorkspaceSlots = Option.getOrUndefined(
+    yield* Effect.serviceOption(ManagedWorkspaceSlots.ManagedWorkspaceSlots),
+  );
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -645,6 +649,7 @@ const make = Effect.gen(function* () {
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
     let createdTaskFolder: string | null = null;
+    let createdManagedWorktree = false;
     let setupTerminalId: string | null = null;
     let workspaceRecorded = false;
     let workspaceReleased = false;
@@ -857,6 +862,46 @@ const make = Effect.gen(function* () {
           }
         }
         yield* setupTracker.stageStatus(threadId, "checkout", "running");
+        const managedProject =
+          taskPlan === null && fetchedBase && managedWorkspaceSlots !== undefined && branch !== null
+            ? yield* managedWorkspaceSlots
+                .findProject(project.workspaceRoot)
+                .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)))
+            : null;
+        const worktreeBranch = branch;
+        const tryCreateStandalone =
+          managedProject !== null && managedWorkspaceSlots !== undefined && worktreeBranch !== null
+            ? () =>
+                Effect.uninterruptibleMask((restore) =>
+                  restore(
+                    managedWorkspaceSlots.acquire({
+                      ...managedProject,
+                      threadId,
+                      preparationId: input.commandId,
+                      commit: startRef,
+                      branch: worktreeBranch,
+                    }),
+                  ).pipe(
+                    Effect.tap((worktree) =>
+                      Effect.sync(() => {
+                        if (worktree === null) return;
+                        createdManagedWorktree = true;
+                        createdWorktreePath = worktree.path;
+                        createdBranch = worktree.refName;
+                      }),
+                    ),
+                    Effect.mapError(
+                      (cause) =>
+                        new GitCommandError({
+                          operation: "ThreadLaunchService.createManagedWorkspace",
+                          command: "workspace slots acquire",
+                          cwd: project.workspaceRoot,
+                          detail: cause.message,
+                        }),
+                    ),
+                  ),
+                )
+            : undefined;
         let submoduleProgressReportedAt = Number.NEGATIVE_INFINITY;
         const progress: GitVcsDriver.CreateWorktreeProgress = {
           onWorktreeClaimed: (path) =>
@@ -908,7 +953,10 @@ const make = Effect.gen(function* () {
                     baseRefName,
                     path: null,
                   },
-                  { progress },
+                  {
+                    progress,
+                    ...(tryCreateStandalone === undefined ? {} : { tryCreateStandalone }),
+                  },
                 )
                 .pipe(
                   Effect.catchIf(
@@ -1252,8 +1300,18 @@ const make = Effect.gen(function* () {
             const removedBranch = createdBranch;
             const removedTaskFolder = createdTaskFolder;
             const remove = Effect.suspend(
-              (): Effect.Effect<void, GitCommandError | TaskFolderError> =>
-                removedTaskFolder === null
+              (): Effect.Effect<
+                void,
+                GitCommandError | TaskFolderError | ManagedWorkspaceSlots.ManagedWorkspaceError
+              > => {
+                if (createdManagedWorktree && managedWorkspaceSlots !== undefined) {
+                  return managedWorkspaceSlots.rollback({
+                    threadId,
+                    preparationId: input.commandId,
+                    path: removedPath,
+                  });
+                }
+                return removedTaskFolder === null
                   ? git
                       .removeWorktree({
                         cwd: project.workspaceRoot,
@@ -1292,7 +1350,8 @@ const make = Effect.gen(function* () {
                                 }),
                               ),
                         ),
-                      ),
+                      );
+              },
             );
             yield* Effect.gen(function* () {
               // An explicit launch can bind a repository inside a task folder during setup.

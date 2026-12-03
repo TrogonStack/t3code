@@ -27,6 +27,7 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
+import { WorkspaceHostAccess } from "../workspace/WorkspaceHostAccess.ts";
 import * as CheckpointCapture from "./CheckpointCaptureService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as RunFinalization from "./RunFinalizationService.ts";
@@ -180,9 +181,18 @@ it.effect.each(
         activeRun: "newer-run",
         expected: [],
       },
+      {
+        label: "leaves owner-scoped guest status to the guest subscription",
+        branch: "feature",
+        checkedOut: "feature",
+        activeRun: null,
+        expected: [],
+        guest: true,
+      },
     ] as const
   ).map((scenario) => [scenario.label, scenario] as const),
 )("%s", ([, scenario]) => {
+  const guest = "guest" in scenario;
   const refreshed: string[] = [];
   const lookedUp = Deferred.makeUnsafe<void>();
   const threadId = ThreadId.make("thread-pr-refresh");
@@ -191,20 +201,24 @@ it.effect.each(
     Layer.provide(
       Layer.mergeAll(
         layerNoProject,
-        Layer.mock(WorkspaceEntries.WorkspaceEntries)({ refresh: () => Effect.void }),
+        Layer.mock(WorkspaceEntries.WorkspaceEntries)({
+          refresh: () => (guest ? Effect.die("Guest finalization read host entries") : Effect.void),
+        }),
         Layer.mock(PullRequestService.PullRequestService)({
           refreshAfterTurn: () => Effect.void,
         }),
         Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
           refreshLocalStatus: () =>
-            Effect.succeed({
-              isRepo: true,
-              hasPrimaryRemote: true,
-              isDefaultRef: scenario.checkedOut === "main",
-              refName: scenario.checkedOut,
-              hasWorkingTreeChanges: false,
-              workingTree: { files: [], insertions: 0, deletions: 0 },
-            }),
+            guest
+              ? Effect.die("Guest finalization called host Git")
+              : Effect.succeed({
+                  isRepo: true,
+                  hasPrimaryRemote: true,
+                  isDefaultRef: scenario.checkedOut === "main",
+                  refName: scenario.checkedOut,
+                  hasWorkingTreeChanges: false,
+                  workingTree: { files: [], insertions: 0, deletions: 0 },
+                }),
           refreshStatus: () =>
             Effect.die("turn completion must preserve known PRs and lookup backoff"),
           // Requested synchronously by refresh; the lookup itself runs in the background.
@@ -226,7 +240,9 @@ it.effect.each(
   );
   return Effect.gen(function* () {
     const observer = yield* RunFinalization.RunFinalizationObserver;
-    yield* observer.refresh({ cwd: "/repo", threadId, runId });
+    yield* observer
+      .refresh({ cwd: "/repo", threadId, runId })
+      .pipe(Effect.provideService(WorkspaceHostAccess, () => Effect.succeed(guest)));
     if (scenario.expected.length > 0) yield* Deferred.await(lookedUp);
     assert.deepEqual(refreshed, [...scenario.expected]);
   }).pipe(Effect.provide(layer));

@@ -81,6 +81,8 @@ import {
   selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { TextGenerators } from "../textGeneration/TextGenerators.ts";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   conventionalCommitsTextGenerationPolicy,
   customTextGenerationPolicy,
@@ -98,6 +100,15 @@ import * as ServerSettings from "../serverSettings.ts";
 import { GitManagerServiceError } from "@t3tools/contracts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
+import {
+  createGuestGitRef,
+  listGuestGitLocalBranchNames,
+  readGuestGitCurrentBranch,
+  switchGuestGitRef,
+} from "../vcs/GuestGitActions.ts";
+import { commitGuestGit, prepareGuestGitCommit } from "../vcs/GuestGitCommit.ts";
+import { pushGuestGitBranch } from "../vcs/GuestGitRemote.ts";
+import type { GuestWorkspace } from "../workspace/ManagedGuestWorkspace.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -256,6 +267,11 @@ export class GitManager extends Context.Service<
       input: GitPreparePullRequestThreadInput,
     ) => Effect.Effect<GitPreparePullRequestThreadResult, GitManagerServiceError>;
     readonly runStackedAction: (
+      input: GitRunStackedActionInput,
+      options?: GitRunStackedActionOptions,
+    ) => Effect.Effect<GitRunStackedActionResult, GitManagerServiceError>;
+    readonly runGuestStackedAction: (
+      workspace: GuestWorkspace,
       input: GitRunStackedActionInput,
       options?: GitRunStackedActionOptions,
     ) => Effect.Effect<GitRunStackedActionResult, GitManagerServiceError>;
@@ -897,6 +913,7 @@ export const make = Effect.gen(function* () {
   const gitCore = yield* GitVcsDriver.GitVcsDriver;
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const textGeneration = yield* TextGeneration.TextGeneration;
+  const textGenerators = Option.getOrUndefined(yield* Effect.serviceOption(TextGenerators));
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const projectSetupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const random = yield* SecureRandom.SecureRandom;
@@ -1171,7 +1188,7 @@ export const make = Effect.gen(function* () {
       );
 
   const resolveStylePolicy = Effect.fn("GitManager.resolveStylePolicy")(function* (
-    cwd: string,
+    cwd: string | null,
     settings: SourceControlTextGenerationSettings,
   ) {
     switch (settings.style.mode) {
@@ -1187,6 +1204,7 @@ export const make = Effect.gen(function* () {
             : {},
         );
       case "repo_conventions": {
+        if (cwd === null) return repositoryConventionsTextGenerationPolicy;
         const subjects = yield* readRecentCommitSubjects(cwd);
         const agentInstructions = yield* readRepositoryInstructions(cwd, "AGENTS.md");
         const isClaudeWriter =
@@ -4824,6 +4842,239 @@ export const make = Effect.gen(function* () {
     asUserAction,
   );
 
+  const runGuestStackedAction: GitManager["Service"]["runGuestStackedAction"] = Effect.fn(
+    "GitManager.runGuestStackedAction",
+  )(function* (workspace, input, options) {
+    const progress = yield* createProgressEmitter(input, options);
+    const reject = (detail: string) =>
+      new GitManagerError({ operation: "runGuestStackedAction", cwd: input.cwd, detail });
+    const expectedBranch = input.expectedBranch;
+    const checkExpectedBranch = (branch: string | null) =>
+      expectedBranch === undefined || branch === expectedBranch
+        ? Effect.void
+        : Effect.fail(
+            reject(
+              `${expectedBranch} is no longer checked out at ${input.cwd}. Nothing was changed.`,
+            ),
+          );
+    let phase: GitActionProgressPhase | null = null;
+    let createdBranch: string | undefined;
+    return yield* Effect.gen(function* () {
+      if (input.action === "create_pr" || input.action === "commit_push_pr")
+        return yield* reject(
+          "Pull request creation requires a separate source control integration.",
+        );
+      const wantsCommit = input.action !== "push";
+      const wantsPush = input.action === "push" || input.action === "commit_push";
+      const featureBranch = input.featureBranch === true;
+      if (featureBranch && !wantsCommit)
+        return yield* reject("Feature-branch checkout is only supported for commit actions.");
+      if (wantsPush && workspace.gitRelay?.push !== true)
+        return yield* reject("Git push is not enabled for this managed workspace.");
+      if (wantsPush && input.cwd !== workspace.workspaceRoot)
+        return yield* reject("Push from the root of the managed workspace.");
+      const initialBranch =
+        (wantsPush && !featureBranch) || expectedBranch !== undefined
+          ? yield* readGuestGitCurrentBranch(workspace)
+          : null;
+      if (wantsPush && !featureBranch && initialBranch === null)
+        return yield* reject("Cannot push from detached HEAD.");
+      yield* progress.emit({
+        kind: "action_started",
+        phases: [
+          ...(featureBranch ? (["branch"] as const) : []),
+          ...(wantsCommit ? (["commit"] as const) : []),
+          ...(wantsPush ? (["push"] as const) : []),
+        ],
+      });
+      yield* checkExpectedBranch(initialBranch);
+      phase = featureBranch ? "branch" : wantsCommit ? "commit" : "push";
+      if (featureBranch) {
+        yield* progress.emit({
+          kind: "phase_started",
+          phase,
+          label: "Preparing feature branch...",
+        });
+      }
+      const suppliedMessage = parseCustomCommitMessage(input.commitMessage ?? "");
+      const suggestion = !wantsCommit
+        ? null
+        : suppliedMessage === null || featureBranch || expectedBranch !== undefined
+          ? yield* Effect.gen(function* () {
+              if (!featureBranch && suppliedMessage === null) {
+                yield* progress.emit({
+                  kind: "phase_started",
+                  phase: "commit",
+                  label: "Generating commit message...",
+                });
+              }
+              const staged = yield* prepareGuestGitCommit(workspace, input.filePaths, {
+                includePatch: suppliedMessage === null,
+              });
+              if (staged === null) return null;
+              yield* checkExpectedBranch(staged.branch);
+              if (featureBranch && staged.snapshot.head === "unborn") {
+                return yield* reject("Make an initial commit before creating a feature branch.");
+              }
+              if (suppliedMessage !== null) {
+                return { message: suppliedMessage, snapshot: staged.snapshot, branch: undefined };
+              }
+              const serverSettings = yield* serverSettingsService.getSettings.pipe(
+                Effect.mapError(() => reject("Failed to get server settings.")),
+              );
+              let projectId: ProjectId | null = null;
+              if (hasProjectSettingsOverrides(serverSettings)) {
+                const thread =
+                  input.threadId === undefined
+                    ? null
+                    : yield* threads
+                        .getThreadShell(input.threadId)
+                        .pipe(
+                          Effect.mapError(() =>
+                            reject("Failed to read the owning thread's project settings."),
+                          ),
+                        );
+                if (thread === null) {
+                  return yield* reject(
+                    "Open the owning thread before generating a commit message.",
+                  );
+                }
+                projectId = thread.projectId;
+              }
+              const settings = resolveProjectSettings(serverSettings, projectId).settings;
+              const modelSelection =
+                settings.sourceControlWriterModelSelection ?? settings.textGenerationModelSelection;
+              const runner = yield* (
+                textGenerators?.promptRunner(modelSelection.instanceId) ?? Effect.undefined
+              );
+              if (runner === undefined) {
+                return yield* reject(
+                  "Enter a commit message or select a text generator as the source control writer model.",
+                );
+              }
+              const policy = yield* resolveStylePolicy(null, {
+                modelSelection,
+                projectId,
+                style: settings.sourceControlWritingStyle,
+              });
+              const generated = yield* TextGenerationOperations.generateCommitMessage(
+                {
+                  branch: staged.branch,
+                  stagedSummary: staged.stagedSummary,
+                  stagedPatch: staged.stagedPatch,
+                  includeBranch: featureBranch,
+                  policy,
+                  modelSelection,
+                  projectId,
+                },
+                runner,
+              );
+              const message = sanitizeCommitMessage(
+                generated,
+                policy.kind === "conventional_commits",
+              );
+              return { message, snapshot: staged.snapshot, branch: message.branch };
+            })
+          : { message: suppliedMessage, snapshot: undefined, branch: undefined };
+      let snapshot = suggestion?.snapshot;
+      let branchStep: GitRunStackedActionResult["branch"] = { status: "skipped_not_requested" };
+      if (featureBranch) {
+        if (suggestion === null || snapshot === undefined) {
+          return yield* reject(
+            "Cannot create a feature branch because there are no changes to commit.",
+          );
+        }
+        const preferredBranch =
+          suggestion.branch ?? sanitizeFeatureBranchName(suggestion.message.subject);
+        const existing = yield* listGuestGitLocalBranchNames(workspace);
+        const name = resolveAutoFeatureBranchName(existing, preferredBranch);
+        const current = yield* prepareGuestGitCommit(workspace, input.filePaths, {
+          includePatch: false,
+        });
+        if (
+          current === null ||
+          current.snapshot.head !== snapshot.head ||
+          current.snapshot.tree !== snapshot.tree ||
+          current.snapshot.branch !== snapshot.branch
+        ) {
+          return yield* reject(
+            "The guest checkout changed before the feature branch was created. Review it and retry.",
+          );
+        }
+        const ref = { cwd: workspace.workspaceRoot, refName: name };
+        yield* createGuestGitRef(workspace, ref, snapshot.head);
+        const switched = yield* switchGuestGitRef(workspace, ref).pipe(
+          Effect.tapError(() =>
+            readGuestGitCurrentBranch(workspace).pipe(
+              Effect.tap((current) =>
+                Effect.sync(() => {
+                  if (current === name) createdBranch = name;
+                }),
+              ),
+              Effect.ignore,
+            ),
+          ),
+        );
+        if (switched.refName !== name) {
+          return yield* reject(
+            "Git did not switch to the new feature branch. Inspect the guest checkout before retrying.",
+          );
+        }
+        createdBranch = name;
+        branchStep = { status: "created", name };
+        snapshot = { ...snapshot, branch: name };
+      }
+      let commit: GitRunStackedActionResult["commit"] = {
+        status: wantsCommit ? "skipped_no_changes" : "skipped_not_requested",
+      };
+      if (suggestion !== null) {
+        phase = "commit";
+        yield* progress.emit({ kind: "phase_started", phase, label: "Committing..." });
+        const { message } = suggestion;
+        const commitSha = yield* commitGuestGit(
+          workspace,
+          formatCommitMessage(message.subject, message.body),
+          input.filePaths,
+          snapshot,
+        );
+        if (commitSha !== null) commit = { status: "created", commitSha, subject: message.subject };
+      }
+      let push: GitRunStackedActionResult["push"] = { status: "skipped_not_requested" };
+      if (wantsPush) {
+        phase = "push";
+        yield* progress.emit({ kind: "phase_started", phase, label: "Pushing..." });
+        const branch = branchStep.name ?? initialBranch;
+        if (branch === null) return yield* reject("Cannot push from detached HEAD.");
+        push = yield* pushGuestGitBranch(workspace, branch);
+      }
+      const result = {
+        action: input.action,
+        branch: branchStep,
+        commit,
+        push,
+        pr: { status: "skipped_not_requested" },
+      } satisfies Pick<GitRunStackedActionResult, "action" | "branch" | "commit" | "push" | "pr">;
+      const complete = {
+        ...result,
+        toast: {
+          ...summarizeGitActionResult(result, UNKNOWN_SOURCE_CONTROL_CLIENT.changeRequest),
+          cta: { kind: "none" },
+        },
+      } satisfies GitRunStackedActionResult;
+      yield* progress.emit({ kind: "action_finished", result: complete });
+      return complete;
+    }).pipe(
+      Effect.tapError((error) =>
+        progress.emit({
+          kind: "action_failed",
+          phase,
+          message: error.message,
+          ...(createdBranch === undefined ? {} : { createdBranch }),
+        }),
+      ),
+    );
+  }, asUserAction);
+
   return GitManager.of({
     createWorktree,
     updateWorktreeSubmodules,
@@ -4839,6 +5090,7 @@ export const make = Effect.gen(function* () {
     resolvePullRequest,
     preparePullRequestThread,
     runStackedAction,
+    runGuestStackedAction,
     createPullRequest,
     subscribePullRequestStateChanges: PubSub.subscribe(pullRequestStateChanges).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),

@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as WorkspaceHostAccess from "./WorkspaceHostAccess.ts";
 
 export class WorkspaceRootNotExistsError extends Schema.TaggedError<WorkspaceRootNotExistsError>()(
   "WorkspaceRootNotExistsError",
@@ -135,6 +136,17 @@ const make = Effect.gen(function* () {
   )(function* (workspaceRoot, options) {
     const normalizedWorkspaceRoot = path.resolve(
       expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
+    );
+    yield* WorkspaceHostAccess.assertPath(normalizedWorkspaceRoot).pipe(
+      Effect.mapError(
+        (cause) =>
+          new WorkspaceRootStatFailedError({
+            workspaceRoot,
+            normalizedWorkspaceRoot,
+            phase: "validate-existing",
+            cause,
+          }),
+      ),
     );
     let workspaceStat = yield* statWorkspaceRoot(
       workspaceRoot,

@@ -27,6 +27,7 @@ import { isWithinRoot } from "./KnownWorkspaces.ts";
 import { withWorkspaceLease } from "./workspaceLease.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import { TerminalCwdRecovery } from "../terminal/Manager.ts";
+import * as WorkspaceHostAccess from "./WorkspaceHostAccess.ts";
 
 export class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateError>()(
   "WorktreeRecreateError",
@@ -141,12 +142,13 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
 
   const pendingSubmodulesMark = Effect.fn("restoreMissingWorktree.pendingSubmodulesMark")(
     function* (worktreePath: string) {
+      if (!(yield* WorkspaceHostAccess.isHostPath(worktreePath, "subtree"))) return null;
       const adminDir = parseGitfileTarget(
         yield* fileSystem.readFileString(path.join(worktreePath, ".git")),
       );
-      return adminDir === undefined
-        ? null
-        : path.join(path.resolve(worktreePath, adminDir), PENDING_SUBMODULES_MARK);
+      if (adminDir === undefined) return null;
+      const mark = path.join(path.resolve(worktreePath, adminDir), PENDING_SUBMODULES_MARK);
+      return (yield* WorkspaceHostAccess.isHostPath(mark)) ? mark : null;
     },
     Effect.orElseSucceed(() => null),
   );
@@ -264,6 +266,8 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
   return Effect.fn("restoreMissingWorktree")(function* (thread: WorktreeThread) {
     const { worktreePath, branch } = thread;
     if (worktreePath === null) return;
+    // The slot owner, rather than the linked worktree restorer, recovers guest workspaces.
+    if (!(yield* WorkspaceHostAccess.isHostPath(worktreePath, "subtree"))) return;
     if (branch === null) return yield* recreateScratchFolder(thread, worktreePath);
     // A task folder can miss one repository's worktree while the thread's own folder is there.
     const taskFolder = yield* taskFolders.find(worktreePath).pipe(Effect.orElseSucceed(() => null));
@@ -279,6 +283,7 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
               worktreePath: checkout.worktreePath,
               branch,
             }).pipe(
+              Effect.andThen(WorkspaceHostAccess.assertPath(checkout.worktreePath, "subtree")),
               Effect.andThen(isLeftoverFolder(checkout.worktreePath)),
               Effect.flatMap((leftover) =>
                 leftover ? clearLeftovers(checkout.worktreePath) : Effect.void,
@@ -454,6 +459,7 @@ export const layerThreadWorktreeRestore = Layer.effect(
         worktreePath,
       }: Pick<WorktreeThread, "projectId" | "worktreePath">) {
         if (worktreePath === null || setupRunning.has(path.resolve(worktreePath))) return undefined;
+        if (!(yield* WorkspaceHostAccess.isHostPath(worktreePath, "subtree"))) return undefined;
         if (!(yield* setupMarkerExists(worktreePath))) return undefined;
         // A failed lookup leaves the marker, so setup runs on the next turn.
         const project = yield* projects.getById(projectId).pipe(

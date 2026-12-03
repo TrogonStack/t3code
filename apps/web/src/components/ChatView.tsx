@@ -1914,7 +1914,10 @@ export default function ChatView(props: ChatViewProps) {
       ? null
       : vcsEnvironment.status({
           environmentId,
-          input: { cwd: gitStatusCwd },
+          input: {
+            cwd: gitStatusCwd,
+            ...(serverThreadId === undefined ? {} : { threadId: serverThreadId }),
+          },
         });
   const workspaceRevision = useWorkspaceRevision({
     threadKey: activeThreadKey,

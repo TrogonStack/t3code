@@ -456,6 +456,9 @@ describe("thread action permissions", () => {
       "removeWorktree",
       "refreshStatus",
     ]);
+    expect(
+      state.requests.find((request) => request.action === "removeWorktree")?.input.threadId,
+    ).toBe(target.threadId);
   });
 
   it("clears the drafts of the side chats deleted with it", async () => {

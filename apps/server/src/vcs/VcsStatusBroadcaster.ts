@@ -20,6 +20,7 @@ import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import type {
   GitManagerServiceError,
+  ThreadId,
   VcsStatusInput,
   VcsBranchStatus,
   VcsStatusLocalResult,
@@ -29,7 +30,7 @@ import type {
   VcsStatusStreamEvent,
   VcsStatusSubscriptionInput,
 } from "@t3tools/contracts";
-import { DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL } from "@t3tools/contracts";
+import { DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL, GitCommandError } from "@t3tools/contracts";
 import { mergeGitStatusParts } from "@t3tools/shared/git";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -38,6 +39,10 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ManagedGuestWorkspace from "../workspace/ManagedGuestWorkspace.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { fetchGuestGitRemote } from "./GuestGitRemote.ts";
+import { readGuestGitStatus } from "./GuestGitStatus.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 
@@ -236,10 +241,17 @@ export class VcsStatusBroadcaster extends Context.Service<
      * For a checkout someone is waiting on. Returns once the new branch is published, so the
      * caller's reply does not outrun it, and finishes the slower remote read in the background.
      */
-    readonly refreshAfterCheckout: (cwd: string) => Effect.Effect<void>;
+    readonly refreshAfterCheckout: (
+      cwd: string,
+      threadId?: VcsStatusInput["threadId"],
+    ) => Effect.Effect<void>;
     readonly refreshStatus: (
       cwd: string,
-      options?: { readonly localOnly?: boolean },
+      options?: {
+        readonly localOnly?: boolean;
+        readonly threadId?: ThreadId | undefined;
+        readonly fetchGuestRemote?: boolean;
+      },
     ) => Effect.Effect<VcsRefreshStatusResult, GitManagerServiceError>;
     readonly refreshPullRequestStatus: (
       cwd: string,
@@ -268,6 +280,51 @@ export const make = Effect.gen(function* () {
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const guests = Option.getOrUndefined(
+    yield* Effect.serviceOption(ManagedGuestWorkspace.ManagedGuestWorkspace),
+  );
+  const resolveGuest = (input: VcsStatusInput) =>
+    input.threadId === undefined || guests === undefined
+      ? Effect.succeed(null)
+      : guests.resolve({ threadId: input.threadId, cwd: input.cwd }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new GitCommandError({
+                operation: "VcsStatusBroadcaster.resolveGuest",
+                command: "git status",
+                cwd: input.cwd,
+                detail: cause.message,
+                cause,
+              }),
+          ),
+        );
+  const guestStatusStream = (workspace: ManagedGuestWorkspace.GuestWorkspace) => {
+    const read = readGuestGitStatus(workspace);
+    return Stream.concat(
+      Stream.fromEffect(read),
+      Stream.fromEffectRepeat(Effect.sleep("5 seconds").pipe(Effect.andThen(read))),
+    ).pipe(
+      Stream.changesWith(
+        (left, right) => fingerprintStatusPart(left) === fingerprintStatusPart(right),
+      ),
+    );
+  };
+  const statusSnapshot = (status: VcsStatusResult): VcsStatusStreamEvent => {
+    const {
+      hasUpstream,
+      aheadCount,
+      behindCount,
+      aheadOfDefaultCount,
+      pr,
+      refsRevision,
+      ...local
+    } = status;
+    return {
+      _tag: "snapshot",
+      local,
+      remote: { hasUpstream, aheadCount, behindCount, aheadOfDefaultCount, pr, refsRevision },
+    };
+  };
   const changesPubSub = yield* Effect.acquireRelease(
     PubSub.unbounded<VcsStatusChange>(),
     (pubsub) => PubSub.shutdown(pubsub),
@@ -546,6 +603,8 @@ export const make = Effect.gen(function* () {
   const getStatus: VcsStatusBroadcaster["Service"]["getStatus"] = Effect.fn(
     "VcsStatusBroadcaster.getStatus",
   )(function* (input) {
+    const guest = yield* resolveGuest(input);
+    if (guest !== null) return yield* readGuestGitStatus(guest);
     const cwd = yield* withFileSystem(normalizeCwd(input.cwd));
     yield* acquireBranchChangesDemand(cwd);
     yield* getOrLoadLocalStatus(cwd);
@@ -841,7 +900,11 @@ export const make = Effect.gen(function* () {
 
   const refreshAfterCheckout: VcsStatusBroadcaster["Service"]["refreshAfterCheckout"] = Effect.fn(
     "VcsStatusBroadcaster.refreshAfterCheckout",
-  )(function* (rawCwd) {
+  )(function* (rawCwd, threadId) {
+    if (threadId !== undefined) {
+      const guest = yield* resolveGuest({ cwd: rawCwd, threadId }).pipe(Effect.option);
+      if (guest._tag === "None" || guest.value !== null) return;
+    }
     const cwd = yield* withFileSystem(normalizeCwd(rawCwd));
     const localDone = yield* Deferred.make<void>();
     // Owned by the broadcaster so a client disconnecting mid-switch still leaves status correct.
@@ -1073,6 +1136,21 @@ export const make = Effect.gen(function* () {
   const shareQueuedRefreshStatus: VcsStatusBroadcaster["Service"]["refreshStatus"] = Effect.fn(
     "VcsStatusBroadcaster.shareQueuedRefreshStatus",
   )(function* (rawCwd, options) {
+    const guest = yield* resolveGuest({
+      cwd: rawCwd,
+      ...(options?.threadId ? { threadId: options.threadId } : {}),
+    });
+    if (guest !== null) {
+      if (options?.fetchGuestRemote && !options.localOnly && guest.gitRelay?.fetch === true) {
+        return yield* withWorkspaceLease(
+          guest.workspaceRoot,
+          fetchGuestGitRemote(guest, { remoteName: "origin" }).pipe(
+            Effect.andThen(readGuestGitStatus(guest)),
+          ),
+        );
+      }
+      return yield* readGuestGitStatus(guest);
+    }
     if (options?.localOnly) return yield* refreshStatus(rawCwd, options);
     const requested = yield* Deferred.make<VcsRefreshStatusResult, GitManagerServiceError>();
     // Registering and forking together keeps an interrupt from leaving an entry with no worker.
@@ -1383,7 +1461,7 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  const streamStatus: VcsStatusBroadcaster["Service"]["streamStatus"] = (input) =>
+  const streamHostStatus: VcsStatusBroadcaster["Service"]["streamStatus"] = (input) =>
     Stream.unwrap(
       Effect.gen(function* () {
         const cwd = yield* withFileSystem(normalizeCwd(input.cwd));
@@ -1438,6 +1516,11 @@ export const make = Effect.gen(function* () {
   const refreshBranchStatus: VcsStatusBroadcaster["Service"]["refreshBranchStatus"] = Effect.fn(
     "VcsStatusBroadcaster.refreshBranchStatus",
   )(function* (input) {
+    const guest = yield* resolveGuest(input);
+    if (guest !== null) {
+      const status = yield* readGuestGitStatus(guest);
+      return { refName: status.refName, isRepo: status.isRepo };
+    }
     const cwd = yield* withFileSystem(normalizeCwd(input.cwd));
     if (!detailedSubscribers.has(cwd)) {
       const { refName, isRepo } = yield* refreshBranchStatusCore(cwd);
@@ -1457,7 +1540,7 @@ export const make = Effect.gen(function* () {
     return { refName, isRepo };
   });
 
-  const streamBranchStatus: VcsStatusBroadcaster["Service"]["streamBranchStatus"] = (input) =>
+  const streamHostBranchStatus: VcsStatusBroadcaster["Service"]["streamBranchStatus"] = (input) =>
     Stream.unwrap(
       Effect.gen(function* () {
         const cwd = yield* withFileSystem(normalizeCwd(input.cwd));
@@ -1479,7 +1562,21 @@ export const make = Effect.gen(function* () {
     );
 
   return VcsStatusBroadcaster.of({
-    streamBranchStatus,
+    streamBranchStatus: (input) =>
+      Stream.unwrap(
+        resolveGuest(input).pipe(
+          Effect.map((guest) =>
+            guest === null
+              ? streamHostBranchStatus(input)
+              : guestStatusStream(guest).pipe(
+                  Stream.map(({ refName, isRepo }) => ({ refName, isRepo })),
+                  Stream.changesWith(
+                    (left, right) => left.refName === right.refName && left.isRepo === right.isRepo,
+                  ),
+                ),
+          ),
+        ),
+      ),
     refreshBranchStatus,
     streamBranchChanges: Stream.fromPubSub(branchChangesPubSub).pipe(
       Stream.map(({ cwd, refName }) => ({ cwd, refName })),
@@ -1489,7 +1586,16 @@ export const make = Effect.gen(function* () {
     refreshAfterCheckout,
     refreshStatus: shareQueuedRefreshStatus,
     refreshPullRequestStatus,
-    streamStatus,
+    streamStatus: (input) =>
+      Stream.unwrap(
+        resolveGuest(input).pipe(
+          Effect.map((guest) =>
+            guest === null
+              ? streamHostStatus(input)
+              : guestStatusStream(guest).pipe(Stream.map(statusSnapshot)),
+          ),
+        ),
+      ),
   });
 });
 

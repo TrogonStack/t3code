@@ -903,6 +903,7 @@ interface EditableFileSurfaceProps {
   environmentId: EnvironmentId;
   projectId?: ProjectId | undefined;
   cwd: string;
+  threadId?: ScopedThreadRef["threadId"] | undefined;
   relativePath: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
   contents: string;
@@ -923,6 +924,7 @@ function EditableFileSurface({
   environmentId,
   projectId,
   cwd,
+  threadId,
   relativePath,
   composerDraftTarget,
   contents,
@@ -952,7 +954,7 @@ function EditableFileSurface({
   };
   const surfaceRef = useRef<HTMLDivElement>(null);
   const selectionFrameRef = useRef<number | null>(null);
-  const saveTarget = { environmentId, cwd, relativePath };
+  const saveTarget = { environmentId, cwd, relativePath, threadId };
   useFileSaveSession(saveTarget, onPendingChange);
   // Retain file identity for echoed editor changes; only external changes replace the editor's draft.
   const [externalFile, setExternalFile] = useState(() =>
@@ -981,9 +983,10 @@ function EditableFileSurface({
     file,
     lineAnnotations: nextLineAnnotations,
   }: EditorChangeEvent<"file", FileCommentAnnotationGroup, undefined>) => {
-    if (file.contents === getProjectFileContents(environmentId, cwd, relativePath)) return;
+    if (file.contents === getProjectFileContents(environmentId, cwd, relativePath, threadId))
+      return;
     setEditedContents(file.contents);
-    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents);
+    setProjectFileQueryData(environmentId, cwd, relativePath, file.contents, threadId);
     changeFileSaveSession(saveTarget, file.contents);
     if (!nextLineAnnotations) return;
     const remapped = remapFileCommentAnnotations(nextLineAnnotations);
@@ -1202,6 +1205,7 @@ function RenderedMarkdownSurface({
   relativePath,
   contents,
   threadRef,
+  threadId,
   workspaceMutationId,
   readOnly,
   onPendingChange,
@@ -1219,16 +1223,17 @@ function RenderedMarkdownSurface({
   readOnly: boolean;
   workspaceMutationId: string | null;
 }) {
-  const saveTarget = { environmentId, cwd, relativePath };
+  const saveTarget = { environmentId, cwd, relativePath, threadId };
   useFileSaveSession(saveTarget, onPendingChange);
   const onTaskListChange = readOnly
     ? undefined
     : ({ markerOffset, checked }: { readonly markerOffset: number; readonly checked: boolean }) => {
         const currentContents =
-          getOptimisticProjectFileQueryData(environmentId, cwd, relativePath)?.contents ?? contents;
+          getOptimisticProjectFileQueryData(environmentId, cwd, relativePath, threadId)?.contents ??
+          contents;
         const nextContents = setMarkdownTaskChecked(currentContents, markerOffset, checked);
         if (nextContents === currentContents) return;
-        setProjectFileQueryData(environmentId, cwd, relativePath, nextContents);
+        setProjectFileQueryData(environmentId, cwd, relativePath, nextContents, threadId);
         changeFileSaveSession(saveTarget, nextContents);
       };
 
@@ -1306,6 +1311,7 @@ function FilePreviewPanelContent({
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
   const draft = typeof composerDraftTarget === "string";
+  const workspaceThreadId = draft ? undefined : threadRef.threadId;
   const gt = useGT();
   const sizeFormat = new Intl.NumberFormat(useFormattingLocale());
   const m = useMessages();
@@ -1352,6 +1358,7 @@ function FilePreviewPanelContent({
     relativePath,
     attachment === undefined && relativePath !== null,
     m,
+    workspaceThreadId,
   );
   const [fileRefreshRevision, setFileRefreshRevision] = useState(0);
   const attemptedPath = file.readError?.resolvedPath ?? file.readError?.operationPath;
@@ -1578,7 +1585,7 @@ function FilePreviewPanelContent({
       (isFolder || (!isMedia && !isPdf && !isDocument)) &&
       !selectedFilePending
       ? revisionedQuery(
-          getProjectFileQueryAtom(environmentId, cwd, relativePath),
+          getProjectFileQueryAtom(environmentId, cwd, relativePath, workspaceThreadId),
           workspaceMutationId,
         )
       : NO_FILE_REVISION_ATOM,
@@ -1664,6 +1671,7 @@ function FilePreviewPanelContent({
               <FileBreadcrumbs
                 cwd={cwd}
                 environmentId={environmentId}
+                threadId={workspaceThreadId}
                 onNavigateFolder={navigateToFolder}
                 onOpenFile={onOpenFile}
                 projectName={projectName}
@@ -1939,6 +1947,7 @@ function FilePreviewPanelContent({
                 cwd={cwd}
                 relativePath={relativePath}
                 threadRef={threadRef}
+                threadId={workspaceThreadId}
                 contents={file.data.contents}
                 // A refresh re-mints embedded images too; their cached URLs keep the old bytes.
                 workspaceMutationId={withRefreshRevision(workspaceMutationId, fileRefreshRevision)}
@@ -1974,6 +1983,7 @@ function FilePreviewPanelContent({
                   environmentId={environmentId}
                   projectId={projectId}
                   cwd={cwd}
+                  threadId={workspaceThreadId}
                   relativePath={relativePath}
                   composerDraftTarget={composerDraftTarget}
                   contents={file.data.contents}
@@ -1998,8 +2008,9 @@ function FilePreviewPanelContent({
               }}
             >
               <FileBrowserPanel
-                key={`${environmentId}:${hostFolderPath ?? cwd}`}
+                key={`${environmentId}:${threadRef.threadId}:${hostFolderPath ?? cwd}`}
                 environmentId={environmentId}
+                threadId={workspaceThreadId}
                 cwd={hostFolderPath ?? cwd}
                 projectName={hostFolderPath ?? projectName}
                 hostFolder={hostFolderPath !== null}

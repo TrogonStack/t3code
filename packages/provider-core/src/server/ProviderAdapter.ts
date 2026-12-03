@@ -62,6 +62,18 @@ export const ProviderAdapterV2RuntimeWorkspace = Schema.Struct({
 });
 export type ProviderAdapterV2RuntimeWorkspace = typeof ProviderAdapterV2RuntimeWorkspace.Type;
 
+export const ProviderAdapterV2GuestLaunch = Schema.Struct({
+  binary: Schema.String,
+  profile: Schema.String,
+  leaseId: Schema.String,
+  guestCwd: Schema.String,
+  hostCwd: Schema.String,
+  providerInstanceId: ProviderInstanceId,
+  command: Schema.String,
+  args: Schema.Array(Schema.String),
+});
+export type ProviderAdapterV2GuestLaunch = typeof ProviderAdapterV2GuestLaunch.Type;
+
 export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -74,6 +86,7 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
+  guestLaunch: Schema.optional(ProviderAdapterV2GuestLaunch),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 

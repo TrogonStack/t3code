@@ -1,8 +1,10 @@
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import {
@@ -19,8 +21,15 @@ import {
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { resolveGuestGitWorkspace } from "../vcs/GuestGitActions.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
+import * as ManagedGuestWorkspace from "../workspace/ManagedGuestWorkspace.ts";
+import {
+  guestReviewBranchCommits,
+  guestReviewDiffFileContents,
+  guestReviewDiffPreview,
+} from "./GuestGitReview.ts";
 
 const WORKSPACE_BOUND_SUBJECTS = {
   "ReviewService.getBranchCommits": "commit list",
@@ -51,6 +60,10 @@ export const make = Effect.gen(function* () {
   const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
+  const digest = yield* Digest.Digest;
+  const managedGuests = Option.getOrUndefined(
+    yield* Effect.serviceOption(ManagedGuestWorkspace.ManagedGuestWorkspace),
+  );
 
   const canonicalizePath = (value: string) => {
     const resolvedPath = path.resolve(value);
@@ -96,6 +109,12 @@ export const make = Effect.gen(function* () {
   const getBranchCommits: ReviewService["Service"]["getBranchCommits"] = Effect.fn(
     "ReviewService.getBranchCommits",
   )(function* (input) {
+    const guest = yield* resolveGuestGitWorkspace(
+      managedGuests,
+      "ReviewService.getBranchCommits",
+      input,
+    );
+    if (guest !== null) return yield* guestReviewBranchCommits(guest, input);
     yield* assertWorkspaceBoundCwd("ReviewService.getBranchCommits", input.cwd);
 
     const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
@@ -113,6 +132,16 @@ export const make = Effect.gen(function* () {
   const getDiffPreview: ReviewService["Service"]["getDiffPreview"] = Effect.fn(
     "ReviewService.getDiffPreview",
   )(function* (input) {
+    const guest = yield* resolveGuestGitWorkspace(
+      managedGuests,
+      "ReviewService.getDiffPreview",
+      input,
+    );
+    if (guest !== null) {
+      return yield* guestReviewDiffPreview(guest, input).pipe(
+        Effect.provideService(Digest.Digest, digest),
+      );
+    }
     yield* assertWorkspaceBoundCwd("ReviewService.getDiffPreview", input.cwd);
 
     const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });
@@ -130,6 +159,12 @@ export const make = Effect.gen(function* () {
   const getDiffFileContents: ReviewService["Service"]["getDiffFileContents"] = Effect.fn(
     "ReviewService.getDiffFileContents",
   )(function* (input) {
+    const guest = yield* resolveGuestGitWorkspace(
+      managedGuests,
+      "ReviewService.getDiffFileContents",
+      input,
+    );
+    if (guest !== null) return yield* guestReviewDiffFileContents(guest, input);
     yield* assertWorkspaceBoundCwd("ReviewService.getDiffFileContents", input.cwd);
 
     const handle = yield* vcsRegistry.detect({ cwd: input.cwd, requestedKind: "auto" });

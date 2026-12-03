@@ -182,6 +182,7 @@ export function BranchToolbarBranchSelector({
       : (draftThread?.worktreePath ?? null);
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const branchCwd = activeWorktreePath ?? activeProjectCwd;
+  const workspaceThreadId = activeWorktreePath ? serverThread?.id : undefined;
   const hasServerThread = serverThread !== null;
   const canUpdateThreadBranch = !hasServerThread || canOperateThread;
   const canChangeThreadBranch = canWriteSourceControl && canUpdateThreadBranch;
@@ -283,6 +284,7 @@ export function BranchToolbarBranchSelector({
     {
       environmentId,
       cwd: branchCwd,
+      threadId: workspaceThreadId,
       // Substring search needs sanitized names to detect new-branch collisions; refs cannot contain ASCII
       // spaces.
       query: sanitizeNewRefName(trimmedBranchQuery),
@@ -375,6 +377,7 @@ export function BranchToolbarBranchSelector({
           environmentId,
           input: {
             cwd: branchCwd,
+            ...(workspaceThreadId === undefined ? {} : { threadId: workspaceThreadId }),
             query: resolvedActiveBranch,
             limit: 10,
           },
@@ -560,6 +563,9 @@ export function BranchToolbarBranchSelector({
         input: {
           cwd: selectionTarget.checkoutCwd,
           refName: refName.name,
+          ...(workspaceThreadId !== undefined && selectionTarget.checkoutCwd === branchCwd
+            ? { threadId: workspaceThreadId }
+            : {}),
         },
       });
       if (checkoutResult._tag === "Success") {
@@ -636,6 +642,7 @@ export function BranchToolbarBranchSelector({
           cwd: branchCwd,
           refName: name,
           switchRef: true,
+          ...(workspaceThreadId === undefined ? {} : { threadId: workspaceThreadId }),
         },
       });
       if (createBranchResult._tag === "Success") {

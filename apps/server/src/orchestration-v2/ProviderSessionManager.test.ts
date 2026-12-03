@@ -1333,6 +1333,44 @@ it.effect("ProviderSessionManagerV2 closes every live session for a provider ins
   }),
 );
 
+it.effect("ProviderSessionManagerV2 refuses a host-only adapter for a managed guest", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const effect = Effect.gen(function* () {
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const threadId = ThreadId.make("managed-guest-owner");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const error = yield* manager
+        .open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy: {
+            ...runtimePolicy,
+            guestLaunch: {
+              binary: "/opt/trogon/bin/sandbox",
+              profile: "local",
+              leaseId: "guest-lease",
+              guestCwd: "/workspace",
+              hostCwd: process.cwd(),
+              providerInstanceId: modelSelection.instanceId,
+              command: "/usr/local/bin/agent",
+              args: [],
+            },
+          },
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(error, ProviderSessionManager.ProviderSessionOpenError);
+      assert.deepStrictEqual(yield* Ref.get(state), emptyState);
+    });
+    yield* effect.pipe(Effect.provide(layerTest({ state })));
+  }),
+);
+
 it.effect("ProviderSessionManagerV2 releases sessions when their provider instance retires", () =>
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);

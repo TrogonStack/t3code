@@ -32,6 +32,7 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
+import * as WorkspaceHostAccess from "./WorkspaceHostAccess.ts";
 
 /** A tracked folder a thread works in, besides its own cwd. */
 export interface ThreadFolder {
@@ -168,11 +169,23 @@ const folderProbes = Effect.gen(function* () {
   const path = yield* Path.Path;
 
   const exists = (target: string) =>
-    fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false));
+    WorkspaceHostAccess.isHostPath(target).pipe(
+      Effect.flatMap((allowed) =>
+        allowed
+          ? fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false))
+          : Effect.succeed(false),
+      ),
+    );
 
   // Sandboxes and containment checks work on what a path resolves to, not on a symlink's name.
   const realPath = (target: string) =>
-    fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target));
+    WorkspaceHostAccess.isHostPath(target).pipe(
+      Effect.flatMap((allowed) =>
+        allowed
+          ? fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => target))
+          : Effect.succeed(target),
+      ),
+    );
 
   // A repository is a folder with its own `.git`; a folder deeper inside one is plain files.
   // Untraced: it runs once per folder inside the calling operation's span.
@@ -184,14 +197,18 @@ const folderProbes = Effect.gen(function* () {
   });
 
   // A linked worktree and a submodule keep `.git` as a file; both follow another repository.
-  const ownsHistory = (folder: string) =>
-    fileSystem.stat(path.join(folder, ".git")).pipe(
+  const ownsHistory = Effect.fnUntraced(function* (folder: string) {
+    const target = path.join(folder, ".git");
+    if (!(yield* WorkspaceHostAccess.isHostPath(target))) return false;
+    return yield* fileSystem.stat(target).pipe(
       Effect.map((info) => info.type === "Directory"),
       Effect.orElseSucceed(() => false),
     );
+  });
 
-  const childFolders = (folder: string) =>
-    fileSystem.readDirectory(folder).pipe(
+  const childFolders = Effect.fnUntraced(function* (folder: string) {
+    if (!(yield* WorkspaceHostAccess.isHostPath(folder))) return [];
+    return yield* fileSystem.readDirectory(folder).pipe(
       Effect.orElseSucceed((): ReadonlyArray<string> => []),
       Effect.map((names) =>
         names
@@ -200,19 +217,26 @@ const folderProbes = Effect.gen(function* () {
           .map((name) => path.join(folder, name)),
       ),
     );
+  });
 
   return { exists, realPath, classify, ownsHistory, childFolders };
+});
+
+const readHostText = Effect.fnUntraced(function* (file: string) {
+  if (!(yield* WorkspaceHostAccess.isHostPath(file))) return "";
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
 });
 
 const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFolders")(function* (
   root: string,
   fileName: string,
 ) {
-  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const document = yield* fileSystem
-    .readFileString(path.join(root, fileName))
-    .pipe(Effect.flatMap(decodeCodeWorkspace), Effect.option);
+  const document = yield* readHostText(path.join(root, fileName)).pipe(
+    Effect.flatMap(decodeCodeWorkspace),
+    Effect.option,
+  );
   if (Option.isNone(document)) return null;
   return (document.value.folders ?? []).flatMap((folder) => {
     const folderPath = folder.path;
@@ -244,6 +268,15 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
   const { exists, realPath, classify, ownsHistory, childFolders } = yield* folderProbes;
   const root = path.resolve(
     expandHomePath(input.workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
+  );
+  yield* WorkspaceHostAccess.assertPath(root).pipe(
+    Effect.mapError(
+      () =>
+        new WorkspaceFoldersError({
+          operation: "scan",
+          detail: "Host folder discovery is unavailable for this workspace.",
+        }),
+    ),
   );
   const names = (yield* fileSystem
     .readDirectory(root)
@@ -277,11 +310,7 @@ const scanFolders = Effect.fn("WorkspaceFolders.scan")(function* (
     { concurrency: DETECTION_CONCURRENCY },
   );
   const submodules = new Set(
-    parseGitmodulesPaths(
-      yield* fileSystem
-        .readFileString(path.join(root, ".gitmodules"))
-        .pipe(Effect.orElseSucceed(() => "")),
-    ),
+    parseGitmodulesPaths(yield* readHostText(path.join(root, ".gitmodules"))),
   );
   const realRoot = yield* realPath(root);
   const resolved = yield* Effect.forEach(
@@ -336,16 +365,13 @@ export const discoverFolders = Effect.fn("WorkspaceFolders.discover")(function* 
   never,
   FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
 > {
-  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { realPath, ownsHistory } = yield* folderProbes;
   const root = path.resolve(expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory));
+  if (!(yield* WorkspaceHostAccess.isHostPath(root))) return [];
   const ignored = (
-    parseT3ProjectFile(
-      yield* fileSystem
-        .readFileString(path.join(root, T3_PROJECT_FILE_NAME))
-        .pipe(Effect.orElseSucceed(() => "")),
-    )?.ignoreRepositories ?? []
+    parseT3ProjectFile(yield* readHostText(path.join(root, T3_PROJECT_FILE_NAME)))
+      ?.ignoreRepositories ?? []
   ).map((entry) => path.resolve(root, entry));
   // Everything the scan could find would be dropped, so skip the walk.
   if (ignored.some((entry) => isWithinRoot(path, root, entry))) return [];
@@ -385,10 +411,11 @@ const gitIgnoredFolders = Effect.fn("WorkspaceFolders.gitIgnoredFolders")(functi
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  if (!(yield* WorkspaceHostAccess.isHostPath(root))) return new Set<string>();
+  const dotGit = path.join(root, ".git");
+  if (!(yield* WorkspaceHostAccess.isHostPath(dotGit))) return new Set<string>();
   // Without its own `.git`, Git would apply the rules of a repository the project sits inside.
-  const isRepository = yield* fileSystem
-    .exists(path.join(root, ".git"))
-    .pipe(Effect.orElseSucceed(() => false));
+  const isRepository = yield* fileSystem.exists(dotGit).pipe(Effect.orElseSucceed(() => false));
   if (relativePaths.length === 0 || !isRepository) return new Set<string>();
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const environment = yield* HostProcess.Environment;
@@ -506,8 +533,8 @@ const make = Effect.gen(function* () {
     root: { readonly path: string; readonly identity: string },
     budget: { left: number; readonly visited: Set<string> },
   ): Effect.Effect<ReadonlyArray<ThreadFolder>> =>
-    fileSystem.readFileString(path.join(root.path, ".gitmodules")).pipe(
-      Effect.orElseSucceed(() => ""),
+    readHostText(path.join(root.path, ".gitmodules")).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.flatMap((text) =>
         Effect.forEach(
           [...new Set(parseGitmodulesPaths(text))],

@@ -299,6 +299,8 @@ export default function DiffPanel({
       : null,
   );
   const activeCwd = activeThread?.worktreePath ?? activeProject?.workspaceRoot;
+  const workspaceThreadId = serverThread?.worktreePath ? serverThread.id : undefined;
+  const workspaceThread = workspaceThreadId === undefined ? {} : { threadId: workspaceThreadId };
   const serverConfig = useAtomValue(
     serverEnvironment.configValueAtom(activeThread?.environmentId ?? null),
   );
@@ -312,7 +314,7 @@ export default function DiffPanel({
     activeThread !== null && activeThread !== undefined && activeCwd != null
       ? vcsEnvironment.status({
           environmentId: activeThread.environmentId,
-          input: { cwd: activeCwd },
+          input: { cwd: activeCwd, ...workspaceThread },
         })
       : null,
   );
@@ -368,6 +370,7 @@ export default function DiffPanel({
   const gitRepository =
     savedGitRepository ?? (threadFolderIsRepo ? null : (gitRepositories[0] ?? null));
   const gitCwd = gitRepositoryResolving ? null : (gitRepository?.cwd ?? activeCwd);
+  const gitThread = gitCwd === activeCwd ? workspaceThread : {};
   const isGitRepo = threadFolderIsRepo || gitRepository !== null;
   const turnDiffSummaries = useThreadCheckpointSummaries(routeThreadRef);
   const orderedTurnDiffSummaries = turnDiffSummaries.toSorted((left, right) => {
@@ -473,6 +476,7 @@ export default function DiffPanel({
     canReadFiles && isGitSelection && activeThread && gitCwd
       ? {
           cwd: gitCwd,
+          ...gitThread,
           ...(selectedBaseRef ? { baseRef: selectedBaseRef } : {}),
           ...(selectedCommitSha !== null ? { commitSha: selectedCommitSha } : {}),
           ignoreWhitespace: diffIgnoreWhitespace,
@@ -493,7 +497,7 @@ export default function DiffPanel({
     branchDiffPreviewInput && selectedCommitSha === null && activeThread && gitCwd
       ? vcsEnvironment.status({
           environmentId: activeThread.environmentId,
-          input: { cwd: gitCwd },
+          input: { cwd: gitCwd, ...gitThread },
         })
       : null,
   );
@@ -522,6 +526,7 @@ export default function DiffPanel({
           environmentId: activeThread.environmentId,
           input: {
             cwd: gitCwd,
+            ...gitThread,
             ...(rememberedBaseRef ? { baseRef: rememberedBaseRef } : {}),
           },
         })
@@ -689,6 +694,7 @@ export default function DiffPanel({
       ? createGitDiffFileContentsLoader(getDiffFileContents, {
           environmentId: activeThread.environmentId,
           cwd: preview.cwd,
+          ...gitThread,
           sourceKind: selectedGitSource.kind,
           baseRef: selectedGitSource.baseRef,
           headRef: selectedGitSource.headRef,
@@ -709,6 +715,7 @@ export default function DiffPanel({
           environmentId: activeThread.environmentId,
           input: {
             cwd: branchRefsCwd,
+            ...gitThread,
             includeMatchingRemoteRefs: true,
             refKind: "local",
             ...(baseRefQuery.trim().length > 0 ? { query: baseRefQuery.trim() } : {}),
@@ -723,6 +730,7 @@ export default function DiffPanel({
           environmentId: activeThread.environmentId,
           input: {
             cwd: branchRefsCwd,
+            ...gitThread,
             includeMatchingRemoteRefs: true,
             refKind: "remote",
             ...(baseRefQuery.trim().length > 0 ? { query: baseRefQuery.trim() } : {}),
