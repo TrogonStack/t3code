@@ -505,6 +505,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read
       actions: read
       pull-requests: read
     outputs:
@@ -515,6 +516,14 @@ jobs:
       base_sha: ${{ steps.pr.outputs.base_sha }}
       head_sha: ${{ steps.pr.outputs.head_sha }}
     steps:
+      # Load the event reader from the default branch; never run PR code here.
+      - name: Checkout trusted scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - name: Download the event
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -531,42 +540,22 @@ jobs:
           RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         with:
           script: |
-            const fs = require("node:fs");
-            const skip = (why) => {
-              core.notice(`Ignoring this run: ${why}.`);
-              core.setOutput("number", "");
-            };
-            let number;
-            let action;
-            let label;
-            try {
-              const read = (name) => fs.readFileSync(`${process.env.EVENT_DIR}/${name}`, "utf8").trim();
-              number = read("number");
-              action = read("action");
-              label = read("label").slice(0, 100);
-            } catch {
-              return skip("the artifact is incomplete");
-            }
-            if (!/^[1-9][0-9]{0,8}$/.test(number)) {
-              return skip("the pull request number is not numeric");
-            }
-            if (
-              !/^(opened|reopened|synchronize|ready_for_review|converted_to_draft|unlabeled|closed)$/.test(
-                action,
-              )
-            ) {
-              return skip("the action is not one this repository handles");
-            }
-            const { data: pr } = await github.rest.pulls.get({
-              ...context.repo,
-              pull_number: Number(number),
+            const { readPullRequestEvent } = require("./.github/scripts/pr-event.cjs");
+            const event = await readPullRequestEvent({
+              github,
+              context,
+              core,
+              dir: process.env.EVENT_DIR,
+              runHeadSha: process.env.RUN_HEAD_SHA,
             });
-            if (pr.head.sha !== process.env.RUN_HEAD_SHA) {
-              return skip(`the head of pull request ${number} is not the commit this run was for`);
+            if (!event) {
+              core.setOutput("number", "");
+              return;
             }
-            core.setOutput("number", number);
-            core.setOutput("action", action);
-            core.setOutput("label", label);
+            const { pr } = event;
+            core.setOutput("number", String(event.number));
+            core.setOutput("action", event.action);
+            core.setOutput("label", event.label);
             core.setOutput("labels", JSON.stringify(pr.labels.map((entry) => entry.name)));
             core.setOutput("base_sha", pr.base.sha);
             core.setOutput("head_sha", pr.head.sha);
