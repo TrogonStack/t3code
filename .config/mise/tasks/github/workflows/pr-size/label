@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 
-// The checkout step left the token in the git config, so the fetches below are authenticated.
+// The repository is public, so the fetches below need no credentials.
 // The PR's commits are only fetched and diffed, never checked out or run.
 
 const { execFileSync } = require("node:child_process");

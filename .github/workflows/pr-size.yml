@@ -35,11 +35,10 @@ jobs:
       head_sha: ${{ steps.pr.outputs.head_sha }}
     steps:
       # Only the default branch, and only its mise tasks. No PR code is checked out or run here.
-      # The credentials stay in place: the repository carries gitlinks without a .gitmodules, which
-      # makes checkout's credential removal fail when persist-credentials is false.
       - name: Checkout trusted tasks
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
             .config/mise
@@ -78,11 +77,10 @@ jobs:
       labels_json: ${{ steps.config.outputs.labels_json }}
     steps:
       # Only the default branch, and only its mise tasks. No PR code is checked out or run here.
-      # The credentials stay in place: the repository carries gitlinks without a .gitmodules, which
-      # makes checkout's credential removal fail when persist-credentials is false.
       - name: Checkout trusted tasks
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
             .config/mise
@@ -107,11 +105,10 @@ jobs:
       issues: write
     steps:
       # Only the default branch, and only its mise tasks. No PR code is checked out or run here.
-      # The credentials stay in place: the repository carries gitlinks without a .gitmodules, which
-      # makes checkout's credential removal fail when persist-credentials is false.
       - name: Checkout trusted tasks
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
             .config/mise
@@ -149,12 +146,11 @@ jobs:
       # This job has a write token and may fetch untrusted PR commits only as passive
       # git data. Do not add dependency installs, build/test scripts, or cache
       # actions here.
-      # The credentials stay in place so the task can fetch the PR's commits: the repository
-      # carries gitlinks without a .gitmodules, which makes checkout's credential removal fail when
-      # persist-credentials is false.
+      # The repository is public, so the PR's commits are fetched without credentials.
       - name: Checkout base repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
 

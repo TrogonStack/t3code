@@ -49,11 +49,10 @@ jobs:
       targets: ${{ steps.collect.outputs.targets }}
     steps:
       # Only the default branch, and only its mise tasks. No PR code is checked out or run here.
-      # The credentials stay in place: the repository carries gitlinks without a .gitmodules, which
-      # makes checkout's credential removal fail when persist-credentials is false.
       - name: Checkout trusted tasks
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
             .config/mise
@@ -112,11 +111,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # Only the default branch, and only its mise tasks. No PR code is checked out or run here.
-      # The credentials stay in place: the repository carries gitlinks without a .gitmodules, which
-      # makes checkout's credential removal fail when persist-credentials is false.
       - name: Checkout trusted tasks
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
             .config/mise

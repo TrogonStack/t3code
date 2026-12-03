@@ -31,12 +31,11 @@ jobs:
       PR_LABEL: ${{ github.event.label.name }}
     steps:
       # The PR's own copy of this workflow and its task run here with a read-only token and no
-      # secrets, and write data only. The credentials stay in place: the repository carries
-      # gitlinks without a .gitmodules, which makes checkout's credential removal fail when
-      # persist-credentials is false.
+      # secrets, and write data only.
       - name: Checkout the pull request
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
           sparse-checkout: |
             .config/mise
 
