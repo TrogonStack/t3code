@@ -29,6 +29,7 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
 
@@ -465,6 +466,7 @@ const make = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const taskFolders = yield* TaskFolderStore.TaskFolderStore;
+  const git = yield* GitVcsDriver.GitVcsDriver;
 
   const { exists, realPath, classify } = yield* folderProbes;
 
@@ -667,7 +669,31 @@ const make = Effect.gen(function* () {
   const list: WorkspaceFolders["Service"]["list"] = Effect.fn("WorkspaceFolders.list")(
     function* (input) {
       const project = yield* readProject(input.projectId);
-      return { folders: yield* classifyAll(yield* foldersOf(project)) };
+      const folders = yield* classifyAll(yield* foldersOf(project));
+      return {
+        folders: yield* Effect.forEach(
+          folders,
+          (folder) =>
+            folder.state !== "git"
+              ? Effect.succeed(folder)
+              : git
+                  .execute({
+                    operation: "WorkspaceFolders.list.hasCommits",
+                    cwd: folder.path,
+                    args: ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                    allowNonZeroExit: true,
+                  })
+                  .pipe(
+                    // With `--quiet`, an unresolved HEAD exits 1; a broken repository exits 128.
+                    Effect.map((result) =>
+                      result.exitCode === 1 ? { ...folder, hasCommits: false } : folder,
+                    ),
+                    // Unknown: leave it to the worktree plan, which checks again.
+                    Effect.orElseSucceed(() => folder),
+                  ),
+          { concurrency: DETECTION_CONCURRENCY },
+        ),
+      };
     },
   );
 

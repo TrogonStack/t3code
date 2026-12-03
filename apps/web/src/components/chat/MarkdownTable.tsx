@@ -51,7 +51,7 @@ function TableCopyMenu({
     onError: (cause, format) =>
       reportMarkdownActionFailure({ operation: "copy-table", format }, cause),
   });
-  const copyLabel = copied ? gt("Copied") : gt("Copy table");
+  const copyLabel = copied ? gt`Copied` : gt`Copy table`;
   // Insecure origins (plain http over a LAN or tailnet) have no async clipboard for images.
   const canCopyPng =
     typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function";
@@ -157,7 +157,7 @@ export function MarkdownTable({ children, minWidth, style, ...props }: MarkdownT
                 type="button"
                 variant="ghost-muted"
                 size="icon-xs"
-                aria-label={gt("Expand table")}
+                aria-label={gt`Expand table`}
                 onClick={() => setExpanded(true)}
               />
             }
