@@ -44,24 +44,19 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      # actions/checkout with persist-credentials: false fails on this tree: its
-      # auth cleanup runs `git submodule foreach`, which exits on the vendored
-      # gitlinks under .repos that have no .gitmodules entry. The repository is
-      # public, so an anonymous fetch works and no token is ever written to disk.
       - name: Checkout code
-        env:
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          git init -q .
-          git remote add origin "https://github.com/$REPOSITORY"
-          git fetch -q --depth 1 --no-tags origin "$GITHUB_SHA"
-          git checkout -q FETCH_HEAD
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
 
       - name: Install mise
         uses: jdx/mise-action@9149ea85001c7435d5a66bb127d6a1b6227cb0a5 # v5.0.0
         with:
           install: false
           cache: false
+
+      - name: Drop checkout credentials
+        run: mise run --skip-tools github:workflows:checkout:drop-credentials
 
       - name: Join the tailnet
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
