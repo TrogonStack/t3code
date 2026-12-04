@@ -3,6 +3,7 @@ import {
   type RunId,
   idleCompactionOf,
   isProviderAvailable,
+  isReservedProjectCoordinatorId,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -2987,6 +2988,16 @@ const make = Effect.gen(function* () {
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
+      if (
+        callerScope.thread !== undefined &&
+        isReservedProjectCoordinatorId(callerScope.thread.threadId)
+      ) {
+        yield* requireCapability(callerScope);
+        return yield* failure(
+          "invalid_request",
+          "Use t3_thread_launch from a project conversation. Each worker can delegate its own tasks.",
+        );
+      }
       const title = firstLineTitle(input.title);
       const environmentId =
         input.target === undefined

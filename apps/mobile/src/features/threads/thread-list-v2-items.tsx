@@ -25,7 +25,12 @@ import {
   formatWorkingDurationLabel,
   resolveThreadWorkingStartedAt,
 } from "@t3tools/client-runtime/state/models";
-import { type EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
+import {
+  isProjectCoordinatorThread,
+  isCoordinationProjectThread,
+  type EnvironmentId,
+  type EnvironmentMachineKind,
+} from "@t3tools/contracts";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
@@ -972,7 +977,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     onSetThreadAutoSettle,
     onMoveThread,
   } = props;
-  const snoozedRow = props.snoozed === true;
+  const canOrganizeIndividually = !isCoordinationProjectThread(thread.id);
+  const snoozedRow = props.snoozed === true && canOrganizeIndividually;
+  const individualSettlement = props.settlementSupported && canOrganizeIndividually;
+  const individualSnooze = props.snoozeSupported && canOrganizeIndividually;
+  const individualPin = props.pinningSupported && canOrganizeIndividually;
   const pinnedRow = props.pinned === true;
   const dormant = useSwipeRowDormant(props.activationKey);
 
@@ -1117,7 +1126,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   // The gate's only time-dependent edge is the queued-turn grace window, so its
   // expiry is known without a clock: evaluate at the message's own timestamp.
   // A gate held by runtime status has no expiry, and no clock tick opens it.
-  const snoozeGateExpiryMs = props.snoozeSupported
+  const snoozeGateExpiryMs = individualSnooze
     ? resolveThreadListV2SnoozeGateExpiryMs(thread, { now: thread.latestUserMessageAt ?? "" })
     : null;
   // The window is inclusive, so wake just past it.
@@ -1125,8 +1134,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const snoozeGateNow = new Date(snoozeGateNowMs).toISOString();
   const swipeActions = resolveThreadListV2SwipeActions({
     variant,
-    settlementSupported: props.settlementSupported,
-    snoozeSupported: props.snoozeSupported,
+    settlementSupported: individualSettlement,
+    snoozeSupported: individualSnooze,
     snoozable: canSnooze(thread, { now: snoozeGateNow }),
     snoozed: snoozedRow,
   });
@@ -1154,7 +1163,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
   const reorderMenuItems = useMemo<MenuAction[]>(
     () =>
-      props.reorderSupported === true
+      props.reorderSupported === true && canOrganizeIndividually
         ? [
             { id: "arrange", title: gt`Arrange threads…`, image: "line.3.horizontal" },
             {
@@ -1171,11 +1180,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             } satisfies MenuAction,
           ]
         : [],
-    [gt, props.canMoveDown, props.canMoveUp, props.reorderSupported],
+    [gt, canOrganizeIndividually, props.canMoveDown, props.canMoveUp, props.reorderSupported],
   );
   const pinMenuItems = useMemo<MenuAction[]>(
     () =>
-      props.pinningSupported
+      individualPin
         ? [
             thread.pinnedAt != null
               ? {
@@ -1186,11 +1195,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               : { id: "pin", title: gt({ context: "verb, thread action" })`Pin`, image: "pin" },
           ]
         : [],
-    [gt, props.pinningSupported, thread.pinnedAt],
+    [gt, individualPin, thread.pinnedAt],
   );
   const autoSettleMenuItems = useMemo<MenuAction[]>(
     () =>
-      props.autoSettleOptOutSupported
+      props.autoSettleOptOutSupported && canOrganizeIndividually
         ? [
             {
               id: "auto-settle",
@@ -1211,7 +1220,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             } satisfies MenuAction,
           ]
         : [],
-    [gt, props.autoSettleOptOutSupported, thread.autoSettleDisabledAt],
+    [gt, canOrganizeIndividually, props.autoSettleOptOutSupported, thread.autoSettleDisabledAt],
   );
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const titleMenuItems = useMemo<MenuAction[]>(
@@ -1312,7 +1321,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         m,
       );
     }
-    if (!props.settlementSupported) {
+    if (!individualSettlement) {
       return layoutThreadListV2RowMenuActions(
         {
           nested,
@@ -1379,7 +1388,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     thread.runtime,
     canUnsettle,
     pinMenuItems,
-    props.settlementSupported,
+    individualSettlement,
     reorderMenuItems,
     snoozePresetActions,
     snoozedRow,
@@ -1565,6 +1574,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const rowItemContent: ThreadRowItemContent = {
     environmentId: thread.environmentId,
     title: thread.title,
+    projectConversation: isProjectCoordinatorThread(thread.projectId, thread.id),
     titleClassName: cn(
       "text-base",
       !recede && "font-t3-medium",
@@ -1759,7 +1769,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             </View>
           ) : null}
           <View className="min-w-0 flex-1">
-            <Text
+            <ThreadRowTitle
+              content={rowItemContent}
               className={cn(
                 "text-base",
                 selected
@@ -1768,9 +1779,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 isRegeneratingTitle && "opacity-55",
               )}
               numberOfLines={1}
-            >
-              {thread.title}
-            </Text>
+            />
             {providerNameLabel ? (
               <Text
                 className={cn(
@@ -1888,8 +1897,30 @@ export function useThreadRowMetrics() {
   };
 }
 
+function ThreadRowTitle({
+  content,
+  ...textProps
+}: Pick<ComponentProps<typeof Text>, "className" | "numberOfLines" | "onTextLayout"> & {
+  content: ThreadRowItemContent;
+}) {
+  const text = <Text {...textProps}>{content.title}</Text>;
+  if (!content.projectConversation) return text;
+  return (
+    <View className="min-w-0 flex-row items-center gap-1.5">
+      <SymbolView
+        name="bubble.left.and.bubble.right"
+        size={content.metrics.machineIconSize}
+        tintColorClassName={content.tone.icon}
+        type="monochrome"
+      />
+      <View className="min-w-0 shrink">{text}</View>
+    </View>
+  );
+}
+
 /** What a thread row shows for each layout item, so the list and the settings preview match. */
 export interface ThreadRowItemContent {
+  readonly projectConversation?: boolean;
   readonly environmentId: EnvironmentId;
   readonly title: string;
   readonly titleClassName: string;
@@ -1937,13 +1968,12 @@ export function threadRowItemNode(
   switch (token.id) {
     case "title":
       return (
-        <Text
+        <ThreadRowTitle
+          content={content}
           className={content.titleClassName}
           numberOfLines={token.form === "truncate" ? 1 : 2}
           onTextLayout={metrics.onTitleTextLayout}
-        >
-          {content.title}
-        </Text>
+        />
       );
     case "projectIcon":
       return project ? (

@@ -1,0 +1,186 @@
+import { deadlineStore } from "@t3tools/client-runtime/clock";
+import { createMemoryHistory } from "@tanstack/react-router";
+import {
+  AuthOrchestrationOperateScope,
+  AuthStandardClientScopes,
+  coordinationProjectThreadId,
+} from "@t3tools/contracts";
+import {
+  type CoordinationProjectUpdate,
+  DEFAULT_CLIENT_SETTINGS,
+} from "@t3tools/contracts/settings";
+import type * as Context from "effect/Context";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+
+import { AppRoot } from "~/AppRoot";
+// The thread route loads ChatView lazily; its first transform would eat the test's timeout.
+import "~/components/ChatView";
+import { __setClientSettingsForTests, updateClientSettings } from "~/hooks/useSettings";
+import { getRouter } from "~/router";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { environmentSession } from "~/state/session";
+import {
+  ENVIRONMENT_ID,
+  PROJECT_ID,
+  installFakeEnvironment,
+  threadWithHistory,
+  type FakeDriver,
+} from "../../test/fakeEnvironment";
+import { act, render } from "../../test/render";
+
+// The socket is the only fake layer.
+vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
+  const [actual, { fakeDriver }, Layer] = await Promise.all([
+    importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+    import("../../test/fakeEnvironment"),
+    import("effect/Layer"),
+  ]);
+  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+});
+
+vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
+  ...(await original()),
+  trackRpcRequestSent: () => {},
+}));
+
+it("pins and snoozes a whole project and restores it on unsnooze or expiry", async () => {
+  await page.viewport(1400, 900);
+  const effort = (id: string, title: string) => ({
+    id,
+    title,
+    coordinatorThreadId: coordinationProjectThreadId(id),
+    workspaceProjectIds: [PROJECT_ID],
+  });
+  const first = effort("first", "First project");
+  const second = effort("second", "Second project");
+  const changes: CoordinationProjectUpdate[] = [];
+  let canOperate = true;
+  const worker = {
+    ...threadWithHistory("release task", 1),
+    projectCoordinatorThreadId: second.coordinatorThreadId,
+  };
+  using _environment = installFakeEnvironment(
+    [
+      threadWithHistory("unrelated workspace task", 1),
+      threadWithHistory(first.coordinatorThreadId, 0),
+      threadWithHistory(second.coordinatorThreadId, 0),
+      worker,
+    ],
+    {
+      settings: { coordinationProjects: [first, second] },
+      sessionScopes: () =>
+        AuthStandardClientScopes.filter(
+          (scope) => canOperate || scope !== AuthOrchestrationOperateScope,
+        ),
+      updateCoordinationProject: (input) => {
+        changes.push(input);
+        return {
+          ...second,
+          pinnedAt: input.action === "pin" ? input.occurredAt : null,
+          snoozedUntil: input.action === "snooze" ? input.snoozedUntil : null,
+        };
+      },
+    },
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    boringSidebarEnabled: false,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const sidebar = page.getByRole("navigation", { name: "Threads" });
+  const rows = () =>
+    [
+      ...sidebar
+        .element()
+        .querySelectorAll('button[data-sidebar-row^="effort:"]:not([aria-expanded])'),
+    ].map((row) => row.textContent);
+  const actions = sidebar.getByRole("button", { name: "Actions for Second project" });
+  await expect.element(actions).toBeVisible();
+  await vi.waitFor(() => expect(rows()).toEqual([first.title, second.title]));
+  await userEvent.click(actions);
+  await userEvent.click(page.getByRole("menuitem", { name: "Pin project", exact: true }));
+  await vi.waitFor(() => expect(rows()).toEqual([second.title, first.title]));
+  const secondButton = sidebar.getByRole("button", { name: second.title, exact: true });
+  const unpin = sidebar.getByRole("button", { name: "Unpin project", exact: true });
+  await expect.element(unpin).toBeVisible();
+  const pin = unpin.element().querySelector(".lucide-pin")!;
+  const pinOff = unpin.element().querySelector(".lucide-pin-off")!;
+  await userEvent.hover(secondButton);
+  expect(getComputedStyle(pin).display).not.toBe("none");
+  expect(getComputedStyle(pinOff).display).toBe("none");
+  await userEvent.hover(unpin);
+  expect(getComputedStyle(pin).display).toBe("none");
+  expect(getComputedStyle(pinOff).display).not.toBe("none");
+  await expect.element(page.getByText("Unpin project", { exact: true })).toBeVisible();
+  await userEvent.hover(secondButton);
+  (secondButton.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(unpin).toHaveFocus();
+  expect(getComputedStyle(pinOff).display).not.toBe("none");
+  await userEvent.click(sidebar.getByRole("button", { name: "Collapse Second project" }));
+  const path = router.state.location.pathname;
+  await userEvent.click(unpin);
+  await vi.waitFor(() => expect(rows()).toEqual([first.title, second.title]));
+  expect(router.state.location.pathname).toBe(path);
+  const expand = sidebar.getByRole("button", { name: "Expand Second project" });
+  await expect.element(expand).toBeVisible();
+  await userEvent.click(expand);
+  const secondTree = secondButton.element().closest("li")!;
+  expect(secondTree.querySelector(":scope > ul > li:first-child button")?.textContent).toBe(
+    "Coordinator",
+  );
+  const snooze = async () => {
+    await userEvent.click(actions);
+    await userEvent.hover(page.getByRole("menuitem", { name: "Snooze project" }));
+    await expect.element(page.getByRole("menuitem", { name: "Custom…" })).toBeVisible();
+    const submenu = page
+      .getByRole("menuitem", { name: "Custom…" })
+      .element()
+      .closest('[role="menu"]')!;
+    const preset = submenu.querySelector<HTMLElement>('[role="menuitem"]')!;
+    await userEvent.click(preset);
+  };
+  await snooze();
+  await expect.element(secondButton).not.toBeInTheDocument();
+  expect(sidebar.element().textContent).not.toContain(worker.title);
+  const sleeping = sidebar.getByRole("button", { name: /Snoozed projects/ });
+  await userEvent.click(sleeping);
+  await expect.element(secondButton).toBeVisible();
+  await userEvent.click(actions);
+  await userEvent.click(page.getByRole("menuitem", { name: "Unsnooze project" }));
+  await expect.element(sleeping).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(rows()).toEqual([first.title, second.title]));
+  await snooze();
+  await expect.element(sleeping).toBeVisible();
+  const last = changes.at(-1);
+  if (last?.action !== "snooze") throw new Error("Missing project snooze operation");
+  const wakeAt = Date.parse(last.snoozedUntil);
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(wakeAt);
+  await act(() => deadlineStore(wakeAt).refresh());
+  await expect.element(sleeping).not.toBeInTheDocument();
+  await expect.element(secondButton).toBeVisible();
+  await userEvent.click(actions);
+  await userEvent.click(page.getByRole("menuitem", { name: "Pin project", exact: true }));
+  await expect.element(unpin).toBeVisible();
+  await updateClientSettings({ boringSidebarEnabled: true });
+  await expect.element(sidebar.getByTestId("sidebar-project-folder").first()).toBeVisible();
+  await userEvent.hover(unpin);
+  expect(getComputedStyle(unpin.element().querySelector(".lucide-pin-off")!).display).not.toBe(
+    "none",
+  );
+  canOperate = false;
+  await act(() => appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID)));
+  await expect.element(actions).not.toBeInTheDocument();
+  await expect.element(unpin).not.toBeInTheDocument();
+  await expect.element(sidebar.getByRole("img", { name: "Pinned", exact: true })).toBeVisible();
+  await expect.element(secondButton).toBeVisible();
+  expect(changes.map(({ id, action }) => [id, action])).toEqual(
+    ["pin", "unpin", "snooze", "unsnooze", "snooze", "pin"].map((action) => [second.id, action]),
+  );
+});

@@ -16,6 +16,7 @@ import {
   SecretProviderKind,
   ServerSettings,
   ServerSettingsPatch,
+  ThreadId,
   UsageLimitSourceConfig,
   UsageLimitSourceId,
   type SettingsSecretValue,
@@ -564,6 +565,106 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.instanceOf(error.cause, Error);
       assert.equal(yield* fs.readFileString(config.settingsPath), raw);
     }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect(
+    "persists independent coordination projects sharing a workspace across concurrent requests and retries",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const workspaceProjectIds = [ProjectId.make("payments"), ProjectId.make("storefront")];
+        const first = {
+          id: "ship-checkout",
+          title: "Ship checkout",
+          coordinatorThreadId: ThreadId.make("ship"),
+          workspaceProjectIds,
+        };
+        const second = {
+          ...first,
+          id: "retire-v1",
+          title: "Retire v1",
+          coordinatorThreadId: ThreadId.make("retire"),
+        };
+        assert.deepEqual((yield* service.getSettings).coordinationProjects, []);
+        yield* Effect.forEach([first, second, first], service.addCoordinationProject, {
+          concurrency: "unbounded",
+        });
+        const conflict = yield* service
+          .addCoordinationProject({ ...first, id: second.id })
+          .pipe(Effect.result);
+        assert.equal(conflict._tag, "Failure");
+        const saved = yield* decodeServerSettingsJson(
+          yield* fs.readFileString(config.settingsPath),
+        );
+        assert.sameDeepMembers([...saved.coordinationProjects], [first, second]);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect(
+    "updates an effort's pin and snooze independently and ignores stale retries after clearing them",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const fs = yield* FileSystem.FileSystem;
+        const config = yield* ServerConfig.ServerConfig;
+        const project = {
+          id: "effort",
+          title: "Release",
+          coordinatorThreadId: ThreadId.make("coord"),
+          workspaceProjectIds: [ProjectId.make("payments")],
+        };
+        yield* service.addCoordinationProject(project);
+        const first = "2026-12-04T00:00:00.000Z";
+        const next = "2026-12-04T01:00:00.000Z";
+        const wake = "2026-12-05T00:00:00.000Z";
+        const pin = { id: project.id, action: "pin", occurredAt: first } as const;
+        const snooze = {
+          id: project.id,
+          action: "snooze",
+          occurredAt: first,
+          snoozedUntil: wake,
+        } as const;
+        yield* Effect.all(
+          [service.updateCoordinationProject(pin), service.updateCoordinationProject(snooze)],
+          { concurrency: "unbounded" },
+        );
+        yield* service.addCoordinationProject(project);
+        const retried = yield* service.updateCoordinationProject(pin);
+        assert.equal(retried.pinnedAt, first);
+        assert.equal(retried.snoozedUntil, wake);
+        yield* service.updateCoordinationProject({
+          id: project.id,
+          action: "unsnooze",
+          occurredAt: next,
+        });
+        yield* service.updateCoordinationProject({
+          id: project.id,
+          action: "unpin",
+          occurredAt: next,
+        });
+        yield* service.updateCoordinationProject(snooze);
+        yield* service.updateCoordinationProject(pin);
+        const saved = yield* decodeServerSettingsJson(
+          yield* fs.readFileString(config.settingsPath),
+        );
+        assert.deepEqual(saved.coordinationProjects, [
+          {
+            ...project,
+            pinnedAt: null,
+            snoozedAt: null,
+            snoozedUntil: null,
+            pinUpdatedAt: next,
+            snoozeUpdatedAt: next,
+          },
+        ]);
+        assert.equal(
+          (yield* service.updateCoordinationProject({ ...pin, id: "missing" }).pipe(Effect.result))
+            ._tag,
+          "Failure",
+        );
+      }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect("creates provider instances atomically without overwriting a concurrent add", () =>

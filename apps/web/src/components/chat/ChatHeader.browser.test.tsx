@@ -24,7 +24,7 @@ vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
 import { render, stubGlobal } from "../../../test/render";
 import { ChatHeader } from "./ChatHeader";
 
-function header(title: string) {
+function header(title: string, coordinationProjectTitle?: string) {
   return (
     <>
       <ChatHeader
@@ -33,6 +33,7 @@ function header(title: string) {
         activeThreadTitle={title}
         isServerThread
         activeProject={null}
+        coordinationProjectTitle={coordinationProjectTitle}
         parentThreadLink={null}
         onOpenThread={() => {}}
         rightPanelOpen={false}
@@ -42,6 +43,15 @@ function header(title: string) {
     </>
   );
 }
+
+it("shows the effort that owns the coordinator in the breadcrumb", async () => {
+  await using screen = await render(header("Coordinator", "Ship checkout v2"), { locale: "de" });
+  const breadcrumb = screen.getByRole("navigation");
+  await expect.element(breadcrumb.getByText("Ship checkout v2")).toBeVisible();
+  await expect.element(breadcrumb.getByRole("heading", { name: "Koordinator" })).toBeVisible();
+  await screen.rerender(header("Kickoff", "Ship checkout v2"));
+  await expect.element(breadcrumb.getByRole("heading", { name: "Kickoff" })).toBeVisible();
+});
 
 it.each(["blur", "Enter"] as const)(
   "preserves a concurrent title update when an untouched rename ends with %s",

@@ -8,6 +8,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   DEFAULT_SERVER_SETTINGS,
+  MAX_PROJECT_INSTRUCTIONS_LENGTH,
   EnvironmentId,
   ProjectId,
   ThreadId,
@@ -54,6 +55,7 @@ const state = vi.hoisted(() => ({
       }) => Promise<AsyncResult.Success<void>>
     >(),
   openCoordinator: vi.fn(),
+  setInstructions: vi.fn(),
   confirm: vi.fn<() => Promise<boolean>>(),
   releaseUploads: vi.fn(),
   clearDraft: vi.fn(),
@@ -109,9 +111,20 @@ vi.mock(import("~/state/projects"), async (original) => {
     } as unknown as typeof actual.projectEnvironment,
   };
 });
+vi.mock(import("~/state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      updateSettings: "setInstructions",
+    } as unknown as typeof actual.serverEnvironment,
+  };
+});
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: ((command: "update" | "delete" | "openCoordinator") => state[command]) as never,
+  useAtomCommand: ((command: "update" | "delete" | "openCoordinator" | "setInstructions") =>
+    state[command]) as never,
 }));
 vi.mock(import("~/hooks/useSettings"), async (original) => ({
   ...(await original()),
@@ -235,6 +248,7 @@ function setup() {
   state.openCoordinator.mockResolvedValue(
     AsyncResult.success({ threadId: ThreadId.make("coordinator") }),
   );
+  state.setInstructions.mockResolvedValue(AsyncResult.success(undefined));
   state.delete.mockResolvedValue(AsyncResult.success(undefined));
   state.confirm.mockResolvedValue(true);
   useComposerDraftStore.setState({ clearProjectDraftThreadId: state.clearDraft });
@@ -365,12 +379,43 @@ async function expectProjectAccessDeniedToast(title: string) {
 }
 
 describe("project organization", () => {
+  it("keeps instructions after a rejected save and retries for just the selected checkout", async () => {
+    setup();
+    await grant(remoteId, AsyncResult.success(session([AuthSettingsWriteScope])));
+    state.setInstructions.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Offline"))),
+    );
+    await using screen = await mountPanel({ machine: remoteId });
+    const input = screen.container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Project instructions"]',
+    );
+    expect(input).toBeInstanceOf(HTMLTextAreaElement);
+    expect(input!.maxLength).toBe(MAX_PROJECT_INSTRUCTIONS_LENGTH);
+    await userEvent.fill(input!, "  Run smoke tests  ");
+    await userEvent.click(page.getByRole("button", { name: "Save instructions" }));
+    await vi.waitFor(() => expect(state.toast).toHaveBeenCalled());
+    expect(input!.value).toBe("  Run smoke tests  ");
+    await userEvent.click(page.getByRole("button", { name: "Save instructions" }));
+    await vi.waitFor(() => expect(state.setInstructions).toHaveBeenCalledTimes(2));
+    expect(state.setInstructions).toHaveBeenLastCalledWith({
+      environmentId: remoteId,
+      input: {
+        patch: {
+          setProjectInstructions: {
+            projectId: ProjectId.make("project-remote"),
+            instructions: "Run smoke tests",
+          },
+        },
+      },
+    });
+  });
+
   it("opens the coordinator for the selected checkout on its own machine", async () => {
     setup();
     await grant(primaryId, AsyncResult.success(session([])));
     await using screen = await mountPanel({ machine: remoteId });
     const open = screen.container.querySelector<HTMLButtonElement>(
-      '[aria-label="Open project coordinator"]',
+      '[aria-label="Open project conversation"]',
     );
     expect(open).toBeInstanceOf(HTMLButtonElement);
     await userEvent.click(open!);

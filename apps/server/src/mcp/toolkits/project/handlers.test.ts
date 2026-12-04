@@ -6,6 +6,9 @@ import {
   EnvironmentId,
   GitCommandError,
   ProjectId,
+  projectCoordinatorThreadId,
+  coordinationProjectThreadId,
+  RunId,
   ProviderInstanceId,
   ProviderDriverKind,
   type ServerProvider,
@@ -54,6 +57,8 @@ import { ProjectToolkit } from "./tools.ts";
 
 const clientLaunchHarness = (input: {
   readonly runtimeModeCeiling: RuntimeMode;
+  readonly effortCoordinator?: ThreadId;
+  readonly effortWorkspaces?: readonly [ProjectId, ...ProjectId[]];
   readonly linked?: boolean;
   readonly defaultRuntimeMode?: RuntimeMode;
   readonly newWorktreesStartFromOrigin?: boolean;
@@ -88,6 +93,16 @@ const clientLaunchHarness = (input: {
     }),
     ServerSettings.layerTest({
       fallbackModelSelection: input.fallbackModel ?? null,
+      coordinationProjects: input.effortCoordinator
+        ? [
+            {
+              id: "test-effort",
+              title: "Test effort",
+              coordinatorThreadId: input.effortCoordinator,
+              workspaceProjectIds: input.effortWorkspaces ?? [projectId],
+            },
+          ]
+        : [],
       ...(input.defaultRuntimeMode === undefined
         ? {}
         : { defaultRuntimeMode: input.defaultRuntimeMode }),
@@ -191,7 +206,7 @@ const clientLaunchHarness = (input: {
     Layer.mock(Project.ProjectService)({
       getById: (id) =>
         Effect.succeed(
-          id === projectId
+          id === projectId || input.effortWorkspaces?.includes(id)
             ? Option.some({
                 id,
                 workspaceRoot: input.workspaceRoot ?? "/projects/client-target",
@@ -448,6 +463,89 @@ it.effect("a worker launched by a thread starts with that thread's tool override
 
     expect(launched[0]?.toolOverrides).toEqual(toolOverrides);
   }),
+);
+
+it.effect.each(["checkout", "one workspace", "two workspaces"])(
+  "a project conversation launches a worker at its permission ceiling (%s)",
+  (scope) =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const project = ProjectId.make("project:client-target");
+      const storefront = ProjectId.make("project:storefront");
+      const named = scope !== "checkout";
+      const multi = scope === "two workspaces";
+      const coordinator = named
+        ? coordinationProjectThreadId("test-effort")
+        : projectCoordinatorThreadId(project);
+      const runId = RunId.make("run:coordinator");
+      const { dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "approval-required",
+        launched,
+        ...(named ? { effortCoordinator: coordinator } : {}),
+        ...(multi ? { effortWorkspaces: [project, storefront] as const } : {}),
+        callerThread: {
+          id: coordinator,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          projectId: named ? ProjectId.make("scratch-host") : project,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus",
+          },
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+          activeRunId: runId,
+          archivedAt: null,
+          deletedAt: null,
+        } as OrchestrationV2ThreadShell,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const launch = (destination?: ProjectId, runtimeMode?: RuntimeMode) =>
+        toolkit
+          .handle("t3_thread_launch", {
+            title: "Worker",
+            clientRequestId: `worker-${destination ?? "default"}`,
+            ...(destination === undefined ? {} : { projectId: destination }),
+            ...(runtimeMode === undefined ? {} : { runtimeMode }),
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      if (multi) {
+        const ambiguous = yield* launch();
+        expect(ambiguous.at(-1)?.result).toMatchObject({ code: "invalid_request" });
+        expect(launched).toHaveLength(0);
+      }
+      yield* launch(multi ? project : undefined);
+      expect(launched[0]).toMatchObject({
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+        projectId: project,
+        coordinatorRun: { threadId: coordinator, runId },
+      });
+      if (multi) {
+        yield* launch(storefront);
+        expect(launched[1]).toMatchObject({
+          projectId: storefront,
+          coordinatorRun: { threadId: coordinator, runId },
+        });
+        expect(launched[1]?.threadId).not.toEqual(launched[0]?.threadId);
+      }
+      yield* launch(multi ? project : undefined, "full-access").pipe(Effect.exit);
+      if (named) {
+        const outside = yield* toolkit
+          .handle("t3_thread_launch", { projectId: ProjectId.make("unrelated"), title: "Outside" })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+        expect(outside.at(-1)?.result).toMatchObject({
+          code: "invalid_request",
+          message: "Choose a participating workspace project ID for this task.",
+        });
+      }
+      expect(launched).toHaveLength(multi ? 2 : 1);
+    }),
 );
 
 it.effect("a launch with a model its provider does not advertise creates no thread", () =>
@@ -1512,6 +1610,28 @@ const deletedProject = (id: ProjectId) => ({
   updatedAt: "2026-01-01T00:00:00.000Z",
   deletedAt: "2026-01-01T00:00:00.000Z",
 });
+
+it.effect.each([
+  { runtimeModeCeiling: "approval-required" as const, linked: false },
+  { runtimeModeCeiling: "auto" as const, linked: true },
+])(
+  "restricts opening the project coordinator through MCP ($runtimeModeCeiling, linked $linked)",
+  (caller) =>
+    Effect.gen(function* () {
+      const { projectId, dependencies } = clientLaunchHarness({ ...caller, launched: [] });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const result = yield* toolkit
+        .handle("t3_project_open_coordinator", { projectId })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(result.at(-1)?.result).toMatchObject({ code: "capability_denied" });
+    }),
+);
 
 it.effect("deleting a project through MCP also discards its clone record", () =>
   Effect.gen(function* () {

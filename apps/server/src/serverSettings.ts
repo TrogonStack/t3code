@@ -1,5 +1,7 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  type CoordinationProject,
+  type CoordinationProjectUpdate,
   type McpServerName,
   type McpServerProjectOverride,
   ModelSelection,
@@ -320,6 +322,75 @@ function ensureProviderInstanceMutationAllowed(
   return Effect.void;
 }
 
+function appendCoordinationProject(
+  current: ServerSettings,
+  project: CoordinationProject,
+  settingsPath: string,
+): Effect.Effect<ServerSettings, ServerSettingsError> {
+  const existing = current.coordinationProjects.find(
+    (entry) => entry.id === project.id || entry.coordinatorThreadId === project.coordinatorThreadId,
+  );
+  if (existing === undefined) {
+    return Effect.succeed({
+      ...current,
+      coordinationProjects: [...current.coordinationProjects, project],
+    });
+  }
+  return existing.id === project.id &&
+    existing.title === project.title &&
+    existing.coordinatorThreadId === project.coordinatorThreadId &&
+    Equal.equals(existing.workspaceProjectIds, project.workspaceProjectIds)
+    ? Effect.succeed(current)
+    : Effect.fail(
+        new ServerSettingsError({
+          operation: "create-coordination-project",
+          settingsPath,
+          cause:
+            "The effort or coordinator already belongs to a different coordination project record.",
+        }),
+      );
+}
+
+function changeCoordinationProject(
+  current: ServerSettings,
+  input: CoordinationProjectUpdate,
+  settingsPath: string,
+): Effect.Effect<ServerSettings, ServerSettingsError> {
+  const index = current.coordinationProjects.findIndex((entry) => entry.id === input.id);
+  const project = current.coordinationProjects[index];
+  if (project === undefined)
+    return Effect.fail(
+      new ServerSettingsError({
+        operation: "update-coordination-project",
+        settingsPath,
+        cause: "Coordination project not found.",
+      }),
+    );
+  let updated: CoordinationProject;
+  if (input.action === "pin" || input.action === "unpin") {
+    if (input.occurredAt <= (project.pinUpdatedAt ?? project.pinnedAt ?? ""))
+      return Effect.succeed(current);
+    updated = {
+      ...project,
+      pinUpdatedAt: input.occurredAt,
+      pinnedAt: input.action === "pin" ? (project.pinnedAt ?? input.occurredAt) : null,
+    };
+  } else {
+    if (input.occurredAt <= (project.snoozeUpdatedAt ?? project.snoozedAt ?? ""))
+      return Effect.succeed(current);
+    updated = {
+      ...project,
+      snoozeUpdatedAt: input.occurredAt,
+      snoozedAt: input.action === "snooze" ? input.occurredAt : null,
+      snoozedUntil: input.action === "snooze" ? input.snoozedUntil : null,
+    };
+  }
+  return Effect.succeed({
+    ...current,
+    coordinationProjects: current.coordinationProjects.with(index, updated),
+  });
+}
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -331,6 +402,14 @@ export class ServerSettingsService extends Context.Service<
     readonly managedPolicy?: ManagedPolicySummary | undefined;
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    readonly addCoordinationProject: (
+      project: CoordinationProject,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    readonly updateCoordinationProject: (
+      input: CoordinationProjectUpdate,
+    ) => Effect.Effect<CoordinationProject, ServerSettingsError>;
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
@@ -401,6 +480,16 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
+    addCoordinationProject: (project) =>
+      updateTestSettings((current) => appendCoordinationProject(current, project, "test settings")),
+    updateCoordinationProject: (input) =>
+      updateTestSettings((current) =>
+        changeCoordinationProject(current, input, "test settings"),
+      ).pipe(
+        Effect.map((settings) =>
+          settings.coordinationProjects.find((project) => project.id === input.id)!,
+        ),
+      ),
     updateSettings: (patch) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
@@ -1708,6 +1797,18 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    addCoordinationProject: (project) =>
+      updateAndPersistSettings({}, (current) =>
+        appendCoordinationProject(current, project, settingsPath),
+      ),
+    updateCoordinationProject: (input) =>
+      updateAndPersistSettings({}, (current) =>
+        changeCoordinationProject(current, input, settingsPath),
+      ).pipe(
+        Effect.map((settings) =>
+          settings.coordinationProjects.find((project) => project.id === input.id)!,
+        ),
+      ),
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(

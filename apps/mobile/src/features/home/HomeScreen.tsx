@@ -108,6 +108,7 @@ import {
   useWorkspaceTabControls,
   useWorkspaceTabsSelector,
 } from "../layout/workspace/WorkspaceTabsContext";
+import { OpenProjectCoordinatorButton } from "../projects/OpenProjectCoordinatorButton";
 import { ThreadListFilters } from "./ThreadListFilters";
 import { deriveHomeEmptyState } from "./home-empty-state";
 
@@ -729,6 +730,9 @@ export function HomeScreen(props: HomeScreenProps) {
           onEnvironmentChange={props.onEnvironmentChange}
           onProjectChange={props.onProjectChange}
         />
+      ) : null}
+      {v2ScopedProjectGroup !== null ? (
+        <OpenProjectCoordinatorButton projects={v2ScopedProjectGroup.projects} />
       ) : null}
     </>
   );

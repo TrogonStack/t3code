@@ -2,6 +2,8 @@ import {
   CommandId,
   MessageId,
   type ModelSelection,
+  isProjectCoordinatorThread,
+  isCoordinationProjectThread,
   ThreadId,
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -232,13 +234,18 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const context = yield* readCaller();
         const { caller } = context;
+        const coordinator =
+          caller && isProjectCoordinatorThread(caller.projectId, caller.id) ? caller : undefined;
         // A retry with the same key replays the first launch: the ids derive
         // from the caller and the key, and the launch service replays a
         // command it already accepted.
         const commandId =
           input.clientRequestId === undefined
             ? yield* newCommandId()
-            : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+            : yield* launchCommandId(
+                coordinator?.id ?? scope.requestNamespace,
+                input.clientRequestId,
+              );
         const threadId = ThreadId.make(commandId);
         const messageId = MessageId.make(commandId);
         const attachments = input.attachments ?? [];
@@ -273,6 +280,27 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message:
               "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
           });
+        const namedCoordinator = coordinator && isCoordinationProjectThread(coordinator.id);
+        const effort = namedCoordinator
+          ? (yield* ServerSettings.ServerSettingsService.pipe(
+              Effect.flatMap((service) => service.getSettings),
+              Effect.mapError(unavailable),
+            )).coordinationProjects.find((record) => record.coordinatorThreadId === coordinator.id)
+          : undefined;
+        const destination =
+          input.projectId ??
+          (effort?.workspaceProjectIds.length === 1 ? effort.workspaceProjectIds[0] : undefined);
+        if (
+          namedCoordinator &&
+          (input.scratch ||
+            destination == null ||
+            !effort?.workspaceProjectIds.includes(destination))
+        ) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Choose a participating workspace project ID for this task.",
+          });
+        }
         const projectId =
           input.scratch === true
             ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
@@ -285,7 +313,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                     }),
                 ),
               )).projectId
-            : yield* resolveProjectId(context, input.projectId);
+            : yield* resolveProjectId(context, destination);
         // A retry of an accepted launch replays it: it keeps the model it started
         // with and skips the checks only a new launch needs, which the project
         // may no longer pass, such as a base branch deleted since.
@@ -472,9 +500,28 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             )?.supportedRuntimeModes,
           });
         }
+        const projectConversation =
+          namedCoordinator || coordinator?.projectId === projectId ? coordinator : undefined;
+        if (
+          projectConversation !== undefined &&
+          projectConversation.activeRunId === null &&
+          !replaying
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "parent_not_active",
+            message: "Launching a project worker requires an active project conversation.",
+          });
         const result = yield* ThreadMessageIntake.launchThread({
           commandId,
           threadId,
+          ...(projectConversation?.activeRunId
+            ? {
+                coordinatorRun: {
+                  threadId: projectConversation.id,
+                  runId: projectConversation.activeRunId,
+                },
+              }
+            : {}),
           projectId,
           title: firstLineTitle(input.title) ?? input.title,
           ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
@@ -649,6 +696,17 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         .pipe(Effect.mapError(unavailable));
       return { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
     }),
+  ),
+  t3_project_open_coordinator: McpToolAccess.writesOwnerWork(
+    "open the project coordinator",
+    ({ projectId }) =>
+      ThreadLaunch.ThreadLaunchService.pipe(
+        Effect.flatMap((service) => service.openProjectCoordinator(projectId)),
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+        ),
+      ),
   ),
   t3_project_read: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

@@ -26,6 +26,7 @@ import {
   ThreadId,
   TurnItemId,
   ProjectId,
+  projectCoordinatorThreadId,
   EnvironmentId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type OrchestrationV2Checkpoint,
@@ -663,6 +664,7 @@ it.each([
 });
 
 function makeLocalCommandHarness(input: {
+  readonly threadId?: ThreadId;
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
   readonly text: string;
   readonly manualContinuation?: boolean;
@@ -724,7 +726,7 @@ function makeLocalCommandHarness(input: {
 }) {
   const settledRuns: Array<string> = [];
   const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
-  const threadId = ThreadId.make("thread-native-account-command");
+  const threadId = input.threadId ?? ThreadId.make("thread-native-account-command");
   const runId = RunId.make("run-native-account-command");
   const rootNodeId = NodeId.make("root-native-account-command");
   const attemptId = RunAttemptId.make("attempt-native-account-command");
@@ -4039,7 +4041,26 @@ effectIt.effect(
       const prompt = harness.startTurn.mock.calls[0]?.[0].message.text;
       expect(prompt).toContain("Use release branches.");
       expect(prompt).not.toContain("Different rule.");
+      expect(prompt).not.toContain("You are the T3 project coordinator");
       expect(prompt).toContain("Prepare the release");
       expect(harness.projection().messages.at(-1)?.text).toBe("Prepare the release");
     }),
+);
+
+effectIt.effect("gives the project coordinator its routing role when a provider turn starts", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Take care of the open tasks",
+      threadId: projectCoordinatorThreadId(ProjectId.make("project-native-account-command")),
+      sideChat: { contextRun: "delivered" },
+    });
+    yield* harness.start;
+    const prompt = harness.startTurn.mock.calls[0]?.[0].message.text;
+    expect(prompt).toContain("T3 project coordinator");
+    expect(prompt).toContain("t3_thread_launch");
+    expect(prompt).toContain("top-level");
+    expect(prompt).toContain("t3_thread_read");
+    expect(prompt).not.toContain("task_status");
+    expect(prompt).toContain("Take care of the open tasks");
+  }),
 );

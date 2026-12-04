@@ -29,6 +29,9 @@ import {
   type ChatAttachment,
   CommandId,
   type GuestMessageId,
+  isReservedProjectCoordinatorId,
+  isCoordinationProjectThread,
+  isProjectCoordinatorThread,
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
   isOrchestrationV2WorkActive,
@@ -4321,6 +4324,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       "orchestration_v2.driver": command.modelSelection.instanceId,
     });
 
+    if (
+      isReservedProjectCoordinatorId(command.threadId) &&
+      (command.createdBy !== "system" ||
+        command.creationSource !== "server" ||
+        !isProjectCoordinatorThread(command.projectId, command.threadId))
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Open the project coordinator to create this thread.",
+      });
+    }
+
     // Tombstones reserve their ids too; recreating one would overwrite its history.
     const existing = yield* findThread(command.threadId);
     if (existing !== null) {
@@ -4353,6 +4369,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.linkOrigin === undefined || command.delegatedFrom === undefined
         ? {}
         : { delegatedFrom: command.delegatedFrom }),
+      ...(command.coordinatorRun === undefined
+        ? {}
+        : { projectCoordinatorThreadId: command.coordinatorRun.threadId }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
       lineage: {
         parentThreadId: null,
@@ -4364,6 +4383,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       createdAt: now,
       updatedAt: now,
       archivedAt: null,
+      ...(isProjectCoordinatorThread(command.projectId, command.threadId) ? { pinnedAt: now } : {}),
       settledOverride: null,
       settledAt: null,
       snoozedUntil: null,
@@ -4421,6 +4441,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       });
     }
+    return thread;
   });
 
   const dispatchThreadVisit = Effect.fn("orchestrationV2.dispatch.threadVisit")(function* (
@@ -4880,6 +4901,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} is archived.`,
       });
     }
+    if (
+      isCoordinationProjectThread(thread.id) &&
+      (command.type === "thread.pin" ||
+        command.type === "thread.unpin" ||
+        command.type === "thread.pin.reorder" ||
+        command.type === "thread.active.reorder" ||
+        command.type === "thread.unsettle" ||
+        command.type === "thread.auto-settle.set" ||
+        command.type === "thread.snooze" ||
+        command.type === "thread.unsnooze" ||
+        command.type === "thread.settle")
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause:
+          "Pin or snooze the coordination project. Its coordinator stays at the top of the effort.",
+      });
+    }
     // Reject reorder after unpin so a raced request cannot restore a cleared pin.
     if (command.type === "thread.pin.reorder" && thread.pinnedAt == null) {
       return yield* new OrchestratorDispatchError({
@@ -5057,6 +5097,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause,
         });
+      if (isReservedProjectCoordinatorId(thread.id) && command.projectId !== thread.projectId) {
+        return yield* reject("The project coordinator belongs to its original project.");
+      }
       if (
         thread.projectId !== command.expectedProjectId ||
         thread.worktreePath !== command.expectedWorktreePath
@@ -6397,6 +6440,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
     const thread = projection.thread;
+    if (isReservedProjectCoordinatorId(thread.id) && command.projectId !== thread.projectId) {
+      return yield* reject("is the coordinator for its original project.");
+    }
     if (thread.deletedAt !== null) return yield* reject("is deleted.");
     if (threadHasUnfinishedWork(projection)) {
       return yield* reject("still has work in progress. Finish or stop it first.");
@@ -6420,7 +6466,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       threadId: command.threadId,
       providerInstanceId: thread.providerInstanceId,
       occurredAt: now,
-      payload: { ...thread, projectId: command.projectId, worktreePath: null, updatedAt: now },
+      payload: {
+        ...thread,
+        ...(thread.projectId === command.projectId
+          ? {}
+          : { projectCoordinatorThreadId: undefined }),
+        projectId: command.projectId,
+        worktreePath: null,
+        updatedAt: now,
+      },
     });
   });
 
@@ -6511,6 +6565,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       "orchestration_v2.source_point_type": command.sourcePoint.type,
     });
 
+    if (isReservedProjectCoordinatorId(command.targetThreadId)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "A fork cannot replace a project coordinator.",
+      });
+    }
     const sourceProjection = yield* projectionStore
       .getThreadRecords(command.sourceThreadId, [
         "runs",
@@ -11650,6 +11711,53 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return completionPlan.parentRun?.id;
   });
 
+  const emitCreatedThreadRecord = Effect.fn("orchestrationV2.emitCreatedThreadRecord")(function* (
+    command: OrchestrationV2ServerCommand,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    parentProjection: ProjectionRecords<"attempts" | "providerTurns">,
+    parentRun: OrchestrationV2Run,
+    parentNodeId: NodeId,
+    target: Pick<OrchestrationV2AppThread, "id" | "title" | "modelSelection">,
+    targetRunId: RunId | null,
+  ) {
+    const now = yield* DateTime.now;
+    const parentProviderTurn = providerTurnForRun(parentProjection, parentRun);
+    const turnItem: OrchestrationV2TurnItem = {
+      id: idAllocator.derive.createdThreadTurnItem({ commandId: command.commandId }),
+      threadId: parentProjection.thread.id,
+      runId: parentRun.id,
+      nodeId: parentNodeId,
+      providerThreadId: parentRun.providerThreadId,
+      providerTurnId: parentProviderTurn?.id ?? null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: yield* nextTurnItemOrdinal(parentProjection),
+      status: "completed",
+      title: target.title,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      type: "thread_created",
+      targetThreadId: target.id,
+      targetRunId: targetRunId,
+      targetProviderInstanceId: target.modelSelection.instanceId,
+      targetModel: target.modelSelection.model,
+    };
+
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "turn-item.updated",
+      threadId: parentProjection.thread.id,
+      runId: parentRun.id,
+      nodeId: parentNodeId,
+      providerInstanceId: parentRun.providerInstanceId,
+      occurredAt: now,
+      payload: turnItem,
+    });
+  });
+
   const dispatchCreatedThreadRecord = Effect.fn("orchestrationV2.dispatch.createdThreadRecord")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "thread.created.record" }>,
@@ -11721,42 +11829,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
 
-      const now = yield* DateTime.now;
-      const parentProviderTurn = providerTurnForRun(parentProjection, parentRun);
-      const turnItem: OrchestrationV2TurnItem = {
-        id: idAllocator.derive.createdThreadTurnItem({ commandId: command.commandId }),
-        threadId: command.parentThreadId,
-        runId: command.parentRunId,
-        nodeId: command.parentNodeId,
-        providerThreadId: parentRun.providerThreadId,
-        providerTurnId: parentProviderTurn?.id ?? null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: yield* nextTurnItemOrdinal(parentProjection),
-        status: "completed",
-        title: targetProjection.thread.title,
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
-        type: "thread_created",
-        targetThreadId: command.targetThreadId,
-        targetRunId: command.targetRunId,
-        targetProviderInstanceId: targetProjection.thread.modelSelection.instanceId,
-        targetModel: targetProjection.thread.modelSelection.model,
-      };
-
-      yield* emit(
-        events,
+      yield* emitCreatedThreadRecord(
         command,
-      )({
-        type: "turn-item.updated",
-        threadId: command.parentThreadId,
-        runId: command.parentRunId,
-        nodeId: command.parentNodeId,
-        providerInstanceId: parentRun.providerInstanceId,
-        occurredAt: now,
-        payload: turnItem,
-      });
+        events,
+        parentProjection,
+        parentRun,
+        command.parentNodeId,
+        targetProjection.thread,
+        command.targetRunId,
+      );
     },
   );
 
@@ -16845,13 +16926,56 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let updateDelegatedCompletionOnlyRunId: RunId | undefined;
     switch (command.type) {
       case "thread.create": {
-        yield* dispatchThreadCreate(command, events);
+        const thread = yield* dispatchThreadCreate(command, events);
         const initialMessage = threadCreateInitialMessage(command);
         if (initialMessage !== undefined) {
           cancelUnsettledEffects = yield* dispatchMessage(
             withoutGuestAttribution(initialMessage),
             events,
             effects,
+          );
+        }
+        if (command.coordinatorRun !== undefined) {
+          const origin = command.coordinatorRun;
+          const parent = yield* projectionStore
+            .getRunProviderRecords(origin.threadId, origin.runId)
+            .pipe(
+              Effect.mapError(
+                (cause) => new OrchestratorProjectionError({ threadId: origin.threadId, cause }),
+              ),
+            );
+          const run = parent.runs[0];
+          const participatingWorkspace = isCoordinationProjectThread(origin.threadId)
+            ? (yield* serverSettings.getSettings.pipe(Effect.orDie)).coordinationProjects.some(
+                (effort) =>
+                  effort.coordinatorThreadId === origin.threadId &&
+                  effort.workspaceProjectIds.includes(thread.projectId),
+              )
+            : parent.thread.projectId === thread.projectId;
+          if (
+            !isProjectCoordinatorThread(parent.thread.projectId, origin.threadId) ||
+            !participatingWorkspace ||
+            parent.thread.archivedAt !== null ||
+            parent.thread.deletedAt !== null ||
+            run === undefined ||
+            run.rootNodeId === null ||
+            !isActiveRun(run)
+          ) {
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: "The project conversation is no longer active.",
+            });
+          }
+          const workerRun = (yield* Ref.get(events)).find((event) => event.type === "run.created");
+          yield* emitCreatedThreadRecord(
+            command,
+            events,
+            parent,
+            run,
+            run.rootNodeId,
+            thread,
+            workerRun?.payload.id ?? null,
           );
         }
         break;
@@ -17308,10 +17432,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchThreadMergeBack(command, events);
         break;
       case "delegated_task.request":
-        yield* dispatchDelegatedTaskRequest(command, events, effects);
-        break;
       case "delegated_task.remote.request":
-        yield* dispatchRemoteDelegatedTaskRequest(command, events);
+        if (isReservedProjectCoordinatorId(command.parentThreadId)) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause:
+              "Use t3_thread_launch from a project conversation. Each worker can delegate its own tasks.",
+          });
+        }
+        if (command.type === "delegated_task.request") {
+          yield* dispatchDelegatedTaskRequest(command, events, effects);
+        } else {
+          yield* dispatchRemoteDelegatedTaskRequest(command, events);
+        }
         break;
       case "thread.handoff.update":
         yield* dispatchThreadHandoffUpdate(command, events);
@@ -17760,6 +17894,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       commandThreadId(command),
       dispatchWithReceiptEffect(command, dispatchStartedAtMs),
     );
+    if (
+      command.type === "thread.create" &&
+      command.coordinatorRun !== undefined &&
+      !isReservedProjectCoordinatorId(command.threadId) &&
+      isProjectCoordinatorThread(command.projectId, command.coordinatorRun.threadId)
+    ) {
+      return yield* threadDispatch.withLock(command.coordinatorRun.threadId, dispatch);
+    }
     if (command.type === "thread.create" && command.importedNativeThread !== undefined) {
       // Separate app thread locks cannot serialize the check and write of a shared provider ID.
       return yield* nativeImportLocks.withLock(

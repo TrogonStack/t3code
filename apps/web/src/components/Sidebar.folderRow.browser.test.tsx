@@ -1,4 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
+import { projectCoordinatorThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -12,6 +14,7 @@ import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
+  PROJECT_ID,
   installFakeEnvironment,
   threadWithHistory,
   type FakeDriver,
@@ -33,10 +36,15 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
-it("offers snooze on an active thread row inside a boring sidebar folder", async () => {
+it("pins the project conversation first and offers snooze on an ordinary thread inside a folder", async () => {
   await page.viewport(1400, 900);
   const thread = threadWithHistory("snoozable", 1);
-  using _environment = installFakeEnvironment([thread]);
+  const coordinator = {
+    ...threadWithHistory(projectCoordinatorThreadId(PROJECT_ID), 0),
+    title: "Project conversation",
+    pinnedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+  };
+  using _environment = installFakeEnvironment([thread, coordinator]);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     boringSidebarEnabled: true,
@@ -45,6 +53,11 @@ it("offers snooze on an active thread row inside a boring sidebar folder", async
   const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
   await router.load();
   await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect
+    .element(
+      page.getByTestId("sidebar-row-folder").first().getByText(coordinator.title, { exact: true }),
+    )
+    .toBeVisible();
   const row = page.getByTestId("sidebar-row-folder").filter({ hasText: thread.title });
   await expect.element(row.getByRole("button", { name: "Settle thread" })).toBeInTheDocument();
   await expect.element(row.getByRole("button", { name: "Snooze thread" })).toBeInTheDocument();

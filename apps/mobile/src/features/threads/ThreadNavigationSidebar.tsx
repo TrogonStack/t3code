@@ -2,6 +2,7 @@ import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
+import { OpenProjectCoordinatorButton } from "../projects/OpenProjectCoordinatorButton";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import {
   useAppearancePreferences,
@@ -637,6 +638,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     </View>
   );
 
+  const coordinatorButton =
+    selectedProjectScope !== null ? (
+      <OpenProjectCoordinatorButton projects={selectedProjectScope.projects} />
+    ) : null;
   if (Platform.OS === "ios") {
     return (
       <>
@@ -647,6 +652,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
               <AnimatedLegendList
                 renderScrollComponent={NativeScrollView}
                 itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
+                ListHeaderComponent={coordinatorButton}
                 data={listItems}
                 drawDistance={500}
                 estimatedItemSize={64}
@@ -704,6 +710,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
               {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- The Android sidebar has no native header to register with. */}
               <AnimatedLegendList
                 itemLayoutAnimation={THREAD_LIST_ROW_LAYOUT}
+                ListHeaderComponent={coordinatorButton}
                 data={listItems}
                 drawDistance={500}
                 estimatedItemSize={64}

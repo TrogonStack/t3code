@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isReservedProjectCoordinatorId,
   type OrchestrationV2ThreadShell,
   ProjectId,
   type ThreadId,
@@ -128,6 +129,11 @@ const make = Effect.gen(function* () {
     }
 
     for (const candidate of moveSet.values()) {
+      if (isReservedProjectCoordinatorId(candidate.id)) {
+        return yield* new ThreadWorkspaceError({
+          reason: "The project coordinator belongs to its original project.",
+        });
+      }
       const records = yield* threads
         .getThreadRecords(candidate.id, ["runs", "runtimeRequests"], { turnItemTypes: [] })
         .pipe(Effect.mapError(fail(`Could not read "${candidate.title}".`)));
@@ -220,6 +226,15 @@ const make = Effect.gen(function* () {
             blocker === "unfinished-work"
               ? "Finish or stop the thread's current work before moving it."
               : "This thread is still saving a checkpoint. Try again after it finishes.",
+        });
+      }
+      if (
+        isReservedProjectCoordinatorId(threadId) &&
+        (target.type === "scratch" ||
+          (target.type === "project" && target.projectId !== thread.projectId))
+      ) {
+        return yield* new ThreadWorkspaceError({
+          reason: "The project coordinator belongs to its original project.",
         });
       }
       const projectId =

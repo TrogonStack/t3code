@@ -9,6 +9,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Duration from "effect/Duration";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -1262,6 +1263,11 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
+export const MAX_PROJECT_INSTRUCTIONS_LENGTH = 16_000;
+export const ProjectInstructions = TrimmedString.check(
+  Schema.isMaxLength(MAX_PROJECT_INSTRUCTIONS_LENGTH),
+);
+
 export const ProjectProviderInstanceOverride = Schema.Struct({
   enabled: Schema.optionalKey(Schema.Boolean),
 });
@@ -1270,6 +1276,7 @@ export type ProjectProviderInstanceOverride = typeof ProjectProviderInstanceOver
 /** Absent keys inherit; null is a value for nullable settings.
  * providerInstances overrides fields per instance; other keys replace the whole setting. */
 export const ProjectSettingsOverrides = Schema.Struct({
+  projectInstructions: Schema.optionalKey(ProjectInstructions),
   worktreeCleanup: Schema.optionalKey(WorktreeCleanup),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
@@ -1303,7 +1310,10 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
-} satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
+} satisfies Record<
+  ProjectScopedServerSettingKey | "providerInstances" | "projectInstructions",
+  unknown
+>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
 // Whole-entry writers must round-trip unknown keys; keep the type closed to catch misspellings.
@@ -1433,7 +1443,57 @@ export const CloudSpeechCredentials = Schema.Struct({
   openrouter: CloudSpeechCredential,
 });
 
+const CoordinationProjectTimestamp = Schema.String.check(
+  Schema.makeFilter((value) => {
+    const time = DateTime.make(value);
+    return (
+      (Option.isSome(time) && DateTime.formatIso(time.value) === value) ||
+      "Expected a UTC timestamp with millisecond precision"
+    );
+  }),
+);
+const OptionalCoordinationProjectTime = Schema.optionalKey(
+  Schema.NullOr(CoordinationProjectTimestamp),
+);
+
+export const CoordinationProject = Schema.Struct({
+  pinnedAt: OptionalCoordinationProjectTime,
+  snoozedAt: OptionalCoordinationProjectTime,
+  snoozedUntil: OptionalCoordinationProjectTime,
+  pinUpdatedAt: OptionalCoordinationProjectTime,
+  snoozeUpdatedAt: OptionalCoordinationProjectTime,
+  id: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  coordinatorThreadId: ThreadId,
+  workspaceProjectIds: Schema.Array(ProjectId).check(
+    Schema.isMinLength(1),
+    Schema.makeFilter(
+      (ids) => new Set(ids).size === ids.length || "Expected distinct workspace projects",
+    ),
+  ),
+});
+export type CoordinationProject = typeof CoordinationProject.Type;
+
+const effortUpdateFields = { id: TrimmedNonEmptyString, occurredAt: CoordinationProjectTimestamp };
+export const CoordinationProjectUpdate = Schema.Union([
+  Schema.Struct({ ...effortUpdateFields, action: Schema.Literals(["pin", "unpin", "unsnooze"]) }),
+  Schema.Struct({
+    ...effortUpdateFields,
+    action: Schema.Literal("snooze"),
+    snoozedUntil: CoordinationProjectTimestamp,
+  }).check(
+    Schema.makeFilter(
+      (input) =>
+        input.snoozedUntil > input.occurredAt || "Choose a wake time after the snooze time",
+    ),
+  ),
+]);
+export type CoordinationProjectUpdate = typeof CoordinationProjectUpdate.Type;
+
 export const ServerSettings = Schema.Struct({
+  coordinationProjects: Schema.Array(CoordinationProject).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -1819,6 +1879,8 @@ export const resolveIdleCompaction = (
 };
 
 export const ServerSettingsOperation = Schema.Literals([
+  "create-coordination-project",
+  "update-coordination-project",
   "normalize",
   "check-exists",
   "create-provider-instance",
@@ -1889,6 +1951,9 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  setProjectInstructions: Schema.optionalKey(
+    Schema.Struct({ projectId: ProjectId, instructions: Schema.NullOr(ProjectInstructions) }),
+  ),
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
   ),
