@@ -113,7 +113,7 @@ export const repairStaleForkMigrations = Effect.fn("repairStaleForkMigrations")(
   );
 });
 
-export const hasPendingForkMigrations = Effect.fn("hasPendingForkMigrations")(function* () {
+const hasPendingForkMigrations = Effect.fn("hasPendingForkMigrations")(function* () {
   const sql = yield* SqlClient.SqlClient;
   if ((yield* findStaleRows()).length > 0) return true;
   if (!(yield* tableExists(FORK_MIGRATIONS_TABLE))) return true;
