@@ -3774,6 +3774,11 @@ export default function ChatView(props: ChatViewProps) {
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
+              coordinationProjectTitle={
+                serverConfig?.settings.coordinationProjects?.find(
+                  (effort) => effort.coordinatorThreadId === activeThread.id,
+                )?.title
+              }
               activeThreadLinkOrigin={activeThreadShell?.linkOrigin?.label ?? null}
               activeProject={activeProject ?? null}
               parentThreadLink={headerParentThreadLink}

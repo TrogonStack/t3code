@@ -24,6 +24,7 @@ import {
 import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 import {
   type ContextMenuItem,
+  isCoordinationProjectThread,
   type EnvironmentId,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
@@ -360,6 +361,7 @@ export function resolveSidebarReorderableThreadKeys(input: {
     // Config is cached for offline rendering, so its presence does not make a row writable.
     if (
       !connectedEnvironmentIds.has(thread.environmentId) ||
+      isCoordinationProjectThread(thread.id) ||
       !input.serverConfigs.has(thread.environmentId)
     ) {
       continue;

@@ -274,6 +274,7 @@ function pickOverrideKeys(entry: ProjectSettingsOverrides | undefined, known: bo
 function mergeProjectSettingsOverridesPatch(
   current: Readonly<Record<string, ProjectSettingsOverrides>>,
   patch: Readonly<Record<string, ProjectSettingsOverrides | null>>,
+  instructionsEdit: ServerSettingsPatch["setProjectInstructions"],
 ): Record<string, ProjectSettingsOverrides> {
   const next = new Map(Object.entries(current));
   for (const [projectId, entry] of Object.entries(patch)) {
@@ -282,14 +283,26 @@ function mergeProjectSettingsOverridesPatch(
       continue;
     }
     const storedProviderInstances = current[projectId]?.providerInstances;
+    const storedInstructions = current[projectId]?.projectInstructions;
     next.set(projectId, {
       // Preserve downgraded storage, but reject new unknown writes so clients can detect unsupported settings.
       ...pickOverrideKeys(current[projectId], false),
+      ...(storedInstructions === undefined ? {} : { projectInstructions: storedInstructions }),
       ...pickOverrideKeys(entry, true),
       ...(Object.hasOwn(entry, "providerInstances") || storedProviderInstances === undefined
         ? {}
         : { providerInstances: storedProviderInstances }),
     });
+  }
+  if (instructionsEdit !== undefined) {
+    const { projectId, instructions } = instructionsEdit;
+    const { projectInstructions: _previous, ...otherOverrides } = next.get(projectId) ?? {};
+    next.set(
+      projectId,
+      instructions === null
+        ? otherOverrides
+        : { ...otherOverrides, projectInstructions: instructions },
+    );
   }
   return Object.fromEntries(next);
 }
@@ -411,6 +424,7 @@ export function applyServerSettingsPatch(
     mcpServers: mcpServersPatch,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
+    setProjectInstructions,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
     projectAutoPullOverrides: _legacyAutoPull,
     projectScriptOverrides: _legacyScripts,
@@ -590,13 +604,14 @@ export function applyServerSettingsPatch(
           },
         }
       : {}),
-    ...(projectSettingsOverridesPatch !== undefined
+    ...(projectSettingsOverridesPatch !== undefined || setProjectInstructions !== undefined
       ? {
           projectSettingsOverrides: Object.fromEntries(
             Object.entries(
               mergeProjectSettingsOverridesPatch(
                 current.projectSettingsOverrides,
-                projectSettingsOverridesPatch,
+                projectSettingsOverridesPatch ?? {},
+                setProjectInstructions,
               ),
             ).filter(([, entry]) => Object.keys(entry).length > 0),
           ),

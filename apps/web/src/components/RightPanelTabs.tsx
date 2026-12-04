@@ -780,7 +780,10 @@ function SideChatTabIcon(props: { environmentId: EnvironmentId | null; threadId:
     props.environmentId === null ? null : scopeThreadRef(props.environmentId, props.threadId),
   );
   const state = sideChatTabState(shell);
-  const Icon = shell !== null && shell.lineage.sideChat !== true ? Bot : MessagesSquare;
+  const Icon =
+    shell?.lineage.relationshipToParent === "subagent" && !shell.lineage.sideChat
+      ? Bot
+      : MessagesSquare;
   return (
     <>
       <Icon className="size-3 shrink-0" />
@@ -1066,9 +1069,9 @@ function RightPanelTab(
   const title =
     sideChatShell === null
       ? props.title
-      : sideChatShell.lineage.sideChat === true
-        ? sideChatShell.title
-        : formatSubagentDisplayTitle(sideChatShell.title);
+      : sideChatShell.lineage.relationshipToParent === "subagent" && !sideChatShell.lineage.sideChat
+        ? formatSubagentDisplayTitle(sideChatShell.title)
+        : sideChatShell.title;
   const sideChatState = sideChatTabState(sideChatShell);
   const content = (
     <>

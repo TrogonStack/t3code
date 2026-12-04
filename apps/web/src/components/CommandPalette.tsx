@@ -130,6 +130,8 @@ import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
+import { useOpenProjectCoordinator } from "~/hooks/useOpenProjectCoordinator";
+import { requestCoordinationProject } from "./CreateCoordinationProjectDialog";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -552,7 +554,8 @@ function OpenCommandPaletteDialog(props: {
         : null;
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(referenceThreadRef);
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
-  const activeThreadServerConfig = useServerConfigs().get(
+  const serverConfigs = useServerConfigs();
+  const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
   const canShareActiveThreadWithGuest = useAtomValue(
@@ -697,6 +700,11 @@ function OpenCommandPaletteDialog(props: {
     defaultProjectRef,
     handleNewThread,
   });
+  const openCoordinator = useOpenProjectCoordinator();
+  const canOpenCoordinator = useEnvironmentScope(
+    contextualProjectRef?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
   const projectPickerEntries = buildSidebarProjectPickerEntries({
     groups: pickableProjectGroups(projectGroups),
     preferredProjectRef: contextualProjectRef,
@@ -1781,6 +1789,22 @@ function OpenCommandPaletteDialog(props: {
     },
   };
   actionItems.push(addProjectAction);
+  const effortEnvironmentId = contextualProjectRef?.environmentId ?? primaryEnvironmentId;
+  if (
+    effortEnvironmentId &&
+    readEnvironmentScope(effortEnvironmentId, AuthOrchestrationOperateScope) &&
+    serverConfigs.get(effortEnvironmentId)?.environment.capabilities.coordinationProjects &&
+    projects.some((p) => p.environmentId === effortEnvironmentId && !p.archivedAt && !p.isScratch)
+  ) {
+    actionItems.push({
+      kind: "action",
+      value: "action:create-coordination-project",
+      searchTerms: ["new", "coordination project", "effort", "coordinator"],
+      title: gt`New coordination project`,
+      icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
+      run: async () => requestCoordinationProject(effortEnvironmentId),
+    });
+  }
 
   if (wslAddProjectEnvironmentOption) {
     actionItems.push({
@@ -1938,6 +1962,24 @@ function OpenCommandPaletteDialog(props: {
           ),
         )
       : null) ?? null;
+  if (
+    contextualProjectRef &&
+    currentProjectGroup &&
+    !currentProjectGroup.archived &&
+    canOpenCoordinator &&
+    serverConfigs.get(contextualProjectRef.environmentId)?.environment.capabilities
+      .projectCoordinator === true
+  ) {
+    actionItems.push({
+      kind: "action",
+      value: "action:open-project-coordinator",
+      searchTerms: ["project", "conversation", "coordinator", "threads"],
+      title: gt`Open project conversation`,
+      description: currentProjectGroup.displayName,
+      icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+      run: () => openCoordinator(contextualProjectRef),
+    });
+  }
   if (currentProjectGroup && canPinProjectGroup(currentProjectGroup)) {
     actionItems.push({
       kind: "action",

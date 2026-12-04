@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import projectCoordinatorWorkers from "./ForkMigrations/003_ProjectCoordinatorWorkers.ts";
 import { hasPendingMigrations, runMigrations, type RunMigrationsOptions } from "./Migrations.ts";
 
 // Fork-only schema lives in its own ledger so fork and upstream migration ids never collide.
@@ -59,14 +60,16 @@ const forkMigrationEntries = [
       `;
     }),
   ],
+  [3, "ProjectCoordinatorWorkers", projectCoordinatorWorkers],
 ] as const;
 
 const latestForkMigrationId = Math.max(...forkMigrationEntries.map(([id]) => id));
 
-// Builds from source briefly recorded the fork schema as upstream ids 127 and 128.
+// Older source builds used upstream ids for fork-only migrations.
 const staleForkRows = [
   { upstreamId: 127, name: "ManagedWorkspaceSlots", forkId: 1 },
   { upstreamId: 128, name: "ManagedWorkspaceGuestLeases", forkId: 2 },
+  { upstreamId: 129, name: "ProjectCoordinatorWorkers", forkId: 3 },
 ] as const;
 
 const tableExists = Effect.fn("tableExists")(function* (name: string) {
@@ -79,7 +82,7 @@ const findStaleRows = Effect.fn("findStaleForkRows")(function* () {
   const sql = yield* SqlClient.SqlClient;
   if (!(yield* tableExists("effect_sql_migrations"))) return [];
   const recorded = yield* sql<{ readonly migration_id: number; readonly name: string }>`
-    SELECT migration_id, name FROM effect_sql_migrations WHERE migration_id IN (127, 128)
+    SELECT migration_id, name FROM effect_sql_migrations WHERE migration_id IN (127, 128, 129)
   `;
   return staleForkRows.filter((stale) =>
     recorded.some((row) => row.migration_id === stale.upstreamId && row.name === stale.name),

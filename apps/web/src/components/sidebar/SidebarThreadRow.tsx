@@ -31,6 +31,7 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import {
   AuthOrchestrationOperateScope,
+  isProjectCoordinatorThread,
   type ContextMenuSource,
   type EnvironmentId,
   type EnvironmentMachineKind,
@@ -52,6 +53,7 @@ import {
   FolderGit2Icon,
   GitBranchIcon,
   MessageCircleQuestionIcon,
+  MessagesSquareIcon,
   PinIcon,
   PinOffIcon,
   ShieldQuestionIcon,
@@ -1212,6 +1214,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     (["top", "middle", "bottom"] as const).some((line) =>
       props.layout[line].some((token) => token.id === "title" && token.form === "wrap"),
     );
+  const coordinatorIcon = isProjectCoordinatorThread(thread.projectId, thread.id) ? (
+    <MessagesSquareIcon aria-hidden className="size-4 shrink-0 text-primary" />
+  ) : null;
   const title = isRenaming ? (
     <ThreadRenameInput
       title={renamingTitle}
@@ -1609,6 +1614,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "title":
         return (
           <>
+            {coordinatorIcon}
             {title}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
@@ -1779,6 +1785,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             )}
             {draftIndicator}
+            {coordinatorIcon}
             {title}
             {multiline ? titleLineItems : null}
             {pinIndicator}

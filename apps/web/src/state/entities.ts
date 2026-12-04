@@ -143,7 +143,7 @@ export function useAllEnvironmentProjectSnapshotsReady(): boolean {
 
 /** Tasks linked environments run for a listed thread, by thread key; lists show them under it. */
 export function useDelegatedUnderParent(): ReadonlySet<string> {
-  return useAtomValue(environmentThreadShells.delegatedUnderParentAtom);
+  return useAtomValue(environmentThreadShells.navigationUnderParentAtom);
 }
 
 export function useThreadShellsForProjectRefs(
@@ -417,7 +417,7 @@ export function readThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
 }
 
 export function readDelegatedUnderParent(): ReadonlySet<string> {
-  return appAtomRegistry.get(environmentThreadShells.delegatedUnderParentAtom);
+  return appAtomRegistry.get(environmentThreadShells.navigationUnderParentAtom);
 }
 
 function shellParentThreadId(

@@ -569,3 +569,13 @@ describe("server model preferences", () => {
     expect(decodeServerSettingsPatch(input)).toEqual(input);
   });
 });
+
+it("bounds standing project instructions on the settings patch", () => {
+  const patch = (projectInstructions: string) => ({
+    projectSettingsOverrides: { project: { projectInstructions } },
+  });
+  expect(decodeServerSettingsPatch(patch("Use release branches."))).toEqual(
+    patch("Use release branches."),
+  );
+  expect(() => decodeServerSettingsPatch(patch("x".repeat(16_001)))).toThrow();
+});

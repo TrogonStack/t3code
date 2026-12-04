@@ -6,7 +6,7 @@ import {
   planPinnedReorder,
 } from "@t3tools/client-runtime/state/thread-sort";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { isCoordinationProjectThread, type EnvironmentId } from "@t3tools/contracts";
 import { msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -100,7 +100,11 @@ export function createThreadMovePlanner(input: {
   ]);
   const writableIds = new Set(
     (input.allThreads ?? input.ordered)
-      .filter((row) => input.reorderableEnvironmentIds.has(row.environmentId))
+      .filter(
+        (row) =>
+          input.reorderableEnvironmentIds.has(row.environmentId) &&
+          !isCoordinationProjectThread(row.id),
+      )
       .map(rowId),
   );
   return (movedId: string, direction: ThreadMoveDestination) => {
@@ -148,7 +152,11 @@ export function computeThreadMoveAvailability(input: {
   for (const row of input.allThreads ?? input.ordered) {
     const id = rowId(row);
     keysById.set(id, storedKey(row, input.section));
-    if (input.reorderableEnvironmentIds.has(row.environmentId)) writableIds.add(id);
+    if (
+      input.reorderableEnvironmentIds.has(row.environmentId) &&
+      !isCoordinationProjectThread(row.id)
+    )
+      writableIds.add(id);
   }
   for (const row of rows) keysById.set(rowId(row), rowOrder(row, input.section).key);
   const reservedKeys = new Set<string>();

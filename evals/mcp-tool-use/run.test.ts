@@ -952,6 +952,24 @@ it("lists and reads world PRs in their own state, with the diff when asked", () 
   assert.nestedPropertyVal(read.conversation, "comments[0].author", "mark");
 });
 
+it("models the MCP launch receipt for an ordinary project worker", () => {
+  const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  const sample = makeSample(childCase, base);
+  const projectId = "demo";
+  const modelSelection = { instanceId: "codex", model: "gpt-6.1-sol" };
+  const idle = t3Default(sample, "t3_thread_launch", { projectId, title: "CSV", modelSelection });
+  expect(idle).toMatchObject({ projectId, modelSelection, runId: null, status: null });
+  const running = t3Default(sample, "t3_thread_launch", {
+    title: "Installer",
+    message: "Fix the installer",
+  });
+  expect(running).toMatchObject({
+    modelSelection: { instanceId: "claudeAgent", model: base.model },
+    status: "starting",
+  });
+  expect(running).not.toHaveProperty("taskId");
+});
+
 it("gives each launched thread its own id, and reading it back shows that thread's brief", () => {
   const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
   const sample = makeSample(childCase, base);

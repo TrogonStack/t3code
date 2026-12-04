@@ -23,10 +23,11 @@ const ledger = (table: string) =>
 const forkLedger: Array<readonly [number, string]> = [
   [1, "ManagedWorkspaceSlots"],
   [2, "ManagedWorkspaceGuestLeases"],
+  [3, "ProjectCoordinatorWorkers"],
 ];
 
 describe("fork migrations", () => {
-  it.effect("a fresh database gets upstream migrations and both fork migrations", () =>
+  it.effect("a fresh database gets upstream and fork migrations", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       assert.isTrue(yield* hasPendingAnyMigrations());
@@ -46,35 +47,39 @@ describe("fork migrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("moves stale fork rows 127 and 128 to the fork ledger and keeps the data", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      // A from-source fork build: upstream through 126, then the fork's schema recorded as 127 and 128.
-      yield* runMigrations({ toMigrationInclusive: 126 });
-      yield* runForkMigrations();
-      yield* sql`DROP TABLE fork_sql_migrations`;
-      yield* sql`
+  it.effect.each([false, true])(
+    "repairs legacy fork ids while keeping managed slots (coordinator backfill present: %s)",
+    (hadCoordinator) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        // A from-source fork build: upstream through 126, then the fork's schema recorded as 127 and 128.
+        yield* runMigrations({ toMigrationInclusive: 126 });
+        yield* runForkMigrations();
+        yield* sql`DROP TABLE fork_sql_migrations`;
+        yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name) VALUES
           (127, 'ManagedWorkspaceSlots'), (128, 'ManagedWorkspaceGuestLeases')
       `;
-      yield* sql`
+        if (hadCoordinator)
+          yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (129, 'ProjectCoordinatorWorkers')`;
+        yield* sql`
         INSERT INTO managed_workspace_slots (
           reservation_id, thread_id, preparation_id, project_root, binary, pool_config,
           pool_root, slot_count, repository, commit_sha, branch, path
         ) VALUES ('r1', 't1', 'p1', '/root', 'bin', 'cfg', '/pool', 1, 'repo', 'sha', 'main', '/slot')
       `;
 
-      assert.isTrue(yield* hasPendingAnyMigrations());
-      yield* runAllMigrations();
+        assert.isTrue(yield* hasPendingAnyMigrations());
+        yield* runAllMigrations();
 
-      assert.deepStrictEqual(yield* ledger("effect_sql_migrations"), migrationManifest);
-      assert.deepStrictEqual(yield* ledger("fork_sql_migrations"), forkLedger);
-      const rows = yield* sql<{ readonly reservation_id: string }>`
+        assert.deepStrictEqual(yield* ledger("effect_sql_migrations"), migrationManifest);
+        assert.deepStrictEqual(yield* ledger("fork_sql_migrations"), forkLedger);
+        const rows = yield* sql<{ readonly reservation_id: string }>`
         SELECT reservation_id FROM managed_workspace_slots
       `;
-      assert.deepStrictEqual(rows, [{ reservation_id: "r1" }]);
-      assert.isFalse(yield* hasPendingAnyMigrations());
-    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+        assert.deepStrictEqual(rows, [{ reservation_id: "r1" }]);
+        assert.isFalse(yield* hasPendingAnyMigrations());
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect("repairs by id and name only", () =>

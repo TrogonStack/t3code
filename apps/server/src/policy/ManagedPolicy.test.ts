@@ -63,6 +63,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
     assert.include(paths, "backgroundActivity.overrides.pauseWhenOnBattery");
     assert.notInclude(paths, "backgroundActivity.overrides");
     assert.notInclude(paths, "projectSettingsOverrides");
+    assert.notInclude(paths, "coordinationProjects");
     assert.notInclude(paths, "compactIdleThreads");
     assert.notOk(paths.some((path) => path.startsWith("observability")));
     for (const [path, value] of listed) {

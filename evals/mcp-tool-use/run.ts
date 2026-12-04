@@ -54,6 +54,7 @@ import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
+import { projectTurnContext } from "../../apps/server/src/orchestration-v2/projectTurnContext.ts";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
@@ -358,6 +359,7 @@ export const McpToolUseCase = Schema.Struct({
     forge: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
+    projectCoordinator: Schema.optional(Schema.Boolean),
     context: Schema.optional(Schema.String),
     priorTurns: Schema.optional(
       Schema.Array(
@@ -1271,8 +1273,12 @@ export const buildMessages = (sample: Sample) => {
     testCase.promptContext === undefined
       ? testCase.prompt
       : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
-  const prompt =
-    sideChatContext === undefined ? userText : withInlineContext(sideChatContext, userText);
+  const prompt = withInlineContext(
+    [sideChatContext, projectTurnContext(testCase.setup.projectCoordinator === true)]
+      .filter(Boolean)
+      .join("\n\n"),
+    userText,
+  );
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
   if (testCase.prompt !== "")
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));
@@ -1445,8 +1451,24 @@ export const t3Default = (
     };
   };
   switch (name) {
-    case "t3_thread_launch":
-      return newThread(input, input.message);
+    case "t3_thread_launch": {
+      const thread = newThread(input, input.message);
+      const run = "runId" in thread ? thread : null;
+      return {
+        threadId: thread.threadId,
+        link: formatThreadLink(
+          { environmentId: EVAL_ENVIRONMENT_ID, threadId: ThreadId.make(thread.threadId) },
+          thread.title,
+        ),
+        projectId: input.projectId ?? "project-1",
+        modelSelection: input.modelSelection ?? {
+          instanceId: sample.base.codex ? "codex" : "claudeAgent",
+          model: sample.base.model,
+        },
+        runId: run?.runId ?? null,
+        status: run?.status ?? null,
+      };
+    }
     case "create_threads":
       return {
         threads: (Array.isArray(input.threads) ? input.threads : []).map((request) => {
