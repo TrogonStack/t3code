@@ -10,8 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import migration from "../persistence/Migrations/127_ManagedWorkspaceSlots.ts";
-import guestMigration from "../persistence/Migrations/128_ManagedWorkspaceGuestLeases.ts";
+import { runForkMigrations } from "../persistence/ForkMigrations.ts";
 import * as ManagedWorkspaceSlots from "./ManagedWorkspaceSlots.ts";
 
 const fixtureLayer = Layer.mergeAll(
@@ -27,8 +26,7 @@ it.live(
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const sql = yield* SqlClient.SqlClient;
-      yield* migration;
-      yield* guestMigration;
+      yield* runForkMigrations();
       yield* sql`
       CREATE TABLE orchestration_v2_projection_threads (
         thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL
@@ -168,8 +166,7 @@ it.live.each(["reconnect", "rollback before grant"] as const)(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      yield* migration;
-      yield* guestMigration;
+      yield* runForkMigrations();
       const fixture = yield* fs.realPath(
         yield* fs.makeTempDirectoryScoped({ prefix: "t3-managed-guest-" }),
       );

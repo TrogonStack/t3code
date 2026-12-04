@@ -254,6 +254,8 @@ export function makeGuestGitCheckpoints(workspace: GuestWorkspace, cwd: string) 
       resolveCommit("GuestGitCheckpoints.hasCheckpointRef", input.checkpointRef).pipe(
         Effect.map((commit) => commit !== null),
       ),
+    // Not implemented for guests: false makes each capture stage the checkout in full.
+    copyCheckpointRefIfUnchanged: () => Effect.succeed(false),
     copyCheckpointRef: Effect.fn("GuestGitCheckpoints.copyCheckpointRef")(function* (input) {
       const operation = "GuestGitCheckpoints.copyCheckpointRef";
       const source = yield* resolveCommit(operation, input.fromCheckpointRef);
