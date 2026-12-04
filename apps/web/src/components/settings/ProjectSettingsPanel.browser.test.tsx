@@ -10,6 +10,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
+  ThreadId,
   ProviderInstanceId,
   type AuthEnvironmentScope,
   type AuthSessionState,
@@ -52,6 +53,7 @@ const state = vi.hoisted(() => ({
         input: DeleteProjectInput;
       }) => Promise<AsyncResult.Success<void>>
     >(),
+  openCoordinator: vi.fn(),
   confirm: vi.fn<() => Promise<boolean>>(),
   releaseUploads: vi.fn(),
   clearDraft: vi.fn(),
@@ -101,6 +103,7 @@ vi.mock(import("~/state/projects"), async (original) => {
     ...actual,
     projectEnvironment: {
       ...actual.projectEnvironment,
+      openCoordinator: "openCoordinator",
       update: "update",
       delete: "delete",
     } as unknown as typeof actual.projectEnvironment,
@@ -108,7 +111,7 @@ vi.mock(import("~/state/projects"), async (original) => {
 });
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
-  useAtomCommand: ((command: "update" | "delete") => state[command]) as never,
+  useAtomCommand: ((command: "update" | "delete" | "openCoordinator") => state[command]) as never,
 }));
 vi.mock(import("~/hooks/useSettings"), async (original) => ({
   ...(await original()),
@@ -166,7 +169,10 @@ const environments = [primaryId, remoteId].map((environmentId) => ({
   serverConfig: {
     keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
     settings: DEFAULT_SERVER_SETTINGS,
-    environment: { platform: { machine: "server" }, capabilities: { projectOrganization: true } },
+    environment: {
+      platform: { machine: "server" },
+      capabilities: { projectOrganization: true, projectCoordinator: true },
+    },
   },
 }));
 const session = (scopes: ReadonlyArray<AuthEnvironmentScope>): AuthSessionState => ({
@@ -226,6 +232,9 @@ function setup() {
     for (const listener of state.projectListeners) listener();
     return AsyncResult.success(undefined);
   });
+  state.openCoordinator.mockResolvedValue(
+    AsyncResult.success({ threadId: ThreadId.make("coordinator") }),
+  );
   state.delete.mockResolvedValue(AsyncResult.success(undefined));
   state.confirm.mockResolvedValue(true);
   useComposerDraftStore.setState({ clearProjectDraftThreadId: state.clearDraft });
@@ -267,8 +276,12 @@ async function mountPanel(search: Omit<SettingsScopeSearch, "project"> = {}) {
   for (const [name, value] of Object.entries(search)) {
     if (value !== undefined) query.set(name, value);
   }
+  const threadRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/$environmentId/$threadId",
+  });
   const router = createRouter({
-    routeTree: rootRoute.addChildren([settingsRoute.addChildren([projectsRoute])]),
+    routeTree: rootRoute.addChildren([settingsRoute.addChildren([projectsRoute]), threadRoute]),
     history: createMemoryHistory({ initialEntries: [`/settings/projects?${query}`] }),
   });
   await router.load();
@@ -352,6 +365,24 @@ async function expectProjectAccessDeniedToast(title: string) {
 }
 
 describe("project organization", () => {
+  it("opens the coordinator for the selected checkout on its own machine", async () => {
+    setup();
+    await grant(primaryId, AsyncResult.success(session([])));
+    await using screen = await mountPanel({ machine: remoteId });
+    const open = screen.container.querySelector<HTMLButtonElement>(
+      '[aria-label="Open project coordinator"]',
+    );
+    expect(open).toBeInstanceOf(HTMLButtonElement);
+    await userEvent.click(open!);
+    await vi.waitFor(() =>
+      expect(screen.router.state.location.pathname).toBe("/remote/coordinator"),
+    );
+    expect(state.openCoordinator).toHaveBeenCalledExactlyOnceWith({
+      environmentId: remoteId,
+      input: { projectId: ProjectId.make("project-remote") },
+    });
+  });
+
   it("archives the checkout on every machine while one machine is picked", async () => {
     setup();
     await using _screen = await mountPanel({ machine: primaryId });
