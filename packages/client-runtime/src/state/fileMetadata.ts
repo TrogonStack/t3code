@@ -7,7 +7,7 @@ import {
   type ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
-import { normalizeProjectPathForComparison, resolveWorkspaceFilePath } from "@t3tools/shared/path";
+import { normalizeFileMetadataPath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -43,7 +43,7 @@ interface FileMetadataInput {
 }
 
 const metadataKey = (path: string, threadId?: ThreadId) =>
-  JSON.stringify([threadId, normalizeProjectPathForComparison(path)]);
+  JSON.stringify([threadId, normalizeFileMetadataPath(path)]);
 
 class FileMetadataRequest extends Request.Class<
   {
@@ -259,7 +259,7 @@ export function createFileMetadataAtoms<R, E>(
     refreshMissing(
       metadataFamily({
         ...target,
-        input: { ...target.input, path: normalizeProjectPathForComparison(target.input.path) },
+        input: { ...target.input, path: normalizeFileMetadataPath(target.input.path) },
       }),
     );
 

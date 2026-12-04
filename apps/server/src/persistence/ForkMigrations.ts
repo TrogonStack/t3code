@@ -1,0 +1,152 @@
+import * as Effect from "effect/Effect";
+import * as Migrator from "effect/sql/Migrator";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import { hasPendingMigrations, runMigrations, type RunMigrationsOptions } from "./Migrations.ts";
+
+// Fork-only schema lives in its own ledger so fork and upstream migration ids never collide.
+const FORK_MIGRATIONS_TABLE = "fork_sql_migrations";
+
+const forkMigrationEntries = [
+  [
+    1,
+    "ManagedWorkspaceSlots",
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TABLE managed_workspace_slots (
+          reservation_id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL UNIQUE,
+          preparation_id TEXT NOT NULL,
+          project_root TEXT NOT NULL,
+          binary TEXT NOT NULL,
+          pool_config TEXT NOT NULL,
+          pool_root TEXT NOT NULL,
+          slot_count INTEGER NOT NULL,
+          repository TEXT NOT NULL,
+          commit_sha TEXT NOT NULL,
+          branch TEXT NOT NULL,
+          path TEXT,
+          released INTEGER NOT NULL DEFAULT 0 CHECK (released IN (0, 1))
+        ) STRICT
+      `;
+      yield* sql`
+        CREATE INDEX managed_workspace_slots_path
+        ON managed_workspace_slots (path, thread_id)
+      `;
+    }),
+  ],
+  [
+    2,
+    "ManagedWorkspaceGuestLeases",
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`ALTER TABLE managed_workspace_slots ADD COLUMN guest_config TEXT`;
+      yield* sql`
+        ALTER TABLE managed_workspace_slots ADD COLUMN guest_state TEXT
+        CHECK (guest_state IN ('planned', 'creating', 'ready', 'stopping', 'stopped'))
+      `;
+      yield* sql`ALTER TABLE managed_workspace_slots ADD COLUMN guest_lease_id TEXT`;
+      yield* sql`ALTER TABLE managed_workspace_slots ADD COLUMN guest_cwd TEXT`;
+      yield* sql`ALTER TABLE managed_workspace_slots ADD COLUMN guest_deadline_ms INTEGER`;
+      yield* sql`
+        CREATE UNIQUE INDEX managed_workspace_guest_lease_id
+        ON managed_workspace_slots (guest_lease_id) WHERE guest_lease_id IS NOT NULL
+      `;
+      yield* sql`
+        CREATE UNIQUE INDEX managed_workspace_active_path
+        ON managed_workspace_slots (path) WHERE released = 0 AND path IS NOT NULL
+      `;
+    }),
+  ],
+] as const;
+
+const latestForkMigrationId = Math.max(...forkMigrationEntries.map(([id]) => id));
+
+// Builds from source briefly recorded the fork schema as upstream ids 127 and 128.
+const staleForkRows = [
+  { upstreamId: 127, name: "ManagedWorkspaceSlots", forkId: 1 },
+  { upstreamId: 128, name: "ManagedWorkspaceGuestLeases", forkId: 2 },
+] as const;
+
+const tableExists = Effect.fn("tableExists")(function* (name: string) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${name}`;
+  return rows.length > 0;
+});
+
+const findStaleRows = Effect.fn("findStaleForkRows")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  if (!(yield* tableExists("effect_sql_migrations"))) return [];
+  const recorded = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+    SELECT migration_id, name FROM effect_sql_migrations WHERE migration_id IN (127, 128)
+  `;
+  return staleForkRows.filter((stale) =>
+    recorded.some((row) => row.migration_id === stale.upstreamId && row.name === stale.name),
+  );
+});
+
+/**
+ * Moves the stale rows to the fork ledger. Their DDL already ran, so it is recorded, not re-run.
+ * Upstream's own 127 then runs normally.
+ */
+export const repairStaleForkMigrations = Effect.fn("repairStaleForkMigrations")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  // Taking the write lock only when needed keeps CLI no-op startups from contending with the server.
+  if ((yield* findStaleRows()).length === 0) return;
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const stale = yield* findStaleRows();
+      if (stale.length === 0) return;
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS ${sql(FORK_MIGRATIONS_TABLE)} (
+          migration_id integer PRIMARY KEY NOT NULL,
+          created_at datetime NOT NULL DEFAULT current_timestamp,
+          name VARCHAR(255) NOT NULL
+        )
+      `;
+      for (const { upstreamId, name, forkId } of stale) {
+        yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${upstreamId} AND name = ${name}`;
+        yield* sql`INSERT OR IGNORE INTO ${sql(FORK_MIGRATIONS_TABLE)} (migration_id, name) VALUES (${forkId}, ${name})`;
+      }
+    }),
+  );
+});
+
+const hasPendingForkMigrations = Effect.fn("hasPendingForkMigrations")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  if ((yield* findStaleRows()).length > 0) return true;
+  if (!(yield* tableExists(FORK_MIGRATIONS_TABLE))) return true;
+  const [row] = yield* sql<{ readonly latestId: number | null }>`
+    SELECT MAX(migration_id) AS latestId FROM ${sql(FORK_MIGRATIONS_TABLE)}
+  `;
+  return (row?.latestId ?? 0) < latestForkMigrationId;
+});
+
+const runForkLedger = Migrator.make({});
+
+/** Upstream migrations first, so fork migrations only ever see the schema they were written on. */
+export const runForkMigrations = Effect.fn("runForkMigrations")(function* () {
+  return yield* runForkLedger({
+    table: FORK_MIGRATIONS_TABLE,
+    loader: Migrator.fromRecord(
+      Object.fromEntries(
+        forkMigrationEntries.map(([id, name, migration]) => [`${id}_${name}`, migration]),
+      ),
+    ),
+  });
+});
+
+export const hasPendingAnyMigrations = Effect.fn("hasPendingAnyMigrations")(function* () {
+  return (yield* hasPendingMigrations()) || (yield* hasPendingForkMigrations());
+});
+
+/** Every startup path calls this instead of upstream's `runMigrations`. */
+export const runAllMigrations = Effect.fn("runAllMigrations")(function* (
+  options: RunMigrationsOptions = {},
+) {
+  yield* repairStaleForkMigrations();
+  const executed = yield* runMigrations(options);
+  if (options.toMigrationInclusive === undefined) yield* runForkMigrations();
+  return executed;
+});

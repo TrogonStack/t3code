@@ -10,7 +10,7 @@ export const FilesystemGetMetadataInput = Schema.Struct({
   threadId: Schema.optional(ThreadId),
   // Clients must anchor relative paths.
   paths: Schema.Array(
-    TrimmedNonEmptyString.check(Schema.isMaxLength(FILESYSTEM_METADATA_PATH_MAX_LENGTH)),
+    NonBlankString.check(Schema.isMaxLength(FILESYSTEM_METADATA_PATH_MAX_LENGTH)),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(FILESYSTEM_METADATA_BATCH_LIMIT)),
 });
 export type FilesystemGetMetadataInput = typeof FilesystemGetMetadataInput.Type;
@@ -30,9 +30,7 @@ export type FilesystemGetMetadataResult = typeof FilesystemGetMetadataResult.Typ
 
 export const FilesystemBrowseInput = Schema.Struct({
   partialPath: TrimmedNonEmptyString.check(Schema.isMaxLength(FILESYSTEM_BROWSE_PATH_MAX_LENGTH)),
-  cwd: Schema.optional(
-    TrimmedNonEmptyString.check(Schema.isMaxLength(FILESYSTEM_BROWSE_PATH_MAX_LENGTH)),
-  ),
+  cwd: Schema.optional(NonBlankString.check(Schema.isMaxLength(FILESYSTEM_BROWSE_PATH_MAX_LENGTH))),
 });
 export type FilesystemBrowseInput = typeof FilesystemBrowseInput.Type;
 
@@ -64,7 +62,7 @@ export class FilesystemBrowseError extends Schema.TaggedError<FilesystemBrowseEr
   "FilesystemBrowseError",
   {
     partialPath: Schema.optional(TrimmedNonEmptyString),
-    cwd: Schema.optional(TrimmedNonEmptyString),
+    cwd: Schema.optional(NonBlankString),
     failure: Schema.optional(FilesystemBrowseFailure),
     parentPath: Schema.optional(NonBlankString),
     platform: Schema.optional(TrimmedNonEmptyString),
