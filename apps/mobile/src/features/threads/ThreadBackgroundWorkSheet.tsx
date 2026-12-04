@@ -5,9 +5,10 @@ import {
   presentPendingBackgroundWork,
   type PendingBackgroundWorkItem,
 } from "@t3tools/client-runtime/state/thread-execution";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
 import { msg, T, useGT, useMessages } from "gt-react-native";
+import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -17,6 +18,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useLinkedThreadReach } from "../../state/linkedThread";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
 import { subagentThreadTarget, type SubagentThreadTarget } from "./threadAgentsPresentation";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
@@ -52,7 +55,21 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
     );
     const remoteChild =
       item.kind === "subagent" && turnItem?.type === "subagent" ? turnItem.remoteChild : undefined;
-    return { item, childThreadId: item.childThreadId ?? null, remoteChild };
+    const execution = turnItem?.type === "command_execution" ? turnItem : undefined;
+    const outputItemId = pending?.itemId ?? execution?.id;
+    return {
+      item,
+      childThreadId: item.childThreadId ?? null,
+      remoteChild,
+      command: pending?.command ?? execution?.input ?? null,
+      output:
+        outputItemId !== undefined && turnItem?.status === "running"
+          ? {
+              itemId: outputItemId,
+              threadId: pending?.sourceThreadId ?? turnItem.threadId ?? target.threadId,
+            }
+          : null,
+    };
   });
   const reach = useLinkedThreadReach(target.environmentId, rows);
   const openThread = (child: SubagentThreadTarget, title: string) => {
@@ -92,6 +109,9 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
             <BackgroundWorkRow
               key={item.taskId}
               item={item}
+              command={row.command}
+              output={row.output}
+              environmentId={target.environmentId}
               openTarget={openTarget}
               onOpen={openThread}
             />
@@ -110,12 +130,19 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
 
 function BackgroundWorkRow(props: {
   readonly item: PendingBackgroundWorkItem;
+  readonly command: string | null;
+  readonly output: { readonly itemId: TurnItemId; readonly threadId: ThreadId } | null;
+  readonly environmentId: EnvironmentId;
   readonly openTarget: SubagentThreadTarget | null;
   readonly onOpen: (child: SubagentThreadTarget, title: string) => void;
 }) {
-  const { item, openTarget } = props;
+  const { item, openTarget, command, output } = props;
   const gt = useGT();
   const m = useMessages();
+  const [expanded, setExpanded] = useState(false);
+  const { themeAppearance } = useAppearancePreferences();
+  const streamsOutput = useCommandOutputStreaming(props.environmentId);
+  const expandableOutput = openTarget === null && streamsOutput ? output : null;
   const row = (
     <View className="flex-row items-center gap-3 border-b border-border py-3.5">
       <SymbolView
@@ -128,13 +155,49 @@ function BackgroundWorkRow(props: {
       />
       <View className="min-w-0 flex-1">
         <Text className="font-t3-medium text-sm text-foreground">{item.label}</Text>
+        {command !== null && command.trim() !== item.label ? (
+          <Text selectable className="mt-1 font-mono text-2xs leading-normal text-foreground">
+            {command}
+          </Text>
+        ) : null}
         <Text className="text-xs text-foreground-muted">{m(KIND_LABELS[item.kind])}</Text>
       </View>
-      {openTarget === null ? null : (
-        <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-subtle" />
-      )}
+      {openTarget !== null || expandableOutput !== null ? (
+        <SymbolView
+          name={openTarget === null && expanded ? "chevron.down" : "chevron.right"}
+          size={12}
+          tintColorClassName="accent-icon-subtle"
+        />
+      ) : null}
     </View>
   );
+  if (expandableOutput !== null) {
+    return (
+      <View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          accessibilityLabel={
+            expanded
+              ? gt`Hide output of ${{ label: item.label }}`
+              : gt`Show output of ${{ label: item.label }}`
+          }
+          onPress={() => setExpanded((value) => !value)}
+          className="active:opacity-70"
+        >
+          {row}
+        </Pressable>
+        {expanded ? (
+          <ThreadCommandOutput
+            environmentId={props.environmentId}
+            threadId={expandableOutput.threadId}
+            itemId={expandableOutput.itemId}
+            themeAppearance={themeAppearance}
+          />
+        ) : null}
+      </View>
+    );
+  }
   return openTarget === null ? (
     <View accessible>{row}</View>
   ) : (
