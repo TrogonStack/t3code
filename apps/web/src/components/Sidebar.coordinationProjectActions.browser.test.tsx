@@ -21,6 +21,7 @@ import "~/components/ChatView";
 import { __setClientSettingsForTests, updateClientSettings } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { serverEnvironment } from "~/state/server";
 import { environmentSession } from "~/state/session";
 import {
   ENVIRONMENT_ID,
@@ -95,6 +96,12 @@ async function renderProjectSidebar(stack: AsyncDisposableStack) {
   const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
   await router.load();
   stack.use(await render(<AppRoot router={router} />, { router: false }));
+  await act(() => {
+    appAtomRegistry.refresh(
+      serverEnvironment.configProjection({ environmentId: ENVIRONMENT_ID, input: {} }),
+    );
+    appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID));
+  });
   const sidebar = page.getByRole("navigation", { name: "Threads" });
   const rows = () =>
     [
