@@ -2339,7 +2339,14 @@ const restartCancelledWorkSurvivesStaleRunUpdate = Effect.gen(function* () {
 const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const now = yield* DateTime.now;
-  const create = (id: string, input: { worktreePath: string | null; archived?: boolean }) => {
+  const create = (
+    id: string,
+    input: {
+      worktreePath: string | null;
+      archived?: boolean;
+      projectCoordinatorThreadId?: ThreadId;
+    },
+  ) => {
     const threadId = ThreadId.make(id);
     const thread = {
       createdBy: "user" as const,
@@ -2347,6 +2354,9 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
       id: threadId,
       projectId: ProjectId.make("project:worktree-paths"),
       title: `Title for ${id}`,
+      ...(input.projectCoordinatorThreadId === undefined
+        ? {}
+        : { projectCoordinatorThreadId: input.projectCoordinatorThreadId }),
       providerInstanceId,
       modelSelection,
       runtimeMode: "full-access" as const,
@@ -2374,7 +2384,10 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
       })
       .pipe(Effect.as(thread));
   };
-  yield* create("thread:active", { worktreePath: "/worktrees/active" });
+  yield* create("thread:active", {
+    worktreePath: "/worktrees/active",
+    projectCoordinatorThreadId: ThreadId.make("project-owner"),
+  });
   yield* create("thread:archived", { worktreePath: "/worktrees/archived", archived: true });
   yield* create("thread:local", { worktreePath: null });
   const deleted = yield* create("thread:deleted", { worktreePath: "/worktrees/deleted" });
@@ -2403,6 +2416,7 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
     {
       [ThreadId.make("thread:active")]: {
         title: "Title for thread:active",
+        projectCoordinatorThreadId: ThreadId.make("project-owner"),
         projectId: ProjectId.make("project:worktree-paths"),
       },
       [ThreadId.make("thread:archived")]: {
@@ -3625,6 +3639,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
       readonly settledDay: number | null;
       readonly project?: string;
       readonly subagent?: boolean;
+      readonly projectCoordinatorThreadId?: ThreadId;
       readonly archived?: boolean;
       readonly snoozedUntilDay?: number;
     }) =>
@@ -3639,6 +3654,9 @@ it.effect("SQL list older settled threads below a cursor", () =>
           id: id(input.name),
           projectId: ProjectId.make(input.project ?? "project:a"),
           title: input.name,
+          ...(input.projectCoordinatorThreadId === undefined
+            ? {}
+            : { projectCoordinatorThreadId: input.projectCoordinatorThreadId }),
           providerInstanceId,
           modelSelection,
           runtimeMode: "full-access",
@@ -3669,6 +3687,11 @@ it.effect("SQL list older settled threads below a cursor", () =>
     yield* createThread({ name: "snoozed", settledDay: 2, snoozedUntilDay: 30 });
     yield* createThread({ name: "recent", settledDay: 20 });
     yield* createThread({ name: "unsettled", settledDay: null });
+    yield* createThread({
+      name: "project-worker",
+      settledDay: 1,
+      projectCoordinatorThreadId: id("coordinator"),
+    });
     yield* createThread({ name: "child", settledDay: 1, subagent: true });
     yield* createThread({ name: "archived", settledDay: 1, archived: true });
 

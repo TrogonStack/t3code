@@ -26,6 +26,8 @@ import {
   ThreadId,
   TurnItemId,
   ProjectId,
+  coordinationProjectThreadId,
+  projectCoordinatorThreadId,
   EnvironmentId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type OrchestrationV2Checkpoint,
@@ -104,7 +106,10 @@ const normalize = (target: string) => {
   }
   return `/${parts.join("/")}`;
 };
-const layerWorktreeLocation = (worktreesDir = managedWorktreesDir) =>
+const layerWorktreeLocation = (
+  worktreesDir = managedWorktreesDir,
+  settings?: Parameters<typeof ServerSettings.layerTest>[0],
+) =>
   Layer.mergeAll(
     Path.layer,
     NodeCrypto.layer,
@@ -112,7 +117,7 @@ const layerWorktreeLocation = (worktreesDir = managedWorktreesDir) =>
       worktreesDir,
       stateDir: "/tmp/provider-turn-start-state",
     } as ServerConfig.ServerConfig["Service"]),
-    ServerSettings.layerTest(),
+    ServerSettings.layerTest(settings),
   );
 
 function startWithMissingWorktree(
@@ -660,6 +665,8 @@ it.each([
 });
 
 function makeLocalCommandHarness(input: {
+  readonly threadId?: ThreadId;
+  readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
   readonly text: string;
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
@@ -720,7 +727,7 @@ function makeLocalCommandHarness(input: {
 }) {
   const settledRuns: Array<string> = [];
   const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
-  const threadId = ThreadId.make("thread-native-account-command");
+  const threadId = input.threadId ?? ThreadId.make("thread-native-account-command");
   const runId = RunId.make("run-native-account-command");
   const rootNodeId = NodeId.make("root-native-account-command");
   const attemptId = RunAttemptId.make("attempt-native-account-command");
@@ -1582,7 +1589,7 @@ function makeLocalCommandHarness(input: {
               };
             }),
         }),
-        layerWorktreeLocation(input.worktreesDir),
+        layerWorktreeLocation(input.worktreesDir, input.settings),
         layerNoTaskFolders,
         input.fileSystem === undefined
           ? FileSystem.layerNoop({ exists: () => Effect.succeed(true) })
@@ -4013,4 +4020,73 @@ effectIt.effect("rejects citation expansion before opening a provider session", 
     ]);
     expect(harness.projection().messages[0]?.text).toBe(text);
   }),
+);
+
+effectIt.effect(
+  "shares the owning project's instructions in the provider prompt without changing the stored message",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Prepare the release",
+        sideChat: { contextRun: "delivered" },
+        settings: {
+          projectSettingsOverrides: {
+            [ProjectId.make("project-native-account-command")]: {
+              projectInstructions: "Use release branches.",
+            },
+            [ProjectId.make("unrelated-project")]: { projectInstructions: "Different rule." },
+          },
+        },
+      });
+      yield* harness.start;
+      const prompt = harness.startTurn.mock.calls[0]?.[0].message.text;
+      expect(prompt).toContain("Use release branches.");
+      expect(prompt).not.toContain("Different rule.");
+      expect(prompt).not.toContain("You are the T3 project coordinator");
+      expect(prompt).toContain("Prepare the release");
+      expect(harness.projection().messages.at(-1)?.text).toBe("Prepare the release");
+    }),
+);
+
+effectIt.effect.each(["checkout", "named effort"] as const)(
+  "gives the coordinator its routing role on a provider turn (%s)",
+  (scope) =>
+    Effect.gen(function* () {
+      const workspace = ProjectId.make("payments-api");
+      const threadId =
+        scope === "named effort"
+          ? coordinationProjectThreadId("ship-checkout")
+          : projectCoordinatorThreadId(ProjectId.make("project-native-account-command"));
+      const text = "Take care of the open tasks";
+      const harness = makeLocalCommandHarness({
+        text,
+        threadId,
+        sideChat: { contextRun: "delivered" },
+        ...(scope === "named effort"
+          ? {
+              settings: {
+                coordinationProjects: [
+                  {
+                    id: "ship-checkout",
+                    title: "Ship checkout",
+                    coordinatorThreadId: threadId,
+                    workspaceProjectIds: [workspace],
+                  },
+                ],
+              },
+            }
+          : {}),
+      });
+      yield* harness.start;
+      const prompt = harness.startTurn.mock.calls[0]?.[0].message.text;
+      expect(prompt).toContain("T3 project coordinator");
+      expect(prompt).toContain("Assign all task execution");
+      expect(prompt).toContain("top-level");
+      expect(prompt).toContain("t3_thread_launch");
+      expect(prompt).toContain("t3_thread_send");
+      expect(prompt).toContain("t3_thread_read");
+      expect(prompt).toContain(scope === "named effort" ? workspace : "Omit projectId");
+      expect(prompt).toContain(text);
+      expect(harness.projection().messages.at(-1)?.text).toBe(text);
+    }),
 );

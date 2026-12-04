@@ -1,4 +1,5 @@
 import {
+  coordinationProjectThreadId,
   EnvironmentId,
   ProjectId,
   RunId,
@@ -69,6 +70,52 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
 }
 
 describe("v2 thread shell lists", () => {
+  it("lists project workers only when their coordinator is unavailable", () => {
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const coordinator = { ...v2ThreadShell, id: ThreadId.make("project-conversation") };
+    const worker = {
+      ...v2ThreadShell,
+      id: ThreadId.make("project-worker"),
+      projectCoordinatorThreadId: coordinator.id,
+    };
+    const unrelated = { ...v2ThreadShell, id: ThreadId.make("ordinary-thread") };
+    registry.set(snapshotAtom(remoteEnvironmentId), { ...v2ShellSnapshot, threads: [coordinator] });
+    const dispose = registry.mount(threads.navigationThreadShellsAtom);
+    const sidebar = () =>
+      registry
+        .get(threads.navigationThreadShellsAtom)
+        .filter((row) => row.environmentId === environmentId)
+        .map((row) => row.id);
+    const show = (rows: typeof v2ShellSnapshot.threads) =>
+      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: rows });
+    show([coordinator, worker, unrelated]);
+    expect(sidebar()).toEqual([coordinator.id, unrelated.id]);
+    expect(registry.get(threads.delegatedUnderParentAtom).size).toBe(0);
+    expect(registry.get(threads.threadShellAtom({ environmentId, threadId: worker.id }))?.id).toBe(
+      worker.id,
+    );
+    show([worker, unrelated]);
+    expect(sidebar()).toEqual([worker.id, unrelated.id]);
+    show([{ ...coordinator, archivedAt: v2Now }, worker]);
+    expect(sidebar()).toEqual([worker.id]);
+    show([
+      {
+        ...coordinator,
+        handoff: {
+          state: "departed",
+          handoffId: "moved-coordinator",
+          environmentId: remoteEnvironmentId,
+          label: "Remote",
+          threadId: coordinator.id,
+        },
+      },
+      worker,
+    ]);
+    expect(sidebar()).toContain(worker.id);
+    dispose();
+    registry.dispose();
+  });
+
   it("updates cached point and list reads on connection loss and recovery without changing runtime", () => {
     const { registry, threads, snapshotAtom, connectionPhaseAtom } = makeHarness([
       environmentId,
@@ -835,6 +882,8 @@ describe("resolveListedAncestorThreadRef", () => {
     lineage: { rootThreadId: ThreadId.make(id), parentThreadId: null, relationshipToParent: null },
     archivedAt: null,
     delegatedFrom: null,
+    projectId: v2ThreadShell.projectId,
+    handoff: null,
     ...overrides,
   });
   const subagentOf = (id: string, parentId: ThreadId, environment = environmentId) =>
@@ -870,6 +919,28 @@ describe("resolveListedAncestorThreadRef", () => {
     const loopA = subagentOf("thread-loop-a", ThreadId.make("thread-loop-b"));
     const loopB = subagentOf("thread-loop-b", loopA.id);
     expect(rowOf(loopA.id, environmentId, [loopA, loopB])).toEqual(ref(environmentId, loopA.id));
+  });
+
+  it("selects the project conversation for its worker or the worker's subagent", () => {
+    const coordinator = listed("coordinator");
+    const worker = listed("worker", environmentId, { projectCoordinatorThreadId: coordinator.id });
+    const child = subagentOf("child", worker.id);
+    const threads = [coordinator, worker, child];
+    expect(rowOf(worker.id, environmentId, threads)).toEqual(ref(environmentId, coordinator.id));
+    expect(rowOf(child.id, environmentId, threads)).toEqual(ref(environmentId, coordinator.id));
+    expect(rowOf(child.id, environmentId, [worker, child])).toEqual(ref(environmentId, worker.id));
+  });
+
+  it("selects a named coordinator from a worker in another workspace", () => {
+    const coordinator = listed(coordinationProjectThreadId("checkout-release"));
+    const worker = listed("worker", environmentId, {
+      projectCoordinatorThreadId: coordinator.id,
+      projectId: otherProjectId,
+    });
+    const child = subagentOf("child", worker.id);
+    const threads = [coordinator, worker, child];
+    expect(rowOf(worker.id, environmentId, threads)).toEqual(ref(environmentId, coordinator.id));
+    expect(rowOf(child.id, environmentId, threads)).toEqual(ref(environmentId, coordinator.id));
   });
 
   it("maps an open task a linked environment delegated to its listed parent", () => {

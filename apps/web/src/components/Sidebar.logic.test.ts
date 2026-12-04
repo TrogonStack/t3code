@@ -50,7 +50,15 @@ import {
 } from "@t3tools/client-runtime/state/thread-sort";
 import { resolveProjectExpanded } from "../uiStateStore";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
-import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  coordinationProjectThreadId,
+  projectCoordinatorThreadId,
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 
 import {
   DEFAULT_INTERACTION_MODE,
@@ -1441,6 +1449,19 @@ describe("Working shelf (beta)", () => {
         });
         expect([...changed.draggableThreadKeys]).toEqual([keyOf(online)]);
         expect([...changed.activeReorderableThreadKeys]).toEqual([keyOf(online)]);
+      });
+
+      it("keeps the effort coordinator out of both reorder sets", () => {
+        const coordinator = thread(coordinationProjectThreadId("release"));
+        const legacy = thread(projectCoordinatorThreadId(ProjectId.make("workspace")));
+        const membership = resolveSidebarReorderableThreadKeys({
+          threads: [coordinator, legacy, online],
+          serverConfigs,
+          connectedEnvironmentIds: [onlineEnvironmentId],
+        });
+        const expected = new Set([keyOf(legacy), keyOf(online)]);
+        expect(membership.draggableThreadKeys).toEqual(expected);
+        expect(membership.activeReorderableThreadKeys).toEqual(expected);
       });
 
       it.each(["active", "pinned"] as const)(

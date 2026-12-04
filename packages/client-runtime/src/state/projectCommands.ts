@@ -3,6 +3,7 @@ import { type MarkedText, markedTextEnglish } from "../errors/translatable.ts";
 import {
   type EnvironmentId,
   ProjectId,
+  ORCHESTRATION_V2_WS_METHODS,
   type ProjectReadFileResult,
   type ScopedProjectRef,
   type ThreadId,
@@ -227,6 +228,33 @@ export function createProjectEnvironmentAtoms<R, E>(
         ),
       scheduler: projectScheduler,
       concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+    }),
+    createCoordinationProject: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:create-coordination-project",
+      tag: ORCHESTRATION_V2_WS_METHODS.createCoordinationProject,
+      scheduler: projectScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => `${environmentId}:${input.id}`,
+      },
+    }),
+    updateCoordinationProject: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:update-coordination-project",
+      tag: ORCHESTRATION_V2_WS_METHODS.updateCoordinationProject,
+      scheduler: projectScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => `${environmentId}:${input.id}`,
+      },
+    }),
+    openCoordinator: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:open-coordinator",
+      tag: ORCHESTRATION_V2_WS_METHODS.openProjectCoordinator,
+      scheduler: projectScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => `${environmentId}:${input.projectId}`,
+      },
     }),
     createNew: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:projects:create-new",

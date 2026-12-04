@@ -7,6 +7,7 @@ import {
   NodeId,
   type OrchestrationV2DomainEvent,
   ProjectId,
+  projectCoordinatorThreadId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -2460,5 +2461,61 @@ it.effect(
         }).map((task) => task.id),
         [childTask.id],
       );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "stopping a project conversation leaves its worker and the worker's delegated task active",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const projectId = ProjectId.make("project:thread-stop");
+      const conversation = projectCoordinatorThreadId(projectId);
+      const worker = ThreadId.make("thread:independent-worker");
+      const create = {
+        type: "thread.create" as const,
+        projectId,
+        title: "Project conversation",
+        modelSelection,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        branch: null,
+        worktreePath: null,
+        createdBy: "system" as const,
+        creationSource: "server" as const,
+      };
+      yield* orchestrator.dispatch({
+        ...create,
+        commandId: CommandId.make("open"),
+        threadId: conversation,
+      });
+      yield* send(conversation, "Start a worker", "start_immediately");
+      const run = (yield* orchestrator.getThreadProjection(conversation)).runs[0]!;
+      const refused = yield* delegate(conversation, "do not create a project subagent").pipe(
+        Effect.exit,
+      );
+      assert.isTrue(Exit.isFailure(refused));
+      yield* orchestrator.dispatch({
+        ...create,
+        title: "Independent worker",
+        commandId: CommandId.make("launch-worker"),
+        threadId: worker,
+        coordinatorRun: { threadId: conversation, runId: run.id },
+      });
+      yield* send(worker, "Implement the change", "start_immediately");
+      const nested = yield* delegate(worker, "Check the migration");
+      const beforeWorker = yield* threadState(worker);
+      const beforeNested = yield* threadState(nested);
+      yield* threads.forceStopThread({ threadId: conversation });
+      assert.deepEqual(yield* threadState(worker), beforeWorker);
+      assert.deepEqual(yield* threadState(nested), beforeNested);
+      assert.deepEqual((yield* orchestrator.getThreadProjection(conversation)).subagents, []);
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(nested)).thread.lineage.parentThreadId,
+        worker,
+      );
+      yield* send(worker, "Also check the rollback", "queue_after_active");
+      assert.lengthOf((yield* orchestrator.getThreadProjection(worker)).runs, 2);
     }).pipe(Effect.provide(layerTest)),
 );

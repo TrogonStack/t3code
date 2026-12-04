@@ -2,6 +2,7 @@ import { makeThreadShellFixture } from "../../test-fixtures";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
+  coordinationProjectThreadId,
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
@@ -264,6 +265,23 @@ it("reports a failed title generation as unsuccessful and allows another request
 });
 
 describe("thread list operation permissions", () => {
+  it("never sends individual organization commands for an effort coordinator", async () => {
+    const thread = makeThread({ id: coordinationProjectThreadId("release") });
+    state.shells = [thread];
+    const actions = useThreadListActions();
+    for (const result of await Promise.all([
+      actions.settleThread(thread),
+      actions.unsettleThread(thread),
+      actions.snoozeThread(thread, "2099-01-01T00:00:00.000Z"),
+      actions.unsnoozeThread(thread),
+      actions.pinThread(thread),
+      actions.unpinThread(thread),
+      actions.setThreadAutoSettle(thread, false),
+      actions.moveThread(thread, { targetId: null, section: "settled", placement: "before" }),
+    ]))
+      expect(result).toBe(false);
+    expect(state.requests).toEqual([]);
+  });
   it.each(mutationCases)(
     "%s rejects a retained callback after its environment loses permission",
     async (handler) => {

@@ -134,7 +134,8 @@ export function MarkdownThreadLink(props: {
   return (
     <ThreadContextChip
       record={{ ...ref, title }}
-      projectId={resolved?.metadata.projectId ?? null}
+      from={panelRef}
+      metadata={resolved?.metadata ?? null}
       copyMarkdown={formatHostedThreadLink(ref, title, configuredHostedAppUrl())}
     />
   );

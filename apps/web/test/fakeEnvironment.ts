@@ -3,6 +3,7 @@
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
 import {
   type AssetCreateUrlResult,
+  type AuthEnvironmentScope,
   AuthStandardClientScopes,
   EnvironmentId,
   EventId,
@@ -22,6 +23,7 @@ import {
   WS_METHODS,
   WsRpcGroup,
   type VcsStatusStreamEvent,
+  type ServerConfigStreamEvent,
   type ModelSelection,
   type OrchestrationProjectShell,
   type OrchestrationV2Command,
@@ -42,6 +44,7 @@ import type {
   EnvironmentConnectionLease,
   RouteCheck,
 } from "@t3tools/client-runtime/connection";
+import type { CoordinationProject, CoordinationProjectUpdate } from "@t3tools/contracts/settings";
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { APP_VERSION } from "~/branding";
@@ -231,6 +234,9 @@ function run(
 }
 
 export interface FakeThread {
+  readonly projectId?: ProjectId;
+  readonly projectCoordinatorThreadId?: ThreadId;
+  readonly pinnedAt?: OrchestrationV2ThreadShell["pinnedAt"];
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
   /** Makes this a subagent the provider started under that thread, which takes no messages. */
@@ -325,7 +331,11 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
     id: thread.id,
-    projectId: PROJECT_ID,
+    projectId: thread.projectId ?? PROJECT_ID,
+    ...(thread.pinnedAt == null ? {} : { pinnedAt: thread.pinnedAt }),
+    ...(thread.projectCoordinatorThreadId === undefined
+      ? {}
+      : { projectCoordinatorThreadId: thread.projectCoordinatorThreadId }),
     title: thread.title,
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
@@ -426,6 +436,8 @@ const json = (body: unknown, status = 200) =>
 // Keyed by thread id: a live thread subscription's queue, for pushing events to it.
 const threadSubscribers = new Map<string, Queue.Queue<OrchestrationV2ThreadStreamItem>>();
 let terminalMetadataSubscriber: Queue.Queue<TerminalMetadataStreamEvent> | null = null;
+let configSubscriber: Queue.Queue<ServerConfigStreamEvent> | null = null;
+let updateEffort: ((input: CoordinationProjectUpdate) => CoordinationProject) | undefined;
 let shellSubscriber: Queue.Queue<OrchestrationV2ShellStreamItem> | null = null;
 let threads: ReadonlyArray<FakeThread> = [];
 let dispatched: OrchestrationV2Command[] = [];
@@ -442,14 +454,6 @@ let configGate: Deferred.Deferred<void> | null = null;
 const awaitConfig = Effect.suspend(() =>
   configGate === null ? Effect.void : Deferred.await(configGate),
 );
-const subscribeConfig = () =>
-  Stream.unwrap(
-    awaitConfig.pipe(
-      Effect.as(
-        subscribe([{ version: 1 as const, type: "snapshot" as const, config: serverConfig() }]),
-      ),
-    ),
-  );
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
@@ -465,7 +469,42 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
     }),
   );
 
+const subscribeConfig = () =>
+  Stream.unwrap(
+    awaitConfig.pipe(
+      Effect.map(() =>
+        subscribe<ServerConfigStreamEvent>(
+          [{ version: 1, type: "snapshot", config: serverConfig() }],
+          (queue) => {
+            configSubscriber = queue;
+            return () => {
+              if (configSubscriber === queue) configSubscriber = null;
+            };
+          },
+        ),
+      ),
+    ),
+  );
 const handlers: Record<string, (input: never) => unknown> = {
+  [ORCHESTRATION_V2_WS_METHODS.updateCoordinationProject]: (input: CoordinationProjectUpdate) =>
+    Effect.suspend(() => {
+      if (!updateEffort) return Effect.never;
+      const updated = updateEffort(input);
+      const settings = {
+        ...baseServerConfig.settings,
+        coordinationProjects: baseServerConfig.settings.coordinationProjects.map((effort) =>
+          effort.id === updated.id ? updated : effort,
+        ),
+      };
+      baseServerConfig = { ...baseServerConfig, settings };
+      return configSubscriber
+        ? Queue.offer(configSubscriber, {
+            version: 1,
+            type: "settingsUpdated",
+            payload: { settings },
+          }).pipe(Effect.as(updated))
+        : Effect.succeed(updated);
+    }),
   // Recorded, and accepted only when the scenario asks, since a pending command holds every
   // later command on its thread. Accepted commands' events never arrive.
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
@@ -633,6 +672,8 @@ export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
     readonly acceptCommands?: boolean;
+    readonly sessionScopes?: () => readonly AuthEnvironmentScope[];
+    readonly updateCoordinationProject?: (input: CoordinationProjectUpdate) => CoordinationProject;
     readonly keybindings?: ResolvedKeybindingsConfig;
     readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
@@ -644,12 +685,21 @@ export function installFakeEnvironment(
 ): Disposable {
   threads = fixtures;
   configGate = options?.holdConfig === true ? Deferred.makeUnsafe<void>() : null;
+  const config = makeServerConfig(
+    options?.providers ?? [CODEX_PROVIDER],
+    fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
+    options?.settings,
+  );
+  updateEffort = options?.updateCoordinationProject;
   baseServerConfig = {
-    ...makeServerConfig(
-      options?.providers ?? [CODEX_PROVIDER],
-      fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
-      options?.settings,
-    ),
+    ...config,
+    environment: {
+      ...config.environment,
+      capabilities: {
+        ...config.environment.capabilities,
+        coordinationProjects: updateEffort !== undefined,
+      },
+    },
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
   dispatched = [];
@@ -671,7 +721,7 @@ export function installFakeEnvironment(
       return json({
         authenticated: true,
         auth,
-        scopes: AuthStandardClientScopes,
+        scopes: options?.sessionScopes?.() ?? AuthStandardClientScopes,
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
@@ -685,6 +735,7 @@ export function installFakeEnvironment(
     [Symbol.dispose]: () => {
       globalThis.fetch = realFetch;
       threads = [];
+      updateEffort = undefined;
       baseServerConfig = makeServerConfig([CODEX_PROVIDER]);
       dispatched = [];
       acceptCommands = false;

@@ -79,6 +79,7 @@ import {
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ThreadLaunchError,
+  ProjectCoordinatorError,
   type OrchestrationProjectShell,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
@@ -2311,6 +2312,29 @@ export const layerWsRpc = (
                   ),
                 ),
             ),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.createCoordinationProject]: (input) =>
+          startup
+            .enqueueCommand(threadLaunch.createCoordinationProject(input))
+            .pipe(
+              Effect.mapError(
+                (cause) => new OrchestrationDispatchCommandError({ message: cause.message }),
+              ),
+            ),
+        [ORCHESTRATION_V2_WS_METHODS.updateCoordinationProject]: (input) =>
+          startup
+            .enqueueCommand(serverSettings.updateCoordinationProject(input))
+            .pipe(
+              Effect.mapError(
+                (cause) => new OrchestrationDispatchCommandError({ message: cause.message }),
+              ),
+            ),
+        [ORCHESTRATION_V2_WS_METHODS.openProjectCoordinator]: ({ projectId }) =>
+          startup.enqueueCommand(threadLaunch.openProjectCoordinator(projectId)).pipe(
+            Effect.catchTags({
+              ServerRuntimeStartupError: (error) =>
+                Effect.fail(new ProjectCoordinatorError({ projectId, message: error.message })),
+            }),
           ),
         [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) =>
           Effect.annotateCurrentSpan({

@@ -19,6 +19,7 @@ import {
   type ScheduledTaskUpsertInput,
   ScheduledTaskId,
   ProjectId,
+  projectCoordinatorThreadId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
@@ -1631,6 +1632,49 @@ describe("OrchestratorMcpService provider resolution", () => {
               ),
       }),
     );
+
+  it.effect("a project conversation cannot delegate local or remote subagents", () =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const caller = {
+        ...scope,
+        thread: { ...scope.thread!, threadId: projectCoordinatorThreadId(projectId) },
+      };
+      for (const target of [
+        undefined,
+        { environmentId: EnvironmentId.make("another-environment") },
+      ]) {
+        const error = yield* service
+          .delegateTask(caller, {
+            mode: "async",
+            task: "Start work",
+            ...(target === undefined ? {} : { target }),
+          })
+          .pipe(Effect.flip);
+        assert.equal(error.code, "invalid_request");
+        assert.include(error.message, "t3_thread_launch");
+      }
+    }).pipe(
+      Effect.provide(
+        layerOrchestratorService.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+              ServerSettings.layerTest(),
+              providerRegistryLayer([]),
+              adapterRegistryLayer([]),
+              Layer.mock(ProjectService.ProjectService)({}),
+              Layer.mock(SecretRequests.SecretRequests)({}),
+              Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+              Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 
   const parentProjection = (
     subagents: ReadonlyArray<unknown>,

@@ -34,15 +34,23 @@ export interface SideChatParentPanel {
   readonly runShellCommand: (command: string) => void;
 }
 
-/**
- * Where opening `threadRef` should route. A side chat shows as a tab of its parent, so this opens
- * that tab and returns the parent; any other thread returns `threadRef`.
- */
+/** Opening a worker from its coordinator or a side chat from anywhere keeps its host on screen. */
 export function resolveThreadOpenRoute(
   threadRef: ScopedThreadRef,
-  thread: Pick<OrchestrationV2ThreadShell, "lineage"> | null,
+  thread: Partial<
+    Pick<OrchestrationV2ThreadShell, "lineage" | "projectCoordinatorThreadId">
+  > | null,
+  from?: ScopedThreadRef | null,
 ): ScopedThreadRef {
-  const parentThreadId = thread?.lineage.sideChat === true ? thread.lineage.parentThreadId : null;
+  if (
+    from != null &&
+    from.environmentId === threadRef.environmentId &&
+    from.threadId === thread?.projectCoordinatorThreadId
+  ) {
+    useRightPanelStore.getState().openThread(from, threadRef.threadId);
+    return from;
+  }
+  const parentThreadId = thread?.lineage?.sideChat === true ? thread.lineage.parentThreadId : null;
   if (parentThreadId === null) return threadRef;
   const parentRef = scopeThreadRef(threadRef.environmentId, parentThreadId);
   useRightPanelStore.getState().openThread(parentRef, threadRef.threadId);

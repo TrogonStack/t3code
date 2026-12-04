@@ -13,6 +13,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   isListedThreadLineage,
+  isProjectCoordinatorThread,
   isLiveSubagentShell,
   isOlderSettledThreadShell,
   OrchestrationProjectShell as ProjectShellSchema,
@@ -179,14 +180,21 @@ function buildActiveShellSnapshot(input: {
 
 type ShellTrimRow = Pick<
   OrchestrationV2ThreadShell,
-  "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
-> & { readonly hasRemoteTasks?: boolean };
+  | "id"
+  | "projectId"
+  | "lineage"
+  | "projectCoordinatorThreadId"
+  | "handoff"
+  | "settledOverride"
+  | "settledAt"
+> & { readonly hasRemoteTasks?: boolean; readonly isDepartedCoordinator?: boolean };
 
 /**
  * What a subscriber's trims read across every active row. Computed from full shells or from the
  * store's index, so a snapshot read only for the rows it sends trims the same way.
  */
 interface ShellTrimFacts {
+  readonly reachableCoordinators: ReadonlySet<ThreadId>;
   readonly subagentParentIds: ReadonlySet<string>;
   readonly subagentThreadIds: Set<string>;
   /** Only the store's index knows these; shells alone leave it empty. */
@@ -203,13 +211,22 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   const subagentThreadIds = new Set<string>();
   const remoteTaskParentIds = new Set<string>();
   const settledTimes: Array<number> = [];
+  const reachableCoordinators = new Set<ThreadId>();
   for (const row of rows) {
+    if (
+      isProjectCoordinatorThread(row.projectId, row.id) &&
+      row.handoff?.state !== "departed" &&
+      !row.isDepartedCoordinator
+    ) {
+      reachableCoordinators.add(row.id);
+    }
     if (row.hasRemoteTasks === true) remoteTaskParentIds.add(row.id);
     if (row.lineage.relationshipToParent === "subagent") {
       subagentThreadIds.add(row.id);
       if (row.lineage.parentThreadId) subagentParentIds.add(row.lineage.parentThreadId);
     } else if (
       isListedThreadLineage(row.lineage) &&
+      row.projectCoordinatorThreadId === undefined &&
       row.settledOverride === "settled" &&
       row.settledAt !== null
     ) {
@@ -228,6 +245,7 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
     }
   }
   return {
+    reachableCoordinators,
     subagentParentIds,
     subagentThreadIds,
     remoteTaskParentIds,
@@ -261,6 +279,25 @@ function omitIdleSubagentShellsWith(
   );
 }
 
+function canOmitOlderSettledShell(
+  thread: ShellTrimRow,
+  beforeMs: number | undefined,
+  coordinators: ReadonlySet<ThreadId>,
+) {
+  if (thread.projectCoordinatorThreadId !== undefined) {
+    return (
+      coordinators.has(thread.projectCoordinatorThreadId) &&
+      thread.settledOverride === "settled" &&
+      thread.settledAt !== null
+    );
+  }
+  return (
+    beforeMs !== undefined &&
+    !coordinators.has(thread.id) &&
+    isOlderSettledThreadShell(thread, beforeMs)
+  );
+}
+
 function omitOlderSettledShellsWith(
   input: {
     readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
@@ -269,7 +306,7 @@ function omitOlderSettledShellsWith(
   },
   facts: Pick<
     ShellTrimFacts,
-    "olderSettledBeforeMs" | "olderSettledCounts" | "remoteTaskParentIds"
+    "olderSettledBeforeMs" | "olderSettledCounts" | "remoteTaskParentIds" | "reachableCoordinators"
   >,
 ): {
   readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
@@ -280,7 +317,7 @@ function omitOlderSettledShellsWith(
   const ancestorIds = hiddenChildAncestorIds(input.threads);
   const threads = input.threads.filter(
     (thread) =>
-      !isOlderSettledThreadShell(thread, beforeMs) ||
+      !canOmitOlderSettledShell(thread, beforeMs, facts.reachableCoordinators) ||
       thread.pinnedAt != null ||
       (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs) ||
       isLiveSubagentShell(thread) ||
@@ -394,8 +431,7 @@ function shellSubscriberThreadIds(
         ? [entry.id]
         : []
       : !options.omitOlderSettled ||
-          beforeMs === undefined ||
-          !isOlderSettledThreadShell(entry, beforeMs) ||
+          !canOmitOlderSettledShell(entry, beforeMs, facts.reachableCoordinators) ||
           entry.pinnedAt != null ||
           entry.snoozedUntil != null ||
           entry.mayBeLive ||

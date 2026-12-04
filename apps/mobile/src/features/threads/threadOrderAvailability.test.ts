@@ -3,7 +3,7 @@ import {
   generateSpreadPinOrderKeys,
   pinOrderKeyBetween,
 } from "@t3tools/client-runtime/state/thread-sort";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { coordinationProjectThreadId, type EnvironmentId } from "@t3tools/contracts";
 
 import {
   computeThreadMoveAvailability,
@@ -111,6 +111,23 @@ function randomCase(rng: () => number) {
 const WRITABLE = new Set<EnvironmentId>(["env-w" as EnvironmentId]);
 
 describe("computeThreadMoveAvailability matches the reference planner", () => {
+  it("keeps the coordinator in place while task threads can move", () => {
+    const coordinator = makeRow(coordinationProjectThreadId("release"), "env-w", "a", true);
+    const task = makeRow("task", "env-w", "b", true);
+    const other = makeRow("other", "env-w", "d", true);
+    const input = {
+      ordered: [coordinator, task, other],
+      section: "pinned" as const,
+      reorderableEnvironmentIds: WRITABLE,
+    };
+    const availability = computeThreadMoveAvailability(input);
+    const plan = createThreadMovePlanner(input);
+    const coordinatorId = `env-w:${coordinator.id}`;
+    expect(availability.get(coordinatorId)).toEqual({ canMoveUp: false, canMoveDown: false });
+    expect(plan(coordinatorId, "down")).toBeNull();
+    expect(availability.get("env-w:task")?.canMoveDown).toBe(true);
+    expect(plan("env-w:task", "down")?.map((entry) => entry.id)).toEqual(["env-w:task"]);
+  });
   it("agrees across randomized sections (keys, holes, non-writable rows, hidden keys)", () => {
     for (let seed = 1; seed <= 4_000; seed += 1) {
       const rng = makeRng(seed);

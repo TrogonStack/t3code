@@ -18,6 +18,7 @@ import {
   type ChatAttachment,
   CommandId,
   DEFAULT_SERVER_SETTINGS,
+  projectCoordinatorThreadId,
   EnvironmentId,
   GitCommandError,
   MessageId,
@@ -66,6 +67,7 @@ import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import backfillProjectCoordinatorWorkers from "../persistence/ForkMigrations/003_ProjectCoordinatorWorkers.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -91,6 +93,8 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
+const coordinationScratchId = ProjectId.make("project:launch-coordination-scratch");
+const unrelatedProjectId = ProjectId.make("project:unrelated-workspace");
 const encodeThreadProjection = Schema.encodeEffect(OrchestrationV2ThreadProjectionJson);
 const dispatchIntakeCommand = (
   command: Parameters<typeof ThreadMessageIntake.dispatchCommand>[0],
@@ -171,12 +175,19 @@ interface HarnessOptions {
 function makeHarness(options: HarnessOptions = {}) {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerRegistry = ProviderAdapterRegistry.layerFromAdapters(options.adapters ?? [adapter]);
+  const layerServerSettings = ServerSettings.layerTest({
+    responseStreamingMode: "turn",
+    ...options.serverSettings,
+  });
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-launch" },
     layerRegistry,
-    { databaseLayer: layerDatabase, runEffectWorker: false },
+    {
+      databaseLayer: layerDatabase,
+      runEffectWorker: false,
+      serverSettingsLayer: layerServerSettings.pipe(Layer.orDie),
+    },
   );
-  const layerServerSettings = ServerSettings.layerTest(options.serverSettings);
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase));
   const layerThreadManagement = ThreadManagement.layer.pipe(
     Layer.provide(layerOrchestrator),
@@ -227,11 +238,24 @@ function makeHarness(options: HarnessOptions = {}) {
       listPage: () => Effect.die("unused"),
       getById: (id) =>
         Effect.succeed(
-          id === projectId
-            ? Option.some(project)
-            : id === otherProjectId
-              ? Option.some(otherProject)
-              : Option.none(),
+          Option.fromUndefinedOr(
+            [
+              project,
+              otherProject,
+              {
+                ...project,
+                id: coordinationScratchId,
+                title: "Scratch",
+                workspaceRoot: "/scratch",
+              },
+              {
+                ...project,
+                id: unrelatedProjectId,
+                title: "Unrelated workspace",
+                workspaceRoot: "/unrelated",
+              },
+            ].find((record) => record.id === id),
+          ),
         ),
       getByWorkspaceRoot: () => Effect.succeedSome(project),
       workspaceScanDirectory: () => Effect.die("unused"),
@@ -3043,6 +3067,7 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
     };
     const failed = yield* ThreadMessageIntake.launchThread(input).pipe(
       Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+        ...launches,
         launch: (request) =>
           launches.launch(request).pipe(
             Effect.andThen(
@@ -3054,12 +3079,6 @@ it.effect("shared intake preserves durable attachment bytes after a lost launch 
               }),
             ),
           ),
-        checkWorktreeBase: launches.checkWorktreeBase,
-        isNonGitProject: launches.isNonGitProject,
-        childWorktreeRepositories: launches.childWorktreeRepositories,
-        resolveClientWorkspaceStrategy: launches.resolveClientWorkspaceStrategy,
-        retryPreparation: launches.retryPreparation,
-        prepareRun: launches.prepareRun,
       }),
       Effect.flip,
     );
@@ -4668,4 +4687,327 @@ it.effect("replays an accepted send after the project disables the instance", ()
       assert.fail(`expected ThreadManagementProviderInstanceDisabledError, got ${fresh._tag}`);
     }
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
+});
+
+const coordinatorProvider = {
+  instanceId: modelSelection.instanceId,
+  driver: adapter.driver,
+  enabled: true,
+  installed: true,
+  status: "ready",
+  version: null,
+  auth: { status: "authenticated" },
+  checkedAt: project.createdAt,
+  models: [
+    { slug: modelSelection.model, name: modelSelection.model, isCustom: false, capabilities: null },
+  ],
+  slashCommands: [],
+  skills: [],
+} satisfies ServerProvider;
+
+it.effect("chooses an available coordinator provider when a saved default is unavailable", () => {
+  const harness = makeHarness({
+    adapters: [adapter, claudeAdapter],
+    providers: [
+      { ...coordinatorProvider, installed: false },
+      {
+        ...coordinatorProvider,
+        instanceId: claudeModelSelection.instanceId,
+        driver: claudeAdapter.driver,
+        supportedRuntimeModes: ["approval-required"],
+        models: [{ ...coordinatorProvider.models[0]!, slug: claudeModelSelection.model }],
+      },
+    ],
+  });
+  return Effect.gen(function* () {
+    const { threadId } = yield* (yield* ThreadLaunch.ThreadLaunchService).openProjectCoordinator(
+      projectId,
+    );
+    const { thread } = yield* (yield* ThreadManagement.ThreadManagementService).getThreadProjection(
+      threadId,
+    );
+    assert.deepEqual(thread.modelSelection, claudeModelSelection);
+    assert.strictEqual(thread.runtimeMode, "approval-required");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("ordinary launches and forks cannot claim coordinator IDs", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const reserved = projectCoordinatorThreadId(projectId);
+    const forged = yield* launches
+      .launch(launchInput({ command: "claim", thread: reserved }))
+      .pipe(Effect.result);
+    assert.isTrue(Result.isFailure(forged));
+    const { threadId } = yield* launches.launch(
+      launchInput({ command: "source", thread: "source-thread" }),
+    );
+    const forked = yield* threads
+      .dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("fork"),
+        sourceThreadId: threadId,
+        targetThreadId: reserved,
+        sourcePoint: { type: "latest_stable" },
+        createdBy: "user",
+        creationSource: "web",
+      })
+      .pipe(Effect.result);
+    assert.isTrue(Result.isFailure(forked));
+    assert.isNull(yield* threads.getThreadShell(reserved));
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect(
+  "creates independent named efforts on the same workspace with an idle Scratch coordinator",
+  () => {
+    const harness = makeHarness({
+      providers: [coordinatorProvider],
+      managedFolders: Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        ensureScratchProject: Effect.succeed({ projectId }),
+        isScratchProject: (id) => Effect.succeed(id === projectId),
+        folderForThread: () => Effect.succeedNone,
+      }),
+    });
+    return Effect.gen(function* () {
+      const service = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const input = {
+        id: "ship-checkout",
+        title: "Ship checkout",
+        workspaceProjectIds: [otherProjectId],
+      } as const;
+      const first = yield* service.createCoordinationProject(input);
+      assert.deepEqual(yield* service.createCoordinationProject(input), first);
+      const second = yield* service.createCoordinationProject({
+        ...input,
+        id: "retire-checkout",
+        title: "Retire checkout",
+      });
+      assert.notStrictEqual(first.threadId, second.threadId);
+      const projection = yield* threads.getThreadProjection(first.threadId);
+      assert.deepEqual(projection.runs, []);
+      assert.equal(projection.thread.projectId, projectId);
+      assert.equal(projection.thread.title, "Coordinator");
+      for (const action of [
+        { type: "thread.pin" },
+        { type: "thread.unpin" },
+        { type: "thread.snooze", snoozedUntil: "2030-01-01T00:00:00.000Z" },
+        { type: "thread.unsnooze", reason: "user" },
+        { type: "thread.settle" },
+        { type: "thread.unsettle", reason: "user" },
+        { type: "thread.auto-settle.set", enabled: false },
+        { type: "thread.pin.reorder", orderKey: "m" },
+        { type: "thread.active.reorder", orderKey: "m" },
+      ] as const) {
+        const error = yield* Effect.flip(
+          threads.dispatch({
+            ...action,
+            threadId: first.threadId,
+            commandId: CommandId.make(`forbidden-${action.type}`),
+          }),
+        );
+        assert.include(String(error.cause), "Pin or snooze the coordination project");
+      }
+      const unchanged = (yield* threads.getThreadProjection(first.threadId)).thread;
+      assert.isNotNull(unchanged.pinnedAt);
+      assert.isNull(unchanged.snoozedUntil);
+      const failure = yield* Effect.flip(
+        service.createCoordinationProject({ ...input, workspaceProjectIds: [projectId] }),
+      );
+      assert.match(failure.message, /available workspace/);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect(
+  "a named coordinator launches independent workers in two participating workspaces",
+  () => {
+    const harness = makeHarness({
+      providers: [coordinatorProvider],
+      managedFolders: Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        ensureScratchProject: Effect.succeed({ projectId: coordinationScratchId }),
+        isScratchProject: (id) => Effect.succeed(id === coordinationScratchId),
+        folderForThread: () => Effect.succeedNone,
+      }),
+    });
+    return Effect.gen(function* () {
+      const service = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const { threadId } = yield* service.createCoordinationProject({
+        id: "ship-checkout",
+        title: "Ship checkout",
+        workspaceProjectIds: [projectId, otherProjectId],
+      });
+      yield* threads.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("ask-coordinator"),
+        threadId,
+        messageId: MessageId.make("ask-coordinator"),
+        text: "Prepare the API and storefront",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const runId = (yield* threads.getThreadProjection(threadId)).runs[0]!.id;
+      const launch = (destination: ProjectId) =>
+        service.launch({
+          ...launchInput({
+            command: `launch-${destination}`,
+            thread: `worker-${destination}`,
+            message: "Prepare this workspace",
+          }),
+          projectId: destination,
+          coordinatorRun: { threadId, runId },
+        });
+      const workers = yield* Effect.all([launch(projectId), launch(otherProjectId)], {
+        concurrency: "unbounded",
+      });
+      for (const [index, worker] of workers.entries()) {
+        const expected = [projectId, otherProjectId][index];
+        const shell = yield* threads.getThreadShell(worker.threadId);
+        assert.equal(shell?.projectId, expected);
+        assert.equal(shell?.projectCoordinatorThreadId, threadId);
+        assert.isNull(shell?.lineage.parentThreadId);
+        assert.lengthOf(worker.projection.runs, 1);
+      }
+      const rejected = yield* launch(unrelatedProjectId).pipe(Effect.result);
+      assert.isTrue(Result.isFailure(rejected));
+      assert.isNull(yield* threads.getThreadShell(ThreadId.make(`worker-${unrelatedProjectId}`)));
+      const owner = yield* threads.getThreadProjection(threadId);
+      assert.equal(owner.thread.projectId, coordinationScratchId);
+      assert.deepEqual(owner.subagents, []);
+      assert.sameMembers(
+        owner.turnItems
+          .filter((item) => item.type === "thread_created")
+          .map((item) => item.targetThreadId),
+        workers.map((worker) => worker.threadId),
+      );
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
+it.effect("opens a single idle project coordinator and restores it after archive", () => {
+  const harness = makeHarness({ providers: [coordinatorProvider] });
+  return Effect.gen(function* () {
+    const service = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const open = () => service.openProjectCoordinator(projectId);
+    const [first, second] = yield* Effect.all([open(), open()], { concurrency: "unbounded" });
+    assert.deepEqual(first, second);
+    const threadId = first.threadId;
+    const initial = yield* threads.getThreadProjection(threadId);
+    assert.equal(initial.thread.title, "Project conversation");
+    assert.deepEqual(initial.thread.pinnedAt, initial.thread.createdAt);
+    assert.deepEqual(initial.runs, []);
+    assert.strictEqual(initial.thread.lineage.parentThreadId, null);
+    assert.deepEqual(initial.thread.modelSelection, modelSelection);
+    yield* threads.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("rename"),
+      threadId,
+      title: "Launch work",
+    });
+    assert.deepEqual(yield* open(), first);
+
+    yield* threads.dispatch({
+      type: "thread.archive",
+      commandId: CommandId.make("archive"),
+      threadId,
+    });
+    assert.deepEqual(yield* open(), first);
+    assert.isNull((yield* threads.getThreadProjection(threadId)).thread.archivedAt);
+
+    yield* threads.dispatch({
+      type: "thread.delete",
+      commandId: CommandId.make("delete"),
+      threadId,
+    });
+    const replacement = yield* open();
+    assert.notStrictEqual(replacement.threadId, threadId);
+    assert.deepEqual(yield* open(), replacement);
+    assert.notStrictEqual(
+      (yield* service.openProjectCoordinator(otherProjectId)).threadId,
+      replacement.threadId,
+    );
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a project conversation records each successful worker launch exactly once", () => {
+  const harness = makeHarness({ providers: [coordinatorProvider] });
+  return Effect.gen(function* () {
+    const service = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const { threadId } = yield* service.openProjectCoordinator(projectId);
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("ask-project"),
+      threadId,
+      messageId: MessageId.make("ask-project"),
+      text: "Start workers",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const runId = (yield* threads.getThreadProjection(threadId)).runs[0]!.id;
+    for (const message of ["Fix the failure", undefined]) {
+      const key = message === undefined ? "idle-worker" : "working-worker";
+      const launch = {
+        ...launchInput({
+          command: key,
+          thread: key,
+          ...(message === undefined ? {} : { message }),
+        }),
+        coordinatorRun: { threadId, runId },
+      };
+      const [first, replay] = yield* Effect.all([service.launch(launch), service.launch(launch)], {
+        concurrency: "unbounded",
+      });
+      assert.equal(first.threadId, replay.threadId);
+      assert.equal(first.projection.thread.projectCoordinatorThreadId, threadId);
+      assert.equal(
+        (yield* threads.getThreadShell(first.threadId))?.projectCoordinatorThreadId,
+        threadId,
+      );
+      assert.deepEqual(first.projection.thread.lineage, {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: first.threadId,
+      });
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_remove(payload_json, '$.projectCoordinatorThreadId')
+        WHERE thread_id = ${first.threadId}`;
+      yield* backfillProjectCoordinatorWorkers;
+      assert.equal(
+        (yield* threads.getThreadShell(first.threadId))?.projectCoordinatorThreadId,
+        threadId,
+      );
+      assert.lengthOf(replay.projection.runs, message === undefined ? 0 : 1);
+      const parent = yield* threads.getThreadProjection(threadId);
+      assert.deepEqual(parent.subagents, []);
+      const cards = parent.turnItems.filter(
+        (item) => item.type === "thread_created" && item.targetThreadId === first.threadId,
+      );
+      assert.lengthOf(cards, 1);
+      assert.include(cards[0], { runId, targetRunId: first.projection.runs[0]?.id ?? null });
+    }
+    const invalid = {
+      ...launchInput({ command: "fail-launch", thread: "failed-worker" }),
+      coordinatorRun: { threadId, runId: RunId.make("missing") },
+    };
+    assert.isTrue(Result.isFailure(yield* service.launch(invalid).pipe(Effect.result)));
+    assert.isNull(yield* threads.getThreadShell(invalid.threadId));
+    const parent = yield* threads.getThreadProjection(threadId);
+    assert.lengthOf(
+      parent.turnItems.filter((item) => item.type === "thread_created"),
+      2,
+    );
+  }).pipe(Effect.provide(harness.layer));
 });

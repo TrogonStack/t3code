@@ -1,5 +1,6 @@
 import {
   AuthOrchestrationOperateScope,
+  coordinationProjectThreadId,
   EnvironmentId,
   ThreadId,
   type ContextMenuItem,
@@ -51,8 +52,8 @@ vi.mock("../state/session", () => ({
 vi.mock("../state/entities", () => ({
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
-  readThreadShell: () => ({
-    id: "thread",
+  readThreadShell: (ref: { threadId: ThreadId }) => ({
+    id: ref.threadId,
     environmentId: "secondary",
     projectId: "project",
     title: "Thread",
@@ -160,9 +161,14 @@ const target = {
   threadId: ThreadId.make("thread"),
 };
 const position = { x: 10, y: 20 };
-const createMenu = (options: { readonly onFind?: (threadRef: typeof target) => void } = {}) =>
+const createMenu = (
+  options: {
+    readonly onFind?: (threadRef: typeof target) => void;
+    readonly threadRef?: typeof target;
+  } = {},
+) =>
   useThreadActionMenu({
-    threadRef: target,
+    threadRef: options.threadRef ?? target,
     projectCwd: "/project",
     onStartRename: () => recordEffect("rename"),
     onFind: options.onFind,
@@ -178,6 +184,17 @@ beforeEach(() => {
 });
 
 describe("thread menu permissions", () => {
+  it("keeps effort organization actions out of the coordinator header", () => {
+    state.granted.add("secondary");
+    createMenu({
+      threadRef: { ...target, threadId: coordinationProjectThreadId("release") },
+    }).openMenu(position);
+    const ids = state.show.mock.calls[0]![0].map((item) => item.id);
+    for (const id of ["pin", "unpin", "snooze", "unsnooze", "settle", "unsettle", "auto-settle"]) {
+      expect(ids).not.toContain(id);
+    }
+    expect(ids).toContain("rename");
+  });
   it.each([
     "rename",
     "regenerate-title",

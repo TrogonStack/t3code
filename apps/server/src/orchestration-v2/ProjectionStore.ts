@@ -532,7 +532,9 @@ export interface ActiveShellIndexEntry extends Pick<
   | "pinnedAt"
   | "pinOrderKey"
   | "snoozedUntil"
+  | "projectCoordinatorThreadId"
 > {
+  readonly isDepartedCoordinator?: boolean;
   /** False only when no run, request, work item, or watch can make the shell live. */
   readonly mayBeLive: boolean;
   /** Whether it delegated a task to a linked environment, whose clients nest that task under it. */
@@ -792,11 +794,11 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     runId: RunId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
-  /** One run and node with the run's provider thread, active attempt and provider turn, read together. */
+  /** One run, its provider records and, when requested, a single node, read together. */
   readonly getRunProviderRecords: (
     threadId: ThreadId,
     runId: RunId,
-    nodeId: NodeId,
+    nodeId?: NodeId,
   ) => Effect.Effect<
     ProjectionRecords<"runs" | "nodes" | "providerThreads" | "providerTurns" | "attempts">,
     ProjectionStoreV2Error
@@ -2029,6 +2031,9 @@ export function threadShellFromProjection(
     ...(projection.thread.delegatedFrom === undefined
       ? {}
       : { delegatedFrom: projection.thread.delegatedFrom }),
+    ...(projection.thread.projectCoordinatorThreadId === undefined
+      ? {}
+      : { projectCoordinatorThreadId: projection.thread.projectCoordinatorThreadId }),
     ...(projection.thread.workflowRun === undefined
       ? {}
       : { workflowRun: projection.thread.workflowRun }),
@@ -2357,6 +2362,9 @@ function shellFromState(input: {
     ...(input.state.thread.delegatedFrom === undefined
       ? {}
       : { delegatedFrom: input.state.thread.delegatedFrom }),
+    ...(input.state.thread.projectCoordinatorThreadId === undefined
+      ? {}
+      : { projectCoordinatorThreadId: input.state.thread.projectCoordinatorThreadId }),
     ...(input.state.thread.workflowRun === undefined
       ? {}
       : { workflowRun: input.state.thread.workflowRun }),
@@ -7368,7 +7376,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       function* (threadId, runId, nodeId) {
         const controls = yield* getThreadRecords(threadId, ["runs", "nodes"], {
           runIds: [runId],
-          nodeIds: [nodeId],
+          nodeIds: nodeId === undefined ? [] : [nodeId],
         });
         const run = controls.runs[0];
         const attemptIds = run?.activeAttemptId == null ? [] : [run.activeAttemptId];
@@ -10169,6 +10177,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly parent_thread_id: string | null;
         readonly root_thread_id: string;
         readonly side_chat: number | null;
+        readonly project_coordinator_thread_id: string | null;
+        readonly departed_coordinator: number | null;
         readonly delegated_from_environment_id: string | null;
         readonly delegated_from_thread_id: string | null;
         readonly delegated_from_title: string | null;
@@ -10187,6 +10197,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${indexedField("$.lineage.parentThreadId")} AS parent_thread_id,
           ${indexedField("$.lineage.rootThreadId")} AS root_thread_id,
           ${indexedField("$.lineage.sideChat")} AS side_chat,
+          ${indexedField("$.projectCoordinatorThreadId")} AS project_coordinator_thread_id,
+          CASE WHEN t.thread_id GLOB 'project-coordinator.*'
+            THEN json_extract(t.payload_json, '$.handoff.state') = 'departed' END AS departed_coordinator,
           ${indexedField("$.delegatedFrom.environmentId")} AS delegated_from_environment_id,
           ${indexedField("$.delegatedFrom.threadId")} AS delegated_from_thread_id,
           ${indexedField("$.delegatedFrom.title")} AS delegated_from_title,
@@ -10251,6 +10264,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         id: ThreadId.make(row.thread_id),
         projectId: ProjectId.make(row.project_id),
         lineage: shellIndexLineage(row),
+        ...(row.project_coordinator_thread_id === null
+          ? {}
+          : { projectCoordinatorThreadId: ThreadId.make(row.project_coordinator_thread_id) }),
+        ...(row.departed_coordinator === 1 ? { isDepartedCoordinator: true } : {}),
         ...(row.delegated_from_environment_id === null || row.delegated_from_thread_id === null
           ? {}
           : {
@@ -10348,13 +10365,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly thread_id: ThreadId;
         readonly title: string;
         readonly project_id: ProjectId;
+        readonly project_coordinator_thread_id: ThreadId | null;
       }>`
-        SELECT thread_id, title, project_id
+        SELECT thread_id, title, project_id, json_extract(payload_json, '$.projectCoordinatorThreadId') AS project_coordinator_thread_id
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL AND thread_id IN ${sql.in(threadIds)}
       `;
       return Object.fromEntries(
-        rows.map((row) => [row.thread_id, { title: row.title, projectId: row.project_id }]),
+        rows.map((row) => [
+          row.thread_id,
+          {
+            title: row.title,
+            projectId: row.project_id,
+            ...(row.project_coordinator_thread_id === null
+              ? {}
+              : { projectCoordinatorThreadId: row.project_coordinator_thread_id }),
+          },
+        ]),
       );
     }, Effect.mapError(shellSnapshotReadError));
 
@@ -10395,6 +10422,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
           AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
           AND json_type(t.payload_json, '$.delegatedFrom') IS NOT 'object'
+          AND json_extract(t.payload_json, '$.projectCoordinatorThreadId') IS NULL
           AND json_extract(t.payload_json, '$.settledOverride') = 'settled'
           AND json_extract(t.payload_json, '$.settledAt') IS NOT NULL${
             projectIds === undefined ? sql`` : sql` AND t.project_id IN ${sql.in(projectIds)}`

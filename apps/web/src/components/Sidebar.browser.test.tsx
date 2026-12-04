@@ -19,6 +19,7 @@ import { createWorkspaceFocusController, workspaceAreaProps } from "../lib/works
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   DEFAULT_CLIENT_SETTINGS,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   IssueTrackerKind,
   type LocalApi,
@@ -452,7 +453,10 @@ describe("sidebar render isolation", () => {
       new Map([
         [
           activeProject.environmentId,
-          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+          {
+            environment: { capabilities: {} },
+            settings: DEFAULT_SERVER_SETTINGS,
+          } as unknown as EnvironmentServerConfig,
         ],
       ]),
     );
@@ -1040,6 +1044,7 @@ describe("sidebar settled pagination", () => {
           {
             scratchWorkspaceRoot: null,
             shellThreadFamilies: false,
+            settings: DEFAULT_SERVER_SETTINGS,
           } as unknown as EnvironmentServerConfig,
         ],
       ]),
@@ -1118,6 +1123,7 @@ describe("sidebar settled pagination", () => {
           {
             scratchWorkspaceRoot: null,
             shellThreadFamilies: false,
+            settings: DEFAULT_SERVER_SETTINGS,
           } as unknown as EnvironmentServerConfig,
         ],
       ]),
@@ -1481,6 +1487,7 @@ describe("sidebar thread card layout", () => {
     // A server config is what lets rows show linked pull requests and issues.
     const serverConfig = {
       environment: { capabilities: {} },
+      settings: DEFAULT_SERVER_SETTINGS,
     } as unknown as EnvironmentServerConfig;
     vi.mocked(useServerConfigs).mockReturnValue(
       new Map([

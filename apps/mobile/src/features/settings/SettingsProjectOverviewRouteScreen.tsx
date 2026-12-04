@@ -5,7 +5,12 @@ import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import * as Dialog from "../../components/ui/Dialog";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
+  MAX_PROJECT_INSTRUCTIONS_LENGTH,
+  type ScopedProjectRef,
+} from "@t3tools/contracts";
 import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
 import {
   isAtomCommandInterrupted,
@@ -16,11 +21,13 @@ import {
   type ProjectGroup,
 } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { OpenProjectCoordinatorButton } from "../projects/OpenProjectCoordinatorButton";
 import { useNavigation } from "@react-navigation/native";
 import { useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { serverEnvironment } from "../../state/server";
 import { projectEnvironment } from "../../state/projects";
 import { useThreadShells } from "../../state/entities";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -428,6 +435,17 @@ function ProjectOverviewContent(props: {
               <Text className="text-sm leading-normal text-foreground-muted" selectable>
                 {member.workspaceRoot}
               </Text>
+              <OpenProjectCoordinatorButton projects={[member]} />
+              {environment?.serverConfig.environment.capabilities.projectCoordinator === true ? (
+                <ProjectInstructionsEditor
+                  environmentId={member.environmentId}
+                  projectId={member.id}
+                  instructions={
+                    environment.serverConfig.settings.projectSettingsOverrides[member.id]
+                      ?.projectInstructions ?? ""
+                  }
+                />
+              ) : null}
               {props.members.length > 1 || props.hasOtherMembers ? (
                 <RemoveCheckoutAction
                   member={member}
@@ -484,6 +502,66 @@ function ProjectOverviewContent(props: {
         />
       </SettingsSection>
     </>
+  );
+}
+
+function ProjectInstructionsEditor({
+  environmentId,
+  projectId,
+  instructions,
+}: ScopedProjectRef & { instructions: string }) {
+  const gt = useGT();
+  const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const value = draft ?? instructions;
+  const save = async () => {
+    if (saving || !readEnvironmentScope(environmentId, AuthSettingsWriteScope)) return;
+    setSaving(true);
+    const result = await update({
+      environmentId,
+      input: {
+        patch: { setProjectInstructions: { projectId, instructions: value.trim() || null } },
+      },
+    });
+    setSaving(false);
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        Dialog.alert(
+          gt`Could not save settings`,
+          error instanceof Error
+            ? (errorDisplayMessage(error, m) ?? error.message)
+            : gt`An error occurred.`,
+        );
+      }
+      return;
+    }
+    setDraft(null);
+  };
+  return (
+    <View className="gap-2">
+      <Text className="text-sm text-foreground">{gt`Project instructions`}</Text>
+      <AppTextInput
+        accessibilityLabel={gt`Project instructions`}
+        className="min-h-20 rounded-xl border border-border bg-card px-3 py-2 text-base text-foreground"
+        editable={canWrite && !saving}
+        multiline
+        textAlignVertical="top"
+        maxLength={MAX_PROJECT_INSTRUCTIONS_LENGTH}
+        value={value}
+        onChangeText={setDraft}
+      />
+      {canWrite && value.trim() !== instructions ? (
+        <Button
+          size="compact"
+          label={gt`Save instructions`}
+          loading={saving}
+          onPress={() => void save()}
+        />
+      ) : null}
+    </View>
   );
 }
 
