@@ -19,7 +19,7 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
-import { projectScriptTerminalInput } from "@t3tools/shared/projectScripts";
+import { closeOnSuccessCommand, projectScriptTerminalInput } from "@t3tools/shared/projectScripts";
 import { type SetStateAction } from "react";
 import {
   isAtomCommandInterrupted,
@@ -285,7 +285,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     const writeResult = await terminalActions.writeToTerminal(
       targetTerminalId,
       options?.shellHistory === "preserve"
-        ? `${script.command}${script.closeOnSuccess ? " && exit" : ""}\r`
+        ? `${script.closeOnSuccess ? closeOnSuccessCommand(script.command) : script.command}\r`
         : projectScriptTerminalInput(script.command, { closeOnSuccess: script.closeOnSuccess }),
     );
     if (!writeResult) return;

@@ -12,4 +12,10 @@ describe("projectScriptTerminalInput", () => {
       " pnpm test && exit\r",
     );
   });
+
+  it("drops a trailing terminator so the exit stays valid syntax", () => {
+    expect(projectScriptTerminalInput("echo ok; ", { closeOnSuccess: true })).toBe(
+      " echo ok && exit\r",
+    );
+  });
 });

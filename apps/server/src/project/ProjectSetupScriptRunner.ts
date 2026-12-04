@@ -172,13 +172,24 @@ function lineEditorReading(text: string, previous: boolean): boolean {
 
 type CompletionShell = "posix" | "fish" | "nushell" | "powershell";
 
+function shellName(shell: string): string {
+  return (shell.split(/[/\\]/).at(-1) ?? shell).toLowerCase().replace(/\.exe$/, "");
+}
+
 function resolveCompletionShell(shell: string): CompletionShell | null {
-  const name = (shell.split(/[/\\]/).at(-1) ?? shell).toLowerCase().replace(/\.exe$/, "");
+  const name = shellName(shell);
   if (name === "cmd") return null;
   if (name === "fish") return "fish";
   if (name === "nu") return "nushell";
   if (name === "pwsh" || name === "powershell") return "powershell";
   return "posix";
+}
+
+// Windows PowerShell 5.1, cmd, and nushell reject `&&`.
+function supportsAndList(shell: string): boolean {
+  const completionShell = resolveCompletionShell(shell);
+  if (completionShell === "posix" || completionShell === "fish") return true;
+  return shellName(shell) === "pwsh";
 }
 
 const utf8 = new TextEncoder();
@@ -567,7 +578,7 @@ export const make = Effect.gen(function* () {
       terminalId,
       onStartupPrompt: observed?.flushPartialLine ?? Effect.void,
     });
-    const { completionShell, commandLine } = yield* Effect.gen(function* () {
+    const { completionShell, commandLine, closeOnSuccess } = yield* Effect.gen(function* () {
       const shell = yield* terminalManager
         .open({
           threadId: input.threadId,
@@ -594,7 +605,7 @@ export const make = Effect.gen(function* () {
         );
       if (shell === null) {
         yield* observed?.abandon ?? Effect.void;
-        return { completionShell: null, commandLine: null };
+        return { completionShell: null, commandLine: null, closeOnSuccess: false };
       }
       const completionShell = resolveCompletionShell(shell);
       let commandLine = script.command;
@@ -610,7 +621,9 @@ export const make = Effect.gen(function* () {
         );
       }
       echoedWrapperLines.push(...commandLine.split("\r").filter((line) => line.length > 0));
-      return { completionShell, commandLine };
+      // Observed runs already close their terminal after a successful sentinel.
+      const closeOnSuccess = !observe && script.closeOnSuccess === true && supportsAndList(shell);
+      return { completionShell, commandLine, closeOnSuccess };
     }).pipe(
       Effect.onError(() =>
         Effect.sync(() => {
@@ -642,8 +655,7 @@ export const make = Effect.gen(function* () {
                 shell === "ready" && completionShell === "posix" && commandLine.includes("\r")
                   ? `\x1b[200~${commandLine.replaceAll("\r", "\n")}\x1b[201~`
                   : commandLine,
-                // Observed runs already close their terminal after a successful sentinel.
-                { closeOnSuccess: !observed && script.closeOnSuccess === true },
+                { closeOnSuccess },
               ),
             }),
       ),

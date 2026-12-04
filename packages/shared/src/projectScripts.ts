@@ -69,6 +69,14 @@ export function projectScriptTerminalInput(
   command: string,
   options?: { readonly closeOnSuccess?: boolean | undefined },
 ): string {
-  // The shell exiting ends the session, and clients close a terminal whose shell exits.
-  return options?.closeOnSuccess ? ` ${command} && exit\r` : ` ${command}\r`;
+  return ` ${options?.closeOnSuccess ? closeOnSuccessCommand(command) : command}\r`;
+}
+
+/**
+ * The shell exiting ends the session, and clients close a terminal whose shell exits.
+ * A trailing `;` would leave `; && exit`, which shells reject. A trailing comment
+ * swallows the exit, so that terminal just stays open.
+ */
+export function closeOnSuccessCommand(command: string): string {
+  return `${command.replace(/[\s;]+$/, "")} && exit`;
 }
