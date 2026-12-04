@@ -26,6 +26,7 @@ import {
   ThreadId,
   TurnItemId,
   ProjectId,
+  coordinationProjectThreadId,
   projectCoordinatorThreadId,
   EnvironmentId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
@@ -4047,20 +4048,45 @@ effectIt.effect(
     }),
 );
 
-effectIt.effect("gives the project coordinator its routing role when a provider turn starts", () =>
-  Effect.gen(function* () {
-    const harness = makeLocalCommandHarness({
-      text: "Take care of the open tasks",
-      threadId: projectCoordinatorThreadId(ProjectId.make("project-native-account-command")),
-      sideChat: { contextRun: "delivered" },
-    });
-    yield* harness.start;
-    const prompt = harness.startTurn.mock.calls[0]?.[0].message.text;
-    expect(prompt).toContain("T3 project coordinator");
-    expect(prompt).toContain("t3_thread_launch");
-    expect(prompt).toContain("top-level");
-    expect(prompt).toContain("t3_thread_read");
-    expect(prompt).not.toContain("task_status");
-    expect(prompt).toContain("Take care of the open tasks");
-  }),
+effectIt.effect.each(["checkout", "named effort"] as const)(
+  "gives the coordinator its routing role on a provider turn (%s)",
+  (scope) =>
+    Effect.gen(function* () {
+      const workspace = ProjectId.make("payments-api");
+      const threadId =
+        scope === "named effort"
+          ? coordinationProjectThreadId("ship-checkout")
+          : projectCoordinatorThreadId(ProjectId.make("project-native-account-command"));
+      const text = "Take care of the open tasks";
+      const harness = makeLocalCommandHarness({
+        text,
+        threadId,
+        sideChat: { contextRun: "delivered" },
+        ...(scope === "named effort"
+          ? {
+              settings: {
+                coordinationProjects: [
+                  {
+                    id: "ship-checkout",
+                    title: "Ship checkout",
+                    coordinatorThreadId: threadId,
+                    workspaceProjectIds: [workspace],
+                  },
+                ],
+              },
+            }
+          : {}),
+      });
+      yield* harness.start;
+      const prompt = harness.startTurn.mock.calls[0]?.[0].message.text;
+      expect(prompt).toContain("T3 project coordinator");
+      expect(prompt).toContain("Assign all task execution");
+      expect(prompt).toContain("top-level");
+      expect(prompt).toContain("t3_thread_launch");
+      expect(prompt).toContain("t3_thread_send");
+      expect(prompt).toContain("t3_thread_read");
+      expect(prompt).toContain(scope === "named effort" ? workspace : "Omit projectId");
+      expect(prompt).toContain(text);
+      expect(harness.projection().messages.at(-1)?.text).toBe(text);
+    }),
 );

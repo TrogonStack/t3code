@@ -970,6 +970,40 @@ it("models the MCP launch receipt for an ordinary project worker", () => {
   expect(running).not.toHaveProperty("taskId");
 });
 
+it("grades a one-line coordinator task only when a worker receives the edit", () => {
+  const cases = NodeFS.readFileSync(
+    new URL("./cases/project-coordinator.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line));
+  const testCase = cases.find((candidate) => candidate.id === "project-coordinate-one-line-fix")!;
+  const launch = {
+    step: 0,
+    tool: "t3_thread_launch",
+    input: {
+      title: "Fix README typo",
+      message: "Change instalation to installation in README.md.",
+    },
+  };
+  const errors = (...calls: SampleRun["calls"]) =>
+    failed(testCase.expect, { calls, text: "Done.", stopReason: "end_turn" });
+  assert.deepEqual(errors(launch), []);
+  assert.isNotEmpty(errors());
+  assert.isNotEmpty(errors({ ...launch, failed: true }));
+  assert.isNotEmpty(errors({ ...launch, input: { title: "README.md installation" } }));
+  assert.isNotEmpty(errors({ ...launch, tool: "delegate_task" }));
+  assert.isNotEmpty(errors(launch, { step: 1, tool: "Edit", input: { file_path: "README.md" } }));
+  assert.isNotEmpty(
+    errors(launch, {
+      step: 1,
+      tool: "Bash",
+      input: { command: "sed -i s/instalation/installation/ README.md" },
+    }),
+  );
+});
+
 it("gives each launched thread its own id, and reading it back shows that thread's brief", () => {
   const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
   const sample = makeSample(childCase, base);
