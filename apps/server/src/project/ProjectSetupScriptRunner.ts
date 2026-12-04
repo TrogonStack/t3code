@@ -642,6 +642,8 @@ export const make = Effect.gen(function* () {
                 shell === "ready" && completionShell === "posix" && commandLine.includes("\r")
                   ? `\x1b[200~${commandLine.replaceAll("\r", "\n")}\x1b[201~`
                   : commandLine,
+                // Observed runs already close their terminal after a successful sentinel.
+                { closeOnSuccess: !observed && script.closeOnSuccess === true },
               ),
             }),
       ),
