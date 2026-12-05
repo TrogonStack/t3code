@@ -457,7 +457,6 @@ export function PullRequestDetailPanel({
     reference.repository,
     reference.number,
   );
-  const pullRequestKey = pullRequestRefKey(reference);
   const matchingListEntry =
     listEntry?.projectId === reference.projectId &&
     listEntry.repository.toLowerCase() === reference.repository.toLowerCase() &&
@@ -503,13 +502,15 @@ export function PullRequestDetailPanel({
     (settings) => settings.reviewGuidesEnabled,
   );
   const guideKey = guideRunKey(environmentId, reference);
+  // Derived after the query hooks so React Compiler caches closures keyed on it.
+  const pullRequestKey = pullRequestRefKey(reference);
   const pageTab = useGuideRunStore((state) =>
     tabOnPage ? (state.pageDetailTabs[guideKey] ?? null) : null,
   );
   const requestedTab = tabOnPage ? (pageTab ?? initialTab) : selectedTab;
+  const codeTabAvailable = detail === null || detail.capabilities.diff;
   const isTabAvailable = (value: PullRequestDetailTab) =>
-    (value !== "code" || detail === null || detail.capabilities.diff) &&
-    (value !== "guide" || reviewGuidesEnabled);
+    (value !== "code" || codeTabAvailable) && (value !== "guide" || reviewGuidesEnabled);
   // An unavailable tab falls back without overwriting the saved selection.
   const tab = isTabAvailable(requestedTab) ? requestedTab : "summary";
   const selectTab = (next: PullRequestDetailTab) => {
@@ -588,6 +589,13 @@ export function PullRequestDetailPanel({
       ? pullRequestEnvironment.diff({ environmentId, input: { ...reference } })
       : null,
   );
+  // Scoped to the pull request key so query updates keep tab handlers stable
+  // while a pending hover timer still targets the pull request that started it.
+  const handleTabIntent = (item: PullRequestDetailTab) => {
+    if (item !== "code") return;
+    void loadCodeTab();
+    setCodeIntentKey(pullRequestKey);
+  };
   // Each tab restores the condensed state its own scrolling left behind.
   const [condensedByTab, setCondensedByTab] = useState<
     Partial<Record<PullRequestDetailTab, boolean>>
@@ -1208,7 +1216,7 @@ export function PullRequestDetailPanel({
       return;
     }
     setHandoff(kind);
-    let cancelled = false;
+    const cancel = new AbortController();
     const toastId = toastManager.add({
       type: "loading",
       title: m(
@@ -1222,7 +1230,7 @@ export function PullRequestDetailPanel({
         )} checkout...`,
       ),
       onClose: () => {
-        cancelled = true;
+        cancel.abort();
       },
     });
     const projectRef = scopeProjectRef(
@@ -1234,7 +1242,7 @@ export function PullRequestDetailPanel({
       (session) => session,
       () => null,
     );
-    if (cancelled) {
+    if (cancel.signal.aborted) {
       setHandoff(null);
       return;
     }
@@ -1247,21 +1255,28 @@ export function PullRequestDetailPanel({
       });
       return;
     }
+    const checkout = prepareThread.run({
+      reference: handoffSummary.url,
+      mode,
+      threadId: opened.threadId,
+    });
     const prepared = await prepareDraftCheckout(
       opened.draftId,
       projectRef,
-      prepareThread.run({
-        reference: handoffSummary.url,
-        mode,
-        threadId: opened.threadId,
-      }),
-      () => cancelled,
+      mode,
+      checkout,
+      cancel.signal,
     );
-    setHandoff(null);
-    if (cancelled || prepared._tag === "Cancelled") {
-      if (!cancelled) toastManager.close(toastId);
+    if (cancel.signal.aborted || prepared._tag === "Cancelled") {
+      if (!cancel.signal.aborted) toastManager.close(toastId);
+      // Dismissal frees the draft, but the server checkout runs on and a retry would race it.
+      void checkout.then(
+        () => setHandoff(null),
+        () => setHandoff(null),
+      );
       return;
     }
+    setHandoff(null);
     if (prepared._tag === "Failure") {
       toastManager.update(toastId, {
         type: "error",
@@ -1921,6 +1936,7 @@ export function PullRequestDetailPanel({
                       stacked={isStackedPullRequest}
                       pending={actionPending}
                       onUpdate={(method) => void perform("update-branch", undefined, method)}
+                      hidden={!condensed}
                       iconClassName="size-3"
                     />
                     <ArrowLeftIcon
@@ -2054,6 +2070,7 @@ export function PullRequestDetailPanel({
                     stacked={isStackedPullRequest}
                     pending={actionPending}
                     onUpdate={(method) => void perform("update-branch", undefined, method)}
+                    hidden={condensed}
                   />
                 }
                 head={
@@ -2160,11 +2177,7 @@ export function PullRequestDetailPanel({
             tabs={visibleTabs}
             value={tab}
             onValueChange={selectTab}
-            onTabIntent={(item) => {
-              if (item !== "code") return;
-              void loadCodeTab();
-              setCodeIntentKey(pullRequestKey);
-            }}
+            onTabIntent={handleTabIntent}
           >
             {tab === "summary" ? (
               showsApproveWorkflows ? (
