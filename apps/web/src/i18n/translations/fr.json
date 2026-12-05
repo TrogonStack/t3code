@@ -15750,6 +15750,93 @@
   "70f2226cebb3a0b0": "Réinitialiser les instructions de nommage des branches à la valeur par défaut",
   "fbda18083a6279a9": "Mixte. Saisissez des instructions à appliquer à toutes les cibles sélectionnées.",
   "dbbca9164c6ebe4b": "Utilise julius/ suivi de l’ID du ticket et d’une courte description.",
+  "4825831816bb9858": "État E2B indisponible",
+  "f2e5b7559436c0d3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " sandbox E2B"],
+        "other": [["count"], " sandboxes E2B"]
+      }
+    ]
+  ],
+  "1bb363feeef379d3": [["count"], " en cours à la dernière vérification"],
+  "7d065d6454a047bc": [["count"], " avec un état inconnu"],
+  "548e489e577b8774": ["Sandboxes E2B gérées par ", ["environment"]],
+  "06f372b474ad4cc7": "Environnement hors ligne",
+  "72f0c9c3cf1d36b2": "Connectez cet environnement pour voir ses sandboxes.",
+  "023e15e42057458e": "Autorisation requise",
+  "dcd725ed3e8159e3": "Cette connexion nécessite l’autorisation de consulter les fils pour lire les ressources de sandbox.",
+  "125988c7cb4700a3": "Vérification de l’accès…",
+  "a1ab6178d9e02a79": "Impossible de charger les sandboxes",
+  "a9878cef2732372c": "Chargement des sandboxes…",
+  "b271da22b54b82a6": "E2B n’est pas configuré sur cet environnement",
+  "343df10a0bd7d358": "Configurez une connexion de sandbox sur l’environnement gestionnaire pour créer des ressources.",
+  "b974c76f77a37d65": "Aucune sandbox E2B pour le moment",
+  "cc0f3bb4c37ad048": "Créez une sandbox pour exécuter des commandes dans un espace de travail isolé.",
+  "776e624890049946": "Les ressources de sandbox créées via cet environnement apparaissent ici.",
+  "93efe2d31392f93f": "En pause",
+  "63e983addf8b460a": "Impossible de créer la sandbox.",
+  "2e522fb6ef7fb018": "Impossible de supprimer la sandbox.",
+  "e4708c58696bf81e": "Impossible d’exécuter la commande.",
+  "e7d97ac3dbd02840": "Aucun code de sortie indiqué",
+  "60c203e23ee1d91c": ["Code de sortie : ", ["code"]],
+  "a9f38d7f8cf44336": "Créer une sandbox",
+  "fe4e7114941923de": "Démarrez une conversation pour permettre à l’agent d’exécuter des outils dans ce sandbox. L’état est vérifié à l’actualisation ; l’hôte d’exécution n’est pas indiqué.",
+  "d3b5fa5446415472": "Créer une sandbox ne démarre pas de fil de programmation. L’état est vérifié à l’actualisation ; l’hôte d’exécution n’est pas indiqué.",
+  "fe469ded6ff9448d": "Échéance du bail dépassée",
+  "b8bdc11d00667bbe": "Hôte d’exécution : Non indiqué",
+  "30dffeb780e8bb53": "Conversation associée",
+  "ba6b05d84d2e527f": [
+    "Dernière observation : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "16bd9797f65016f6": "Exécuter la commande",
+  "aba29e77e52bca46": "Delete",
+  "056bc33ec09f9ffe": [
+    "Échéance du bail :",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "66528d68b038cae7": "Créer une sandbox E2B",
+  "9a6566943e9354b9": [
+    "Géré via ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". La sandbox possède son propre système de fichiers temporaire."
+  ],
+  "b08a0360401ce516": "Durée de vie (minutes)",
+  "fa6ccc1f0b60ba70": "Supprimer la sandbox ?",
+  "3c196fac34f981e1": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " et son système de fichiers seront supprimés. Cette action est irréversible."
+  ],
+  "b0b17cac2758cd39": "L’historique de la conversation est conservé. Arrêtez tout tour actif avant de supprimer le sandbox.",
+  "7603f3fc46af55aa": "Supprimer la sandbox",
+  "bec917516ec5e0bf": [
+    "Exécuter une commande dans ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ""
+  ],
+  "2b6d4ccfbd539808": "S’exécute dans la sandbox avec une limite de 20 secondes. La sortie standard et les erreurs sont limitées à 16 Kio chacune.",
+  "423ab02449c4c91b": "Sortie standard",
+  "2cc2b2824ff6fee2": "Erreur standard",
+  "a5769165118401ea": "La sortie a été tronquée.",
   "39960648c227d717": "aucun cookie",
   "71d689a2e5a69553": [
     [
@@ -15775,7 +15862,6 @@
   "ae0a862d2f967394": "Profil existant",
   "1c1cbabb98e59c7d": "Vérification de l’accès complet au disque.",
   "28632790712fbbcc": "Vérification de la fermeture du navigateur.",
-  "125988c7cb4700a3": "Vérification de l’accès…",
   "e956fbc064b49c9b": [
     [
       "count",
@@ -18292,6 +18378,89 @@
   "e3349eb2353ee27c": "L’approbation des nouveaux appareils est désactivée : un appareil révoqué connecté à votre compte T3 Connect peut donc se reconnecter de lui-même.",
   "080160002915c666": "Exiger l’approbation des nouveaux appareils",
   "73dd0f86f5363431": "L’appareil doit être approuvé ici avant de pouvoir se reconnecter.",
+  "24b976550b987e78": "Impossible de démarrer la conversation.",
+  "48276a7bf87523d5": "Ouvrir la conversation",
+  "68eefb0f3ab1e6a9": "Démarrer une conversation",
+  "9bd251de0715ca51": "Hôte d’exemple",
+  "5d91deb6e6c5cb88": "Prêt",
+  "ab2f651295cbadfe": "Bail expiré",
+  "414e3f6e0e5b0df9": "Vide",
+  "d4137b97408cc3da": "Configuration à vérifier",
+  "4fc3e60be7134129": "État d’exemple",
+  "37b9e6dabfdb011b": "Aperçu des environnements",
+  "dc5d4bdc2388aee3": "Données d’exemple. Cet aperçu ne démarre aucune sandbox.",
+  "8075c0d86661adf5": [
+    "Actualisations d’exemple : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8341f0ce0a428c0c": "Inventaire des sandboxes indisponible",
+  "c559b175d33d0211": "Configuration des sandboxes à vérifier",
+  "85af321136f67b0f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " sandbox de fil"],
+        "other": [["count"], " sandboxes de fils"]
+      }
+    ]
+  ],
+  "96f585e80b0234c8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pool"],
+        "other": [["count"], " pools"]
+      }
+    ]
+  ],
+  "a59b0377be57a5a6": "Chargement des environnements…",
+  "476fd625ccf17b09": "Aucun environnement connecté",
+  "137cd1c82dec30f1": "Connectez un environnement pour voir ses sandboxes",
+  "eac799de5efc9c6f": ["Géré par ", ["environment"]],
+  "4dd8d3005c70579d": "Connectez cet environnement pour afficher son inventaire de sandboxes.",
+  "25d780edf8fe9736": "Mettez T3 Code à jour sur cet environnement pour voir ses sandboxes.",
+  "0b5ef788828adb1c": "Associez cette connexion avec l’autorisation de consulter les fils pour voir ses sandboxes.",
+  "aa669b2471334c69": "Impossible de charger l’inventaire des sandboxes",
+  "89fd67ce1bf454f8": "L’environnement n’a pas pu lire la configuration de ses pools d’espaces de travail. Les réservations existantes sont affichées ci-dessous.",
+  "bd6fcafce9206762": "No workspace reservations.",
+  "0eebb01ba4b7e33f": "Configurez des pools sur cet environnement pour exécuter des fils dans des espaces de travail gérés et des sandboxes.",
+  "9b6f32fc40329ad0": "Les espaces réservés apparaissent ici lorsqu’un fil utilise un pool d’espaces de travail.",
+  "b0801ec76d937d97": ["Pools d’espaces de travail gérés par ", ["environment"]],
+  "6ddd6b31287d13e6": "Configuration gérée sur l’hôte",
+  "2ed8f5dc35b8e813": "La configuration des pools se gère sur l’hôte. Redémarrez l’environnement après toute modification.",
+  "2f198d7aa61a2563": "Les espaces de travail gérés ne sont pas disponibles sur cet hôte",
+  "b462ff5af0c05e4b": "Aucun pool d’espaces de travail configuré",
+  "9c328ba326d5c471": "Sandbox Darwin",
+  "756c4aa4ca2c125a": "Espace de travail de l’hôte",
+  "7a62ced4a1b0f354": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " emplacement"],
+        "other": [["count"], " emplacements"]
+      }
+    ]
+  ],
+  "a9aa3cec035efa0b": "Planifié",
+  "f5a4ec00b579cbb3": "Prêt (enregistré)",
+  "0b0bea69c8fb5f70": "Réservé",
+  "589a994504191b3a": "Espace de travail de la sandbox",
+  "b6f756908551daae": "Espace de travail géré",
+  "1043756fce78252a": "Chaque environnement T3 gère ses propres pools d’espaces de travail et sandboxes de fils. La connexion à un environnement distant affiche les sandboxes qu’il gère.",
+  "7eefcf3b749b10fe": "Environnements",
+  "af82557104ac31cc": "Le service de sandboxes n’a pas indiqué l’hôte d’exécution. Les états reflètent les opérations de bail enregistrées ; l’actualisation ne vérifie pas l’état des workers.",
+  "80d58a3fd4e4212a": "Projet",
+  "a1cec310e8d9e10c": "Pool",
+  "af02b9cfb680da13": "Profil de connexion de la sandbox",
+  "d3b12bb9ad55d5bd": "Bail expiré",
+  "51d44c7ddb5322f4": "Fil d’exemple",
+  "d1d3e1faeab296e9": "Environnement gestionnaire",
   "7df42b68a7c35187": ["Reconnexion : ", ["error"]],
   "03c0131f9b8891fe": ["Échec de la connexion : ", ["error"]],
   "217b8df0fc8e3f8c": "L’API Presse-papiers n’est pas disponible pour copier l’URL MCP.",
@@ -18421,7 +18590,6 @@
   "5c31830a0107114a": ["Supprimer « ", ["title"], " » ?"],
   "916cac37cfe13e64": "Cette action est irréversible.",
   "b0526919863fa87e": "Impossible de mettre à jour la tâche planifiée",
-  "93efe2d31392f93f": "En pause",
   "1c4e8f979f5fe1f0": "À l’écoute",
   "9eef6c4b1c023fee": ["Activer ", ["title"]],
   "8e922e5211799412": ["Actions pour ", ["title"]],
@@ -18691,7 +18859,6 @@
       }
     ]
   ],
-  "414e3f6e0e5b0df9": "Vide",
   "de3f2fa2c1500ee8": [
     [
       "count",
@@ -19924,7 +20091,6 @@
   "bd4222786f070821": "Supprime les captures du navigateur enregistrées après ce nombre de jours. Les liens vers les anciennes captures ne s’ouvriront plus.",
   "2c7c50c2fa083703": "Supprimer les anciens journaux archivés",
   "9b4cb2120752a649": "Supprime les fichiers journaux archivés inactifs après ce nombre de jours. Les journaux actuels sont conservés.",
-  "80d58a3fd4e4212a": "Projet",
   "de770505be25f1ff": "Dossier",
   "ada7b9a4d96959d2": "Fil",
   "3c0300c97b7abfeb": [
@@ -20769,6 +20935,7 @@
   "6cc80e231e32f6d3": "Raccourcis clavier",
   "c1d65ff684515b18": "Tâches planifiées",
   "d539069ef50b4453": "Gestion de versions et tickets",
+  "5b132854834064d3": "Sandboxes",
   "e3c934558953f8ae": "Partage et accès",
   "cb42df13dee0dc91": "Secrets",
   "bc8eac5a8919c85d": "Maintenance",
@@ -20977,6 +21144,7 @@
   "4bfcc5874edbfbc4": "Répartition de charge",
   "71d313d6073a3f20": "automatique machine environnement ressources cpu mémoire capacité préférence poids projets partagés",
   "27c0cd860622936f": "Partage des pull requests",
+  "7caab9c18f72aa22": "sandbox E2B ressource espace travail pool invité Darwin bail isolation dépôt commande",
   "f820aa6f07a35735": "Fournisseurs de secrets",
   "5d96b9974d407790": "1password openbao coffre secrets identifiants api clé fournisseur",
   "1530004d22f67c92": "Ajouter un fournisseur de secrets",

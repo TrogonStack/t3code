@@ -59,6 +59,44 @@ const forkMigrationEntries = [
       `;
     }),
   ],
+  [
+    3,
+    "BrokerSandboxes",
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        CREATE TABLE broker_sandboxes (
+          id TEXT PRIMARY KEY,
+          request_id TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          broker_name TEXT NOT NULL UNIQUE,
+          configuration TEXT NOT NULL,
+          timeout_ms INTEGER NOT NULL,
+          lease_id TEXT,
+          state TEXT NOT NULL,
+          deadline_ms INTEGER,
+          created_at_ms INTEGER NOT NULL,
+          observed_at_ms INTEGER
+        ) STRICT
+      `;
+    }),
+  ],
+  [
+    4,
+    "BrokerSandboxConversations",
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE broker_sandbox_conversations (
+      thread_id TEXT PRIMARY KEY,
+      resource_id TEXT NOT NULL UNIQUE,
+      request_id TEXT NOT NULL UNIQUE,
+      project_id TEXT NOT NULL,
+      provider_instance_id TEXT NOT NULL,
+      control_root TEXT NOT NULL,
+      created_at_ms INTEGER NOT NULL
+    ) STRICT`;
+    }),
+  ],
 ] as const;
 
 const latestForkMigrationId = Math.max(...forkMigrationEntries.map(([id]) => id));

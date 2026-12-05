@@ -23,10 +23,12 @@ const ledger = (table: string) =>
 const forkLedger: Array<readonly [number, string]> = [
   [1, "ManagedWorkspaceSlots"],
   [2, "ManagedWorkspaceGuestLeases"],
+  [3, "BrokerSandboxes"],
+  [4, "BrokerSandboxConversations"],
 ];
 
 describe("fork migrations", () => {
-  it.effect("a fresh database gets upstream migrations and both fork migrations", () =>
+  it.effect("a fresh database gets upstream migrations and all fork migrations", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       assert.isTrue(yield* hasPendingAnyMigrations());
@@ -52,6 +54,8 @@ describe("fork migrations", () => {
       // A from-source fork build: upstream through 126, then the fork's schema recorded as 127 and 128.
       yield* runMigrations({ toMigrationInclusive: 126 });
       yield* runForkMigrations();
+      yield* sql`DROP TABLE broker_sandbox_conversations`;
+      yield* sql`DROP TABLE broker_sandboxes`;
       yield* sql`DROP TABLE fork_sql_migrations`;
       yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name) VALUES

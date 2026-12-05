@@ -17000,6 +17000,95 @@
   "70f2226cebb3a0b0": "Przywróć domyślne instrukcje nazywania gałęzi",
   "fbda18083a6279a9": "Mieszane. Wprowadź instrukcje, które mają obowiązywać dla wszystkich wybranych celów.",
   "dbbca9164c6ebe4b": "Użyj julius/, po którym następuje identyfikator zgłoszenia i krótki opis.",
+  "4825831816bb9858": "Status E2B niedostępny",
+  "f2e5b7559436c0d3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " piaskownica E2B"],
+        "other": [["count"], " piaskownic E2B"],
+        "few": [["count"], " piaskownice E2B"],
+        "many": [["count"], " piaskownic E2B"]
+      }
+    ]
+  ],
+  "1bb363feeef379d3": [["count"], " w stanie działania podczas ostatniego sprawdzenia"],
+  "7d065d6454a047bc": [["count"], " ze statusem nieznanym"],
+  "548e489e577b8774": ["Piaskownice E2B zarządzane przez ", ["environment"]],
+  "06f372b474ad4cc7": "Środowisko offline",
+  "72f0c9c3cf1d36b2": "Połącz to środowisko, aby zobaczyć jego piaskownice.",
+  "023e15e42057458e": "Wymagane uprawnienie",
+  "dcd725ed3e8159e3": "To połączenie wymaga uprawnienia do wyświetlania wątków, aby odczytywać zasoby piaskownic.",
+  "125988c7cb4700a3": "Sprawdzanie dostępu…",
+  "a1ab6178d9e02a79": "Nie udało się wczytać piaskownic",
+  "a9878cef2732372c": "Wczytywanie piaskownic…",
+  "b271da22b54b82a6": "E2B nie jest skonfigurowane w tym środowisku",
+  "343df10a0bd7d358": "Skonfiguruj połączenie piaskownic w środowisku zarządzającym, aby tworzyć zasoby.",
+  "b974c76f77a37d65": "Nie ma jeszcze piaskownic E2B",
+  "cc0f3bb4c37ad048": "Utwórz piaskownicę, aby wykonywać polecenia w odizolowanym obszarze roboczym.",
+  "776e624890049946": "Tutaj pojawiają się zasoby piaskownic utworzone przez to środowisko.",
+  "93efe2d31392f93f": "Wstrzymano",
+  "63e983addf8b460a": "Nie udało się utworzyć piaskownicy.",
+  "2e522fb6ef7fb018": "Nie udało się usunąć piaskownicy.",
+  "e4708c58696bf81e": "Nie udało się wykonać polecenia.",
+  "e7d97ac3dbd02840": "Nie podano kodu wyjścia",
+  "60c203e23ee1d91c": ["Kod wyjścia: ", ["code"]],
+  "a9f38d7f8cf44336": "Utwórz piaskownicę",
+  "fe4e7114941923de": "Rozpocznij rozmowę, aby agent mógł uruchamiać narzędzia w tej piaskownicy. Stan jest sprawdzany przy odświeżaniu; host wykonawczy nie jest podawany.",
+  "d3b5fa5446415472": "Utworzenie piaskownicy nie uruchamia wątku programowania. Stan jest sprawdzany przy odświeżaniu; host wykonawczy nie jest podawany.",
+  "fe469ded6ff9448d": "Termin dzierżawy minął",
+  "b8bdc11d00667bbe": "Host wykonawczy: Nie podano",
+  "30dffeb780e8bb53": "Rozmowa powiązana",
+  "ba6b05d84d2e527f": [
+    "Ostatnia obserwacja: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "16bd9797f65016f6": "Wykonaj polecenie",
+  "aba29e77e52bca46": "Delete",
+  "056bc33ec09f9ffe": [
+    "Termin dzierżawy:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "66528d68b038cae7": "Utwórz piaskownicę E2B",
+  "9a6566943e9354b9": [
+    "Zarządzanie przez ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Piaskownica ma własny tymczasowy system plików."
+  ],
+  "b08a0360401ce516": "Czas życia (minuty)",
+  "fa6ccc1f0b60ba70": "Usunąć piaskownicę?",
+  "3c196fac34f981e1": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " i jej system plików zostaną usunięte. Tej operacji nie można cofnąć."
+  ],
+  "b0b17cac2758cd39": "Historia rozmowy zostaje zachowana. Przed usunięciem piaskownicy zatrzymaj aktywną turę.",
+  "7603f3fc46af55aa": "Usuń piaskownicę",
+  "bec917516ec5e0bf": [
+    "Wykonaj polecenie w ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ""
+  ],
+  "2b6d4ccfbd539808": "Wykonuje polecenie w piaskownicy z limitem 20 sekund. Standardowe wyjście i błędy są ograniczone do 16 KiB każde.",
+  "423ab02449c4c91b": "Standardowe wyjście",
+  "2cc2b2824ff6fee2": "Standardowy strumień błędów",
+  "a5769165118401ea": "Dane wyjściowe zostały obcięte.",
   "39960648c227d717": "brak plików cookie",
   "71d689a2e5a69553": [
     [
@@ -17031,7 +17120,6 @@
   "ae0a862d2f967394": "Istniejący profil",
   "1c1cbabb98e59c7d": "Sprawdzanie pełnego dostępu do dysku.",
   "28632790712fbbcc": "Sprawdzanie, czy przeglądarka została zamknięta.",
-  "125988c7cb4700a3": "Sprawdzanie dostępu…",
   "e956fbc064b49c9b": [
     [
       "count",
@@ -19612,6 +19700,95 @@
   "e3349eb2353ee27c": "Zatwierdzanie nowych urządzeń jest wyłączone, więc odwołane urządzenie zalogowane do Twojego konta T3 Connect może połączyć się ponownie samodzielnie.",
   "080160002915c666": "Wymagaj zatwierdzenia nowych urządzeń",
   "73dd0f86f5363431": "Urządzenie musi zostać tu zatwierdzone, zanim będzie mogło połączyć się ponownie.",
+  "24b976550b987e78": "Nie udało się rozpocząć rozmowy.",
+  "48276a7bf87523d5": "Otwórz rozmowę",
+  "68eefb0f3ab1e6a9": "Rozpocznij rozmowę",
+  "9bd251de0715ca51": "Przykładowy host",
+  "5d91deb6e6c5cb88": "Gotowy",
+  "ab2f651295cbadfe": "Dzierżawa wygasła",
+  "414e3f6e0e5b0df9": "Puste",
+  "d4137b97408cc3da": "Konfiguracja wymaga uwagi",
+  "4fc3e60be7134129": "Przykładowy stan",
+  "37b9e6dabfdb011b": "Podgląd środowisk",
+  "dc5d4bdc2388aee3": "Przykładowe dane. Ten podgląd nie uruchamia piaskownicy.",
+  "8075c0d86661adf5": [
+    "Przykładowe odświeżenia: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8341f0ce0a428c0c": "Spis piaskownic niedostępny",
+  "c559b175d33d0211": "Konfiguracja piaskownic wymaga uwagi",
+  "85af321136f67b0f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " piaskownica wątku"],
+        "other": [["count"], " piaskownic wątków"],
+        "few": [["count"], " piaskownice wątków"],
+        "many": [["count"], " piaskownic wątków"]
+      }
+    ]
+  ],
+  "96f585e80b0234c8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pula"],
+        "other": [["count"], " pul"],
+        "few": [["count"], " pule"],
+        "many": [["count"], " pul"]
+      }
+    ]
+  ],
+  "a59b0377be57a5a6": "Wczytywanie środowisk…",
+  "476fd625ccf17b09": "Brak połączonych środowisk",
+  "137cd1c82dec30f1": "Połącz środowisko, aby zobaczyć jego piaskownice",
+  "eac799de5efc9c6f": ["Zarządzane przez ", ["environment"]],
+  "4dd8d3005c70579d": "Połącz to środowisko, aby wyświetlić spis jego piaskownic.",
+  "25d780edf8fe9736": "Zaktualizuj T3 Code w tym środowisku, aby zobaczyć jego piaskownice.",
+  "0b5ef788828adb1c": "Sparuj to połączenie z uprawnieniem do wyświetlania wątków, aby zobaczyć jego piaskownice.",
+  "aa669b2471334c69": "Nie udało się wczytać spisu piaskownic",
+  "89fd67ce1bf454f8": "Środowisko nie mogło odczytać konfiguracji pul obszarów roboczych. Istniejące rezerwacje są pokazane poniżej.",
+  "bd6fcafce9206762": "No workspace reservations.",
+  "0eebb01ba4b7e33f": "Skonfiguruj pule w tym środowisku, aby uruchamiać wątki w zarządzanych obszarach roboczych i piaskownicach.",
+  "9b6f32fc40329ad0": "Zarezerwowane obszary pojawiają się tutaj, gdy wątek używa puli obszarów roboczych.",
+  "b0801ec76d937d97": ["Pule obszarów roboczych zarządzane przez ", ["environment"]],
+  "6ddd6b31287d13e6": "Konfiguracja zarządzana na hoście",
+  "2ed8f5dc35b8e813": "Konfiguracja pul jest zarządzana na hoście. Po jej zmianie uruchom środowisko ponownie.",
+  "2f198d7aa61a2563": "Zarządzane obszary robocze są niedostępne na tym hoście",
+  "b462ff5af0c05e4b": "Brak skonfigurowanych pul obszarów roboczych",
+  "9c328ba326d5c471": "Piaskownica Darwin",
+  "756c4aa4ca2c125a": "Obszar roboczy hosta",
+  "7a62ced4a1b0f354": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " miejsce"],
+        "other": [["count"], " miejsc"],
+        "few": [["count"], " miejsca"],
+        "many": [["count"], " miejsc"]
+      }
+    ]
+  ],
+  "a9aa3cec035efa0b": "Zaplanowano",
+  "f5a4ec00b579cbb3": "Gotowy (zapisany stan)",
+  "0b0bea69c8fb5f70": "Zarezerwowano",
+  "589a994504191b3a": "Obszar roboczy piaskownicy",
+  "b6f756908551daae": "Zarządzany obszar roboczy",
+  "1043756fce78252a": "Każde środowisko T3 zarządza własnymi pulami obszarów roboczych i piaskownicami wątków. Połączenie ze zdalnym środowiskiem pokazuje piaskownice, którymi ono zarządza.",
+  "7eefcf3b749b10fe": "Środowiska",
+  "af82557104ac31cc": "Usługa piaskownic nie podała hosta wykonawczego. Stany odzwierciedlają zapisane operacje dzierżawy; odświeżanie nie sprawdza stanu procesów roboczych.",
+  "80d58a3fd4e4212a": "Projekt",
+  "a1cec310e8d9e10c": "Pula",
+  "af02b9cfb680da13": "Profil połączenia piaskownicy",
+  "d3b12bb9ad55d5bd": "Dzierżawa wygasła",
+  "51d44c7ddb5322f4": "Przykładowy wątek",
+  "d1d3e1faeab296e9": "Środowisko zarządzające",
   "7df42b68a7c35187": ["Ponowne łączenie: ", ["error"]],
   "03c0131f9b8891fe": ["Połączenie nie powiodło się: ", ["error"]],
   "217b8df0fc8e3f8c": "Schowek jest niedostępny podczas kopiowania adresu URL MCP.",
@@ -19737,7 +19914,6 @@
   "5c31830a0107114a": ["Usunąć „", ["title"], "”?"],
   "916cac37cfe13e64": "Tego nie można cofnąć.",
   "b0526919863fa87e": "Nie udało się zaktualizować zaplanowanego zadania",
-  "93efe2d31392f93f": "Wstrzymano",
   "1c4e8f979f5fe1f0": "Nasłuchiwanie",
   "9eef6c4b1c023fee": ["Włącz ", ["title"]],
   "8e922e5211799412": ["Akcje dla ", ["title"]],
@@ -20013,7 +20189,6 @@
       }
     ]
   ],
-  "414e3f6e0e5b0df9": "Puste",
   "de3f2fa2c1500ee8": [
     [
       "count",
@@ -21277,7 +21452,6 @@
   "bd4222786f070821": "Usuwaj zapisane przechwyty przeglądarki po tylu dniach. Starsze linki do przechwytów już się nie otworzą.",
   "2c7c50c2fa083703": "Usuwaj stare rotowane logi",
   "9b4cb2120752a649": "Usuwaj nieaktywne rotowane pliki logów po tylu dniach. Bieżące logi są zachowywane.",
-  "80d58a3fd4e4212a": "Projekt",
   "de770505be25f1ff": "Folder",
   "ada7b9a4d96959d2": "Wątek",
   "3c0300c97b7abfeb": [
@@ -22136,6 +22310,7 @@
   "6cc80e231e32f6d3": "Skróty klawiszowe",
   "c1d65ff684515b18": "Zaplanowane zadania",
   "d539069ef50b4453": "Kontrola wersji i zgłoszenia",
+  "5b132854834064d3": "Piaskownice",
   "e3c934558953f8ae": "Udostępnianie i dostęp",
   "cb42df13dee0dc91": "Sekrety",
   "bc8eac5a8919c85d": "Konserwacja",
@@ -22344,6 +22519,7 @@
   "4bfcc5874edbfbc4": "Równoważenie obciążenia",
   "71d313d6073a3f20": "automatyczne maszyna środowisko zasoby cpu pamięć pojemność preferencja waga współdzielone projekty",
   "27c0cd860622936f": "Udostępnianie pull requestów",
+  "7caab9c18f72aa22": "piaskownica E2B zasób obszar roboczy pula gość Darwin dzierżawa izolacja repozytorium polecenie",
   "f820aa6f07a35735": "Dostawcy sekretów",
   "5d96b9974d407790": "1password openbao sejf sekrety poświadczenia klucz api dostawca",
   "1530004d22f67c92": "Dodaj dostawcę sekretów",

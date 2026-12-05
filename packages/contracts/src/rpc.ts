@@ -1,4 +1,15 @@
 import {
+  BrokerSandboxStartConversationInput,
+  BrokerSandboxStartConversationResult,
+  BrokerSandboxCreateInput,
+  BrokerSandboxError,
+  BrokerSandboxExecInput,
+  BrokerSandboxExecResult,
+  BrokerSandboxList,
+  BrokerSandboxResource,
+  BrokerSandboxResourceInput,
+} from "./brokerSandbox.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -390,6 +401,8 @@ import {
   ServerPrepareTriageResult,
   OtlpEndpointCheckResult,
   ServerConfig,
+  ServerSandboxInventory,
+  ServerSandboxInventoryError,
   ServerProviderUpdateError,
   ServerProviderUpdateInput,
   ServerLifecycleStreamEvent,
@@ -605,6 +618,12 @@ export const WS_METHODS = {
 
   serverProbe: "server.probe",
   serverGetConfig: "server.getConfig",
+  serverGetSandboxInventory: "server.getSandboxInventory",
+  sandboxesList: "sandboxes.list",
+  sandboxesStartConversation: "sandboxes.startConversation",
+  sandboxesCreate: "sandboxes.create",
+  sandboxesDelete: "sandboxes.delete",
+  sandboxesExec: "sandboxes.exec",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
   toolsList: "tools.list",
@@ -1226,6 +1245,39 @@ const WsServerGetTraceDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetTraceDiagnos
   payload: Schema.Struct({}),
   success: ServerTraceDiagnosticsResult,
   error: EnvironmentAuthorizationError,
+});
+
+const WsSandboxesStartConversationRpc = Rpc.make(WS_METHODS.sandboxesStartConversation, {
+  payload: BrokerSandboxStartConversationInput,
+  success: BrokerSandboxStartConversationResult,
+  error: Schema.Union([BrokerSandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxesListRpc = Rpc.make(WS_METHODS.sandboxesList, {
+  payload: Schema.Struct({}),
+  success: BrokerSandboxList,
+  error: Schema.Union([BrokerSandboxError, EnvironmentAuthorizationError]),
+});
+const WsSandboxesCreateRpc = Rpc.make(WS_METHODS.sandboxesCreate, {
+  payload: BrokerSandboxCreateInput,
+  success: BrokerSandboxResource,
+  error: Schema.Union([BrokerSandboxError, EnvironmentAuthorizationError]),
+});
+const WsSandboxesDeleteRpc = Rpc.make(WS_METHODS.sandboxesDelete, {
+  payload: BrokerSandboxResourceInput,
+  success: BrokerSandboxResource,
+  error: Schema.Union([BrokerSandboxError, EnvironmentAuthorizationError]),
+});
+const WsSandboxesExecRpc = Rpc.make(WS_METHODS.sandboxesExec, {
+  payload: BrokerSandboxExecInput,
+  success: BrokerSandboxExecResult,
+  error: Schema.Union([BrokerSandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsServerGetSandboxInventoryRpc = Rpc.make(WS_METHODS.serverGetSandboxInventory, {
+  payload: Schema.Struct({}),
+  success: ServerSandboxInventory,
+  error: Schema.Union([ServerSandboxInventoryError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetProcessDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetProcessDiagnostics, {
@@ -2629,6 +2681,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsGuestShareCreateRpc,
   WsServerProbeRpc,
   WsServerGetConfigRpc,
+  WsServerGetSandboxInventoryRpc,
+  WsSandboxesListRpc,
+  WsSandboxesStartConversationRpc,
+  WsSandboxesCreateRpc,
+  WsSandboxesDeleteRpc,
+  WsSandboxesExecRpc,
   WsServerRefreshProvidersRpc,
   WsToolsListRpc,
   WsServerUpdateProviderRpc,

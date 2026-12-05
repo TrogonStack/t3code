@@ -18,11 +18,16 @@ import {
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   ThreadId,
+  BrokerSandboxError,
+  BrokerSandboxResourceId,
+  CommandId,
+  type BrokerSandboxResource,
   EnvironmentId,
   ORCHESTRATION_V2_WS_METHODS,
   ScheduledTaskId,
   WS_METHODS,
   type AuthSessionState,
+  type AuthEnvironmentScope,
   type PeerLinkSummary,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -36,6 +41,7 @@ import { createCommandPermissions } from "./commandPermissions.ts";
 import { createEnvironmentRpcCommand, runAtomCommand } from "./runtime.ts";
 import { AVAILABLE_CONNECTION_STATE, BearerConnectionTarget } from "../connection/model.ts";
 import { createPeerLinkEnvironmentAtoms } from "./peerLinks.ts";
+import { createSandboxEnvironmentAtoms } from "./sandboxes.ts";
 
 vi.mock("./session.ts", () => ({
   createEnvironmentSessionAtoms: () => ({ sessionStateAtom: sessions }),
@@ -180,6 +186,10 @@ describe("command permissions", () => {
   );
 
   it.effect.each([
+    {
+      method: WS_METHODS.sandboxesStartConversation,
+      scopes: [AuthOrchestrationOperateScope, AuthTerminalOperateScope],
+    },
     { method: WS_METHODS.serverCheckOtlpEndpoint, scopes: [AuthSettingsWriteScope] },
     {
       method: WS_METHODS.serverCheckSecretSource,
@@ -191,7 +201,7 @@ describe("command permissions", () => {
       const check = createCommandPermissions(runtime, method);
       registry.set(sessions(env), AsyncResult.success(grant(true)));
       expect(registry.get(check.permissionAtom(env))).toBe(false);
-      const hold = (held: typeof scopes) =>
+      const hold = (held: readonly AuthEnvironmentScope[]) =>
         registry.set(
           sessions(env),
           AsyncResult.success({ ...grant(false), scopes: held, permissions: held }),
@@ -636,5 +646,98 @@ it.effect("rejects protected unary and streamed RPCs outside a guarded command",
     }).pipe(Stream.runDrain, Effect.provideService(EnvironmentSupervisor, supervisor), Effect.flip);
     expect(streamed._tag).toBe("EnvironmentAuthorizationError");
     expect(writes).toBe(0);
+  }),
+);
+
+it.effect("refreshes sandbox custody after successful and ambiguous mutations", () =>
+  Effect.gen(function* () {
+    const registry = yield* setup;
+    const created: BrokerSandboxResource = {
+      id: BrokerSandboxResourceId.make("owned"),
+      name: "Linux",
+      provider: "e2b",
+      leaseId: "00000000000000000000000001",
+      state: "running",
+      deadlineMs: null,
+      createdAtMs: 0,
+      observedAtMs: 0,
+    };
+    let resources: readonly BrokerSandboxResource[] = [];
+    const client = {
+      [WS_METHODS.sandboxesList]: () => Effect.sync(() => ({ configured: true, resources })),
+      [WS_METHODS.sandboxesCreate]: () =>
+        Effect.gen(function* () {
+          resources = [created];
+          return yield* new BrokerSandboxError({ category: "unavailable" });
+        }),
+      [WS_METHODS.sandboxesDelete]: () =>
+        Effect.sync(() => {
+          const stopped = { ...created, state: "stopped" as const };
+          resources = [stopped];
+          return stopped;
+        }),
+      [WS_METHODS.sandboxesExec]: () =>
+        Effect.gen(function* () {
+          resources = [{ ...created, state: "unknown" }];
+          return yield* new BrokerSandboxError({ category: "unavailable" });
+        }),
+    };
+    const supervisor = {
+      target: new BearerConnectionTarget({
+        environmentId: env,
+        label: "Test",
+        connectionId: "test",
+      }),
+      session: yield* SubscriptionRef.make(Option.some({ client } as unknown as RpcSession)),
+      state: yield* SubscriptionRef.make({
+        ...AVAILABLE_CONNECTION_STATE,
+        phase: "connected" as const,
+      }),
+    } as EnvironmentSupervisor["Service"];
+    const sandboxRuntime = Atom.runtime(
+      Layer.succeed(EnvironmentRegistry, {
+        run: (_id, effect) => Effect.provideService(effect, EnvironmentSupervisor, supervisor),
+        followStream: (_id, stream) =>
+          Stream.provideService(stream, EnvironmentSupervisor, supervisor),
+      } as EnvironmentRegistry["Service"]),
+    );
+    const sandboxes = createSandboxEnvironmentAtoms(sandboxRuntime);
+    const query = sandboxes.resources({ environmentId: env, input: {} });
+    registry.mount(query);
+    registry.set(
+      sessions(env),
+      AsyncResult.success({
+        ...grant(false),
+        scopes: [
+          AuthOrchestrationReadScope,
+          AuthOrchestrationOperateScope,
+          AuthTerminalOperateScope,
+        ],
+        permissions: [
+          AuthOrchestrationReadScope,
+          AuthOrchestrationOperateScope,
+          AuthTerminalOperateScope,
+        ],
+      }),
+    );
+    const read = AtomRegistry.getResult(registry, query, { suspendOnWaiting: true });
+    expect((yield* read).resources).toEqual([]);
+    const ambiguous = yield* sandboxes.create
+      .run(registry, {
+        environmentId: env,
+        input: { requestId: CommandId.make("create"), name: "Linux" },
+      })
+      .pipe(Effect.exit);
+    expect(ambiguous._tag).toBe("Failure");
+    expect((yield* read).resources).toEqual([created]);
+    yield* sandboxes.exec
+      .run(registry, {
+        environmentId: env,
+        input: { id: created.id, command: "true" },
+      })
+      .pipe(Effect.exit);
+    expect((yield* read).resources[0]?.state).toBe("unknown");
+    yield* sandboxes.remove.run(registry, { environmentId: env, input: { id: created.id } });
+    expect((yield* read).resources[0]?.state).toBe("stopped");
   }),
 );

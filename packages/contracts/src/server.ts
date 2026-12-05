@@ -32,6 +32,48 @@ import { ServerProviderUsageLimits, UsageLimitSourceSnapshots } from "./provider
 import { ServerSettings } from "./settings.ts";
 import { DesktopUpdateChannelSchema } from "./ipc.ts";
 
+export const ServerSandboxInventory = Schema.Struct({
+  configured: Schema.Boolean,
+  configurationStatus: Schema.Literals(["not-configured", "ready", "error", "unsupported"]),
+  projects: Schema.Array(
+    Schema.Struct({
+      projectRoot: Schema.String,
+      repository: Schema.String,
+      poolRoot: Schema.String,
+      slotCount: PositiveInt,
+      execution: Schema.Literals(["host", "darwin_vm"]),
+      profile: Schema.NullOr(Schema.String),
+      providerInstanceId: Schema.NullOr(ProviderInstanceId),
+    }),
+  ),
+  workspaces: Schema.Array(
+    Schema.Struct({
+      threadId: ThreadId,
+      projectRoot: Schema.String,
+      repository: Schema.String,
+      branch: Schema.String,
+      path: Schema.NullOr(Schema.String),
+      execution: Schema.Literals(["host", "darwin_vm"]),
+      guestState: Schema.NullOr(
+        Schema.Literals(["planned", "creating", "ready", "stopping", "stopped"]),
+      ),
+      leaseId: Schema.NullOr(Schema.String),
+      deadlineMs: Schema.NullOr(NonNegativeInt),
+      expired: Schema.Boolean,
+    }),
+  ),
+});
+export type ServerSandboxInventory = typeof ServerSandboxInventory.Type;
+
+export class ServerSandboxInventoryError extends Schema.TaggedError<ServerSandboxInventoryError>()(
+  "ServerSandboxInventoryError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "Could not read sandbox workspace reservations.";
+  }
+}
+
 const KeybindingsMalformedConfigIssue = Schema.Struct({
   kind: Schema.Literal("keybindings.malformed-config"),
   message: TrimmedNonEmptyString,

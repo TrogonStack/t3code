@@ -45,6 +45,8 @@ import { useAccessEnvironment } from "./useAccessEnvironment";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { ManagedByOrganization } from "../ManagedPolicy";
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
+import { EnvironmentRow, EnvironmentTransportLabel } from "./EnvironmentRow";
+import { EnvironmentSandboxSummary } from "./SandboxesSettings";
 import { useSearchableSetting } from "./settingsSearch";
 import { ConnectDeviceApprovalSettings } from "./ConnectDeviceApprovalSettings";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
@@ -1880,6 +1882,14 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           />
         ) : (
           <>
+            {primaryEnvironment ? (
+              <EnvironmentRow
+                kind={resolveEnvironmentMachineKind(primaryEnvironment.serverConfig)}
+                label={primaryEnvironment.label}
+                subtitle={<EnvironmentTransportLabel environment={primaryEnvironment} />}
+                below={<EnvironmentSandboxSummary environment={primaryEnvironment} />}
+              />
+            ) : null}
             {listedEnvironments.map((environment) => (
               <SavedBackendListRow
                 key={environment.environmentId}

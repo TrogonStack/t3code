@@ -15484,6 +15484,93 @@
   "70f2226cebb3a0b0": "Reset branch naming instructions to default",
   "fbda18083a6279a9": "Mixed. Enter instructions to apply to all selected targets.",
   "dbbca9164c6ebe4b": "Use julius/ followed by the issue ID and a short description.",
+  "4825831816bb9858": "E2B status unavailable",
+  "f2e5b7559436c0d3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " E2B sandbox"],
+        "other": [["count"], " E2B sandboxes"]
+      }
+    ]
+  ],
+  "1bb363feeef379d3": [["count"], " running at last check"],
+  "7d065d6454a047bc": [["count"], " with unknown status"],
+  "548e489e577b8774": ["E2B sandboxes managed by ", ["environment"]],
+  "06f372b474ad4cc7": "Environment offline",
+  "72f0c9c3cf1d36b2": "Connect this environment to view its sandboxes.",
+  "023e15e42057458e": "Permission required",
+  "dcd725ed3e8159e3": "This connection needs permission to view threads to read sandbox resources.",
+  "125988c7cb4700a3": "Checking access…",
+  "a1ab6178d9e02a79": "Could not load sandboxes",
+  "a9878cef2732372c": "Loading sandboxes…",
+  "b271da22b54b82a6": "E2B is not configured on this environment",
+  "343df10a0bd7d358": "Configure a sandbox connection on the managing environment to create resources.",
+  "b974c76f77a37d65": "No E2B sandboxes yet",
+  "cc0f3bb4c37ad048": "Create a sandbox to run commands in an isolated workspace.",
+  "776e624890049946": "Sandbox resources created through this environment appear here.",
+  "93efe2d31392f93f": "Paused",
+  "63e983addf8b460a": "Could not create the sandbox.",
+  "2e522fb6ef7fb018": "Could not delete the sandbox.",
+  "e4708c58696bf81e": "Could not run the command.",
+  "e7d97ac3dbd02840": "No exit code reported",
+  "60c203e23ee1d91c": ["Exit code: ", ["code"]],
+  "a9f38d7f8cf44336": "Create sandbox",
+  "fe4e7114941923de": "Start a conversation to let the agent run tools in this sandbox. State is checked on refresh; the execution host is not reported.",
+  "d3b5fa5446415472": "Creating a sandbox does not start a coding thread. State is checked on refresh; the execution host is not reported.",
+  "fe469ded6ff9448d": "Lease deadline passed",
+  "b8bdc11d00667bbe": "Execution host: Not reported",
+  "30dffeb780e8bb53": "Conversation attached",
+  "ba6b05d84d2e527f": [
+    "Last observed:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "16bd9797f65016f6": "Run command",
+  "aba29e77e52bca46": "Delete",
+  "056bc33ec09f9ffe": [
+    "Lease deadline:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "66528d68b038cae7": "Create E2B sandbox",
+  "9a6566943e9354b9": [
+    "Managed through ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". The sandbox has its own temporary filesystem."
+  ],
+  "b08a0360401ce516": "Lifetime (minutes)",
+  "fa6ccc1f0b60ba70": "Delete sandbox?",
+  "3c196fac34f981e1": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " and its filesystem will be removed. This cannot be undone."
+  ],
+  "b0b17cac2758cd39": "Conversation history is kept. Stop any active turn before deleting the sandbox.",
+  "7603f3fc46af55aa": "Delete sandbox",
+  "bec917516ec5e0bf": [
+    "Run command in ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2b6d4ccfbd539808": "Runs inside the sandbox with a 20-second limit. Standard output and errors are capped at 16 KiB each.",
+  "423ab02449c4c91b": "Standard output",
+  "2cc2b2824ff6fee2": "Standard error",
+  "a5769165118401ea": "Output was truncated.",
   "39960648c227d717": "no cookies",
   "71d689a2e5a69553": [
     [
@@ -15509,7 +15596,6 @@
   "ae0a862d2f967394": "Existing profile",
   "1c1cbabb98e59c7d": "Checking Full Disk Access.",
   "28632790712fbbcc": "Checking whether the browser has closed.",
-  "125988c7cb4700a3": "Checking access…",
   "e956fbc064b49c9b": [
     [
       "count",
@@ -17980,6 +18066,89 @@
   "e3349eb2353ee27c": "Approval for new devices is off, so a revoked device signed in to your T3 Connect account can connect again on its own.",
   "080160002915c666": "Require approval for new devices",
   "73dd0f86f5363431": "The device has to be approved here before it can connect again.",
+  "24b976550b987e78": "Could not start the conversation.",
+  "48276a7bf87523d5": "Open conversation",
+  "68eefb0f3ab1e6a9": "Start conversation",
+  "9bd251de0715ca51": "Sample host",
+  "5d91deb6e6c5cb88": "Ready",
+  "ab2f651295cbadfe": "Lease expired",
+  "414e3f6e0e5b0df9": "Empty",
+  "d4137b97408cc3da": "Configuration needs attention",
+  "4fc3e60be7134129": "Sample state",
+  "37b9e6dabfdb011b": "Environments preview",
+  "dc5d4bdc2388aee3": "Sample data. This preview does not start a sandbox.",
+  "8075c0d86661adf5": [
+    "Sample refreshes: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8341f0ce0a428c0c": "Sandbox inventory unavailable",
+  "c559b175d33d0211": "Sandbox configuration needs attention",
+  "85af321136f67b0f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " thread sandbox"],
+        "other": [["count"], " thread sandboxes"]
+      }
+    ]
+  ],
+  "96f585e80b0234c8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pool"],
+        "other": [["count"], " pools"]
+      }
+    ]
+  ],
+  "a59b0377be57a5a6": "Loading environments…",
+  "476fd625ccf17b09": "No environments connected",
+  "137cd1c82dec30f1": "Connect an environment to see its sandboxes",
+  "eac799de5efc9c6f": ["Managed by ", ["environment"]],
+  "4dd8d3005c70579d": "Connect this environment to view its sandbox inventory.",
+  "25d780edf8fe9736": "Update T3 Code on this environment to view its sandboxes.",
+  "0b5ef788828adb1c": "Pair this connection with permission to view threads to see its sandboxes.",
+  "aa669b2471334c69": "Could not load sandbox inventory",
+  "89fd67ce1bf454f8": "The environment could not read its workspace pool configuration. Existing workspace reservations are shown below.",
+  "bd6fcafce9206762": "No workspace reservations.",
+  "0eebb01ba4b7e33f": "Configure workspace pools on this environment to run threads in managed workspaces and sandboxes.",
+  "9b6f32fc40329ad0": "Reserved workspaces appear here when a thread uses a workspace pool.",
+  "b0801ec76d937d97": ["Workspace pools managed by ", ["environment"]],
+  "6ddd6b31287d13e6": "Host-managed configuration",
+  "2ed8f5dc35b8e813": "Pool configuration is managed on the host. Restart the environment after changing it.",
+  "2f198d7aa61a2563": "Managed workspaces are unavailable on this host",
+  "b462ff5af0c05e4b": "No workspace pools configured",
+  "9c328ba326d5c471": "Darwin sandbox",
+  "756c4aa4ca2c125a": "Host workspace",
+  "7a62ced4a1b0f354": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " slot"],
+        "other": [["count"], " slots"]
+      }
+    ]
+  ],
+  "a9aa3cec035efa0b": "Planned",
+  "f5a4ec00b579cbb3": "Ready (recorded)",
+  "0b0bea69c8fb5f70": "Reserved",
+  "589a994504191b3a": "Sandbox workspace",
+  "b6f756908551daae": "Managed workspace",
+  "1043756fce78252a": "Each T3 environment manages its own workspace pools and thread sandboxes. Connecting to a remote environment shows the sandboxes it manages.",
+  "7eefcf3b749b10fe": "Environments",
+  "af82557104ac31cc": "The sandbox service has not reported an execution host. States reflect recorded lease operations; refresh does not check worker health.",
+  "80d58a3fd4e4212a": "Project",
+  "a1cec310e8d9e10c": "Pool",
+  "af02b9cfb680da13": "Sandbox connection profile",
+  "d3b12bb9ad55d5bd": "Lease expired",
+  "51d44c7ddb5322f4": "Sample thread",
+  "d1d3e1faeab296e9": "Managing environment",
   "7df42b68a7c35187": ["Reconnecting: ", ["error"]],
   "03c0131f9b8891fe": ["Connection failed: ", ["error"]],
   "217b8df0fc8e3f8c": "Clipboard API is unavailable while copying MCP URL.",
@@ -18103,7 +18272,6 @@
   "5c31830a0107114a": ["Delete \"", ["title"], "\"?"],
   "916cac37cfe13e64": "This cannot be undone.",
   "b0526919863fa87e": "Could not update scheduled task",
-  "93efe2d31392f93f": "Paused",
   "1c4e8f979f5fe1f0": "Listening",
   "9eef6c4b1c023fee": ["Enable ", ["title"]],
   "8e922e5211799412": ["Actions for ", ["title"]],
@@ -18373,7 +18541,6 @@
       }
     ]
   ],
-  "414e3f6e0e5b0df9": "Empty",
   "de3f2fa2c1500ee8": [
     [
       "count",
@@ -19599,7 +19766,6 @@
   "bd4222786f070821": "Delete saved browser captures after this many days. Older capture links will no longer open.",
   "2c7c50c2fa083703": "Delete old rotated logs",
   "9b4cb2120752a649": "Delete inactive rotated log files after this many days. Current logs are kept.",
-  "80d58a3fd4e4212a": "Project",
   "de770505be25f1ff": "Folder",
   "ada7b9a4d96959d2": "Thread",
   "3c0300c97b7abfeb": [
@@ -20395,6 +20561,7 @@
   "6cc80e231e32f6d3": "Keybindings",
   "c1d65ff684515b18": "Scheduled tasks",
   "d539069ef50b4453": "Source control & issues",
+  "5b132854834064d3": "Sandboxes",
   "e3c934558953f8ae": "Sharing & access",
   "cb42df13dee0dc91": "Secrets",
   "bc8eac5a8919c85d": "Maintenance",
@@ -20603,6 +20770,7 @@
   "4bfcc5874edbfbc4": "Load balancing",
   "71d313d6073a3f20": "automatic machine environment resources cpu memory capacity preference weight shared projects",
   "27c0cd860622936f": "Pull request sharing",
+  "7caab9c18f72aa22": "sandbox e2b resource workspace pool guest darwin lease isolation repository command",
   "f820aa6f07a35735": "Secret providers",
   "5d96b9974d407790": "1password openbao vault secrets credentials api key provider",
   "1530004d22f67c92": "Add secret provider",

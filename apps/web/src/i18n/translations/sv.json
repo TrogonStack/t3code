@@ -15610,6 +15610,93 @@
   "70f2226cebb3a0b0": "Återställ instruktioner för namngivning av grenar till standard",
   "fbda18083a6279a9": "Blandat. Ange instruktioner som ska gälla för alla valda mål.",
   "dbbca9164c6ebe4b": "Använd julius/ följt av ärende-ID:t och en kort beskrivning.",
+  "4825831816bb9858": "E2B-status är inte tillgänglig",
+  "f2e5b7559436c0d3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " E2B-sandbox"],
+        "other": [["count"], " E2B-sandboxar"]
+      }
+    ]
+  ],
+  "1bb363feeef379d3": [["count"], " igång vid senaste kontrollen"],
+  "7d065d6454a047bc": [["count"], " med okänd status"],
+  "548e489e577b8774": ["E2B-sandboxar som hanteras av ", ["environment"]],
+  "06f372b474ad4cc7": "Miljön är offline",
+  "72f0c9c3cf1d36b2": "Anslut den här miljön för att se dess sandboxar.",
+  "023e15e42057458e": "Behörighet krävs",
+  "dcd725ed3e8159e3": "Anslutningen behöver behörighet att visa trådar för att läsa sandboxresurser.",
+  "125988c7cb4700a3": "Kontrollerar åtkomst…",
+  "a1ab6178d9e02a79": "Kunde inte läsa in sandboxar",
+  "a9878cef2732372c": "Läser in sandboxar…",
+  "b271da22b54b82a6": "E2B är inte konfigurerat i den här miljön",
+  "343df10a0bd7d358": "Konfigurera en sandboxanslutning i den hanterande miljön för att skapa resurser.",
+  "b974c76f77a37d65": "Inga E2B-sandboxar ännu",
+  "cc0f3bb4c37ad048": "Skapa en sandbox för att köra kommandon i en isolerad arbetsyta.",
+  "776e624890049946": "Sandboxresurser som skapats genom den här miljön visas här.",
+  "93efe2d31392f93f": "Pausad",
+  "63e983addf8b460a": "Kunde inte skapa sandboxen.",
+  "2e522fb6ef7fb018": "Kunde inte ta bort sandboxen.",
+  "e4708c58696bf81e": "Kunde inte köra kommandot.",
+  "e7d97ac3dbd02840": "Ingen avslutningskod rapporterad",
+  "60c203e23ee1d91c": ["Avslutningskod: ", ["code"]],
+  "a9f38d7f8cf44336": "Skapa sandbox",
+  "fe4e7114941923de": "Starta en konversation så att agenten kan köra verktyg i den här sandlådan. Status kontrolleras vid uppdatering; körningsvärden rapporteras inte.",
+  "d3b5fa5446415472": "Att skapa en sandbox startar ingen kodningstråd. Status kontrolleras vid uppdatering; körningsvärden rapporteras inte.",
+  "fe469ded6ff9448d": "Lånets tidsgräns har passerats",
+  "b8bdc11d00667bbe": "Körningsvärd: Inte rapporterad",
+  "30dffeb780e8bb53": "Konversation kopplad",
+  "ba6b05d84d2e527f": [
+    "Senast observerad: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "16bd9797f65016f6": "Kör kommando",
+  "aba29e77e52bca46": "Delete",
+  "056bc33ec09f9ffe": [
+    "Lånet löper ut:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "66528d68b038cae7": "Skapa E2B-sandbox",
+  "9a6566943e9354b9": [
+    "Hanteras via ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Sandboxen har sitt eget tillfälliga filsystem."
+  ],
+  "b08a0360401ce516": "Livslängd (minuter)",
+  "fa6ccc1f0b60ba70": "Ta bort sandbox?",
+  "3c196fac34f981e1": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " och dess filsystem tas bort. Detta kan inte ångras."
+  ],
+  "b0b17cac2758cd39": "Konversationshistoriken sparas. Stoppa alla aktiva turer innan du tar bort sandlådan.",
+  "7603f3fc46af55aa": "Ta bort sandbox",
+  "bec917516ec5e0bf": [
+    "Kör kommando i ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ""
+  ],
+  "2b6d4ccfbd539808": "Körs i sandboxen med en gräns på 20 sekunder. Standardutdata och fel är begränsade till 16 KiB vardera.",
+  "423ab02449c4c91b": "Standardutdata",
+  "2cc2b2824ff6fee2": "Standardfel",
+  "a5769165118401ea": "Utdata har kortats av.",
   "39960648c227d717": "inga cookies",
   "71d689a2e5a69553": [
     [
@@ -15635,7 +15722,6 @@
   "ae0a862d2f967394": "Befintlig profil",
   "1c1cbabb98e59c7d": "Kontrollerar Full skivåtkomst.",
   "28632790712fbbcc": "Kontrollerar om webbläsaren har stängts.",
-  "125988c7cb4700a3": "Kontrollerar åtkomst…",
   "e956fbc064b49c9b": [
     [
       "count",
@@ -18105,6 +18191,89 @@
   "e3349eb2353ee27c": "Godkännande för nya enheter är avstängt, så en återkallad enhet som är inloggad på ditt T3 Connect-konto kan ansluta igen på egen hand.",
   "080160002915c666": "Kräv godkännande för nya enheter",
   "73dd0f86f5363431": "Enheten måste godkännas här innan den kan ansluta igen.",
+  "24b976550b987e78": "Det gick inte att starta konversationen.",
+  "48276a7bf87523d5": "Öppna konversation",
+  "68eefb0f3ab1e6a9": "Starta konversation",
+  "9bd251de0715ca51": "Exempelvärd",
+  "5d91deb6e6c5cb88": "Klar",
+  "ab2f651295cbadfe": "Lånet har löpt ut",
+  "414e3f6e0e5b0df9": "Tom",
+  "d4137b97408cc3da": "Konfigurationen behöver ses över",
+  "4fc3e60be7134129": "Exempelstatus",
+  "37b9e6dabfdb011b": "Förhandsvisning av miljöer",
+  "dc5d4bdc2388aee3": "Exempeldata. Den här förhandsvisningen startar ingen sandbox.",
+  "8075c0d86661adf5": [
+    "Exempeluppdateringar: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8341f0ce0a428c0c": "Sandboxöversikten är inte tillgänglig",
+  "c559b175d33d0211": "Sandboxkonfigurationen behöver ses över",
+  "85af321136f67b0f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " trådsandbox"],
+        "other": [["count"], " trådsandboxar"]
+      }
+    ]
+  ],
+  "96f585e80b0234c8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pool"],
+        "other": [["count"], " pooler"]
+      }
+    ]
+  ],
+  "a59b0377be57a5a6": "Läser in miljöer…",
+  "476fd625ccf17b09": "Inga anslutna miljöer",
+  "137cd1c82dec30f1": "Anslut en miljö för att se dess sandboxar",
+  "eac799de5efc9c6f": ["Hanteras av ", ["environment"]],
+  "4dd8d3005c70579d": "Anslut den här miljön för att se dess sandboxöversikt.",
+  "25d780edf8fe9736": "Uppdatera T3 Code i den här miljön för att se dess sandboxar.",
+  "0b5ef788828adb1c": "Parkoppla anslutningen med behörighet att visa trådar för att se dess sandboxar.",
+  "aa669b2471334c69": "Kunde inte läsa in sandboxöversikten",
+  "89fd67ce1bf454f8": "Miljön kunde inte läsa konfigurationen för sina arbetsytepooler. Befintliga reservationer visas nedan.",
+  "bd6fcafce9206762": "No workspace reservations.",
+  "0eebb01ba4b7e33f": "Konfigurera arbetsytepooler i den här miljön för att köra trådar i hanterade arbetsytor och sandboxar.",
+  "9b6f32fc40329ad0": "Reserverade arbetsytor visas här när en tråd använder en arbetsytepool.",
+  "b0801ec76d937d97": ["Arbetsytepooler som hanteras av ", ["environment"]],
+  "6ddd6b31287d13e6": "Konfiguration som hanteras på värden",
+  "2ed8f5dc35b8e813": "Poolkonfigurationen hanteras på värden. Starta om miljön efter ändringar.",
+  "2f198d7aa61a2563": "Hanterade arbetsytor är inte tillgängliga på den här värden",
+  "b462ff5af0c05e4b": "Inga arbetsytepooler har konfigurerats",
+  "9c328ba326d5c471": "Darwin-sandbox",
+  "756c4aa4ca2c125a": "Arbetsyta på värden",
+  "7a62ced4a1b0f354": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " plats"],
+        "other": [["count"], " platser"]
+      }
+    ]
+  ],
+  "a9aa3cec035efa0b": "Planerad",
+  "f5a4ec00b579cbb3": "Klar (registrerat)",
+  "0b0bea69c8fb5f70": "Reserverad",
+  "589a994504191b3a": "Sandboxens arbetsyta",
+  "b6f756908551daae": "Hanterad arbetsyta",
+  "1043756fce78252a": "Varje T3-miljö hanterar sina egna arbetsytepooler och trådsandboxar. När du ansluter till en fjärrmiljö visas de sandboxar som den hanterar.",
+  "7eefcf3b749b10fe": "Miljöer",
+  "af82557104ac31cc": "Sandboxtjänsten har inte rapporterat någon körningsvärd. Statusarna visar registrerade låneåtgärder; uppdatering kontrollerar inte arbetarnas hälsa.",
+  "80d58a3fd4e4212a": "Projekt",
+  "a1cec310e8d9e10c": "Pool",
+  "af02b9cfb680da13": "Sandboxens anslutningsprofil",
+  "d3b12bb9ad55d5bd": "Lånet har löpt ut",
+  "51d44c7ddb5322f4": "Exempeltråd",
+  "d1d3e1faeab296e9": "Hanterande miljö",
   "7df42b68a7c35187": ["Återansluter: ", ["error"]],
   "03c0131f9b8891fe": ["Anslutningen misslyckades: ", ["error"]],
   "217b8df0fc8e3f8c": "Urklipps-API:t är inte tillgängligt vid kopiering av MCP-URL:en.",
@@ -18231,7 +18400,6 @@
   "5c31830a0107114a": ["Ta bort ”", ["title"], "”?"],
   "916cac37cfe13e64": "Det går inte att ångra.",
   "b0526919863fa87e": "Kunde inte uppdatera den schemalagda uppgiften",
-  "93efe2d31392f93f": "Pausad",
   "1c4e8f979f5fe1f0": "Lyssnar",
   "9eef6c4b1c023fee": ["Aktivera ", ["title"]],
   "8e922e5211799412": ["Åtgärder för ", ["title"]],
@@ -18501,7 +18669,6 @@
       }
     ]
   ],
-  "414e3f6e0e5b0df9": "Tom",
   "de3f2fa2c1500ee8": [
     [
       "count",
@@ -19734,7 +19901,6 @@
   "bd4222786f070821": "Ta bort sparade webbläsarfångster efter så här många dagar. Äldre länkar till fångster öppnas inte längre.",
   "2c7c50c2fa083703": "Ta bort gamla roterade loggar",
   "9b4cb2120752a649": "Ta bort inaktiva roterade loggfiler efter så här många dagar. Aktuella loggar behålls.",
-  "80d58a3fd4e4212a": "Projekt",
   "de770505be25f1ff": "Mapp",
   "ada7b9a4d96959d2": "Tråd",
   "3c0300c97b7abfeb": [
@@ -20559,6 +20725,7 @@
   "6cc80e231e32f6d3": "Kortkommandon",
   "c1d65ff684515b18": "Schemalagda uppgifter",
   "d539069ef50b4453": "Versionshantering och ärenden",
+  "5b132854834064d3": "Sandboxar",
   "e3c934558953f8ae": "Delning och åtkomst",
   "cb42df13dee0dc91": "Hemligheter",
   "bc8eac5a8919c85d": "Underhåll",
@@ -20767,6 +20934,7 @@
   "4bfcc5874edbfbc4": "Lastbalansering",
   "71d313d6073a3f20": "automatisk dator miljö resurser cpu minne kapacitet preferens vikt delade projekt",
   "27c0cd860622936f": "Delning av pull requests",
+  "7caab9c18f72aa22": "sandbox E2B resurs arbetsyta pool gäst Darwin lån isolering kodförråd kommando",
   "f820aa6f07a35735": "Hemlighetsleverantörer",
   "5d96b9974d407790": "1password openbao valv hemligheter autentiseringsuppgifter api nyckel leverantör",
   "1530004d22f67c92": "Lägg till hemlighetsleverantör",
