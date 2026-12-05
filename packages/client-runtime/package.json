@@ -411,6 +411,10 @@
       "types": "./src/state/usageProgress.ts",
       "default": "./src/state/usageProgress.ts"
     },
+    "./state/sandboxes": {
+      "types": "./src/state/sandboxes.ts",
+      "default": "./src/state/sandboxes.ts"
+    },
     "./state/server": {
       "types": "./src/state/server.ts",
       "default": "./src/state/server.ts"

@@ -100,6 +100,7 @@ import {
   RelayClientInstallFailedError,
   type RelayClientInstallProgressEvent,
   type ServerConfig as ClientServerConfig,
+  ServerSandboxInventoryError,
   type ServerConfigStreamEvent,
   type ServerLifecycleStreamEvent,
   type ServerProvider,
@@ -235,6 +236,9 @@ import { parseBase64DataUrl } from "./imageMime.ts";
 import { deletePendingAttachment, issueAttachmentUploadUrl } from "./assets/AttachmentUpload.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
+import * as ManagedWorkspaceSlots from "./workspace/ManagedWorkspaceSlots.ts";
+import * as BrokerSandboxes from "./workspace/BrokerSandboxes.ts";
+import * as SandboxConversations from "./workspace/SandboxConversations.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
@@ -1641,6 +1645,9 @@ export const layerWsRpc = (
       const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+      const managedWorkspaceSlots = yield* ManagedWorkspaceSlots.ManagedWorkspaceSlots;
+      const brokerSandboxes = yield* BrokerSandboxes.BrokerSandboxes;
+      const sandboxConversations = yield* SandboxConversations.SandboxConversations;
       const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
       const taskFolders = yield* TaskFolders.TaskFolders;
       const layoutCommandApprovalWrites =
@@ -3065,6 +3072,17 @@ export const layerWsRpc = (
             traceFilePath: config.serverTracePath,
             maxFiles: config.traceMaxFiles,
           }),
+        [WS_METHODS.sandboxesStartConversation]: (input) => sandboxConversations.start(input),
+        [WS_METHODS.sandboxesListConversations]: (input) =>
+          brokerSandboxes.listConversations(input),
+        [WS_METHODS.sandboxesList]: () => brokerSandboxes.list,
+        [WS_METHODS.sandboxesCreate]: (input) => brokerSandboxes.create(input),
+        [WS_METHODS.sandboxesDelete]: (input) => brokerSandboxes.remove(input.id),
+        [WS_METHODS.sandboxesExec]: (input) => brokerSandboxes.exec(input),
+        [WS_METHODS.serverGetSandboxInventory]: () =>
+          managedWorkspaceSlots.inventory.pipe(
+            Effect.mapError((cause) => new ServerSandboxInventoryError({ cause })),
+          ),
         [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
         [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
         [WS_METHODS.serverGetProcessResourceHistory]: (input) =>

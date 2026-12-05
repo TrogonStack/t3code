@@ -40,6 +40,7 @@ import {
 } from "./environmentsMap.logic";
 import { peerLinkStatusText, useForgetPeerLink } from "./LinkedEnvironmentsSettings";
 import { savedBackendStatus } from "./SavedEnvironmentRows";
+import { EnvironmentSandboxSummary } from "./SandboxesSettings";
 
 type GT = ReturnType<typeof useGT>;
 
@@ -782,6 +783,7 @@ function NodeDetails({
           <EnvironmentRow
             kind={resolveEnvironmentMachineKind(environment.serverConfig)}
             label={environment.label}
+            below={<EnvironmentSandboxSummary environment={environment} />}
             subtitle={
               <>
                 <EnvironmentTransportLabel environment={environment} />

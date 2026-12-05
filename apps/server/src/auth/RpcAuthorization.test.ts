@@ -1,4 +1,6 @@
 import {
+  type AuthEnvironmentScope,
+  BrokerSandboxResourceId,
   AuthEnvironmentMaintainScope,
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
@@ -1028,4 +1030,201 @@ it.effect("requires provider management to send /logout through chat", () =>
       "manager",
     ]);
   }).pipe(Effect.scoped),
+);
+
+it.effect("requires thread-read permission before returning sandbox inventory", () =>
+  Effect.gen(function* () {
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.serverGetSandboxInventory
+        > => tag !== WS_METHODS.serverGetSandboxInventory,
+      ),
+    );
+    let handled = false;
+    const handlers = group.toLayerHandler(WS_METHODS.serverGetSandboxInventory, () =>
+      Effect.sync(() => {
+        handled = true;
+        return {
+          configured: false,
+          configurationStatus: "not-configured" as const,
+          projects: [],
+          workspaces: [],
+        };
+      }),
+    );
+    const denied = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.mergeAll(handlers, RpcAuthorization.layer([AuthFilesystemReadScope]))),
+    );
+    expect(yield* denied[WS_METHODS.serverGetSandboxInventory]({}).pipe(Effect.flip)).toMatchObject(
+      {
+        _tag: "EnvironmentAuthorizationError",
+        requiredPermission: AuthOrchestrationReadScope,
+      },
+    );
+    expect(handled).toBe(false);
+    const reader = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.mergeAll(handlers, RpcAuthorization.layer([AuthOrchestrationReadScope])),
+      ),
+    );
+    expect((yield* reader[WS_METHODS.serverGetSandboxInventory]({})).configurationStatus).toBe(
+      "not-configured",
+    );
+    expect(handled).toBe(true);
+  }),
+);
+
+it.effect("separates sandbox reading, lifecycle management, and guest execution grants", () =>
+  Effect.gen(function* () {
+    const tags = [
+      WS_METHODS.sandboxesList,
+      WS_METHODS.sandboxesListConversations,
+      WS_METHODS.sandboxesCreate,
+      WS_METHODS.sandboxesDelete,
+      WS_METHODS.sandboxesExec,
+    ] as const;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tags)[number]> =>
+          !(tags as readonly string[]).includes(tag),
+      ),
+    );
+    const sandbox = {
+      conversationCount: 0,
+      id: BrokerSandboxResourceId.make("owned"),
+      name: "Linux",
+      provider: "e2b" as const,
+      leaseId: null,
+      state: "creating" as const,
+      deadlineMs: null,
+      createdAtMs: 0,
+      observedAtMs: null,
+    };
+    const handled: string[] = [];
+    const handlers = group.toLayer({
+      [WS_METHODS.sandboxesList]: () =>
+        Effect.sync(() => {
+          handled.push("list");
+          return { configured: true, resources: [] };
+        }),
+      [WS_METHODS.sandboxesListConversations]: () =>
+        Effect.sync(() => {
+          handled.push("conversations");
+          return { conversations: [], nextCursor: null };
+        }),
+      [WS_METHODS.sandboxesCreate]: () =>
+        Effect.sync(() => {
+          handled.push("create");
+          return sandbox;
+        }),
+      [WS_METHODS.sandboxesDelete]: () =>
+        Effect.sync(() => {
+          handled.push("delete");
+          return sandbox;
+        }),
+      [WS_METHODS.sandboxesExec]: () =>
+        Effect.sync(() => {
+          handled.push("exec");
+          return { stdout: "", stderr: "", exitCode: 0, truncated: false };
+        }),
+    });
+    const makeClient = (scopes: readonly AuthEnvironmentScope[]) =>
+      RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.mergeAll(handlers, RpcAuthorization.layer(scopes))),
+      );
+    const reader = yield* makeClient([AuthOrchestrationReadScope]);
+    yield* reader[WS_METHODS.sandboxesList]({});
+    yield* reader[WS_METHODS.sandboxesListConversations]({ id: sandbox.id, limit: 20 });
+    expect(
+      yield* reader[WS_METHODS.sandboxesCreate]({
+        requestId: CommandId.make("create"),
+        name: "Linux",
+      }).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
+    expect(
+      yield* reader[WS_METHODS.sandboxesDelete]({ id: sandbox.id }).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
+    expect(
+      yield* reader[WS_METHODS.sandboxesExec]({ id: sandbox.id, command: "true" }).pipe(
+        Effect.flip,
+      ),
+    ).toMatchObject({ requiredPermission: AuthTerminalOperateScope });
+    expect(handled).toEqual(["list", "conversations"]);
+    const operator = yield* makeClient([AuthOrchestrationOperateScope]);
+    yield* operator[WS_METHODS.sandboxesCreate]({
+      requestId: CommandId.make("create"),
+      name: "Linux",
+    });
+    yield* operator[WS_METHODS.sandboxesDelete]({ id: sandbox.id });
+    expect(
+      yield* operator[WS_METHODS.sandboxesExec]({ id: sandbox.id, command: "true" }).pipe(
+        Effect.flip,
+      ),
+    ).toMatchObject({ requiredPermission: AuthTerminalOperateScope });
+    const executor = yield* makeClient([AuthTerminalOperateScope]);
+    yield* executor[WS_METHODS.sandboxesExec]({ id: sandbox.id, command: "true" });
+    expect(yield* executor[WS_METHODS.sandboxesList]({}).pipe(Effect.flip)).toMatchObject({
+      requiredPermission: AuthOrchestrationReadScope,
+    });
+    expect(
+      yield* executor[WS_METHODS.sandboxesListConversations]({ id: sandbox.id }).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthOrchestrationReadScope });
+    expect(handled).toEqual(["list", "conversations", "create", "delete", "exec"]);
+  }),
+);
+
+it.effect(
+  "requires both thread and terminal operation grants before creating a sandbox conversation",
+  () =>
+    Effect.gen(function* () {
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (
+            tag,
+          ): tag is Exclude<
+            keyof typeof RPC_REQUIRED_SCOPES,
+            typeof WS_METHODS.sandboxesStartConversation
+          > => tag !== WS_METHODS.sandboxesStartConversation,
+        ),
+      );
+      let creates = 0;
+      const handlers = group.toLayerHandler(WS_METHODS.sandboxesStartConversation, () =>
+        Effect.sync(() => {
+          creates++;
+          return {
+            threadId: ThreadId.make("sandbox-thread"),
+            projectId: ProjectId.make("control-project"),
+          };
+        }),
+      );
+      const input = {
+        id: BrokerSandboxResourceId.make("owned"),
+        requestId: CommandId.make("start"),
+      };
+      for (const scopes of [[], [AuthOrchestrationOperateScope], [AuthTerminalOperateScope]]) {
+        const client = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(Layer.mergeAll(handlers, RpcAuthorization.layer(scopes))),
+        );
+        expect(
+          yield* client[WS_METHODS.sandboxesStartConversation](input).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "EnvironmentAuthorizationError" });
+        expect(creates).toBe(0);
+      }
+      const client = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            handlers,
+            RpcAuthorization.layer([AuthOrchestrationOperateScope, AuthTerminalOperateScope]),
+          ),
+        ),
+      );
+      expect((yield* client[WS_METHODS.sandboxesStartConversation](input)).threadId).toBe(
+        "sandbox-thread",
+      );
+      expect(creates).toBe(1);
+    }),
 );

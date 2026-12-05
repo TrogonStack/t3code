@@ -163,6 +163,9 @@ import * as UsageService from "./usage/UsageService.ts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
+import * as ManagedWorkspaceSlots from "./workspace/ManagedWorkspaceSlots.ts";
+import * as BrokerSandboxes from "./workspace/BrokerSandboxes.ts";
+import * as SandboxConversations from "./workspace/SandboxConversations.ts";
 import * as WorkspaceFolders from "./workspace/WorkspaceFolders.ts";
 import * as LayoutCommandApprovalWrites from "./workspace/LayoutCommandApprovalWrites.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
@@ -1065,6 +1068,9 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(VcsProvisioningService.VcsProvisioningService)({}),
   Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
   Layer.mock(WorkspaceEntries.WorkspaceEntries)({}),
+  Layer.mock(ManagedWorkspaceSlots.ManagedWorkspaceSlots)({}),
+  Layer.mock(BrokerSandboxes.BrokerSandboxes)({ conversationConfiguration: undefined }),
+  Layer.mock(SandboxConversations.SandboxConversations)({}),
   Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
   Layer.mock(TaskFolders.TaskFolders)({}),
   Layer.mock(ThreadWorktreeRestore)({}),

@@ -15787,6 +15787,93 @@
   "70f2226cebb3a0b0": "Anweisungen zur Branch-Benennung auf Standard zurücksetzen",
   "fbda18083a6279a9": "Gemischt. Gib Anweisungen ein, die für alle ausgewählten Ziele gelten.",
   "dbbca9164c6ebe4b": "Verwende julius/ gefolgt von der Issue-ID und einer kurzen Beschreibung.",
+  "4825831816bb9858": "E2B-Status nicht verfügbar",
+  "f2e5b7559436c0d3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " E2B-Sandbox"],
+        "other": [["count"], " E2B-Sandboxes"]
+      }
+    ]
+  ],
+  "1bb363feeef379d3": [["count"], " bei letzter Abfrage laufend"],
+  "7d065d6454a047bc": [["count"], " mit unbekanntem Status"],
+  "548e489e577b8774": ["E2B-Sandboxes verwaltet von ", ["environment"]],
+  "06f372b474ad4cc7": "Umgebung offline",
+  "72f0c9c3cf1d36b2": "Verbinde diese Umgebung, um ihre Sandboxes zu sehen.",
+  "023e15e42057458e": "Berechtigung erforderlich",
+  "dcd725ed3e8159e3": "Diese Verbindung benötigt die Berechtigung zum Anzeigen von Threads, um Sandbox-Ressourcen zu lesen.",
+  "125988c7cb4700a3": "Zugriff wird geprüft…",
+  "a1ab6178d9e02a79": "Sandboxes konnten nicht geladen werden",
+  "a9878cef2732372c": "Sandboxes werden geladen…",
+  "b271da22b54b82a6": "E2B ist in dieser Umgebung nicht konfiguriert",
+  "343df10a0bd7d358": "Konfiguriere eine Sandbox-Verbindung in der verwaltenden Umgebung, um Ressourcen zu erstellen.",
+  "b974c76f77a37d65": "Noch keine E2B-Sandboxes",
+  "cc0f3bb4c37ad048": "Erstelle eine Sandbox, um Befehle in einem isolierten Workspace auszuführen.",
+  "776e624890049946": "Sandbox-Ressourcen, die über diese Umgebung erstellt wurden, erscheinen hier.",
+  "93efe2d31392f93f": "Pausiert",
+  "63e983addf8b460a": "Die Sandbox konnte nicht erstellt werden.",
+  "2e522fb6ef7fb018": "Die Sandbox konnte nicht gelöscht werden.",
+  "4d077998988d33ee": ["Verknüpfte Unterhaltungen: ", ["count"], "."],
+  "e4708c58696bf81e": "Der Befehl konnte nicht ausgeführt werden.",
+  "e7d97ac3dbd02840": "Kein Exit-Code gemeldet",
+  "60c203e23ee1d91c": ["Exit-Code: ", ["code"]],
+  "a9f38d7f8cf44336": "Sandbox erstellen",
+  "c7c07f76e6043d06": "Unterhaltungen teilen sich die Dateien und die Lebensdauer dieser Sandbox. Der Status wird beim Aktualisieren geprüft; der Ausführungshost wird nicht gemeldet.",
+  "d3b5fa5446415472": "Das Erstellen einer Sandbox startet keinen Coding-Thread. Der Zustand wird beim Aktualisieren geprüft; der Ausführungshost wird nicht gemeldet.",
+  "fe469ded6ff9448d": "Lease-Frist überschritten",
+  "b8bdc11d00667bbe": "Ausführungshost: Nicht gemeldet",
+  "ba6b05d84d2e527f": [
+    "Zuletzt beobachtet: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "16bd9797f65016f6": "Befehl ausführen",
+  "aba29e77e52bca46": "Delete",
+  "056bc33ec09f9ffe": [
+    "Lease-Frist:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "66528d68b038cae7": "E2B-Sandbox erstellen",
+  "9a6566943e9354b9": [
+    "Verwaltet über ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Die Sandbox hat ihr eigenes temporäres Dateisystem."
+  ],
+  "b08a0360401ce516": "Lebensdauer (Minuten)",
+  "fa6ccc1f0b60ba70": "Sandbox löschen?",
+  "3c196fac34f981e1": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " und ihr Dateisystem werden entfernt. Dies kann nicht rückgängig gemacht werden."
+  ],
+  "b1dce3b6f4969f47": "Der Unterhaltungsverlauf bleibt erhalten. Stoppe alle aktiven Durchläufe, bevor du die gemeinsam genutzte Sandbox und ihre Dateien löschst.",
+  "7603f3fc46af55aa": "Sandbox löschen",
+  "bec917516ec5e0bf": [
+    "Befehl in ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ausführen"
+  ],
+  "2b6d4ccfbd539808": "Wird in der Sandbox mit einem Zeitlimit von 20 Sekunden ausgeführt. Standardausgabe und Fehlerausgabe sind auf je 16 KiB begrenzt.",
+  "423ab02449c4c91b": "Standardausgabe",
+  "2cc2b2824ff6fee2": "Standardfehlerausgabe",
+  "a5769165118401ea": "Die Ausgabe wurde gekürzt.",
   "39960648c227d717": "keine Cookies",
   "71d689a2e5a69553": [
     [
@@ -15812,7 +15899,6 @@
   "ae0a862d2f967394": "Vorhandenes Profil",
   "1c1cbabb98e59c7d": "Festplattenvollzugriff wird geprüft.",
   "28632790712fbbcc": "Es wird geprüft, ob der Browser geschlossen wurde.",
-  "125988c7cb4700a3": "Zugriff wird geprüft…",
   "e956fbc064b49c9b": [
     [
       "count",
@@ -18314,6 +18400,104 @@
   "e3349eb2353ee27c": "Die Genehmigung neuer Geräte ist aus, daher kann sich ein widerrufenes Gerät, das bei deinem T3-Connect-Konto angemeldet ist, von selbst wieder verbinden.",
   "080160002915c666": "Genehmigung für neue Geräte verlangen",
   "73dd0f86f5363431": "Das Gerät muss hier genehmigt werden, bevor es sich erneut verbinden kann.",
+  "24b976550b987e78": "Die Unterhaltung konnte nicht gestartet werden.",
+  "af1c6c530a652280": ["Unterhaltungen (", ["count"], ")"],
+  "586d89e0be77a98c": "Unbenannte Unterhaltung",
+  "85c2636843f26f67": "Neue Unterhaltung",
+  "3411f2a1f7e930cb": [
+    "Unterhaltungen in ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a2338424b4ab111f": "Unterhaltungen teilen sich die Dateien und die Lebensdauer dieser Sandbox.",
+  "fafb84c35e1cd95d": "Neueste zuerst",
+  "edb519b56fe8d039": "Unterhaltungen werden geladen…",
+  "7642935d083d5b82": "Keine Unterhaltungen auf dieser Seite.",
+  "2543655df54b5176": "Aktiv",
+  "26ebf66d1cef18d6": "Inaktiv",
+  "aa39c8d4b0caedfb": "Zurück",
+  "9bd251de0715ca51": "Beispielhost",
+  "5d91deb6e6c5cb88": "Bereit",
+  "ab2f651295cbadfe": "Lease abgelaufen",
+  "414e3f6e0e5b0df9": "Leer",
+  "d4137b97408cc3da": "Konfiguration prüfen",
+  "4fc3e60be7134129": "Beispielzustand",
+  "37b9e6dabfdb011b": "Umgebungsvorschau",
+  "dc5d4bdc2388aee3": "Beispieldaten. Diese Vorschau startet keine Sandbox.",
+  "8075c0d86661adf5": [
+    "Beispielaktualisierungen: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8341f0ce0a428c0c": "Sandbox-Übersicht nicht verfügbar",
+  "c559b175d33d0211": "Sandbox-Konfiguration prüfen",
+  "85af321136f67b0f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Thread-Sandbox"],
+        "other": [["count"], " Thread-Sandboxes"]
+      }
+    ]
+  ],
+  "96f585e80b0234c8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Pool"],
+        "other": [["count"], " Pools"]
+      }
+    ]
+  ],
+  "a59b0377be57a5a6": "Umgebungen werden geladen…",
+  "476fd625ccf17b09": "Keine Umgebungen verbunden",
+  "137cd1c82dec30f1": "Verbinde eine Umgebung, um ihre Sandboxes zu sehen",
+  "eac799de5efc9c6f": ["Verwaltet von ", ["environment"]],
+  "4dd8d3005c70579d": "Verbinde diese Umgebung, um ihre Sandbox-Übersicht anzuzeigen.",
+  "25d780edf8fe9736": "Aktualisiere T3 Code in dieser Umgebung, um ihre Sandboxes anzuzeigen.",
+  "0b5ef788828adb1c": "Kopple diese Verbindung mit der Berechtigung zum Anzeigen von Threads, um ihre Sandboxes zu sehen.",
+  "aa669b2471334c69": "Sandbox-Übersicht konnte nicht geladen werden",
+  "89fd67ce1bf454f8": "Die Umgebung konnte ihre Workspace-Pool-Konfiguration nicht lesen. Vorhandene Workspace-Reservierungen werden unten angezeigt.",
+  "bd6fcafce9206762": "No workspace reservations.",
+  "0eebb01ba4b7e33f": "Konfiguriere Workspace-Pools in dieser Umgebung, um Threads in verwalteten Workspaces und Sandboxes auszuführen.",
+  "9b6f32fc40329ad0": "Reservierte Workspaces erscheinen hier, wenn ein Thread einen Workspace-Pool verwendet.",
+  "b0801ec76d937d97": ["Workspace-Pools verwaltet von ", ["environment"]],
+  "6ddd6b31287d13e6": "Auf dem Host verwaltete Konfiguration",
+  "2ed8f5dc35b8e813": "Die Pool-Konfiguration wird auf dem Host verwaltet. Starte die Umgebung nach Änderungen neu.",
+  "2f198d7aa61a2563": "Verwaltete Workspaces sind auf diesem Host nicht verfügbar",
+  "b462ff5af0c05e4b": "Keine Workspace-Pools konfiguriert",
+  "9c328ba326d5c471": "Darwin-Sandbox",
+  "756c4aa4ca2c125a": "Host-Workspace",
+  "7a62ced4a1b0f354": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Slot"],
+        "other": [["count"], " Slots"]
+      }
+    ]
+  ],
+  "a9aa3cec035efa0b": "Geplant",
+  "f5a4ec00b579cbb3": "Bereit (erfasst)",
+  "0b0bea69c8fb5f70": "Reserviert",
+  "589a994504191b3a": "Sandbox-Workspace",
+  "b6f756908551daae": "Verwalteter Workspace",
+  "1043756fce78252a": "Jede T3-Umgebung verwaltet ihre eigenen Workspace-Pools und Thread-Sandboxes. Bei einer Verbindung zu einer entfernten Umgebung werden die von ihr verwalteten Sandboxes angezeigt.",
+  "7eefcf3b749b10fe": "Umgebungen",
+  "af82557104ac31cc": "Der Sandbox-Dienst hat keinen Ausführungshost gemeldet. Die Zustände zeigen erfasste Lease-Vorgänge; Aktualisieren prüft nicht den Zustand der Worker.",
+  "80d58a3fd4e4212a": "Projekt",
+  "a1cec310e8d9e10c": "Pool",
+  "af02b9cfb680da13": "Sandbox-Verbindungsprofil",
+  "d3b12bb9ad55d5bd": "Lease abgelaufen",
+  "51d44c7ddb5322f4": "Beispielthread",
+  "d1d3e1faeab296e9": "Verwaltende Umgebung",
   "7df42b68a7c35187": ["Verbindung wird wiederhergestellt: ", ["error"]],
   "03c0131f9b8891fe": ["Verbindung fehlgeschlagen: ", ["error"]],
   "217b8df0fc8e3f8c": "Die Zwischenablage-API ist beim Kopieren der MCP-URL nicht verfügbar.",
@@ -18440,7 +18624,6 @@
   "5c31830a0107114a": ["„", ["title"], "“ löschen?"],
   "916cac37cfe13e64": "Das kann nicht rückgängig gemacht werden.",
   "b0526919863fa87e": "Geplante Aufgabe konnte nicht aktualisiert werden",
-  "93efe2d31392f93f": "Pausiert",
   "1c4e8f979f5fe1f0": "Lauscht",
   "9eef6c4b1c023fee": [["title"], " aktivieren"],
   "8e922e5211799412": ["Aktionen für ", ["title"]],
@@ -18709,7 +18892,6 @@
       }
     ]
   ],
-  "414e3f6e0e5b0df9": "Leer",
   "de3f2fa2c1500ee8": [
     [
       "count",
@@ -19950,7 +20132,6 @@
   "bd4222786f070821": "Gespeicherte Browser-Aufnahmen nach so vielen Tagen löschen. Ältere Aufnahme-Links öffnen sich dann nicht mehr.",
   "2c7c50c2fa083703": "Alte rotierte Logs löschen",
   "9b4cb2120752a649": "Inaktive rotierte Log-Dateien nach so vielen Tagen löschen. Aktuelle Logs bleiben erhalten.",
-  "80d58a3fd4e4212a": "Projekt",
   "de770505be25f1ff": "Ordner",
   "ada7b9a4d96959d2": "Thread",
   "3c0300c97b7abfeb": [
@@ -20790,6 +20971,7 @@
   "6cc80e231e32f6d3": "Tastenkürzel",
   "c1d65ff684515b18": "Geplante Aufgaben",
   "d539069ef50b4453": "Versionskontrolle & Issues",
+  "5b132854834064d3": "Sandboxes",
   "e3c934558953f8ae": "Freigabe & Zugriff",
   "cb42df13dee0dc91": "Geheimnisse",
   "bc8eac5a8919c85d": "Wartung",
@@ -20999,6 +21181,7 @@
   "4bfcc5874edbfbc4": "Lastverteilung",
   "71d313d6073a3f20": "automatisch rechner umgebung ressourcen cpu speicher kapazität präferenz gewichtung gemeinsame projekte",
   "27c0cd860622936f": "Pull-Request-Freigabe",
+  "7caab9c18f72aa22": "Sandbox E2B Ressource Workspace Pool Gast Darwin Lease Isolation Repository Befehl",
   "f820aa6f07a35735": "Geheimnisanbieter",
   "5d96b9974d407790": "1password openbao tresor geheimnisse zugangsdaten api schlüssel anbieter",
   "1530004d22f67c92": "Geheimnisanbieter hinzufügen",
@@ -22145,7 +22328,6 @@
   "5d8d278ff828102d": "Alle Workflows",
   "3b0f1659172107e4": "Alle Arten",
   "33f61ceb98a7f91d": "Älteste zuerst",
-  "fafb84c35e1cd95d": "Neueste zuerst",
   "5609160185fd6322": [
     "gefragt",
     " ",

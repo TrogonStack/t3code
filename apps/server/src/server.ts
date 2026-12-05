@@ -155,6 +155,8 @@ import * as TaskFolderStore from "./workspace/TaskFolderStore.ts";
 import * as KnownWorkspaces from "./workspace/KnownWorkspaces.ts";
 import * as ManagedGuestWorkspace from "./workspace/ManagedGuestWorkspace.ts";
 import * as ManagedWorkspaceSlots from "./workspace/ManagedWorkspaceSlots.ts";
+import * as BrokerSandboxes from "./workspace/BrokerSandboxes.ts";
+import * as SandboxConversations from "./workspace/SandboxConversations.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
 import * as WorkspaceHostAccess from "./workspace/WorkspaceHostAccess.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
@@ -670,6 +672,7 @@ const layerTaskFolders = TaskFolders.layer.pipe(
 );
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
+  Layer.provide(BrokerSandboxes.layer),
   Layer.provide(ManagedWorkspaceSlots.layer),
   Layer.provide(
     WorkflowForge.layer.pipe(
@@ -757,6 +760,9 @@ const layerServerRestart = Layer.effect(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
+  SandboxConversations.layer.pipe(Layer.provide(BrokerSandboxes.layer)),
+  BrokerSandboxes.layer,
+  ManagedWorkspaceSlots.layer,
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
@@ -957,6 +963,7 @@ const layerMakeRoutes = Layer.mergeAll(
     speechStreamRouteLayer,
   ),
   McpHttpServer.layer.pipe(
+    Layer.provide(BrokerSandboxes.layer),
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
     Layer.provide(ProjectionStoreV2.layer),
