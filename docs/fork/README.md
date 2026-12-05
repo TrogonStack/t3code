@@ -73,3 +73,5 @@ Each entry uses these sections:
   active, [#208](https://github.com/TrogonStack/t3code/pull/208)
 - **0050** [Pullfrog reviews pull requests](./0050-pullfrog-reviews-pull-requests.md)
   active, [#276](https://github.com/TrogonStack/t3code/pull/276)
+- **0051** [Coordinate work across workspace projects](./0051-coordination-projects.md)
+  active, [#289](https://github.com/TrogonStack/t3code/pull/289)
