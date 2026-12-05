@@ -16,7 +16,7 @@ export const BrokerSandboxResource = Schema.Struct({
   deadlineMs: Schema.NullOr(NonNegativeInt),
   createdAtMs: NonNegativeInt,
   observedAtMs: Schema.NullOr(NonNegativeInt),
-  boundThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
+  conversationCount: NonNegativeInt,
 });
 export type BrokerSandboxResource = typeof BrokerSandboxResource.Type;
 
@@ -26,6 +26,25 @@ export const BrokerSandboxList = Schema.Struct({
   resources: Schema.Array(BrokerSandboxResource),
 });
 export type BrokerSandboxList = typeof BrokerSandboxList.Type;
+
+export const BrokerSandboxListConversationsInput = Schema.Struct({
+  id: BrokerSandboxResourceId,
+  cursor: Schema.optional(ThreadId),
+  limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
+});
+export type BrokerSandboxListConversationsInput = typeof BrokerSandboxListConversationsInput.Type;
+export const BrokerSandboxConversation = Schema.Struct({
+  threadId: ThreadId,
+  title: TrimmedNonEmptyString,
+  active: Schema.Boolean,
+  createdAtMs: NonNegativeInt,
+});
+export type BrokerSandboxConversation = typeof BrokerSandboxConversation.Type;
+export const BrokerSandboxListConversationsResult = Schema.Struct({
+  conversations: Schema.Array(BrokerSandboxConversation),
+  nextCursor: Schema.NullOr(ThreadId),
+});
+export type BrokerSandboxListConversationsResult = typeof BrokerSandboxListConversationsResult.Type;
 
 export const BrokerSandboxCreateInput = Schema.Struct({
   requestId: CommandId,

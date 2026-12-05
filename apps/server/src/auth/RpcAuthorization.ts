@@ -72,6 +72,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetConfig]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetSandboxInventory]: AuthOrchestrationReadScope,
   [WS_METHODS.sandboxesStartConversation]: AuthOrchestrationOperateScope,
+  [WS_METHODS.sandboxesListConversations]: AuthOrchestrationReadScope,
   [WS_METHODS.sandboxesList]: AuthOrchestrationReadScope,
   [WS_METHODS.sandboxesCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.sandboxesDelete]: AuthOrchestrationOperateScope,

@@ -222,8 +222,8 @@ function EnvironmentBrokerSandboxes({ environment }: { environment: EnvironmentP
             <p className="px-4 py-3 text-xs text-muted-foreground">
               {data.conversationConfigured === true ? (
                 <T>
-                  Start a conversation to let the agent run tools in this sandbox. State is checked
-                  on refresh; the execution host is not reported.
+                  Conversations share this sandbox’s files and lifetime. State is checked on
+                  refresh; the execution host is not reported.
                 </T>
               ) : (
                 <T>
@@ -290,11 +290,6 @@ function BrokerSandboxRow({
             <span>
               <T>Execution host: Not reported</T>
             </span>
-            {resource.boundThreadId != null ? (
-              <span>
-                <T>Conversation attached</T>
-              </span>
-            ) : null}
           </span>
         }
         status={
@@ -325,7 +320,7 @@ function BrokerSandboxRow({
         }
         control={
           <div className="flex flex-wrap items-center gap-1">
-            {conversationConfigured || resource.boundThreadId != null ? (
+            {conversationConfigured || resource.conversationCount > 0 ? (
               <SandboxConversationAction
                 environmentId={environmentId}
                 resource={resource}
@@ -556,9 +551,13 @@ function DeleteSandboxDialog({
               <Var>{resource.name}</Var> and its filesystem will be removed. This cannot be undone.
             </T>
           </AlertDialogDescription>
-          {resource.boundThreadId != null ? (
+          {resource.conversationCount > 0 ? (
             <AlertDialogDescription>
-              <T>Conversation history is kept. Stop any active turn before deleting the sandbox.</T>
+              {gt`Attached conversations: ${{ count: resource.conversationCount }}.`}{" "}
+              <T>
+                Conversation history is kept. Stop all active turns before deleting the shared
+                sandbox and its files.
+              </T>
             </AlertDialogDescription>
           ) : null}
         </AlertDialogHeader>

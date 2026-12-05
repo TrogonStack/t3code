@@ -23,6 +23,7 @@ import {
   CommandId,
   type BrokerSandboxResource,
   EnvironmentId,
+  ProjectId,
   ORCHESTRATION_V2_WS_METHODS,
   ScheduledTaskId,
   WS_METHODS,
@@ -653,6 +654,7 @@ it.effect("refreshes sandbox custody after successful and ambiguous mutations", 
   Effect.gen(function* () {
     const registry = yield* setup;
     const created: BrokerSandboxResource = {
+      conversationCount: 0,
       id: BrokerSandboxResourceId.make("owned"),
       name: "Linux",
       provider: "e2b",
@@ -663,8 +665,27 @@ it.effect("refreshes sandbox custody after successful and ambiguous mutations", 
       observedAtMs: 0,
     };
     let resources: readonly BrokerSandboxResource[] = [];
+    let conversationCount = 0;
     const client = {
       [WS_METHODS.sandboxesList]: () => Effect.sync(() => ({ configured: true, resources })),
+      [WS_METHODS.sandboxesListConversations]: () =>
+        Effect.sync(() => ({
+          conversations: Array.from({ length: conversationCount }, (_, index) => ({
+            threadId: ThreadId.make(`conversation-${index}`),
+            title: `Conversation ${index}`,
+            active: false,
+            createdAtMs: index,
+          })),
+          nextCursor: null,
+        })),
+      [WS_METHODS.sandboxesStartConversation]: () =>
+        Effect.sync(() => {
+          conversationCount++;
+          return {
+            threadId: ThreadId.make(`conversation-${conversationCount - 1}`),
+            projectId: ProjectId.make("control"),
+          };
+        }),
       [WS_METHODS.sandboxesCreate]: () =>
         Effect.gen(function* () {
           resources = [created];
@@ -704,6 +725,18 @@ it.effect("refreshes sandbox custody after successful and ambiguous mutations", 
     const sandboxes = createSandboxEnvironmentAtoms(sandboxRuntime);
     const query = sandboxes.resources({ environmentId: env, input: {} });
     registry.mount(query);
+    const firstPage = sandboxes.conversations({
+      environmentId: env,
+      input: { id: created.id, limit: 20 },
+    });
+    const defaultPage = sandboxes.conversations({ environmentId: env, input: { id: created.id } });
+    const otherPage = sandboxes.conversations({
+      environmentId: env,
+      input: { id: BrokerSandboxResourceId.make("other"), limit: 20 },
+    });
+    registry.mount(firstPage);
+    registry.mount(defaultPage);
+    registry.mount(otherPage);
     registry.set(
       sessions(env),
       AsyncResult.success({
@@ -721,6 +754,14 @@ it.effect("refreshes sandbox custody after successful and ambiguous mutations", 
       }),
     );
     const read = AtomRegistry.getResult(registry, query, { suspendOnWaiting: true });
+    const readFirstPage = AtomRegistry.getResult(registry, firstPage, { suspendOnWaiting: true });
+    const readDefaultPage = AtomRegistry.getResult(registry, defaultPage, {
+      suspendOnWaiting: true,
+    });
+    const readOtherPage = AtomRegistry.getResult(registry, otherPage, { suspendOnWaiting: true });
+    expect((yield* readFirstPage).conversations).toEqual([]);
+    expect((yield* readDefaultPage).conversations).toEqual([]);
+    expect((yield* readOtherPage).conversations).toEqual([]);
     expect((yield* read).resources).toEqual([]);
     const ambiguous = yield* sandboxes.create
       .run(registry, {
@@ -730,6 +771,13 @@ it.effect("refreshes sandbox custody after successful and ambiguous mutations", 
       .pipe(Effect.exit);
     expect(ambiguous._tag).toBe("Failure");
     expect((yield* read).resources).toEqual([created]);
+    yield* sandboxes.startConversation.run(registry, {
+      environmentId: env,
+      input: { id: created.id, requestId: CommandId.make("start") },
+    });
+    expect((yield* readFirstPage).conversations).toHaveLength(1);
+    expect((yield* readDefaultPage).conversations).toHaveLength(1);
+    expect((yield* readOtherPage).conversations).toHaveLength(0);
     yield* sandboxes.exec
       .run(registry, {
         environmentId: env,

@@ -13,13 +13,23 @@ export function createSandboxEnvironmentAtoms<R, E>(
     tag: WS_METHODS.sandboxesList,
     staleTimeMs: 5_000,
   });
+  const conversations = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:sandboxes:conversations",
+    tag: WS_METHODS.sandboxesListConversations,
+    staleTimeMs: 5_000,
+  });
   return {
     resources,
+    conversations,
     startConversation: createEnvironmentRpcCommand(runtime, {
       label: "sandboxes:startConversation",
       tag: WS_METHODS.sandboxesStartConversation,
-      onSettled: ({ environmentId }, registry) =>
-        Effect.sync(() => registry.refresh(resources({ environmentId, input: {} }))),
+      onSettled: ({ environmentId, input }, registry) =>
+        Effect.sync(() => {
+          registry.refresh(resources({ environmentId, input: {} }));
+          registry.refresh(conversations({ environmentId, input: { id: input.id } }));
+          registry.refresh(conversations({ environmentId, input: { id: input.id, limit: 20 } }));
+        }),
     }),
     create: createEnvironmentRpcCommand(runtime, {
       label: "sandboxes:create",

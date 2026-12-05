@@ -143,6 +143,7 @@ function setup() {
     resources: [
       {
         id: BrokerSandboxResourceId.make("owned-e2b"),
+        conversationCount: 0,
         name: "E2B workspace",
         provider: "e2b",
         leaseId: "lease-one",

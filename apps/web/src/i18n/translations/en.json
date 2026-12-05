@@ -15513,15 +15513,15 @@
   "93efe2d31392f93f": "Paused",
   "63e983addf8b460a": "Could not create the sandbox.",
   "2e522fb6ef7fb018": "Could not delete the sandbox.",
+  "4d077998988d33ee": ["Attached conversations: ", ["count"], "."],
   "e4708c58696bf81e": "Could not run the command.",
   "e7d97ac3dbd02840": "No exit code reported",
   "60c203e23ee1d91c": ["Exit code: ", ["code"]],
   "a9f38d7f8cf44336": "Create sandbox",
-  "fe4e7114941923de": "Start a conversation to let the agent run tools in this sandbox. State is checked on refresh; the execution host is not reported.",
+  "c7c07f76e6043d06": "Conversations share this sandbox’s files and lifetime. State is checked on refresh; the execution host is not reported.",
   "d3b5fa5446415472": "Creating a sandbox does not start a coding thread. State is checked on refresh; the execution host is not reported.",
   "fe469ded6ff9448d": "Lease deadline passed",
   "b8bdc11d00667bbe": "Execution host: Not reported",
-  "30dffeb780e8bb53": "Conversation attached",
   "ba6b05d84d2e527f": [
     "Last observed:",
     " ",
@@ -15558,7 +15558,7 @@
     },
     " and its filesystem will be removed. This cannot be undone."
   ],
-  "b0b17cac2758cd39": "Conversation history is kept. Stop any active turn before deleting the sandbox.",
+  "b1dce3b6f4969f47": "Conversation history is kept. Stop all active turns before deleting the shared sandbox and its files.",
   "7603f3fc46af55aa": "Delete sandbox",
   "bec917516ec5e0bf": [
     "Run command in ",
@@ -18067,8 +18067,23 @@
   "080160002915c666": "Require approval for new devices",
   "73dd0f86f5363431": "The device has to be approved here before it can connect again.",
   "24b976550b987e78": "Could not start the conversation.",
-  "48276a7bf87523d5": "Open conversation",
-  "68eefb0f3ab1e6a9": "Start conversation",
+  "af1c6c530a652280": ["Conversations (", ["count"], ")"],
+  "586d89e0be77a98c": "Untitled conversation",
+  "85c2636843f26f67": "New conversation",
+  "3411f2a1f7e930cb": [
+    "Conversations in ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a2338424b4ab111f": "Conversations share this sandbox’s files and lifetime.",
+  "fafb84c35e1cd95d": "Newest first",
+  "edb519b56fe8d039": "Loading conversations…",
+  "7642935d083d5b82": "No conversations on this page.",
+  "2543655df54b5176": "Active",
+  "26ebf66d1cef18d6": "Idle",
+  "aa39c8d4b0caedfb": "Previous",
   "9bd251de0715ca51": "Sample host",
   "5d91deb6e6c5cb88": "Ready",
   "ab2f651295cbadfe": "Lease expired",

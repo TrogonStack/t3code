@@ -25,6 +25,7 @@ const forkLedger: Array<readonly [number, string]> = [
   [2, "ManagedWorkspaceGuestLeases"],
   [3, "BrokerSandboxes"],
   [4, "BrokerSandboxConversations"],
+  [5, "SharedBrokerSandboxConversations"],
 ];
 
 describe("fork migrations", () => {
@@ -94,3 +95,29 @@ describe("fork migrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });
+
+it.effect(
+  "preserves prior conversation custody while allowing another thread on the same resource",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runForkMigrations();
+      yield* sql`DROP TABLE broker_sandbox_conversations`;
+      yield* sql`DELETE FROM fork_sql_migrations WHERE migration_id > 4`;
+      yield* sql`CREATE TABLE broker_sandbox_conversations (
+      thread_id TEXT PRIMARY KEY,resource_id TEXT NOT NULL UNIQUE,request_id TEXT NOT NULL UNIQUE,
+      project_id TEXT NOT NULL,provider_instance_id TEXT NOT NULL,control_root TEXT NOT NULL,created_at_ms INTEGER NOT NULL
+    ) STRICT`;
+      yield* sql`INSERT INTO broker_sandbox_conversations VALUES ('first','resource','request-first','project','agent','/home/user/control',123)`;
+      const before = yield* sql`SELECT * FROM broker_sandbox_conversations`;
+      yield* runForkMigrations();
+      assert.deepEqual(yield* sql`SELECT * FROM broker_sandbox_conversations`, before);
+      yield* sql`INSERT INTO broker_sandbox_conversations VALUES ('second','resource','request-second','project','agent','/home/user/control',456)`;
+      assert.equal(
+        (yield* sql<{
+          count: number;
+        }>`SELECT count(*) AS count FROM broker_sandbox_conversations`)[0]?.count,
+        2,
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);

@@ -97,6 +97,22 @@ const forkMigrationEntries = [
     ) STRICT`;
     }),
   ],
+  [
+    5,
+    "SharedBrokerSandboxConversations",
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE broker_sandbox_conversations_shared (
+      thread_id TEXT PRIMARY KEY,resource_id TEXT NOT NULL,request_id TEXT NOT NULL UNIQUE,
+      project_id TEXT NOT NULL,provider_instance_id TEXT NOT NULL,control_root TEXT NOT NULL,created_at_ms INTEGER NOT NULL
+    ) STRICT`;
+      yield* sql`INSERT INTO broker_sandbox_conversations_shared (thread_id,resource_id,request_id,project_id,provider_instance_id,control_root,created_at_ms)
+      SELECT thread_id,resource_id,request_id,project_id,provider_instance_id,control_root,created_at_ms FROM broker_sandbox_conversations`;
+      yield* sql`DROP TABLE broker_sandbox_conversations`;
+      yield* sql`ALTER TABLE broker_sandbox_conversations_shared RENAME TO broker_sandbox_conversations`;
+      yield* sql`CREATE INDEX broker_sandbox_conversations_resource_page ON broker_sandbox_conversations (resource_id,created_at_ms,thread_id)`;
+    }),
+  ],
 ] as const;
 
 const latestForkMigrationId = Math.max(...forkMigrationEntries.map(([id]) => id));

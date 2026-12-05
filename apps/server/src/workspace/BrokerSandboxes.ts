@@ -12,6 +12,8 @@ import {
   type BrokerSandboxExecInput,
   type BrokerSandboxExecResult,
   type BrokerSandboxList,
+  type BrokerSandboxListConversationsInput,
+  type BrokerSandboxListConversationsResult,
   type BrokerSandboxResource,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -86,13 +88,14 @@ export interface ConversationBinding {
   readonly controlRoot: string;
 }
 
-interface RecordRow extends BrokerSandboxResource {
+interface RecordRow extends Omit<BrokerSandboxResource, "conversationCount"> {
   readonly requestId: string;
   readonly brokerName: string;
   readonly configuration: string;
   readonly timeoutMs: number;
 }
-const resource = (row: RecordRow): BrokerSandboxResource => ({
+const resource = (row: RecordRow, conversationCount: number): BrokerSandboxResource => ({
+  conversationCount,
   id: row.id,
   name: row.name,
   provider: "e2b",
@@ -107,6 +110,9 @@ export class BrokerSandboxes extends Context.Service<
   BrokerSandboxes,
   {
     readonly list: Effect.Effect<BrokerSandboxList, BrokerSandboxError>;
+    readonly listConversations: (
+      input: BrokerSandboxListConversationsInput,
+    ) => Effect.Effect<BrokerSandboxListConversationsResult, BrokerSandboxError>;
     readonly conversationConfiguration: Configuration["conversation"];
     readonly prepareConversation: (input: {
       readonly id: BrokerSandboxResourceId;
@@ -239,18 +245,56 @@ const make = Effect.gen(function* () {
       );
     return rows[0];
   });
-  const boundThread = Effect.fnUntraced(
-    function* (id: BrokerSandboxResourceId) {
-      const bindings =
-        yield* sql<ConversationBinding>`SELECT ${conversationColumns} FROM broker_sandbox_conversations WHERE resource_id = ${id}`;
-      if (bindings[0] === undefined) return null;
+  const conversationCount = Effect.fnUntraced(function* (id: BrokerSandboxResourceId) {
+    const rows = yield* sql<{ count: number }>`SELECT count(*) AS count
+      FROM broker_sandbox_conversations c JOIN orchestration_v2_projection_threads t ON t.thread_id = c.thread_id
+      WHERE c.resource_id = ${id} AND t.deleted_at IS NULL`.pipe(
+      Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+    );
+    return rows[0]?.count ?? 0;
+  });
+  const toResource = Effect.fnUntraced(function* (row: RecordRow) {
+    return resource(row, yield* conversationCount(row.id));
+  });
+  const listConversations = Effect.fn("BrokerSandboxes.listConversations")(function* (
+    input: BrokerSandboxListConversationsInput,
+  ) {
+    yield* read(input.id);
+    const limit = input.limit ?? 20;
+    let anchor: { threadId: ThreadId; createdAtMs: number } | undefined;
+    if (input.cursor !== undefined) {
       const rows = yield* sql<{
         threadId: ThreadId;
-      }>`SELECT thread_id AS "threadId" FROM orchestration_v2_projection_threads WHERE thread_id = ${bindings[0].threadId} AND deleted_at IS NULL`;
-      return rows[0]?.threadId ?? null;
-    },
-    Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
-  );
+        createdAtMs: number;
+      }>`SELECT thread_id AS "threadId",created_at_ms AS "createdAtMs"
+        FROM broker_sandbox_conversations WHERE resource_id = ${input.id} AND thread_id = ${input.cursor}`.pipe(
+        Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+      );
+      anchor = rows[0];
+      if (anchor === undefined) return yield* new BrokerSandboxError({ category: "not-found" });
+    }
+    const page =
+      anchor === undefined
+        ? sql`1 = 1`
+        : sql`(c.created_at_ms < ${anchor.createdAtMs} OR (c.created_at_ms = ${anchor.createdAtMs} AND c.thread_id < ${anchor.threadId}))`;
+    const rows = yield* sql<{
+      threadId: ThreadId;
+      title: string;
+      createdAtMs: number;
+      active: number;
+    }>`SELECT c.thread_id AS "threadId",json_extract(t.payload_json,'$.title') AS title,c.created_at_ms AS "createdAtMs",
+      EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r WHERE r.thread_id = c.thread_id AND r.status IN ('preparing','queued','starting','running','waiting')) AS active
+      FROM broker_sandbox_conversations c JOIN orchestration_v2_projection_threads t ON t.thread_id = c.thread_id
+      WHERE c.resource_id = ${input.id} AND t.deleted_at IS NULL AND ${page}
+      ORDER BY c.created_at_ms DESC,c.thread_id DESC LIMIT ${limit + 1}`.pipe(
+      Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+    );
+    const conversations = rows.slice(0, limit).map((row) => ({ ...row, active: row.active !== 0 }));
+    return {
+      conversations,
+      nextCursor: rows.length > limit ? (conversations.at(-1)?.threadId ?? null) : null,
+    };
+  });
   const list = Effect.gen(function* () {
     const rows =
       yield* sql<RecordRow>`SELECT ${columns} FROM broker_sandboxes ORDER BY created_at_ms DESC`.pipe(
@@ -259,11 +303,7 @@ const make = Effect.gen(function* () {
     const resources = yield* Effect.forEach(rows, (row) =>
       observe(row).pipe(
         Effect.orElseSucceed(() => ({ ...row, state: "unknown" }) satisfies RecordRow),
-        Effect.flatMap((row) =>
-          boundThread(row.id).pipe(
-            Effect.map((boundThreadId) => ({ ...resource(row), boundThreadId })),
-          ),
-        ),
+        Effect.flatMap(toResource),
       ),
     );
     return {
@@ -288,7 +328,7 @@ const make = Effect.gen(function* () {
       ) {
         return yield* new BrokerSandboxError({ category: "conflict" });
       }
-      return resource(yield* observe(existing[0]));
+      return yield* toResource(yield* observe(existing[0]));
     }
     const id = BrokerSandboxResourceId.make(yield* random.uuidV4());
     const brokerName = `t3-${id}`;
@@ -325,20 +365,19 @@ const make = Effect.gen(function* () {
       UPDATE broker_sandboxes SET lease_id = ${receipt.lease_id}, deadline_ms = ${receipt.deadline.secs_since_epoch * 1000}
       WHERE id = ${id}
     `.pipe(Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })));
-    return resource(yield* observe(yield* read(id)));
+    return yield* toResource(yield* observe(yield* read(id)));
   }, lock.withPermits(1));
   const remove = Effect.fn("BrokerSandboxes.remove")(function* (id: BrokerSandboxResourceId) {
     const row = yield* read(id);
-    if (row.state === "stopped") return resource(row);
-    const binding = yield* boundThread(id);
-    if (binding !== null) {
-      const active = yield* sql<{
-        count: number;
-      }>`SELECT count(*) AS count FROM orchestration_v2_projection_runs WHERE thread_id = ${binding} AND status IN ('preparing','queued','starting','running','waiting')`.pipe(
-        Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
-      );
-      if ((active[0]?.count ?? 0) > 0) return yield* new BrokerSandboxError({ category: "in-use" });
-    }
+    if (row.state === "stopped") return yield* toResource(row);
+    const active = yield* sql<{
+      count: number;
+    }>`SELECT count(*) AS count FROM orchestration_v2_projection_runs r
+      JOIN broker_sandbox_conversations c ON c.thread_id = r.thread_id
+      WHERE c.resource_id = ${id} AND r.status IN ('preparing','queued','starting','running','waiting')`.pipe(
+      Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+    );
+    if ((active[0]?.count ?? 0) > 0) return yield* new BrokerSandboxError({ category: "in-use" });
     const config = yield* requireConfiguration(row);
     const receipt = yield* find(row);
     const leaseId = receipt?.lease_id ?? row.leaseId;
@@ -357,7 +396,7 @@ const make = Effect.gen(function* () {
     yield* sql`UPDATE broker_sandboxes SET state = 'stopped', lease_id = ${leaseId}, observed_at_ms = ${observedAtMs} WHERE id = ${id}`.pipe(
       Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
     );
-    return resource({ ...row, leaseId, state: "stopped", observedAtMs });
+    return yield* toResource({ ...row, leaseId, state: "stopped", observedAtMs });
   }, lock.withPermits(1));
   const exec = Effect.fn("BrokerSandboxes.exec")(function* (input: BrokerSandboxExecInput) {
     const row = yield* read(input.id);
@@ -419,7 +458,7 @@ const make = Effect.gen(function* () {
       .realPath(input.controlRoot)
       .pipe(Effect.mapError(() => new BrokerSandboxError({ category: "configuration" })));
     const existing =
-      yield* sql<ConversationBinding>`SELECT ${conversationColumns} FROM broker_sandbox_conversations WHERE resource_id = ${input.id} OR request_id = ${input.requestId}`.pipe(
+      yield* sql<ConversationBinding>`SELECT ${conversationColumns} FROM broker_sandbox_conversations WHERE request_id = ${input.requestId}`.pipe(
         Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
       );
     if (existing[0] !== undefined) {
@@ -522,6 +561,7 @@ const make = Effect.gen(function* () {
   }, lock.withPermits(1));
   return BrokerSandboxes.of({
     list: lock.withPermits(1)(list),
+    listConversations,
     create,
     remove,
     exec: Effect.fn("BrokerSandboxes.execOwned")((input) => lock.withPermits(1)(exec(input))),

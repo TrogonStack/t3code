@@ -6,6 +6,8 @@ import {
   BrokerSandboxExecInput,
   BrokerSandboxExecResult,
   BrokerSandboxList,
+  BrokerSandboxListConversationsInput,
+  BrokerSandboxListConversationsResult,
   BrokerSandboxResource,
   BrokerSandboxResourceInput,
 } from "./brokerSandbox.ts";
@@ -620,6 +622,7 @@ export const WS_METHODS = {
   serverGetConfig: "server.getConfig",
   serverGetSandboxInventory: "server.getSandboxInventory",
   sandboxesList: "sandboxes.list",
+  sandboxesListConversations: "sandboxes.listConversations",
   sandboxesStartConversation: "sandboxes.startConversation",
   sandboxesCreate: "sandboxes.create",
   sandboxesDelete: "sandboxes.delete",
@@ -1250,6 +1253,12 @@ const WsServerGetTraceDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetTraceDiagnos
 const WsSandboxesStartConversationRpc = Rpc.make(WS_METHODS.sandboxesStartConversation, {
   payload: BrokerSandboxStartConversationInput,
   success: BrokerSandboxStartConversationResult,
+  error: Schema.Union([BrokerSandboxError, EnvironmentAuthorizationError]),
+});
+
+const WsSandboxesListConversationsRpc = Rpc.make(WS_METHODS.sandboxesListConversations, {
+  payload: BrokerSandboxListConversationsInput,
+  success: BrokerSandboxListConversationsResult,
   error: Schema.Union([BrokerSandboxError, EnvironmentAuthorizationError]),
 });
 
@@ -2683,6 +2692,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetConfigRpc,
   WsServerGetSandboxInventoryRpc,
   WsSandboxesListRpc,
+  WsSandboxesListConversationsRpc,
   WsSandboxesStartConversationRpc,
   WsSandboxesCreateRpc,
   WsSandboxesDeleteRpc,

@@ -27,6 +27,7 @@ const server = vi.hoisted(() => ({
   remove: vi.fn(),
   exec: vi.fn(),
   startConversation: vi.fn(),
+  listConversations: vi.fn(),
   now: "2026-12-05T01:07",
   clockListeners: new Set<() => void>(),
 }));
@@ -66,8 +67,12 @@ vi.mock(import("../../state/sandboxes"), () => {
       ),
     ),
   );
+  const conversations = Atom.family((key: string) =>
+    Atom.make(Effect.sync(() => server.listConversations(JSON.parse(key)[1]))),
+  );
   return {
     sandboxEnvironment: {
+      conversations: (args: unknown) => conversations(JSON.stringify([server.generation, args])),
       resources: ({ environmentId }: { environmentId: string }) =>
         resources(`${environmentId}:${server.generation}`),
       create: { label: "create", permissionAtom: () => Atom.make(server.canOperate) },
@@ -97,6 +102,8 @@ function setup(resources: ReadonlyArray<BrokerSandboxResource> = []) {
   server.remove.mockReset();
   server.exec.mockReset();
   server.startConversation.mockReset();
+  server.listConversations.mockReset();
+  server.listConversations.mockReturnValue({ conversations: [], nextCursor: null });
   server.startConversation.mockResolvedValue(
     AsyncResult.success({
       threadId: ThreadId.make("sandbox-conversation"),
@@ -121,6 +128,7 @@ const running = {
   id: "owned-resource",
   name: "review-sandbox",
   provider: "e2b",
+  conversationCount: 0,
   leaseId: "broker-lease",
   state: "running",
   deadlineMs: 1922788800000,
@@ -129,6 +137,115 @@ const running = {
 } as BrokerSandboxResource;
 
 describe("Broker sandbox controls", () => {
+  it("lists multiple conversations while allowing another deliberate creation", async () => {
+    setup([{ ...running, conversationCount: 2 } as BrokerSandboxResource]);
+    server.inventory = { ...server.inventory!, conversationConfigured: true };
+    server.listConversations.mockReturnValue({
+      conversations: [
+        {
+          threadId: ThreadId.make("first-conversation"),
+          title: "Review changes",
+          active: true,
+          createdAtMs: 1796400000000,
+        },
+        {
+          threadId: ThreadId.make("second-conversation"),
+          title: "Write documentation",
+          active: false,
+          createdAtMs: 1796400001000,
+        },
+      ],
+      nextCursor: null,
+    });
+    await using screen = await render(<BrokerSandboxesSettings environment={environment} />);
+    await expect
+      .element(screen.getByRole("button", { name: "New conversation", exact: true }))
+      .toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Conversations (2)", exact: true }));
+    const history = page.getByRole("dialog", { name: "Conversations in review-sandbox" });
+    await expect
+      .element(history.getByRole("link", { name: "Review changes" }))
+      .toHaveAttribute("href", "/broker-controller/first-conversation");
+    await expect
+      .element(history.getByRole("link", { name: "Write documentation" }))
+      .toHaveAttribute("href", "/broker-controller/second-conversation");
+    await expect.element(history.getByText("Active", { exact: true })).toBeVisible();
+    await expect.element(history.getByText("Idle", { exact: true })).toBeVisible();
+    expect(history.element().querySelectorAll("time")).toHaveLength(2);
+    expect(history.element().querySelector("time")?.dateTime).toBe("2026-12-04T16:00:00.000Z");
+    await expect
+      .element(history.getByText("Conversations share this sandbox’s files and lifetime."))
+      .toBeVisible();
+    await userEvent.click(history.getByRole("button", { name: "Close", exact: true }).last());
+    await userEvent.click(screen.getByRole("button", { name: "New conversation", exact: true }));
+    await vi.waitFor(() => expect(server.startConversation).toHaveBeenCalledTimes(1));
+    const firstRequest = server.startConversation.mock.calls[0]?.[0];
+    await act(() => screen.router!.navigate({ to: "/settings/sandboxes" }));
+    await userEvent.click(screen.getByRole("button", { name: "New conversation", exact: true }));
+    await vi.waitFor(() => expect(server.startConversation).toHaveBeenCalledTimes(2));
+    expect(server.startConversation.mock.calls[1]?.[0].input.requestId).not.toBe(
+      firstRequest.input.requestId,
+    );
+    expect(server.startConversation.mock.calls[1]?.[0].input.id).toBe(running.id);
+  });
+
+  it("pages conversation history without accumulating earlier results", async () => {
+    setup([{ ...running, conversationCount: 3 }]);
+    server.listConversations.mockImplementation(({ input }) =>
+      input.cursor === undefined
+        ? {
+            conversations: [
+              {
+                threadId: ThreadId.make("newest"),
+                title: "Newest conversation",
+                active: true,
+                createdAtMs: 1796407200000,
+              },
+              {
+                threadId: ThreadId.make("middle"),
+                title: "Middle conversation",
+                active: false,
+                createdAtMs: 1796403600000,
+              },
+            ],
+            nextCursor: ThreadId.make("middle"),
+          }
+        : {
+            conversations: [
+              {
+                threadId: ThreadId.make("oldest"),
+                title: "Oldest conversation",
+                active: false,
+                createdAtMs: 1796400000000,
+              },
+            ],
+            nextCursor: null,
+          },
+    );
+    await using screen = await render(<BrokerSandboxesSettings environment={environment} />);
+    await userEvent.click(screen.getByRole("button", { name: "Conversations (3)" }));
+    const history = page.getByRole("dialog", { name: "Conversations in review-sandbox" });
+    await expect.element(history.getByRole("link", { name: "Newest conversation" })).toBeVisible();
+    await expect
+      .element(history.getByRole("button", { name: "Previous", exact: true }))
+      .toBeDisabled();
+    await userEvent.click(history.getByRole("button", { name: "Next", exact: true }));
+    await expect.element(history.getByRole("link", { name: "Oldest conversation" })).toBeVisible();
+    await expect
+      .element(history.getByRole("link", { name: "Newest conversation" }))
+      .not.toBeInTheDocument();
+    await expect.element(history.getByRole("button", { name: "Next", exact: true })).toBeDisabled();
+    expect(server.listConversations).toHaveBeenCalledWith({
+      environmentId: environment.environmentId,
+      input: { id: running.id, cursor: "middle", limit: 20 },
+    });
+    await userEvent.click(history.getByRole("button", { name: "Previous", exact: true }));
+    await expect.element(history.getByRole("link", { name: "Newest conversation" })).toBeVisible();
+    await expect
+      .element(history.getByRole("link", { name: "Oldest conversation" }))
+      .not.toBeInTheDocument();
+  });
+
   it("retries a conversation start with the same request and opens its normal thread route", async () => {
     setup([running]);
     server.inventory = { ...server.inventory!, conversationConfigured: true };
@@ -136,7 +253,7 @@ describe("Broker sandbox controls", () => {
       AsyncResult.failure(Cause.fail(new Error("Bridge unavailable"))),
     );
     await using screen = await render(<BrokerSandboxesSettings environment={environment} />);
-    const start = screen.getByRole("button", { name: "Start conversation", exact: true });
+    const start = screen.getByRole("button", { name: "New conversation", exact: true });
     await userEvent.click(start);
     await expect.element(screen.getByRole("alert")).toHaveTextContent("Bridge unavailable");
     await userEvent.click(start);
@@ -166,7 +283,7 @@ describe("Broker sandbox controls", () => {
     await using screen = await render(<BrokerSandboxesSettings environment={environment} />);
     await expect.element(screen.getByText(running.name, { exact: true })).toBeVisible();
     await expect
-      .element(screen.getByRole("button", { name: "Start conversation" }))
+      .element(screen.getByRole("button", { name: "New conversation" }))
       .not.toBeInTheDocument();
     expect(server.startConversation).not.toHaveBeenCalled();
   });
@@ -175,11 +292,32 @@ describe("Broker sandbox controls", () => {
     { state: "running" as const, deadlineMs: Date.parse("2026-12-05T01:00:00Z") },
     { state: "stopped" as const, deadlineMs: running.deadlineMs },
   ])("opens retained conversation history for a read-only $state sandbox", async (status) => {
-    setup([{ ...running, ...status, boundThreadId: ThreadId.make("retained-history") }]);
+    setup([{ ...running, ...status, conversationCount: 2 }]);
+    server.inventory = { ...server.inventory!, configured: false };
+    server.listConversations.mockReturnValue({
+      conversations: [
+        {
+          threadId: ThreadId.make("retained-history"),
+          title: "Retained history",
+          active: false,
+          createdAtMs: 1796400000000,
+        },
+        {
+          threadId: ThreadId.make("another-history"),
+          title: "Another history",
+          active: false,
+          createdAtMs: 1796403600000,
+        },
+      ],
+      nextCursor: null,
+    });
     server.canOperate = false;
     server.canExec = false;
     await using screen = await render(<BrokerSandboxesSettings environment={environment} />);
-    const open = screen.getByRole("link", { name: "Open conversation" });
+    await userEvent.click(screen.getByRole("button", { name: "Conversations (2)" }));
+    const history = page.getByRole("dialog", { name: "Conversations in review-sandbox" });
+    await expect.element(history.getByRole("link", { name: "Another history" })).toBeVisible();
+    const open = history.getByRole("link", { name: "Retained history" });
     await expect.element(open).toHaveAttribute("href", "/broker-controller/retained-history");
     await userEvent.click(open);
     await vi.waitFor(() =>
@@ -191,16 +329,17 @@ describe("Broker sandbox controls", () => {
   it.each([
     { state: "running" as const, deadlineMs: Date.parse("2026-12-05T01:00:00Z") },
     { state: "stopped" as const, deadlineMs: running.deadlineMs },
+    { state: "running" as const, deadlineMs: running.deadlineMs, observedAtMs: null },
   ])("disables new conversations for an unusable $state sandbox", async (status) => {
     setup([{ ...running, ...status }]);
     server.inventory = { ...server.inventory!, conversationConfigured: true };
     await using screen = await render(<BrokerSandboxesSettings environment={environment} />);
-    await expect.element(screen.getByRole("button", { name: "Start conversation" })).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "New conversation" })).toBeDisabled();
     expect(server.startConversation).not.toHaveBeenCalled();
   });
 
-  it("retains bound conversation history and shows refusal while its turn is active", async () => {
-    setup([{ ...running, boundThreadId: ThreadId.make("retained-history") }]);
+  it("retains conversation history and shows refusal while a turn is active", async () => {
+    setup([{ ...running, conversationCount: 2 }]);
     server.remove.mockResolvedValueOnce(
       AsyncResult.failure(
         Cause.fail(new Error("Stop the active conversation turn before deleting this sandbox.")),
@@ -212,9 +351,13 @@ describe("Broker sandbox controls", () => {
     await expect
       .element(
         deletion.getByText(
-          "Conversation history is kept. Stop any active turn before deleting the sandbox.",
+          "Conversation history is kept. Stop all active turns before deleting the shared sandbox and its files.",
+          { exact: false },
         ),
       )
+      .toBeVisible();
+    await expect
+      .element(deletion.getByText("Attached conversations: 2.", { exact: false }))
       .toBeVisible();
     await userEvent.click(deletion.getByRole("button", { name: "Delete sandbox", exact: true }));
     await expect
@@ -223,7 +366,7 @@ describe("Broker sandbox controls", () => {
     await expect.element(deletion).toBeVisible();
     await userEvent.click(deletion.getByRole("button", { name: "Cancel" }));
     await expect
-      .element(screen.getByRole("link", { name: "Open conversation" }))
+      .element(screen.getByRole("button", { name: "Conversations (2)" }))
       .toBeInTheDocument();
   });
 

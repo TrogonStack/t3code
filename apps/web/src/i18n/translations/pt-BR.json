@@ -15738,15 +15738,15 @@
   "93efe2d31392f93f": "Pausada",
   "63e983addf8b460a": "Não foi possível criar o sandbox.",
   "2e522fb6ef7fb018": "Não foi possível excluir o sandbox.",
+  "4d077998988d33ee": ["Conversas vinculadas: ", ["count"], "."],
   "e4708c58696bf81e": "Não foi possível executar o comando.",
   "e7d97ac3dbd02840": "Nenhum código de saída informado",
   "60c203e23ee1d91c": ["Código de saída: ", ["code"]],
   "a9f38d7f8cf44336": "Criar sandbox",
-  "fe4e7114941923de": "Inicie uma conversa para que o agente execute ferramentas neste sandbox. O estado é verificado ao atualizar; o host de execução não é informado.",
+  "c7c07f76e6043d06": "As conversas compartilham os arquivos e o tempo de vida deste sandbox. O estado é verificado ao atualizar; o host de execução não é informado.",
   "d3b5fa5446415472": "Criar um sandbox não inicia uma conversa de programação. O estado é verificado ao atualizar; o host de execução não é informado.",
   "fe469ded6ff9448d": "Prazo da concessão encerrado",
   "b8bdc11d00667bbe": "Host de execução: Não informado",
-  "30dffeb780e8bb53": "Conversa vinculada",
   "ba6b05d84d2e527f": [
     "Última observação: ",
     {
@@ -15782,7 +15782,7 @@
     },
     " e seu sistema de arquivos serão removidos. Esta ação não pode ser desfeita."
   ],
-  "b0b17cac2758cd39": "O histórico da conversa é mantido. Pare qualquer turno ativo antes de excluir o sandbox.",
+  "b1dce3b6f4969f47": "O histórico das conversas é mantido. Pare todos os turnos ativos antes de excluir o sandbox compartilhado e seus arquivos.",
   "7603f3fc46af55aa": "Excluir sandbox",
   "bec917516ec5e0bf": [
     "Executar comando em ",
@@ -18315,8 +18315,23 @@
   "080160002915c666": "Exigir aprovação para novos dispositivos",
   "73dd0f86f5363431": "O dispositivo precisa ser aprovado aqui antes de poder se conectar novamente.",
   "24b976550b987e78": "Não foi possível iniciar a conversa.",
-  "48276a7bf87523d5": "Abrir conversa",
-  "68eefb0f3ab1e6a9": "Iniciar conversa",
+  "af1c6c530a652280": ["Conversas (", ["count"], ")"],
+  "586d89e0be77a98c": "Conversa sem título",
+  "85c2636843f26f67": "Nova conversa",
+  "3411f2a1f7e930cb": [
+    "Conversas em ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a2338424b4ab111f": "As conversas compartilham os arquivos e o tempo de vida deste sandbox.",
+  "fafb84c35e1cd95d": "Mais recentes primeiro",
+  "edb519b56fe8d039": "Carregando conversas…",
+  "7642935d083d5b82": "Nenhuma conversa nesta página.",
+  "2543655df54b5176": "Ativas",
+  "26ebf66d1cef18d6": "Ocioso",
+  "aa39c8d4b0caedfb": "Anterior",
   "9bd251de0715ca51": "Host de exemplo",
   "5d91deb6e6c5cb88": "Pronto",
   "ab2f651295cbadfe": "Concessão expirada",

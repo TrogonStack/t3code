@@ -17031,15 +17031,15 @@
   "93efe2d31392f93f": "Wstrzymano",
   "63e983addf8b460a": "Nie udało się utworzyć piaskownicy.",
   "2e522fb6ef7fb018": "Nie udało się usunąć piaskownicy.",
+  "4d077998988d33ee": ["Powiązane rozmowy: ", ["count"], "."],
   "e4708c58696bf81e": "Nie udało się wykonać polecenia.",
   "e7d97ac3dbd02840": "Nie podano kodu wyjścia",
   "60c203e23ee1d91c": ["Kod wyjścia: ", ["code"]],
   "a9f38d7f8cf44336": "Utwórz piaskownicę",
-  "fe4e7114941923de": "Rozpocznij rozmowę, aby agent mógł uruchamiać narzędzia w tej piaskownicy. Stan jest sprawdzany przy odświeżaniu; host wykonawczy nie jest podawany.",
+  "c7c07f76e6043d06": "Rozmowy współdzielą pliki i czas życia tej piaskownicy. Stan jest sprawdzany przy odświeżaniu; host wykonawczy nie jest podawany.",
   "d3b5fa5446415472": "Utworzenie piaskownicy nie uruchamia wątku programowania. Stan jest sprawdzany przy odświeżaniu; host wykonawczy nie jest podawany.",
   "fe469ded6ff9448d": "Termin dzierżawy minął",
   "b8bdc11d00667bbe": "Host wykonawczy: Nie podano",
-  "30dffeb780e8bb53": "Rozmowa powiązana",
   "ba6b05d84d2e527f": [
     "Ostatnia obserwacja: ",
     {
@@ -17075,7 +17075,7 @@
     },
     " i jej system plików zostaną usunięte. Tej operacji nie można cofnąć."
   ],
-  "b0b17cac2758cd39": "Historia rozmowy zostaje zachowana. Przed usunięciem piaskownicy zatrzymaj aktywną turę.",
+  "b1dce3b6f4969f47": "Historia rozmów zostaje zachowana. Przed usunięciem współdzielonej piaskownicy i jej plików zatrzymaj wszystkie aktywne tury.",
   "7603f3fc46af55aa": "Usuń piaskownicę",
   "bec917516ec5e0bf": [
     "Wykonaj polecenie w ",
@@ -19701,8 +19701,23 @@
   "080160002915c666": "Wymagaj zatwierdzenia nowych urządzeń",
   "73dd0f86f5363431": "Urządzenie musi zostać tu zatwierdzone, zanim będzie mogło połączyć się ponownie.",
   "24b976550b987e78": "Nie udało się rozpocząć rozmowy.",
-  "48276a7bf87523d5": "Otwórz rozmowę",
-  "68eefb0f3ab1e6a9": "Rozpocznij rozmowę",
+  "af1c6c530a652280": ["Rozmowy (", ["count"], ")"],
+  "586d89e0be77a98c": "Rozmowa bez tytułu",
+  "85c2636843f26f67": "Nowa rozmowa",
+  "3411f2a1f7e930cb": [
+    "Rozmowy w ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a2338424b4ab111f": "Rozmowy współdzielą pliki i czas życia tej piaskownicy.",
+  "fafb84c35e1cd95d": "Od najnowszych",
+  "edb519b56fe8d039": "Wczytywanie rozmów…",
+  "7642935d083d5b82": "Brak rozmów na tej stronie.",
+  "2543655df54b5176": "Aktywne",
+  "26ebf66d1cef18d6": "Bezczynne",
+  "aa39c8d4b0caedfb": "Poprzednie",
   "9bd251de0715ca51": "Przykładowy host",
   "5d91deb6e6c5cb88": "Gotowy",
   "ab2f651295cbadfe": "Dzierżawa wygasła",

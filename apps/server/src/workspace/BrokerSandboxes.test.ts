@@ -3,6 +3,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   BrokerSandboxResourceId,
+  BrokerSandboxListConversationsInput,
+  ThreadId,
   CommandId,
   ProjectId,
   ProviderInstanceId,
@@ -15,13 +17,21 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import { ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { runForkMigrations } from "../persistence/ForkMigrations.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import * as SandboxConversations from "./SandboxConversations.ts";
 import * as BrokerSandboxes from "./BrokerSandboxes.ts";
+
+const decodeConversationsInput = Schema.decodeEffect(BrokerSandboxListConversationsInput);
 
 const leaseId = "00000000000000000000000001";
 const otherLeaseId = "00000000000000000000000002";
@@ -77,11 +87,13 @@ const setup = Effect.gen(function* () {
         calls.push(input);
         const command = input.args[3];
         if (command === "create") {
-          const rows = yield* sql<{ state: string }>`SELECT state FROM broker_sandboxes`;
+          state.brokerName = input.args[input.args.indexOf("--name") + 1]!;
+          const rows = yield* sql<{
+            state: string;
+          }>`SELECT state FROM broker_sandboxes WHERE broker_name = ${state.brokerName}`;
           assert.equal(rows.length, 1);
           assert.equal(rows[0]?.state, "creating");
           state.allocated = true;
-          state.brokerName = input.args[input.args.indexOf("--name") + 1]!;
           if (state.createFails) return output("", 1, "broker credential diagnostic");
           return output(JSON.stringify({ lease_id: state.grantId, provider: "e2b", deadline }));
         }
@@ -324,7 +336,7 @@ it.effect(
       const { service, binding, sandbox, controlRoot, calls, state } =
         yield* configuredConversation;
       assert.equal((yield* service.list).conversationConfigured, true);
-      assert.isNull((yield* service.list).resources[0]?.boundThreadId);
+      assert.equal((yield* service.list).resources[0]?.conversationCount, 0);
       assert.equal(
         (yield* service
           .execForThread({
@@ -336,11 +348,11 @@ it.effect(
         "not-found",
       );
       yield* acceptConversation(binding);
-      assert.equal((yield* service.list).resources[0]?.boundThreadId, binding.threadId);
+      assert.equal((yield* service.list).resources[0]?.conversationCount, 1);
       assert.equal(
         (yield* service.prepareConversation({
           id: sandbox.id,
-          requestId: CommandId.make("retry"),
+          requestId: binding.requestId,
           controlRoot,
         })).threadId,
         binding.threadId,
@@ -426,7 +438,7 @@ it.effect(
       assert.equal(calls.filter((call) => call.args[3] === "remove").length, 0);
       yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed'`;
       assert.equal((yield* service.remove(sandbox.id)).state, "stopped");
-      assert.equal((yield* service.list).resources[0]?.boundThreadId, binding.threadId);
+      assert.equal((yield* service.list).resources[0]?.conversationCount, 1);
       const policy = {
         threadId: binding.threadId,
         projectId: binding.projectId,
@@ -448,6 +460,266 @@ it.effect(
           })
           .pipe(Effect.flip)).category,
         "not-running",
+      );
+    }).pipe(Effect.provide(fixtures)),
+);
+
+const conversationStarts = Effect.gen(function* () {
+  const fixture = yield* configuredConversation;
+  const sql = yield* SqlClient.SqlClient;
+  const shells = new Map<string, ReturnType<typeof liveThreadShell>>();
+  const dependencies = Layer.mergeAll(
+    Layer.succeed(BrokerSandboxes.BrokerSandboxes, fixture.service),
+    Layer.mock(ThreadManagement.ThreadManagementService)({
+      getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+      dispatch: (command) =>
+        Effect.gen(function* () {
+          if (command.type !== "thread.create") return yield* Effect.die("unexpected command");
+          const payload = JSON.stringify({
+            title: command.title,
+            runtimeMode: command.runtimeMode,
+            interactionMode: command.interactionMode,
+            modelSelection: command.modelSelection,
+          });
+          yield* sql`INSERT INTO orchestration_v2_projection_threads (thread_id,project_id,payload_json) VALUES (${command.threadId},${command.projectId},${payload})`.pipe(
+            Effect.orDie,
+          );
+          shells.set(command.threadId, {
+            ...liveThreadShell(command.threadId, { activeRunId: null }),
+            projectId: command.projectId,
+            providerInstanceId: command.modelSelection.instanceId,
+          });
+          return { sequence: shells.size, storedEvents: [] };
+        }),
+    }),
+    Layer.mock(ProjectStore.ProjectStoreV2)({
+      get: () =>
+        Effect.succeedSome({
+          projectId: fixture.binding.projectId,
+          title: "Control",
+          workspaceRoot: fixture.controlRoot,
+          defaultModelSelection: null,
+          defaultThreadEnvMode: null,
+          hasCustomTitle: false,
+          autoPull: false,
+          faviconPath: null,
+          projectIcon: null,
+          scripts: [],
+          trackedFolders: [],
+          pinnedAt: null,
+          archivedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          deletedAt: null,
+        }),
+    }),
+    Layer.mock(ServerSettings.ServerSettingsService)({}),
+  );
+  const starts = yield* SandboxConversations.SandboxConversations.pipe(
+    Effect.provide(SandboxConversations.layer.pipe(Layer.provide(dependencies))),
+  );
+  return { ...fixture, starts };
+});
+
+it.effect(
+  "creates a new independently scoped conversation per request and retries only the same request",
+  () =>
+    Effect.gen(function* () {
+      const { starts, sandbox, service } = yield* conversationStarts;
+      const input = { id: sandbox.id, requestId: CommandId.make("conversation") };
+      const first = yield* starts.start(input);
+      assert.equal((yield* starts.start(input)).threadId, first.threadId);
+      const second = yield* starts.start({
+        ...input,
+        requestId: CommandId.make("second-conversation"),
+      });
+      assert.notEqual(second.threadId, first.threadId);
+      assert.equal(
+        (yield* starts.start({ ...input, requestId: CommandId.make("second-conversation") }))
+          .threadId,
+        second.threadId,
+      );
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql<{
+        resourceId: string;
+        count: number;
+      }>`SELECT resource_id AS "resourceId",count(*) AS count FROM broker_sandbox_conversations GROUP BY resource_id`;
+      assert.deepEqual(rows, [{ resourceId: sandbox.id, count: 2 }]);
+      assert.equal((yield* service.list).resources[0]?.conversationCount, 2);
+      assert.equal((yield* service.create(createInput)).conversationCount, 2);
+      const firstExec = yield* service.execForThread({
+        threadId: first.threadId,
+        providerInstanceId: ProviderInstanceId.make("sandbox-agent"),
+        command: "printf shared",
+      });
+      const secondExec = yield* service.execForThread({
+        threadId: second.threadId,
+        providerInstanceId: ProviderInstanceId.make("sandbox-agent"),
+        command: "cat shared-file",
+      });
+      assert.equal(firstExec.exitCode, 0);
+      assert.equal(secondExec.exitCode, 0);
+    }).pipe(Effect.provide(fixtures)),
+);
+
+it.effect.each(["queued", "running", "waiting"] as const)(
+  "refuses sandbox deletion when a non-first attached conversation is %s",
+  (status) =>
+    Effect.gen(function* () {
+      const { starts, sandbox, service, calls } = yield* conversationStarts;
+      const first = yield* starts.start({
+        id: sandbox.id,
+        requestId: CommandId.make("conversation"),
+      });
+      const second = yield* starts.start({
+        id: sandbox.id,
+        requestId: CommandId.make("second-conversation"),
+      });
+      assert.notEqual(first.threadId, second.threadId);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE broker_sandbox_conversations SET created_at_ms = CASE WHEN thread_id = ${first.threadId} THEN 0 ELSE 1 END`;
+      yield* sql`INSERT INTO orchestration_v2_projection_runs (run_id,thread_id,status) VALUES ('second-run',${second.threadId},${status})`;
+      const result = yield* Effect.exit(service.remove(sandbox.id));
+      assert.equal(result._tag, "Failure");
+      assert.equal(calls.filter((call) => call.args[3] === "remove").length, 0);
+    }).pipe(Effect.provide(fixtures)),
+);
+
+it.effect(
+  "conflicts on a request ID already owned by another resource and scopes every history cursor",
+  () =>
+    Effect.gen(function* () {
+      const { starts, sandbox, service } = yield* conversationStarts;
+      const first = yield* starts.start({
+        id: sandbox.id,
+        requestId: CommandId.make("conversation"),
+      });
+      const secondResource = yield* service.create({
+        requestId: CommandId.make("second-resource"),
+        name: "Second sandbox",
+      });
+      assert.equal(secondResource.conversationCount, 0);
+      const second = yield* starts.start({
+        id: secondResource.id,
+        requestId: CommandId.make("second-resource-conversation"),
+      });
+      assert.equal(
+        (yield* starts
+          .start({ id: secondResource.id, requestId: CommandId.make("conversation") })
+          .pipe(Effect.flip)).category,
+        "conflict",
+      );
+      assert.equal(
+        (yield* service
+          .listConversations({ id: sandbox.id, cursor: second.threadId })
+          .pipe(Effect.flip)).category,
+        "not-found",
+      );
+      assert.equal(
+        (yield* service
+          .listConversations({ id: secondResource.id, cursor: first.threadId })
+          .pipe(Effect.flip)).category,
+        "not-found",
+      );
+      assert.equal(
+        (yield* service
+          .listConversations({ id: BrokerSandboxResourceId.make("unowned") })
+          .pipe(Effect.flip)).category,
+        "not-found",
+      );
+      assert.deepEqual(
+        (yield* service.listConversations({ id: secondResource.id })).conversations.map(
+          (conversation) => conversation.threadId,
+        ),
+        [second.threadId],
+      );
+      assert.deepEqual(
+        (yield* service.listConversations({ id: sandbox.id })).conversations.map(
+          (conversation) => conversation.threadId,
+        ),
+        [first.threadId],
+      );
+    }).pipe(Effect.provide(fixtures)),
+);
+
+it.effect(
+  "pages metadata newest first with stable equal-time ties and retains deleted cursor anchors",
+  () =>
+    Effect.gen(function* () {
+      const { starts, sandbox, service, operator, layer, calls } = yield* conversationStarts;
+      const threads = [];
+      for (const request of ["conversation", "second", "third", "fourth"])
+        threads.push(
+          (yield* starts.start({ id: sandbox.id, requestId: CommandId.make(request) })).threadId,
+        );
+      const sql = yield* SqlClient.SqlClient;
+      for (const [index, threadId] of threads.entries()) {
+        yield* sql`UPDATE broker_sandbox_conversations SET created_at_ms = ${index < 2 ? 30 : index === 2 ? 20 : 10} WHERE thread_id = ${threadId}`;
+        yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json,'$.title',${`Conversation ${index + 1}`}) WHERE thread_id = ${threadId}`;
+      }
+      const ordered = [...threads.slice(0, 2).sort().reverse(), ...threads.slice(2)];
+      yield* sql`INSERT INTO orchestration_v2_projection_runs (run_id,thread_id,status) VALUES ('waiting',${ordered[0]!},'waiting'),('queued',${ordered[1]!},'queued')`;
+      const before = calls.length;
+      const first = yield* service.listConversations({ id: sandbox.id, limit: 1 });
+      assert.equal(first.conversations.length, 1);
+      assert.deepEqual(first.conversations[0], {
+        threadId: ordered[0],
+        title: `Conversation ${threads.indexOf(ordered[0]!) + 1}`,
+        active: true,
+        createdAtMs: 30,
+      });
+      assert.equal(first.nextCursor, ordered[0]);
+      yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = 'deleted' WHERE thread_id = ${first.nextCursor}`;
+      const second = yield* service.listConversations({
+        id: sandbox.id,
+        limit: 1,
+        cursor: first.nextCursor!,
+      });
+      assert.equal(second.conversations[0]?.threadId, ordered[1]);
+      assert.isTrue(second.conversations[0]?.active);
+      assert.equal(second.nextCursor, ordered[1]);
+      const last = yield* service.listConversations({
+        id: sandbox.id,
+        limit: 2,
+        cursor: second.nextCursor!,
+      });
+      assert.deepEqual(
+        last.conversations.map((conversation) => ({
+          id: conversation.threadId,
+          active: conversation.active,
+        })),
+        ordered.slice(2).map((id) => ({ id, active: false })),
+      );
+      assert.isNull(last.nextCursor);
+      assert.equal(calls.length, before);
+      assert.equal((yield* service.list).resources[0]?.conversationCount, 3);
+      yield* sql`UPDATE orchestration_v2_projection_runs SET status = 'completed'`;
+      const removed = yield* service.remove(sandbox.id);
+      assert.equal(removed.conversationCount, 3);
+      assert.equal((yield* service.remove(sandbox.id)).conversationCount, 3);
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(operator, "invalid configuration");
+      const unavailable = yield* BrokerSandboxes.BrokerSandboxes.pipe(Effect.provide(layer));
+      assert.deepEqual(
+        (yield* unavailable.listConversations({ id: sandbox.id })).conversations.map(
+          (conversation) => conversation.threadId,
+        ),
+        ordered.slice(1),
+      );
+      for (const limit of [0, 51, 1.5]) {
+        assert.equal(
+          (yield* decodeConversationsInput({
+            id: sandbox.id,
+            limit,
+          }).pipe(Effect.flip))._tag,
+          "SchemaError",
+        );
+      }
+      assert.equal(
+        (yield* service
+          .listConversations({ id: sandbox.id, cursor: ThreadId.make("missing") })
+          .pipe(Effect.flip)).category,
+        "not-found",
       );
     }).pipe(Effect.provide(fixtures)),
 );

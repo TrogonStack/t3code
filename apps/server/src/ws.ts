@@ -3036,6 +3036,8 @@ export const layerWsRpc = (
             maxFiles: config.traceMaxFiles,
           }),
         [WS_METHODS.sandboxesStartConversation]: (input) => sandboxConversations.start(input),
+        [WS_METHODS.sandboxesListConversations]: (input) =>
+          brokerSandboxes.listConversations(input),
         [WS_METHODS.sandboxesList]: () => brokerSandboxes.list,
         [WS_METHODS.sandboxesCreate]: (input) => brokerSandboxes.create(input),
         [WS_METHODS.sandboxesDelete]: (input) => brokerSandboxes.remove(input.id),
