@@ -8146,6 +8146,7 @@
   "592fa6b64e637926": "Automatic updates are not available in this build.",
   "21f3082feec7a4a3": "Updates unavailable",
   "785d723afe13e35d": "Check for updates",
+  "dac7ea2d3cbeae58": ["Check for ", ["label"], " updates"],
   "f1db4339a19ab6c7": "Unable to open release notes",
   "bb8efb117b692fd9": "Update downloaded",
   "cfd874b32f0c1855": "Read more",
@@ -18461,9 +18462,12 @@
   "3ef224a6d1edb064": "Could not check for updates",
   "3bd99f4244a51051": "Update check failed.",
   "a2574f8f3909bcee": "Download",
+  "6c33c72c86c2086e": ["Update ", ["label"]],
   "4785cb44c3a35f8c": "Up to Date",
   "93a0de7f3ff8287b": "Check for Updates",
+  "d1bbabc60e6631a9": ["Check for ", ["label"], " Updates"],
   "68898ceffcc969e0": "Update available.",
+  "3379bf14722ff0dc": [["label"], " update available."],
   "074d225fd9ccdd66": "Current version of the application.",
   "57c78e9c8d07f649": [
     ["policy"],
@@ -20690,6 +20694,7 @@
   "18600b36873c0a35": "T3 Code home",
   "b1b6544a2908aef6": "Issues",
   "883cb1fd1467ce6f": "Usage",
+  "5d951bbad16901a1": "Pinned",
   "263a68303cccdf1c": ["Actions for ", ["name"]],
   "a19edfd5d4a6b98f": "Snoozed projects",
   "c64146b03c0ca385": "Unsnooze project",
@@ -20806,7 +20811,6 @@
       }
     ]
   ],
-  "5d951bbad16901a1": "Pinned",
   "c44f94c59e5d5430": [
     [
       "count",
@@ -20909,6 +20913,7 @@
   "9dd53d8800e2c835": "Intel build on Apple Silicon",
   "e5c53813e256fccc": "today",
   "9775810a912ece0a": [["days"], "d ago"],
+  "6085199b1bba6a73": ["View commit ", ["sha"], " on GitHub"],
   "1e6116e85bb1f518": "View release on GitHub",
   "bc16a7ddd4f105fc": [
     [

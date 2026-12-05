@@ -5,6 +5,7 @@ import type {
   DesktopUpdateState,
 } from "@t3tools/contracts";
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import { isSourceBuildVersion } from "@t3tools/shared/sourceUpdate";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../i18n/messages";
@@ -29,6 +30,30 @@ function desktopReleaseRepositoryUrl(repository: string | undefined): string {
       ? configuredRepository
       : DEFAULT_DESKTOP_RELEASE_REPOSITORY;
   return `https://github.com/${releaseRepository}/releases`;
+}
+
+/** A build that updates by rebuilding from its checkout names that source in its update copy. */
+export function getDesktopUpdateSourceLabel(
+  state: DesktopUpdateState | null,
+  label: string | undefined = import.meta.env.T3CODE_DESKTOP_SOURCE_UPDATE_LABEL,
+): string | null {
+  if (!state || !isSourceBuildVersion(state.currentVersion)) return null;
+  return label?.trim() || "source";
+}
+
+/** The short sha a note's commit link points at; null for a release link. */
+export function getReleaseNoteCommitSha(url: string | undefined): string | null {
+  const match = url === undefined ? null : /\/commit\/([0-9a-f]{7,40})\/?$/.exec(url);
+  return match === null ? null : match[1]!.slice(0, 7);
+}
+
+/** Names the source a version was, or will be, built from; null for a release-feed version. */
+export function getSourceBuildLabel(
+  version: string | null,
+  label: string | undefined = import.meta.env.T3CODE_DESKTOP_SOURCE_UPDATE_LABEL,
+): string | null {
+  if (version === null || !isSourceBuildVersion(version)) return null;
+  return label?.trim() || "source";
 }
 
 /** The download RPC can beat the updater's downloadedVersion event; fall back to the requested version. */
@@ -286,8 +311,12 @@ export function getDesktopUpdateIdleTooltip(
   if (disabledReason) {
     return { title: resolve(msg("Updates unavailable")), detail: disabledReason };
   }
+  const label = getDesktopUpdateSourceLabel(state);
   return {
-    title: resolve(msg("Check for updates")),
+    title:
+      label === null
+        ? resolve(msg("Check for updates"))
+        : resolve(msg`Check for ${{ label }} updates`),
     // A failed check leaves no offer to show, so the idle button says why.
     detail: state?.status === "error" ? getDesktopUpdateButtonTooltip(state, resolve) : null,
   };

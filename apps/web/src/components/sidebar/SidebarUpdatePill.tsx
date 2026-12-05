@@ -22,6 +22,7 @@ import {
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateIdleTooltip,
   getDesktopUpdateInstallConfirmationMessage,
+  getDesktopUpdateSourceLabel,
   installDesktopUpdate,
   isDesktopUpdateButtonDisabled,
   resolveDesktopUpdateButtonAction,
@@ -262,6 +263,7 @@ function SidebarUpdateControl() {
     isDownloading,
     showCheckIcon,
   });
+  const sourceLabel = getDesktopUpdateSourceLabel(state);
   const idleTooltip =
     !showUpdateDetails && !showCheckIcon
       ? getDesktopUpdateIdleTooltip(state, updatesDenial, messages)
@@ -274,7 +276,10 @@ function SidebarUpdateControl() {
         : gt`Update available`
       : showCheckIcon
         ? gt`Checking for updates…`
-        : (idleTooltip?.title ?? gt`Check for updates`);
+        : (idleTooltip?.title ??
+          (sourceLabel === null
+            ? gt`Check for updates`
+            : gt`Check for ${{ label: sourceLabel }} updates`));
   const disabled = showCheckIcon
     ? true
     : runsEverything

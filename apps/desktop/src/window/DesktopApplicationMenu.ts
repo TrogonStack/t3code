@@ -12,6 +12,7 @@ import { makeComponentLogger } from "../app/DesktopObservability.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
+import * as SourceUpdater from "../electron/SourceUpdater.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import { applyLanguage, m, onLocaleChange } from "../i18n/messages.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
@@ -74,9 +75,16 @@ const trackLabel = (channel: DesktopUpdateChannel) =>
     ? m(msg({ context: "release track" })`Nightly`)
     : m(msg({ context: "release track" })`Stable`);
 
+const checkForUpdatesLabel = () =>
+  Option.match(SourceUpdater.readSourceUpdateLabel(), {
+    onNone: () => m(msg("Check for Updates...")),
+    onSome: (label) => m(msg`Check for ${{ label }} Updates...`),
+  });
+
 const checkForUpdatesFromMenu = Effect.gen(function* () {
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
+  const sourceLabel = SourceUpdater.readSourceUpdateLabel();
   const result = yield* updates.check("menu");
   const updateState = result.state;
 
@@ -92,17 +100,37 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
   } else if (updateState.status === "available") {
     const { response } = yield* electronDialog.showMessageBox({
       type: "info",
-      title: m(msg("Update available")),
+      title: Option.match(sourceLabel, {
+        onNone: () => m(msg("Update available")),
+        onSome: (label) => m(msg`${{ label }} update available`),
+      }),
       message:
         updateState.availableVersion === null
           ? m(msg("A new version of T3 Code is available."))
           : m(msg`T3 Code ${{ version: updateState.availableVersion }} is available.`),
       detail: m(msg`You're running T3 Code ${{ version: updateState.currentVersion }}.`),
-      buttons: [m(msg({ context: "button, downloads an app update" })`Download`), m(msg("Later"))],
+      buttons: [
+        Option.match(sourceLabel, {
+          onNone: () => m(msg({ context: "button, downloads an app update" })`Download`),
+          onSome: (label) => m(msg`Update ${{ label }}`),
+        }),
+        m(msg("Later")),
+      ],
       defaultId: 0,
       cancelId: 1,
     });
-    if (response === 0) yield* updates.download;
+    if (response === 0) {
+      const downloaded = yield* updates.download;
+      if (downloaded.state.errorContext === "download" && Option.isSome(sourceLabel)) {
+        yield* electronDialog.showMessageBox({
+          type: "warning",
+          title: m(msg`${{ label: sourceLabel.value }} update failed`),
+          message: m(msg("The update stopped before anything was installed.")),
+          detail: downloaded.state.message ?? m(msg("Check the desktop log for details.")),
+          buttons: [m(msg("OK"))],
+        });
+      }
+    }
   } else if (updateState.status === "downloading") {
     yield* electronDialog.showMessageBox({
       type: "info",
@@ -231,7 +259,7 @@ export const make = Effect.gen(function* () {
         submenu: [
           { role: "about", label: m(msg`About ${{ appName: environment.displayName }}`) },
           {
-            label: m(msg("Check for Updates...")),
+            label: checkForUpdatesLabel(),
             click: checkForUpdatesClick,
           },
           { type: "separator" },
@@ -408,7 +436,7 @@ export const make = Effect.gen(function* () {
         label: m(msg({ context: "menu bar title" })`Help`),
         submenu: [
           {
-            label: m(msg("Check for Updates...")),
+            label: checkForUpdatesLabel(),
             click: checkForUpdatesClick,
           },
         ],
