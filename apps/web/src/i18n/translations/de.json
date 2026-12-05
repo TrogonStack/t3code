@@ -8350,6 +8350,7 @@
   "592fa6b64e637926": "Automatische Updates sind in diesem Build nicht verfügbar.",
   "21f3082feec7a4a3": "Updates nicht verfügbar",
   "785d723afe13e35d": "Nach Updates suchen",
+  "dac7ea2d3cbeae58": ["Check for ", ["label"], " updates"],
   "f1db4339a19ab6c7": "Versionshinweise können nicht geöffnet werden",
   "bb8efb117b692fd9": "Update heruntergeladen",
   "cfd874b32f0c1855": "Mehr erfahren",
@@ -18738,9 +18739,12 @@
   "3ef224a6d1edb064": "Es konnte nicht nach Updates gesucht werden",
   "3bd99f4244a51051": "Suche nach Updates fehlgeschlagen.",
   "a2574f8f3909bcee": "Herunterladen",
+  "6c33c72c86c2086e": ["Update ", ["label"]],
   "4785cb44c3a35f8c": "Aktuell",
   "93a0de7f3ff8287b": "Nach Updates suchen",
+  "d1bbabc60e6631a9": ["Check for ", ["label"], " Updates"],
   "68898ceffcc969e0": "Update verfügbar.",
+  "3379bf14722ff0dc": [["label"], " update available."],
   "074d225fd9ccdd66": "Aktuelle Version der Anwendung.",
   "57c78e9c8d07f649": [
     ["policy"],
@@ -21030,6 +21034,7 @@
   "18600b36873c0a35": "T3-Code-Startseite",
   "b1b6544a2908aef6": "Issues",
   "883cb1fd1467ce6f": "Nutzung",
+  "5d951bbad16901a1": "Angeheftet",
   "263a68303cccdf1c": ["Aktionen für ", ["name"]],
   "a19edfd5d4a6b98f": "Zurückgestellte Projekte",
   "c64146b03c0ca385": "Projekt wieder aktivieren",
@@ -21147,7 +21152,6 @@
       }
     ]
   ],
-  "5d951bbad16901a1": "Angeheftet",
   "c44f94c59e5d5430": [
     [
       "count",
@@ -21250,6 +21254,7 @@
   "9dd53d8800e2c835": "Intel-Build auf Apple Silicon",
   "e5c53813e256fccc": "heute",
   "9775810a912ece0a": ["vor ", ["days"], " T."],
+  "6085199b1bba6a73": ["View commit ", ["sha"], " on GitHub"],
   "1e6116e85bb1f518": "Release auf GitHub ansehen",
   "bc16a7ddd4f105fc": [
     [

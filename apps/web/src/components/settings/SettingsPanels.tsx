@@ -46,6 +46,7 @@ import {
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateDisabledReason,
   getDesktopUpdateInstallConfirmationMessage,
+  getDesktopUpdateSourceLabel,
   installDesktopUpdate,
   isDesktopUpdateButtonDisabled,
   resolveDesktopUpdateButtonAction,
@@ -332,7 +333,11 @@ function AboutVersionSection() {
       ? !canCheckForUpdate(updateState)
       : isDesktopUpdateButtonDisabled(updateState);
 
-  const actionLabel: Record<string, string> = { download: gt`Download`, install: gt`Install` };
+  const sourceLabel = getDesktopUpdateSourceLabel(updateState);
+  const actionLabel: Record<string, string> = {
+    download: sourceLabel === null ? gt`Download` : gt`Update ${{ label: sourceLabel }}`,
+    install: gt`Install`,
+  };
   const statusLabel: Record<string, string> = {
     checking: gt`Checking…`,
     downloading: gt`Downloading…`,
@@ -340,10 +345,16 @@ function AboutVersionSection() {
     ...(appOffTrack ? {} : { "up-to-date": gt`Up to Date` }),
   };
   const buttonLabel =
-    actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt`Check for Updates`;
+    actionLabel[action] ??
+    statusLabel[updateState?.status ?? ""] ??
+    (sourceLabel === null
+      ? gt`Check for Updates`
+      : gt`Check for ${{ label: sourceLabel }} Updates`);
   const description =
     action === "download" || action === "install"
-      ? gt`Update available.`
+      ? sourceLabel === null
+        ? gt`Update available.`
+        : gt`${{ label: sourceLabel }} update available.`
       : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
         gt`Current version of the application.`);
 

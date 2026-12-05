@@ -7,6 +7,9 @@ import {
   getDesktopUpdateReleaseHistoryUrl,
   getDesktopUpdateActionError,
   getDesktopUpdateReleaseUrl,
+  getDesktopUpdateSourceLabel,
+  getReleaseNoteCommitSha,
+  getSourceBuildLabel,
   installDesktopUpdate,
   resolveDesktopUpdateButtonAction,
 } from "./desktopUpdate.logic";
@@ -175,5 +178,31 @@ describe("canCheckForUpdate", () => {
         downloadedVersion: "1.1.0",
       }),
     ).toBe(true);
+  });
+});
+
+describe("getDesktopUpdateSourceLabel", () => {
+  it("names the source only for a build that rebuilds from its checkout", () => {
+    const sourceState = { ...baseState, currentVersion: "0.1.13-source.20261204.4821" };
+    expect(getDesktopUpdateSourceLabel(sourceState, "Trogon fork")).toBe("Trogon fork");
+    expect(getDesktopUpdateSourceLabel(sourceState, "")).toBe("source");
+    expect(getDesktopUpdateSourceLabel(baseState, "Trogon fork")).toBeNull();
+    expect(getDesktopUpdateSourceLabel(null, "Trogon fork")).toBeNull();
+  });
+
+  it("reads the short sha out of a commit link", () => {
+    expect(
+      getReleaseNoteCommitSha("https://github.com/TrogonStack/t3code/commit/dc69adc3091234"),
+    ).toBe("dc69adc");
+    expect(
+      getReleaseNoteCommitSha("https://github.com/pingdotgg/t3code/releases/tag/v1"),
+    ).toBeNull();
+    expect(getReleaseNoteCommitSha(undefined)).toBeNull();
+  });
+
+  it("names the source of an offered version the same way", () => {
+    expect(getSourceBuildLabel("0.1.13-source.20261205.4822", "Trogon fork")).toBe("Trogon fork");
+    expect(getSourceBuildLabel("0.1.14", "Trogon fork")).toBeNull();
+    expect(getSourceBuildLabel(null, "Trogon fork")).toBeNull();
   });
 });
