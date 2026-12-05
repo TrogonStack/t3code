@@ -308,6 +308,9 @@
   "ecc6d3027eee509d": "Normal",
   "4d4fa2e9cff279f9": [["label"], " activé"],
   "c3ebf54d06929c29": [["label"], " désactivé"],
+  "b6bcd5a674924f68": "Pull requests",
+  "b1b6544a2908aef6": "Tickets",
+  "883cb1fd1467ce6f": "Utilisation",
   "a4656c0da1840e7b": [
     ["names"],
     " nécessite ",
@@ -2568,6 +2571,14 @@
   "bbb06b41a032f146": "Sous-agents en cours",
   "62d0b7045746d0a3": "Heure et statut",
   "064952735a6b1186": "Espace",
+  "671bbeb40c37e051": "Ajouter des workflows dynamiques à l’app mobile",
+  "2e109cbe2e177777": "Petite question sur la barre latérale",
+  "a8c4fb20a2f35c12": "Corriger la vérification de déploiement instable",
+  "d55514f06c3526dd": "Renommer les sections des réglages",
+  "5a71c832489d5820": "Accélérer le cache de build",
+  "b069ded57ef01684": "Relire les textes d'accueil",
+  "01f591cca48d38b4": "Passer l'éditeur à la nouvelle API",
+  "10205cfa484b5416": "Comprendre pourquoi la barre latérale saute quand on redimensionne la fenêtre en vue partagée",
   "df4fdf30955a7955": "Compactage avant l’expiration du cache…",
   "01072a167f10eb08": "Compactage…",
   "cd7b04b6cf312a8e": "Compacté automatiquement avant l’expiration du cache",
@@ -6496,6 +6507,7 @@
   "d9bbb9ad8b910a4f": "Votre prochain message redémarre l’agent. Cette conversation est conservée.",
   "8253bf01dd74b3f5": "Aller au fichier",
   "a98430e73239726f": "Ajouter un projet",
+  "87bb502511af7bfc": "Nouveau projet de coordination",
   "5e80a98bcdfca4b7": "Ouvrir un dossier WSL",
   "62b66356b58cb841": "Ouvrir les pull requests",
   "6e63446be265174c": "Ouvrir les tickets",
@@ -6505,6 +6517,7 @@
   "43bf8f748f083289": "Activer la zone de travail suivante",
   "b67bb846c01caafa": "Activer la zone de travail précédente",
   "534ca1f3a56c84db": "Ouvrir les paramètres",
+  "6da4c0fb29a06033": "Ouvrir la conversation du projet",
   "61baf378ec5ec79b": "Désépingler le projet",
   "518bcedca1107e81": "Épingler le projet",
   "48ac658eee08010e": "Paramètres du projet",
@@ -6647,6 +6660,11 @@
   "72291148e8383f9f": "Impossible d’approuver l’appareil",
   "1b724aa461039271": "Refuser",
   "2d761e289538592f": "Impossible de refuser l’appareil",
+  "68c764c722135f31": "Impossible de créer le projet de coordination",
+  "b9da12e743bc434b": "Nouveau projet de coordination",
+  "4614a422f1430cd7": "Nom",
+  "5770a3b48806d220": "Espaces de travail participants",
+  "e72ce35bec4bf4d6": "Créer le projet de coordination",
   "e1406cb6c1428090": "Choisissez une date et une heure valides dans le futur.",
   "578d93cf12c118e9": "Saisissez une durée positive.",
   "a7e9f255bcf28417": "Type de planification",
@@ -8367,7 +8385,6 @@
   "84435bd5cb8cfac0": "Modifier l’action",
   "2d1f6668f713dca9": "Ajouter une action",
   "da1b3bc9635dcdc8": "Les actions sont des commandes propres au projet que vous pouvez lancer depuis la barre supérieure ou des raccourcis clavier.",
-  "4614a422f1430cd7": "Nom",
   "d3502e7db0cdb998": "Raccourci clavier",
   "86f71ac04d41f95e": [
     "Appuyez sur un raccourci. Utilisez ",
@@ -8644,6 +8661,7 @@
     " Il apparaîtra dans la barre latérale une fois ce client synchronisé."
   ],
   "d2c9a067a5175e4c": "T3 Code n’a pas pu ajouter le projet.",
+  "ad98da0d53396743": "Impossible d’ouvrir la conversation du projet",
   "fb68ae7ea4686b5e": "Connectez l’environnement sélectionné et réessayez.",
   "12c17fc60b42a941": ["Connectez ", ["environment"], " et réessayez."],
   "03a98c96b3759e56": [["title"], " sur l’environnement actuel"],
@@ -8868,6 +8886,7 @@
   ],
   "aab8bd5f084d7e7c": [["terminalLabel"], " ligne ", ["lineStart"]],
   "962483046611ce1f": [["terminalLabel"], " lignes ", ["lineStart"], "–", ["lineEnd"]],
+  "22e18a62399d020f": "Coordinateur",
   "4bb4b32106c1f2a9": "Contenu enregistré avant",
   "3c508acf751e65ff": "Contenu enregistré après",
   "d3d4906c67de01ee": "Explorateur de fichiers",
@@ -9200,6 +9219,7 @@
   "2188eee8f81b0f51": "Ouvrir le sous-agent",
   "b90e87f4b7125237": "Détails",
   "16dc67f5429d8bae": "Travail en arrière-plan",
+  "cd4d7b3556bc9fdf": "L’image collée n’a pas fini d’être copiée. Collez-la à nouveau dans un instant.",
   "3a630343c380cc91": "La sortie du terminal ne peut pas être ajoutée à la réponse à une question.",
   "f18898795b277134": "Répondez à la question ou ignorez-la d’abord, puis ajoutez-la à la discussion.",
   "8178a60ae9696668": "Mettez à jour ce serveur pour envoyer des fichiers avec les réponses aux questions",
@@ -9369,7 +9389,6 @@
   "62e73a0258ffec13": "Rechercher un langage",
   "71d8b593668d2106": "Aucun langage correspondant.",
   "f7801b67d901b54d": "Fichiers et dossiers",
-  "b6bcd5a674924f68": "Pull requests",
   "a1959ad320a84f28": "Commandes",
   "3625049ca3119da9": "Skills",
   "8f8e68974908693e": "App",
@@ -9427,7 +9446,6 @@
   "bf587ec07350b1ba": "Toujours autoriser pour cette session",
   "a33947f17a81a235": "Approuver",
   "a8175464e9a87042": "Plus d’options d’approbation",
-  "7bae8ad099c8ab34": "Plus",
   "6c11f1262e9345cf": "Afficher la question et ses options",
   "8d81f55316b149aa": "Masquer la question et ses options",
   "2b5e43938bc6c7cf": "Ignorer la question sans répondre",
@@ -11208,6 +11226,7 @@
   "0a58171324dc365f": "Impossible d’ouvrir l’aperçu",
   "d20f79d41609a48e": "Bloc de code de la discussion",
   "31b60d3150b19482": "Cette question n’accepte pas de pièces jointes.",
+  "ae7c801438d57a3c": ["« ", ["name"], " » n’a pas pu être lu comme une image."],
   "422734bb99eac85f": ["Vous pouvez joindre jusqu’à ", ["max"], " fichiers par message."],
   "e6fe89c225496515": [
     "'",
@@ -11222,7 +11241,6 @@
     ["shortcut"],
     " pour garder un long collage dans le texte."
   ],
-  "ae7c801438d57a3c": ["« ", ["name"], " » n’a pas pu être lu comme une image."],
   "019717b4c58809c6": [
     "« ",
     ["name"],
@@ -12027,8 +12045,8 @@
   "f3722f25e8b86480": "Supprimer le commentaire",
   "af7899e312a4e8a6": "Ajouter un commentaire…",
   "2460963f1dc69e20": ["Commenter les lignes ", ["rangeLabel"]],
+  "be7ff035ead03fdb": [["shortcut"], " pour envoyer"],
   "e0148ba13fb4142d": "Commenter",
-  "40ef11933aa35e8e": "⌘/Ctrl Enter pour envoyer",
   "fb7f161a96a63695": "Chargement du diff…",
   "b69b7d542a6b90d3": "Réessayer de charger le diff",
   "77b6eadd6d957a32": "Aperçu partiel du diff",
@@ -15332,8 +15350,45 @@
   "461ee89588d5a7df": "Mot entier",
   "d4e4b2126eba7df0": "Utiliser une expression régulière",
   "fdf7427f8ae3ab9f": ["Rechercher dans ", ["project"]],
-  "a2a27acd6d1908e1": ["Plus de ", ["results"], " résultats dans ", ["files"], " fichiers"],
-  "bf85cd584645f3df": [["results"], " résultats dans ", ["files"], " fichiers"],
+  "b22081731a91c44d": [
+    "Plus de ",
+    ["results"],
+    " résultats",
+    " dans ",
+    ["files"],
+    " ",
+    [
+      "fileCount",
+      "plural",
+      {
+        "one": "fichier",
+        "other": "fichiers"
+      }
+    ]
+  ],
+  "3a11ba8042e776cd": [
+    ["results"],
+    " ",
+    [
+      "resultCount",
+      "plural",
+      {
+        "one": "résultat",
+        "other": "résultats"
+      }
+    ],
+    " dans ",
+    ["files"],
+    " ",
+    [
+      "fileCount",
+      "plural",
+      {
+        "one": "fichier",
+        "other": "fichiers"
+      }
+    ]
+  ],
   "3f7cc599f76d9a2b": "Vérification de l’accès aux fichiers…",
   "1dba319be363366f": "Aucun résultat trouvé.",
   "c1e21a2592faaa88": "Tapez pour rechercher dans tout votre projet.",
@@ -17732,6 +17787,9 @@
   "cd2acbace965052d": "Une ou deux lettres ou chiffres.",
   "fc10b8da35c8560e": "Ou collez n’importe quel emoji",
   "4051af9bdf152942": "Enregistrer l’icône",
+  "2766377be360c044": "Impossible d’enregistrer les paramètres",
+  "a471e52012f00986": "Instructions du projet",
+  "4852645639b5285a": "Enregistrer les instructions",
   "b752d257b98e76e8": "Dépôt Git",
   "bf3283f05a785a2d": "Dossier",
   "e9e59cea46148bff": "Introuvable",
@@ -17804,6 +17862,7 @@
   "c10045b02d70533f": "Supprimer toutes les entrées",
   "49336f518559291d": "Utiliser la valeur globale par défaut",
   "fc1af5f5b59bca35": "Ce checkout n’est plus disponible dans le projet et l’environnement sélectionnés.",
+  "09e87b2f1d7aa958": "Ouvrir la conversation du projet",
   "d2ad2df4c015f417": "La règle de regroupement décide comment chaque checkout rejoint les groupes de projets de la barre latérale. La modifier peut déplacer un checkout vers un autre projet.",
   "0bdf6ae2117b6c23": "Vous ne trouvez pas un paramètre ? Gardez ce projet sélectionné ci-dessus et passez à n’importe quelle autre page de paramètres.",
   "facfa23082bc2bd2": "Modifier…",
@@ -18113,6 +18172,7 @@
   "e466d65f3252de93": ["Impossible de mettre à jour ", ["provider"]],
   "f3d22b20bb1626fd": "La commande de mise à jour du fournisseur n’a pas pu démarrer.",
   "bf8dc75bfb03ff52": "Impossible de mettre à jour l’instance du fournisseur",
+  "1e152e52e1854268": "Cet environnement ne prend pas en charge ce paramètre. Mettez-y T3 Code à jour.",
   "169deb753849aaea": ["Supprimer l’instance du fournisseur ", ["provider"], " ?"],
   "c7cbf68c5346e288": "Impossible de supprimer l’instance du fournisseur",
   "e2b388715f77b641": "Fournisseur supprimé, mais des fichiers gérés restent",
@@ -18971,6 +19031,7 @@
   "f6e315143348a1ff": "Bascule cette app et chaque machine connectée dont la base de données est prise en charge par la version cible.",
   "22ebda96e6e5d30b": "Canal de mise à jour",
   "8e331bd08e2e005e": "Change le canal de version de l’app hébergée.",
+  "36c7621ada1896ee": "Éléments de navigation",
   "660d62a2c17be79f": "Thème",
   "0acdabe0cc54abe7": "Suivre le système",
   "a0e2f0f6d62630a3": "Mélange du thème",
@@ -19361,6 +19422,9 @@
   "9576ed9e37ba8a78": "Effacer la recherche dans les paramètres",
   "df39fd80b3b9e7e7": "Résultats de la recherche dans les paramètres",
   "be82bbfef472ab44": "Aucun paramètre trouvé",
+  "6dc60d2bf74253b3": "Afficher tous les éléments de navigation",
+  "16e1ad980b8f2122": ["Afficher ", ["entry"], " dans la navigation"],
+  "e164e8883d084536": "Choisissez les liens de la barre latérale. Les paramètres restent toujours visibles. Enregistré sur cet appareil.",
   "f9f538bd9cc68303": "Choisissez ce qu’affichent les cartes de fil de la barre latérale, et où.",
   "333f3ccf5decfe2b": "Réinitialiser les lignes de fil de la barre latérale",
   "5493cf82a84deb83": [["item"], " retiré."],
@@ -20686,6 +20750,12 @@
   "d3b8e536205dde84": "Modèle pour le nettoyage des transcriptions, par exemple un modèle moins cher ou plus rapide. Désactivé, le modèle de génération de texte configuré pour cet environnement est utilisé.",
   "cb68cc443bde7c35": "Utiliser un modèle de nettoyage distinct",
   "75449ad90d0c0de2": "Impossible de charger les modèles de transcription",
+  "64b7380f4187297c": "Le moteur de reconnaissance vocale est occupé.",
+  "0f9626425493a0bf": "Aucun modèle vocal n’est chargé.",
+  "2dcf064bdd98aea1": "L’état du modèle en mémoire est indisponible.",
+  "7a04546cd84a02fd": "Le modèle se rechargera lors de la prochaine transcription.",
+  "dc6f407ba5e69d41": "Modèle en mémoire",
+  "eeb001ea5e6cefc8": "Impossible de décharger le modèle",
   "ab732b0fa2fbcd09": "Transcription en continu",
   "ee06631d954671d1": "Transcrit pendant l’enregistrement. Désactivez pour transcrire après l’arrêt, ce qui peut aider quand la transcription en direct prend du retard.",
   "8fa4062d32019264": "Ce modèle ne prend pas en charge le streaming natif.",
@@ -20782,6 +20852,7 @@
   "f4c5cba0cd5dbb68": "Utiliser le modèle",
   "38b344bfa7d50343": "Alias",
   "c893707203cb6aee": "Connectez d’abord un environnement.",
+  "adbdddea9a7ee3ec": "Décharger maintenant",
   "a4f43ec3d6dbdef6": "Auto",
   "dc4980666a27677e": "Toutes les langues",
   "111dbc8f88feacff": "Aucune langue ne correspond.",
@@ -20922,7 +20993,6 @@
   "12036a935185b94f": "Connectez un environnement pour enregistrer ce paramètre.",
   "a13bf104e9658b64": "Connectez les checkouts sélectionnés, ou mettez à jour leurs environnements, pour réinitialiser ce remplacement.",
   "ccbf9b85953438d9": "Connectez les environnements pour réinitialiser ces remplacements.",
-  "1e152e52e1854268": "Cet environnement ne prend pas en charge ce paramètre. Mettez-y T3 Code à jour.",
   "bb07d11abf370eed": "Détails de la règle d’arrière-plan",
   "0a8e9faa011e7f80": ["Réinitialiser ", ["title"], " à la valeur par défaut"],
   "c0b6755ebd063022": "Réinitialiser le remplacement à la valeur par défaut",
@@ -21000,6 +21070,7 @@
   "a21b972592cbd8b3": "typographie texte niveaux de gris anticrénelage macos fin",
   "11d55d2e33a6a8b3": "lignes longues blocs de code diffs aperçus de fichiers",
   "c545435b9a68df44": "combiner dépôts correspondants environnements barre latérale",
+  "39194bef4bf64ce3": "masquer afficher barre latérale onglets pull requests tickets utilisation",
   "097214df6550b5b2": "trier projets barre latérale manuel créés récents",
   "f1057208d1899124": "reporter préréglages heures plus tard ce soir demain semaine prochaine rappel",
   "79cc709a153be9b7": "utilisation quota limite de débit réinitialisation réveil récupérer continuer",
@@ -21166,14 +21237,6 @@
   "019d04bf3074aa5d": "nouveau 1password openbao coffre op bao cli compte adresse mount namespace jeton",
   "3ef2f40a87c9dfca": "Fils archivés",
   "bdf0ae3b21ae39bf": "restaurer rouvrir supprimés historique projets",
-  "671bbeb40c37e051": "Ajouter des workflows dynamiques à l’app mobile",
-  "2e109cbe2e177777": "Petite question sur la barre latérale",
-  "a8c4fb20a2f35c12": "Corriger la vérification de déploiement instable",
-  "d55514f06c3526dd": "Renommer les sections des réglages",
-  "5a71c832489d5820": "Accélérer le cache de build",
-  "b069ded57ef01684": "Relire les textes d'accueil",
-  "01f591cca48d38b4": "Passer l'éditeur à la nouvelle API",
-  "10205cfa484b5416": "Comprendre pourquoi la barre latérale saute quand on redimensionne la fenêtre en vue partagée",
   "848e3a957d60d93d": "Donnez un libellé à l’hôte.",
   "86b5603ea9b67297": "Saisissez l’origine de la passerelle, comme https://gateway.example.ts.net:4700.",
   "95cd621651262be3": "Gardez les limites dans les plages indiquées.",
@@ -21237,8 +21300,12 @@
   "2fbd421139ce3c29": "Revenir en arrière",
   "c4828c33d09ed09c": "Avancer",
   "18600b36873c0a35": "Accueil T3 Code",
-  "b1b6544a2908aef6": "Tickets",
-  "883cb1fd1467ce6f": "Utilisation",
+  "5d951bbad16901a1": "Épinglés",
+  "263a68303cccdf1c": ["Actions pour ", ["name"]],
+  "a19edfd5d4a6b98f": "Projets reportés",
+  "c64146b03c0ca385": "Annuler le report du projet",
+  "8fa14494751c0b97": "Reporter le projet",
+  "6e72b92e66f4b7a5": "Coordinateur",
   "aba2fe3ecdb4e1ed": [
     [
       "count",
@@ -21299,9 +21366,12 @@
   "47b0ec14afc8d78e": ", en échec",
   "d65c42826207b5ea": ", terminé",
   "ed6d7d499e49f776": ", en cours",
+  "e252db097a0789cb": ["Fils de ", ["project"]],
   "e2d530b6975f1016": "Ignorer l’avis de mise à jour du fournisseur",
   "3cef7762c22f5fb1": "Ignorer jusqu’au prochain changement de statut du fournisseur",
   "689aaab6a2ebc383": ["Nouveau fil (", ["shortcut"], ")"],
+  "ec7b0cdfbad3781b": "Recherches récentes",
+  "864ca44018ff0359": "Effacer l'historique de recherche",
   "fb3e47fd490abb12": "Effacer la recherche de fils",
   "dc86c8aff6df73a3": ["Nouveau fil dans le projet actuel : Shift+clic (", ["shortcut"], ")"],
   "632c589328065f7f": "Nouveau fil dans le projet actuel : Shift+clic",
@@ -21350,7 +21420,6 @@
       }
     ]
   ],
-  "5d951bbad16901a1": "Épinglés",
   "c44f94c59e5d5430": [
     [
       "count",
@@ -22044,9 +22113,8 @@
     ]
   ],
   "19ace67a44293eba": "Utilisation",
-  "5fce5b793c892c28": [
-    "L’estimation API exclut",
-    " ",
+  "735721dc1728e03f": [
+    "L’estimation API exclut ",
     {
       "i": 1,
       "v": "v"
@@ -22197,13 +22265,183 @@
   "8e97cf734b4463e7": "Créer",
   "2ec0d5108fd6cebe": "Aucun workflow pour l’instant. Créez le premier fichier ici ou demandez à un agent d’en écrire un dans ce dossier.",
   "5601350626e8cfe9": "Ne se charge pas",
-  "eea8f9ab48458d90": "Ouvert à côté de l’exécution",
-  "fde4e843d123ffe2": "Fermer l’onglet",
-  "4d5b104acfa26dae": "Ouvrir comme fil complet",
-  "e9fa2a9e07bc739a": "Ouvrir sur sa propre page",
-  "8d190462c2dd9550": "Fermer le panneau",
+  "4ac409f8bf70ce6e": "Autres",
+  "7d6347e616f3d1dd": "Impossible de charger les exécutions de workflow",
+  "e9afc8b777d5ad22": "Cette exécution n’est pas ici",
   "cfb5a6c51e948b3f": "Ce lien n’indique pas de quelle exécution cela provient.",
   "c39d3d15fe08b066": "Cette exécution ne le mentionne plus.",
+  "fe37795066feca8e": "Aucune exécution de workflow pour l’instant",
+  "7f9ba1635ae9dda1": "Exécutions de workflow",
+  "7782481f5c90d8ae": "Questions en attente de votre réponse",
+  "929542200fbf35bf": "Filtrer",
+  "6ab17ee6d574224b": "Filtrer les exécutions",
+  "d3f471b112c784d1": "Filtrer les questions",
+  "7a14fd27fb7d2023": "Workflow",
+  "1f234f546c8cb9d5": "Tous les workflows",
+  "1678039af0cea7ea": "Type de question",
+  "543a3951db444a35": "Tous les types",
+  "a38e1ea592180dcf": "Ordre",
+  "ac0aa5d12ede894b": "Chargement des exécutions de workflows",
+  "cbffef669b8d6c8f": "Pas encore exécuté.",
+  "3c5913885f50099a": "Aucune exécution ne correspond au filtre.",
+  "faddd2cd3785f761": "Rien n’attend votre réponse.",
+  "42db5ac20ca78625": "Aucune question ne correspond au filtre.",
+  "9df234c85ea4dd13": "Exécutions",
+  "cf89c8609f7d9be1": "Questions",
+  "ddb4eff81475fcdd": "Fermée ailleurs",
+  "53df0600313b6fc3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " exécution"],
+        "many": [["count"], " exécutions"],
+        "other": [["count"], " exécutions"]
+      }
+    ]
+  ],
+  "6e273cbecdaed47a": [["count"], " en attente de votre réponse"],
+  "eea200a1bede92b3": [["count"], " en attente"],
+  "417e75621733422e": [["count"], " répondues"],
+  "63b544ca065ab8d5": "Masquer les éléments ignorés",
+  "8ee0c7ef7b01eb58": ["Afficher ", ["count"], " ignorés"],
+  "db71c0643c33a4eb": "L'exécution sélectionnée",
+  "1a0156884c000be7": "La question sélectionnée",
+  "e9a2106deb26d981": "Retour à la liste",
+  "60fbd9ca94b40a70": ["Raison pour ", ["title"]],
+  "f12c220132c148da": "Motif (r). Joint à la réponse que vous choisissez.",
+  "df319c2f329d9589": "L'exécution",
+  "e9fa2a9e07bc739a": "Ouvrir sur sa propre page",
+  "43940245d18474c4": "Ouvrir sur le web",
+  "5b2d286c615193ef": "Élément lié",
+  "3b1102df77761fb7": "Rien ici n'attend votre réponse.",
+  "6abe01667275d0ab": "File d'attente vide.",
+  "98c3e3f0f7430d74": [["count"], " répondues dans cette session. "],
+  "032890dd9de2a6a3": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " autre attend hors de ce filtre."],
+        "many": [["count"], " autres attendent hors de ce filtre."],
+        "other": [["count"], " autres attendent hors de ce filtre."]
+      }
+    ]
+  ],
+  "ca238566fb4e2e4a": "Raccourcis clavier",
+  "cae5c3205c01d062": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "Un fichier de workflow présente un problème."
+    },
+    " ",
+    "La dernière version valide continue de s’exécuter."
+  ],
+  "ed8ce6ebc73dc12d": "Ouvrir le fichier",
+  "145e1f7503ba3b2c": [
+    "Cet environnement n’a aucune exécution avec ce lien.",
+    " ",
+    {
+      "t": "button",
+      "i": 1,
+      "c": "Retour aux exécutions"
+    }
+  ],
+  "7934a79b6cf5cf3e": "Retour à la liste",
+  "783e616cb0476c17": [
+    "Un workflow réunit agents, code, planifications et questions qui vous sont posées en une seule exécution qui survit aux redémarrages. Écrivez-en un dans",
+    " ",
+    {
+      "t": "button",
+      "i": 1,
+      "c": "Définitions"
+    },
+    ", ou demandez-le à un agent.",
+    " ",
+    {
+      "t": "a",
+      "i": 2,
+      "c": "Lire le guide"
+    }
+  ],
+  "4af0894e3bf41cce": "Chargement de l'exécution…",
+  "5d8d278ff828102d": "Tous les workflows",
+  "3b0f1659172107e4": "Tous les types",
+  "33f61ceb98a7f91d": "Plus anciennes d’abord",
+  "5609160185fd6322": [
+    "posée",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "c98009be9a273b31": "Ouvrir l’exécution",
+  "92b3fd4692be3196": "Cette question a été fermée ailleurs ; impossible d'y répondre ici. Appuyez sur J pour passer à la suivante.",
+  "4533c2667c3e567d": [
+    "Répondu : ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". L'exécution continue sans vous."
+  ],
+  "77073122a060f708": [
+    "Envoi de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "…"
+  ],
+  "04d149d37bd64a45": [
+    "Non répondu : ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Rien n'a changé ; réessayez."
+  ],
+  "0dba2de5d251a13e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " nécessite un motif. Saisissez-le, puis appuyez sur"
+  ],
+  "6e6338dff630da85": [
+    "Répondre ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ? Appuyez sur"
+  ],
+  "5dcc608130058a91": "Vous pouvez lire cette question, mais pas y répondre ici.",
+  "5a67b54b4d3b5e88": "Choisissez avec un chiffre puis confirmez avec Entrée, ou cliquez sur un choix.",
+  "2c88228dcf68136f": "Cliquez sur un choix, ou appuyez sur Esc et choisissez avec un chiffre.",
+  "a0853e7a9b995cd3": "Retour à la décision",
+  "1513a15edb785f58": "Retour à l'exécution",
+  "a9daa49a2cea608e": "Retour à la question",
+  "b46c8cabe10d10dc": "Ce qu'a fait l'exécution",
+  "6bc7d41e095831d3": "Tout afficher",
+  "fab2b840662befd1": "retour à la décision",
+  "10adc9b6e0f77f91": "retour à l'exécution",
+  "63b70a451c08e1aa": "retour à la liste",
+  "0bfd940ca0057c26": "défiler",
+  "4150fabf1c2ab1e0": "ses commandes",
+  "80c048a9aa342fd6": "déplacer",
+  "ad54b42fb39e5444": "passer d'une commande à l'autre",
+  "88e1a60a5763ae49": "appuyer",
+  "6ae2c21c8ce9a9be": "choisir une option",
+  "ed21071d64e5b294": "confirmer",
+  "de36e8073b449873": "annuler",
+  "de83551dc1d3e27f": "ouvrir l'élément lié",
+  "0f2d3267c005ee86": "motif",
+  "e5f0a740f34abf81": "ouvrir l'exécution",
+  "b64bad46b0393fcc": "lire l'exécution",
+  "8779da9f65deb1b4": "filtrer",
   "115c69de3202f664": "Ouvrir",
   "a7cada74ffde72c4": [
     [
@@ -22279,7 +22517,6 @@
   "00bca85ab38e38e2": "Raison de la pause",
   "8c4411e98c9b2ba2": ["En pause à ", ["step"]],
   "cd3a5d96dda4cc72": "Impossible de répondre à la question",
-  "60fbd9ca94b40a70": ["Raison pour ", ["title"]],
   "b309ef79a47395cb": "Pourquoi, en une phrase. Elle accompagne la réponse que vous choisissez.",
   "004c41aff9c97873": "Exécutions",
   "2996e0b92cb5a68f": [
@@ -22376,7 +22613,6 @@
       "v": "v"
     }
   ],
-  "c98009be9a273b31": "Ouvrir l’exécution",
   "1c8fbdd3d75ac3ae": [
     "Fil sur ",
     {
@@ -22387,6 +22623,7 @@
   "3d9761e81798fcd8": "Reprendre",
   "8cebd63fc4c967d5": "Seule l’étape en échec est relancée ; ce qui s’est terminé avant est conservé.",
   "bc1e0a2a0f1e9552": "Vous attendent",
+  "baafd874834e2074": "Aller à la décision",
   "5ff658b6115e1070": [
     "question posée",
     " ",
@@ -22406,79 +22643,22 @@
     },
     " nécessite une raison."
   ],
-  "7f9ba1635ae9dda1": "Exécutions de workflow",
-  "695341c69ea20097": "Vous attendent",
-  "e26f7c696cf86423": "En cours",
-  "f50d5677e8133490": "Toutes",
-  "faddd2cd3785f761": "Rien n’attend votre réponse.",
-  "d7f98b25055ea418": "Rien n’est en cours.",
-  "bda714d03cbf0785": "Aucune exécution pour l’instant.",
-  "e9afc8b777d5ad22": "Cette exécution n’est pas ici",
-  "4ac409f8bf70ce6e": "Autres",
-  "f299f44b785e5853": "Exécution du workflow",
-  "7d6347e616f3d1dd": "Impossible de charger les exécutions de workflow",
-  "fe37795066feca8e": "Aucune exécution de workflow pour l’instant",
-  "dad7e61158a4075a": "Quelles exécutions",
-  "7a14fd27fb7d2023": "Workflow",
-  "a6db5719ad269d1a": ["Les ", ["count"], " workflows"],
-  "6502b0bb43939849": "Type de question",
-  "543a3951db444a35": "Tous les types",
-  "cbffef669b8d6c8f": "Pas encore exécuté.",
-  "343254bd9478dcea": "Aucune question de ce type ne vous attend.",
-  "63b544ca065ab8d5": "Masquer les éléments ignorés",
-  "8ee0c7ef7b01eb58": ["Afficher ", ["count"], " ignorés"],
-  "cae5c3205c01d062": [
-    {
-      "t": "span",
-      "i": 1,
-      "c": "Un fichier de workflow présente un problème."
-    },
-    " ",
-    "La dernière version valide continue de s’exécuter."
-  ],
-  "ed8ce6ebc73dc12d": "Ouvrir le fichier",
-  "145e1f7503ba3b2c": [
-    "Cet environnement n’a aucune exécution avec ce lien.",
-    " ",
-    {
-      "t": "button",
-      "i": 1,
-      "c": "Retour aux exécutions"
-    }
-  ],
-  "2400254d362de84d": "Chargement des exécutions de workflow…",
-  "783e616cb0476c17": [
-    "Un workflow réunit agents, code, planifications et questions qui vous sont posées en une seule exécution qui survit aux redémarrages. Écrivez-en un dans",
-    " ",
-    {
-      "t": "button",
-      "i": 1,
-      "c": "Définitions"
-    },
-    ", ou demandez-le à un agent.",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "Lire le guide"
-    }
-  ],
-  "5d8d278ff828102d": "Tous les workflows",
-  "3b0f1659172107e4": "Tous les types",
-  "9dfd96ff959515b2": "Agent",
-  "994e0d1af89fc587": [["step"], " · transcription"],
+  "5b89593fcd070edf": "peut-être bloquée",
   "16f1a3f1b6ae2035": "Ce fil n’existe plus.",
   "4963c6955bddfb92": "Chargement du fil…",
   "11dd359b78813cb2": "Fil d’Ariane des workflows",
   "6dee991a67aeabcf": "Environnement",
-  "aef880ea5764d8c4": "Sélectionnez d’abord une exécution",
+  "1cc2901cea59419c": "Affichage des workflows",
+  "5a91caa9e89d9378": "Définitions",
   "97c2f81dfd3f97c7": "Les workflows sont désactivés",
   "6b3d4937bd201f1a": "Aucun environnement connecté",
   "1f4cbbe2dbf718ea": "Connectez un environnement pour voir ses exécutions de workflow.",
-  "f88774b9dfd9adb3": "À côté de l’exécution",
   "2d6107cb78382d08": "Workflows",
   "16f7df687349b399": "Définitions",
+  "bf25ea7a59cfa33d": "Vous attendent",
+  "ff20ebd6cbe36638": "Toutes les exécutions",
   "f0a212aadfe1257b": "Chargement de l’éditeur…",
+  "2400254d362de84d": "Chargement des exécutions de workflow…",
   "20f194e003885e95": [
     "Activez-les pour ce serveur dans",
     " ",

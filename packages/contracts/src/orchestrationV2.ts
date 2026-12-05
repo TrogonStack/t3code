@@ -1,5 +1,7 @@
 import { OrchestrationMessageContext } from "./composerContext.ts";
+import { CoordinationProject, CoordinationProjectUpdate } from "./settings.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -98,6 +100,33 @@ import {
   ToolActivitySource,
 } from "./providerRuntime.ts";
 import { ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
+
+const coordinatorPrefix = "project-coordinator.";
+const effortCoordinatorPrefix = "coordination-project.";
+export const coordinationProjectThreadId = (id: string): ThreadId =>
+  ThreadId.make(`${effortCoordinatorPrefix}${Base64Url.encode(id)}`);
+export const isCoordinationProjectThread = (id: ThreadId): boolean =>
+  id.startsWith(effortCoordinatorPrefix);
+export const projectCoordinatorThreadId = (projectId: ProjectId, generation = 0): ThreadId =>
+  ThreadId.make(`${coordinatorPrefix}${Base64Url.encode(projectId)}.${generation}`);
+
+export const isReservedProjectCoordinatorId = (threadId: ThreadId): boolean =>
+  threadId.startsWith(coordinatorPrefix) || isCoordinationProjectThread(threadId);
+
+export const isProjectCoordinatorThread = (projectId: ProjectId, threadId: ThreadId): boolean => {
+  if (isCoordinationProjectThread(threadId)) return true;
+  if (!isReservedProjectCoordinatorId(threadId)) return false;
+  const generation = threadId.slice(threadId.lastIndexOf(".") + 1);
+  return (
+    /^(0|[1-9][0-9]*)$/.test(generation) &&
+    threadId === projectCoordinatorThreadId(projectId, Number(generation))
+  );
+};
+
+export class ProjectCoordinatorError extends Schema.TaggedError<ProjectCoordinatorError>()(
+  "ProjectCoordinatorError",
+  { projectId: ProjectId, message: Schema.String },
+) {}
 
 export const OrchestrationV2Actor = Schema.Literals(["user", "agent", "system"]);
 export type OrchestrationV2Actor = typeof OrchestrationV2Actor.Type;
@@ -582,6 +611,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  projectCoordinatorThreadId: Schema.optional(ThreadId),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   lineage: OrchestrationV2AppThreadLineage,
@@ -2545,6 +2575,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  projectCoordinatorThreadId: Schema.optional(ThreadId),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   handoff: Schema.optional(OrchestrationV2ThreadHandoff),
   latestRunId: Schema.NullOr(RunId),
@@ -2649,13 +2680,14 @@ export function isLiveSubagentShell(
 export function isOlderSettledThreadShell(
   thread: Pick<
     OrchestrationV2ThreadShell,
-    "lineage" | "delegatedFrom" | "settledOverride" | "settledAt"
+    "lineage" | "delegatedFrom" | "projectCoordinatorThreadId" | "settledOverride" | "settledAt"
   >,
   beforeMs: number,
 ): boolean {
   return (
     isListedThreadLineage(thread.lineage) &&
     thread.delegatedFrom == null &&
+    thread.projectCoordinatorThreadId == null &&
     thread.settledOverride === "settled" &&
     thread.settledAt !== null &&
     DateTime.toEpochMillis(thread.settledAt) < beforeMs
@@ -3461,6 +3493,7 @@ export const OrchestrationV2Command = Schema.Union([
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
     toolOverrides: Schema.optional(ThreadToolOverrides),
+    coordinatorRun: Schema.optional(Schema.Struct({ threadId: ThreadId, runId: RunId })),
     /** Only the server sets this; a client's thread.create never carries one. */
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
@@ -4313,6 +4346,9 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
+  openProjectCoordinator: "orchestration.openProjectCoordinator",
+  createCoordinationProject: "orchestration.createCoordinationProject",
+  updateCoordinationProject: "orchestration.updateCoordinationProject",
   launchThread: "orchestration.launchThread",
   subscribeShell: "orchestration.subscribeShell",
   subscribeThread: "orchestration.subscribeThread",
@@ -4458,6 +4494,7 @@ export const OrchestrationV2GetThreadTitlesInput = Schema.Struct({
 export const OrchestrationV2ThreadTitles = Schema.Record(ThreadId, Schema.String);
 
 export const OrchestrationV2ThreadLinkMetadata = Schema.Struct({
+  projectCoordinatorThreadId: Schema.optional(ThreadId),
   title: Schema.String,
   projectId: Schema.NullOr(ProjectId),
 });
@@ -4523,7 +4560,7 @@ export const OrchestrationV2OlderSettledThreadsPage = Schema.Struct({
 export type OrchestrationV2OlderSettledThreadsPage =
   typeof OrchestrationV2OlderSettledThreadsPage.Type;
 
-/** Active threads on a worktree path, including subagent children a shell may leave out. */
+/** Active and archived threads on a worktree path, including subagent children a shell may leave out. */
 export const OrchestrationV2WorktreeThreadIds = Schema.Struct({
   threadIds: Schema.Array(ThreadId),
 });
@@ -4594,6 +4631,8 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     subagents: Schema.optionalKey(Schema.Array(OrchestrationV2Subagent)),
     /** The page ends before the request's cursor: rows between them are not in it. */
     detached: Schema.optionalKey(Schema.Literal(true)),
+    /** True when the page lacks a human user turn and an earlier human user message (or human user turn, if the page already includes a human steer) exists before `nextCursor`. */
+    hasEarlierUserMessage: Schema.optionalKey(Schema.Literal(true)),
     idTable: IdTableMarker,
   }),
   () => null,
@@ -5029,6 +5068,19 @@ export const OrchestrationV2RpcSchemas = {
   getTurnItem: {
     input: OrchestrationV2GetTurnItemInput,
     output: OrchestrationV2GetTurnItemResult,
+  },
+  createCoordinationProject: {
+    input: Schema.Struct({
+      id: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+      title: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+      workspaceProjectIds: Schema.NonEmptyArray(ProjectId),
+    }),
+    output: Schema.Struct({ threadId: ThreadId }),
+  },
+  updateCoordinationProject: { input: CoordinationProjectUpdate, output: CoordinationProject },
+  openProjectCoordinator: {
+    input: Schema.Struct({ projectId: ProjectId }),
+    output: Schema.Struct({ threadId: ThreadId }),
   },
   launchThread: {
     input: OrchestrationV2ThreadLaunchInput,

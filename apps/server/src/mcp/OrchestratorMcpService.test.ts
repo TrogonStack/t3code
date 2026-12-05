@@ -19,6 +19,7 @@ import {
   type ScheduledTaskUpsertInput,
   ScheduledTaskId,
   ProjectId,
+  projectCoordinatorThreadId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
@@ -1631,6 +1632,49 @@ describe("OrchestratorMcpService provider resolution", () => {
               ),
       }),
     );
+
+  it.effect("a project conversation cannot delegate local or remote subagents", () =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const caller = {
+        ...scope,
+        thread: { ...scope.thread!, threadId: projectCoordinatorThreadId(projectId) },
+      };
+      for (const target of [
+        undefined,
+        { environmentId: EnvironmentId.make("another-environment") },
+      ]) {
+        const error = yield* service
+          .delegateTask(caller, {
+            mode: "async",
+            task: "Start work",
+            ...(target === undefined ? {} : { target }),
+          })
+          .pipe(Effect.flip);
+        assert.equal(error.code, "invalid_request");
+        assert.include(error.message, "t3_thread_launch");
+      }
+    }).pipe(
+      Effect.provide(
+        layerOrchestratorService.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+              ServerSettings.layerTest(),
+              providerRegistryLayer([]),
+              adapterRegistryLayer([]),
+              Layer.mock(ProjectService.ProjectService)({}),
+              Layer.mock(SecretRequests.SecretRequests)({}),
+              Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+              Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 
   const parentProjection = (
     subagents: ReadonlyArray<unknown>,
@@ -5883,6 +5927,69 @@ describe("OrchestratorMcpService thread lookup", () => {
     }),
   );
 
+  it.effect("reads an unencoded delegated id without changing exact or write targets", () =>
+    Effect.gen(function* () {
+      const raw = ThreadId.make(`thread:delegated-task:command:mcp:${bareId}:delegate-task:1`);
+      const encoded = ThreadId.make(
+        `thread:delegated-task:${encodeURIComponent(`command:mcp:${bareId}:delegate-task:1`)}`,
+      );
+      const rawShell = liveThreadShell(raw);
+      const encodedShell = liveThreadShell(encoded);
+      const sent = yield* Ref.make(0);
+      const timelineIds: ThreadId[] = [];
+      const overrides: Partial<ThreadManagementService.ThreadManagementService["Service"]> = {
+        getProjectThreadRecords: ({ threadId }) =>
+          Effect.succeed(idleThreadProjection(threadId === raw ? rawShell : encodedShell)),
+        getRunCount: () => Effect.succeed(0),
+        getTimelinePage: (threadId) => {
+          timelineIds.push(threadId);
+          return Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false });
+        },
+      };
+      yield* Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* mcp.readThread(client, { threadId: raw });
+        assert.equal(result.thread.threadId, encoded);
+        assert.deepEqual(timelineIds, [encoded]);
+        const send = yield* mcp
+          .sendToThread(client, { threadId: raw, message: "hello" })
+          .pipe(Effect.flip);
+        assert.equal(send.code, "thread_not_found");
+        assert.equal(yield* Ref.get(sent), 0);
+      }).pipe(Effect.provide(service([encodedShell], sent, overrides)));
+      yield* Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const result = yield* mcp.readThread(client, { threadId: raw });
+        assert.equal(result.thread.threadId, raw);
+        assert.equal(timelineIds.at(-1), raw);
+      }).pipe(Effect.provide(service([rawShell, encodedShell], sent, overrides)));
+      const deleted = DateTime.makeUnsafe("2026-10-05T00:00:00Z");
+      for (const shells of [
+        [{ ...rawShell, deletedAt: deleted }, encodedShell],
+        [{ ...encodedShell, deletedAt: deleted }],
+      ]) {
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const error = yield* mcp.readThread(client, { threadId: raw }).pipe(Effect.flip);
+          assert.equal(error.code, "thread_not_found");
+        }).pipe(Effect.provide(service(shells, sent, overrides)));
+      }
+      const partial = ThreadId.make(
+        `thread:delegated-task:command%3Amcp:${bareId}:delegate-task:1`,
+      );
+      const ambiguous = liveThreadShell(
+        ThreadId.make(
+          `thread:delegated-task:${encodeURIComponent(`command%3Amcp:${bareId}:delegate-task:1`)}`,
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const error = yield* mcp.readThread(client, { threadId: partial }).pipe(Effect.flip);
+        assert.equal(error.code, "thread_not_found");
+      }).pipe(Effect.provide(service([ambiguous], sent, overrides)));
+    }),
+  );
+
   it.effect("points a pasted thread link at the thread it names", () =>
     Effect.gen(function* () {
       const delegated = liveThreadShell(ThreadId.make("thread:delegated-task:command%3Amcp%3Aabc"));
@@ -6100,7 +6207,10 @@ describe("OrchestratorMcpService thread list", () => {
   });
   const shells = [
     shell("thread:a-snoozed", "project:a", true),
-    shell("thread:a-awake", "project:a", false),
+    {
+      ...shell("thread:a-awake", "project:a", false),
+      title: "Re\u0301sume\u0301 parser fix",
+    },
     shell("thread:b-snoozed", "project:b", true, true, true),
     {
       ...shell("thread:a-awaiting-command", "project:a", false),
@@ -6216,6 +6326,21 @@ describe("OrchestratorMcpService thread list", () => {
           ],
         ],
       );
+    }).pipe(Effect.provide(service)),
+  );
+
+  it.effect("matches a composed titleContains query against a decomposed thread title", () =>
+    Effect.gen(function* () {
+      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const listed = yield* mcp.listThreads(client, {
+        projectId: ProjectId.make("project:a"),
+        titleContains: "R\u00e9sum\u00e9",
+      });
+      assert.deepStrictEqual(
+        listed.threads.map((thread) => thread.title),
+        ["Re\u0301sume\u0301 parser fix"],
+      );
+      assert.equal(listed.total, 1);
     }).pipe(Effect.provide(service)),
   );
 

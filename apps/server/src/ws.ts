@@ -79,6 +79,7 @@ import {
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ThreadLaunchError,
+  ProjectCoordinatorError,
   type OrchestrationProjectShell,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
@@ -2092,12 +2093,14 @@ export const layerWsRpc = (
       // Rows the shell can omit, read with the same snapshot sequence the shell uses.
       const readOmittableShellRows = Effect.fn("ws.orchestrationV2.readOmittableShellRows")(
         function* (
-          options: { readonly familyOf: ThreadId } | { readonly worktreePath: string },
+          options:
+            | { readonly location: "active"; readonly familyOf: ThreadId }
+            | { readonly worktreePath: string },
           message: string,
         ) {
           const { threads, snapshotSequence } = yield* loadShellSnapshotParts({
             sql,
-            readThreads: threadManagement.readShellSnapshot({ location: "active", ...options }),
+            readThreads: threadManagement.readShellSnapshot(options),
             listProjects: Effect.succeed([]),
             latestSequence: applicationEvents.latestApplicationSequence,
           }).pipe(
@@ -2105,7 +2108,7 @@ export const layerWsRpc = (
               (cause) => new OrchestrationV2GetShellSnapshotError({ message, cause }),
             ),
           );
-          return { snapshotSequence, threads: threads.threads };
+          return { snapshotSequence, threads: [...threads.threads, ...threads.archivedThreads] };
         },
       );
 
@@ -2250,7 +2253,10 @@ export const layerWsRpc = (
         [ORCHESTRATION_V2_WS_METHODS.getArchivedShellSnapshot]: (_input) =>
           getOrchestrationV2ArchivedShellSnapshot,
         [ORCHESTRATION_V2_WS_METHODS.getThreadFamily]: (input) =>
-          readOmittableShellRows({ familyOf: input.threadId }, "Failed to load the thread family"),
+          readOmittableShellRows(
+            { location: "active", familyOf: input.threadId },
+            "Failed to load the thread family",
+          ),
         [ORCHESTRATION_V2_WS_METHODS.getThreadLinkMetadata]: (input) =>
           threadManagement.getThreadLinkMetadata(input.threadIds).pipe(
             Effect.mapError(
@@ -2288,6 +2294,7 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds]: (input) =>
+          // Archived threads still own their checkout, so they keep the worktree too.
           readOmittableShellRows(
             { worktreePath: input.worktreePath },
             "Failed to load the worktree's threads",
@@ -2318,6 +2325,29 @@ export const layerWsRpc = (
                   ),
                 ),
             ),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.createCoordinationProject]: (input) =>
+          startup
+            .enqueueCommand(threadLaunch.createCoordinationProject(input))
+            .pipe(
+              Effect.mapError(
+                (cause) => new OrchestrationDispatchCommandError({ message: cause.message }),
+              ),
+            ),
+        [ORCHESTRATION_V2_WS_METHODS.updateCoordinationProject]: (input) =>
+          startup
+            .enqueueCommand(serverSettings.updateCoordinationProject(input))
+            .pipe(
+              Effect.mapError(
+                (cause) => new OrchestrationDispatchCommandError({ message: cause.message }),
+              ),
+            ),
+        [ORCHESTRATION_V2_WS_METHODS.openProjectCoordinator]: ({ projectId }) =>
+          startup.enqueueCommand(threadLaunch.openProjectCoordinator(projectId)).pipe(
+            Effect.catchTags({
+              ServerRuntimeStartupError: (error) =>
+                Effect.fail(new ProjectCoordinatorError({ projectId, message: error.message })),
+            }),
           ),
         [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) =>
           Effect.annotateCurrentSpan({
@@ -2446,6 +2476,13 @@ export const layerWsRpc = (
                         cause,
                       }),
                     ThreadLaunchNotRepositoryError: (cause) =>
+                      new OrchestrationV2ThreadLaunchError({
+                        commandId: input.commandId,
+                        projectId: input.projectId,
+                        message: cause.message,
+                        cause,
+                      }),
+                    ThreadLaunchRepositoryUnusableError: (cause) =>
                       new OrchestrationV2ThreadLaunchError({
                         commandId: input.commandId,
                         projectId: input.projectId,
@@ -3969,12 +4006,10 @@ export const layerWsRpc = (
                 initialConfig,
                 liveUpdates,
                 {
-                  resolveAvailableEditors: () =>
-                    Fiber.join(editorResult).pipe(Effect.map((value) => value.availableEditors)),
+                  // The snapshot may hold stale editors from an expired cache; deliver its refresh.
+                  resolveAvailableEditors: () => externalLauncher.resolveSettledAvailableEditors(),
                   resolveFileManagerRevealKind: () =>
-                    Fiber.join(editorResult).pipe(
-                      Effect.map((value) => value.shellRevealInFileManagerKind),
-                    ),
+                    externalLauncher.resolveSettledFileManagerRevealKind(),
                 },
                 {
                   resolveTargets: () => Fiber.join(remoteTargets),

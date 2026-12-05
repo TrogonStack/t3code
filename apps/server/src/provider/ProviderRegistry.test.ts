@@ -458,6 +458,8 @@ function makeMutableServerSettingsService(
           yield* PubSub.publish(changes, next);
           return next;
         }),
+      addCoordinationProject: () => Effect.die("Unexpected coordination project creation"),
+      updateCoordinationProject: () => Effect.die("Unexpected coordination project update"),
       updateProjectMcpServer: () => Effect.die("Unexpected MCP server update"),
       withSettingsSnapshot: (use) => Ref.get(settingsRef).pipe(Effect.flatMap(use)),
       get streamChanges() {

@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import projectCoordinatorWorkers from "./ForkMigrations/003_ProjectCoordinatorWorkers.ts";
 import { hasPendingMigrations, runMigrations, type RunMigrationsOptions } from "./Migrations.ts";
 
 // Fork-only schema lives in its own ledger so fork and upstream migration ids never collide.
@@ -59,8 +60,9 @@ const forkMigrationEntries = [
       `;
     }),
   ],
+  [3, "ProjectCoordinatorWorkers", projectCoordinatorWorkers],
   [
-    3,
+    4,
     "BrokerSandboxes",
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -82,7 +84,7 @@ const forkMigrationEntries = [
     }),
   ],
   [
-    4,
+    5,
     "BrokerSandboxConversations",
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -98,7 +100,7 @@ const forkMigrationEntries = [
     }),
   ],
   [
-    5,
+    6,
     "SharedBrokerSandboxConversations",
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -115,12 +117,43 @@ const forkMigrationEntries = [
   ],
 ] as const;
 
-const latestForkMigrationId = Math.max(...forkMigrationEntries.map(([id]) => id));
+interface ForkLedgerRow {
+  readonly id: number;
+  readonly name: string;
+}
 
-// Builds from source briefly recorded the fork schema as upstream ids 127 and 128.
+const legacySandboxNames = [
+  "ManagedWorkspaceSlots",
+  "ManagedWorkspaceGuestLeases",
+  "BrokerSandboxes",
+  "BrokerSandboxConversations",
+  "SharedBrokerSandboxConversations",
+] as const;
+
+const forkLedgerKind = (rows: readonly ForkLedgerRow[]) => {
+  if (
+    rows.length <= forkMigrationEntries.length &&
+    rows.every(
+      (row, index) =>
+        row.id === forkMigrationEntries[index]?.[0] &&
+        row.name === forkMigrationEntries[index]?.[1],
+    )
+  )
+    return "canonical";
+  if (
+    rows.length >= 3 &&
+    rows.length <= legacySandboxNames.length &&
+    rows.every((row, index) => row.id === index + 1 && row.name === legacySandboxNames[index])
+  )
+    return "legacy-sandbox";
+  return "invalid";
+};
+
+// Older source builds used upstream ids for fork-only migrations.
 const staleForkRows = [
   { upstreamId: 127, name: "ManagedWorkspaceSlots", forkId: 1 },
   { upstreamId: 128, name: "ManagedWorkspaceGuestLeases", forkId: 2 },
+  { upstreamId: 129, name: "ProjectCoordinatorWorkers", forkId: 3 },
 ] as const;
 
 const tableExists = Effect.fn("tableExists")(function* (name: string) {
@@ -133,19 +166,59 @@ const findStaleRows = Effect.fn("findStaleForkRows")(function* () {
   const sql = yield* SqlClient.SqlClient;
   if (!(yield* tableExists("effect_sql_migrations"))) return [];
   const recorded = yield* sql<{ readonly migration_id: number; readonly name: string }>`
-    SELECT migration_id, name FROM effect_sql_migrations WHERE migration_id IN (127, 128)
+    SELECT migration_id, name FROM effect_sql_migrations WHERE migration_id IN (127, 128, 129)
   `;
   return staleForkRows.filter((stale) =>
     recorded.some((row) => row.migration_id === stale.upstreamId && row.name === stale.name),
   );
 });
 
+const readForkLedger = Effect.fnUntraced(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  if (!(yield* tableExists(FORK_MIGRATIONS_TABLE))) return [];
+  return yield* sql<ForkLedgerRow>`SELECT migration_id AS id,name FROM ${sql(FORK_MIGRATIONS_TABLE)} ORDER BY migration_id`;
+});
+
+const repairSandboxForkLedger = Effect.fn("repairSandboxForkLedger")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const kind = forkLedgerKind(yield* readForkLedger());
+  if (kind === "invalid")
+    return yield* new Migrator.MigrationError({
+      kind: "BadState",
+      message: "The fork migration ledger contains an unrecognized or conflicting migration.",
+    });
+  if (kind === "canonical") return;
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const rows = yield* readForkLedger();
+      const current = forkLedgerKind(rows);
+      if (current === "canonical") return;
+      if (
+        current !== "legacy-sandbox" ||
+        !(yield* tableExists("broker_sandboxes")) ||
+        (rows.length >= 4 && !(yield* tableExists("broker_sandbox_conversations")))
+      ) {
+        return yield* new Migrator.MigrationError({
+          kind: "BadState",
+          message: "The legacy sandbox migration ledger does not match its recorded schema.",
+        });
+      }
+      for (const row of rows.slice(2).reverse()) {
+        yield* sql`UPDATE ${sql(FORK_MIGRATIONS_TABLE)} SET migration_id = ${row.id + 1} WHERE migration_id = ${row.id} AND name = ${row.name}`;
+      }
+      yield* projectCoordinatorWorkers;
+      yield* sql`INSERT INTO ${sql(FORK_MIGRATIONS_TABLE)} (migration_id,name) VALUES (3,'ProjectCoordinatorWorkers')`;
+    }),
+  );
+});
+
 /**
  * Moves the stale rows to the fork ledger. Their DDL already ran, so it is recorded, not re-run.
- * Upstream's own 127 then runs normally.
+ * Published upstream migrations then run normally.
  */
 export const repairStaleForkMigrations = Effect.fn("repairStaleForkMigrations")(function* () {
   const sql = yield* SqlClient.SqlClient;
+  yield* repairSandboxForkLedger();
   // Taking the write lock only when needed keeps CLI no-op startups from contending with the server.
   if ((yield* findStaleRows()).length === 0) return;
   yield* sql.withTransaction(
@@ -159,28 +232,35 @@ export const repairStaleForkMigrations = Effect.fn("repairStaleForkMigrations")(
           name VARCHAR(255) NOT NULL
         )
       `;
+      const recorded = yield* readForkLedger();
+      for (const { name, forkId } of stale) {
+        const destination = recorded.find((row) => row.id === forkId);
+        if (destination !== undefined && destination.name !== name)
+          return yield* new Migrator.MigrationError({
+            kind: "BadState",
+            message: "A stale upstream migration conflicts with the fork ledger.",
+          });
+      }
       for (const { upstreamId, name, forkId } of stale) {
+        if (!recorded.some((row) => row.id === forkId))
+          yield* sql`INSERT INTO ${sql(FORK_MIGRATIONS_TABLE)} (migration_id, name) VALUES (${forkId}, ${name})`;
         yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${upstreamId} AND name = ${name}`;
-        yield* sql`INSERT OR IGNORE INTO ${sql(FORK_MIGRATIONS_TABLE)} (migration_id, name) VALUES (${forkId}, ${name})`;
       }
     }),
   );
 });
 
 const hasPendingForkMigrations = Effect.fn("hasPendingForkMigrations")(function* () {
-  const sql = yield* SqlClient.SqlClient;
   if ((yield* findStaleRows()).length > 0) return true;
-  if (!(yield* tableExists(FORK_MIGRATIONS_TABLE))) return true;
-  const [row] = yield* sql<{ readonly latestId: number | null }>`
-    SELECT MAX(migration_id) AS latestId FROM ${sql(FORK_MIGRATIONS_TABLE)}
-  `;
-  return (row?.latestId ?? 0) < latestForkMigrationId;
+  const rows = yield* readForkLedger();
+  return forkLedgerKind(rows) !== "canonical" || rows.length < forkMigrationEntries.length;
 });
 
 const runForkLedger = Migrator.make({});
 
 /** Upstream migrations first, so fork migrations only ever see the schema they were written on. */
 export const runForkMigrations = Effect.fn("runForkMigrations")(function* () {
+  yield* repairSandboxForkLedger();
   return yield* runForkLedger({
     table: FORK_MIGRATIONS_TABLE,
     loader: Migrator.fromRecord(

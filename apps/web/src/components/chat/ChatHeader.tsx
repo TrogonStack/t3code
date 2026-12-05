@@ -6,12 +6,17 @@ import {
 } from "@t3tools/contracts";
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  resolveProjectDisplayTitle,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
+import { threadDisplayTitle } from "../../lib/threadDisplayTitle";
 import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
@@ -28,6 +33,7 @@ import { MiddleTruncate } from "../ui/middle-truncate";
 import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
+import { useProjects } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
 import { useAtomValue } from "@effect/atom-react";
@@ -54,6 +60,7 @@ interface ChatHeaderProps {
   activeThreadLinkOrigin?: string | null | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
+  coordinationProjectTitle?: string | undefined;
   parentThreadLink: { threadId: ThreadId; title: string } | null;
   onOpenThread: (threadId: ThreadId) => void;
   rightPanelOpen: boolean;
@@ -75,10 +82,11 @@ function resolveRenameCommit(input: {
 export const ChatHeader = memo(function ChatHeader({
   activeThreadEnvironmentId,
   activeThreadId,
-  activeThreadTitle,
+  activeThreadTitle: savedThreadTitle,
   activeThreadLinkOrigin,
   isServerThread,
   activeProject,
+  coordinationProjectTitle,
   parentThreadLink,
   onOpenThread,
   rightPanelOpen,
@@ -87,7 +95,18 @@ export const ChatHeader = memo(function ChatHeader({
   onFindInThread,
 }: ChatHeaderProps) {
   const gt = useGT();
-  const activeProjectName = activeProject?.isScratch ? gt`No project` : activeProject?.title;
+  const activeThreadTitle = threadDisplayTitle(
+    savedThreadTitle,
+    coordinationProjectTitle !== undefined,
+    useMessages(),
+  );
+  const projects = useProjects();
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const activeProjectName = activeProject
+    ? activeProject.isScratch
+      ? gt`No project`
+      : resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings)
+    : undefined;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
@@ -173,7 +192,7 @@ export const ChatHeader = memo(function ChatHeader({
     setRenaming({
       environmentId: activeThreadEnvironmentId,
       threadId: activeThreadId,
-      title: activeThreadTitle,
+      title: savedThreadTitle,
     });
   };
   const commitRename = (title: string) => {
@@ -181,7 +200,7 @@ export const ChatHeader = memo(function ChatHeader({
     if (!readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope)) return;
     const resolution = resolveRenameCommit({
       title,
-      originalTitle: renamingTitle ?? activeThreadTitle,
+      originalTitle: renamingTitle ?? savedThreadTitle,
     });
     if (resolution.action === "reject-empty") {
       toastManager.add({ type: "warning", title: gt`Thread title cannot be empty` });
@@ -266,7 +285,14 @@ export const ChatHeader = memo(function ChatHeader({
         ariaLabel={gt`Thread breadcrumb`}
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
       >
-        {activeProject ? (
+        {coordinationProjectTitle !== undefined ? (
+          <>
+            <WorkspaceBreadcrumbItem className="shrink">
+              <WorkspaceBreadcrumbText>{coordinationProjectTitle}</WorkspaceBreadcrumbText>
+            </WorkspaceBreadcrumbItem>
+            <WorkspaceBreadcrumbSeparator />
+          </>
+        ) : activeProject ? (
           <>
             <WorkspaceBreadcrumbItem className="shrink">
               <SharedTooltipTrigger

@@ -130,6 +130,8 @@ import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
+import { useOpenProjectCoordinator } from "~/hooks/useOpenProjectCoordinator";
+import { requestCoordinationProject } from "./CreateCoordinationProjectDialog";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -306,7 +308,7 @@ import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
 const ADD_PROJECT_ENTRY_GROUP = "add-project";
 const NEW_THREAD_IN_GROUP = "projects";
-const latestDraftProjectOpen = new Map<DraftId, symbol>();
+const latestProjectOpen = new Map<DraftId | null, symbol>();
 
 /** The submenu an open intent starts in; its groups resolve while rendering. */
 function openIntentView(
@@ -552,7 +554,8 @@ function OpenCommandPaletteDialog(props: {
         : null;
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(referenceThreadRef);
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
-  const activeThreadServerConfig = useServerConfigs().get(
+  const serverConfigs = useServerConfigs();
+  const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
   const canShareActiveThreadWithGuest = useAtomValue(
@@ -620,7 +623,7 @@ function OpenCommandPaletteDialog(props: {
   const captureProjectOpen = () => {
     const draftId = addProjectDraftId;
     const request = Symbol();
-    if (draftId !== null) latestDraftProjectOpen.set(draftId, request);
+    latestProjectOpen.set(draftId, request);
     let draftProjectChanged = false;
     const assignment =
       draftId === null ? null : useComposerDraftStore.getState().getDraftSession(draftId);
@@ -636,13 +639,14 @@ function OpenCommandPaletteDialog(props: {
           });
     return {
       pathname: router.latestLocation.pathname,
-      isCurrent: () =>
-        !draftProjectChanged &&
-        (draftId === null || latestDraftProjectOpen.get(draftId) === request),
+      claim: () => {
+        latestProjectOpen.set(draftId, request);
+      },
+      isCurrent: () => !draftProjectChanged && latestProjectOpen.get(draftId) === request,
       [Symbol.dispose]: () => {
         unsubscribe?.();
-        if (draftId !== null && latestDraftProjectOpen.get(draftId) === request) {
-          latestDraftProjectOpen.delete(draftId);
+        if (latestProjectOpen.get(draftId) === request) {
+          latestProjectOpen.delete(draftId);
         }
       },
     };
@@ -697,6 +701,11 @@ function OpenCommandPaletteDialog(props: {
     defaultProjectRef,
     handleNewThread,
   });
+  const openCoordinator = useOpenProjectCoordinator();
+  const canOpenCoordinator = useEnvironmentScope(
+    contextualProjectRef?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
   const projectPickerEntries = buildSidebarProjectPickerEntries({
     groups: pickableProjectGroups(projectGroups),
     preferredProjectRef: contextualProjectRef,
@@ -1781,6 +1790,22 @@ function OpenCommandPaletteDialog(props: {
     },
   };
   actionItems.push(addProjectAction);
+  const effortEnvironmentId = contextualProjectRef?.environmentId ?? primaryEnvironmentId;
+  if (
+    effortEnvironmentId &&
+    readEnvironmentScope(effortEnvironmentId, AuthOrchestrationOperateScope) &&
+    serverConfigs.get(effortEnvironmentId)?.environment.capabilities.coordinationProjects &&
+    projects.some((p) => p.environmentId === effortEnvironmentId && !p.archivedAt && !p.isScratch)
+  ) {
+    actionItems.push({
+      kind: "action",
+      value: "action:create-coordination-project",
+      searchTerms: ["new", "coordination project", "effort", "coordinator"],
+      title: gt`New coordination project`,
+      icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
+      run: async () => requestCoordinationProject(effortEnvironmentId),
+    });
+  }
 
   if (wslAddProjectEnvironmentOption) {
     actionItems.push({
@@ -1938,6 +1963,24 @@ function OpenCommandPaletteDialog(props: {
           ),
         )
       : null) ?? null;
+  if (
+    contextualProjectRef &&
+    currentProjectGroup &&
+    !currentProjectGroup.archived &&
+    canOpenCoordinator &&
+    serverConfigs.get(contextualProjectRef.environmentId)?.environment.capabilities
+      .projectCoordinator === true
+  ) {
+    actionItems.push({
+      kind: "action",
+      value: "action:open-project-coordinator",
+      searchTerms: ["project", "conversation", "coordinator", "threads"],
+      title: gt`Open project conversation`,
+      description: currentProjectGroup.displayName,
+      icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+      run: () => openCoordinator(contextualProjectRef),
+    });
+  }
   if (currentProjectGroup && canPinProjectGroup(currentProjectGroup)) {
     actionItems.push({
       kind: "action",
@@ -2094,12 +2137,14 @@ function OpenCommandPaletteDialog(props: {
     readonly platform: string;
     readonly currentProjectCwd: string | null;
   };
-  // A held Enter submits the same folder again before the first add replies; a second
-  // create would take over the draft's project pick from the add that succeeds.
-  const addProjectSubmission = useRef<{
-    readonly key: string;
+  type AddProjectSubmission = {
     readonly isCurrentView: () => boolean;
-  } | null>(null);
+    claimOpen: () => void;
+  };
+  // Submitting a folder whose add is still pending reuses that add; a second create
+  // would fail on the claimed folder and supersede the add that succeeds.
+  const addProjectSubmission = useRef<AddProjectSubmission | null>(null);
+  const pendingAddProjects = useRef(new Map<string, AddProjectSubmission>());
   const handleAddProjectForEnvironment = async (
     input: AddProjectInput,
     closeProjectView = captureProjectViewClose(),
@@ -2109,20 +2154,41 @@ function OpenCommandPaletteDialog(props: {
       input.currentProjectCwd,
       input.platform,
     )}`;
-    const pending = addProjectSubmission.current;
-    if (pending?.key === key && pending.isCurrentView()) return;
-    const submission = { key, isCurrentView: captureProjectViewCurrent() };
+    const pending = pendingAddProjects.current.get(key);
+    if (pending?.isCurrentView()) {
+      addProjectSubmission.current = pending;
+      pending.claimOpen();
+      return;
+    }
+    const submission: AddProjectSubmission = {
+      isCurrentView: captureProjectViewCurrent(),
+      claimOpen: () => {},
+    };
+    pendingAddProjects.current.set(key, submission);
     addProjectSubmission.current = submission;
     const isLatest = () => addProjectSubmission.current === submission;
     try {
-      await addProjectForEnvironment(input, () => {
-        if (isLatest()) closeProjectView();
-      });
+      await addProjectForEnvironment(
+        input,
+        () => {
+          if (isLatest()) closeProjectView();
+        },
+        (claimOpen) => {
+          submission.claimOpen = claimOpen;
+        },
+      );
     } finally {
+      if (pendingAddProjects.current.get(key) === submission) {
+        pendingAddProjects.current.delete(key);
+      }
       if (isLatest()) addProjectSubmission.current = null;
     }
   };
-  const addProjectForEnvironment = async (input: AddProjectInput, closeProjectView: () => void) => {
+  const addProjectForEnvironment = async (
+    input: AddProjectInput,
+    closeProjectView: () => void,
+    onProjectOpen: (claim: () => void) => void,
+  ) => {
     const environment = environments.find(
       (candidate) => candidate.environmentId === input.environmentId,
     );
@@ -2224,6 +2290,7 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
     using projectOpen = captureProjectOpen();
+    onProjectOpen(projectOpen.claim);
     const projectId = newProjectId();
     const createResult = await createProject({
       environmentId: input.environmentId,

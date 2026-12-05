@@ -71,6 +71,17 @@ const ProjectListTool = Tool.make("t3_project_list", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
+const ProjectOpenCoordinatorTool = Tool.make("t3_project_open_coordinator", {
+  ...shared,
+  description:
+    "Open the project's ongoing coordinator conversation. Returns its thread ID. Opening it starts no work.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    projectId: ProjectId,
+  }),
+  success: Schema.Struct({ threadId: ThreadId }),
+  dependencies: [...shared.dependencies, ThreadLaunchService.ThreadLaunchService],
+}).annotate(Tool.Destructive, true);
 const ProjectReadTool = Tool.make("t3_project_read", {
   ...shared,
   description: "Read one project: workspace and saved scripts.",
@@ -221,6 +232,7 @@ export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
   ThreadImportTool,
   ProjectListTool,
+  ProjectOpenCoordinatorTool,
   ProjectReadTool,
   ProjectCreateTool,
   ProjectUpdateTool,

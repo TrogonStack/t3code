@@ -283,6 +283,8 @@ export const make = Effect.gen(function* () {
       previewTunnelSetting: true,
       environmentIcon: true,
       projectCloneTracking: true,
+      projectCoordinator: true,
+      coordinationProjects: true,
       projectOrganization: true,
       ignoredFileListing: true,
       ignoredFileSearch: true,

@@ -27,6 +27,25 @@ it("routes a side chat to its parent with the side chat tab active", () => {
   ).toBe(mainRef);
 });
 
+it("opens an independent project worker in its coordinator's panel", () => {
+  useRightPanelStore.setState(useRightPanelStore.getInitialState());
+  const workerRef = scopeThreadRef(environmentId, ThreadId.make("worker"));
+  const worker = {
+    projectCoordinatorThreadId: mainRef.threadId,
+  };
+  const other = scopeThreadRef(EnvironmentId.make("other-environment"), mainRef.threadId);
+
+  expect(resolveThreadOpenRoute(workerRef, worker, other)).toBe(workerRef);
+  expect(resolveThreadOpenRoute(workerRef, worker)).toBe(workerRef);
+  expect(resolveThreadOpenRoute(workerRef, worker, mainRef)).toEqual(mainRef);
+  expect(
+    selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, mainRef),
+  ).toMatchObject({
+    kind: "thread",
+    threadId: workerRef.threadId,
+  });
+});
+
 it("opens a side thread beside the thread the click was in, or in its place", () => {
   useRightPanelStore.setState(useRightPanelStore.getInitialState());
   const navigated: unknown[] = [];

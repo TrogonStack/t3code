@@ -314,6 +314,7 @@ import {
   OrchestrationV2RpcSchemas,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadHandoff,
+  ProjectCoordinatorError,
   OrchestrationV2ThreadLaunchError,
 } from "./orchestrationV2.ts";
 import {
@@ -2439,6 +2440,30 @@ const WsOrchestrationV2GetTurnItemRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.get
   error: Schema.Union([OrchestrationV2GetThreadProjectionError, EnvironmentAuthorizationError]),
 });
 
+const WsCreateCoordinationProjectRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.createCoordinationProject,
+  {
+    payload: OrchestrationV2RpcSchemas.createCoordinationProject.input,
+    success: OrchestrationV2RpcSchemas.createCoordinationProject.output,
+    error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsUpdateCoordinationProjectRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.updateCoordinationProject,
+  {
+    payload: OrchestrationV2RpcSchemas.updateCoordinationProject.input,
+    success: OrchestrationV2RpcSchemas.updateCoordinationProject.output,
+    error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsOpenProjectCoordinatorRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.openProjectCoordinator, {
+  payload: OrchestrationV2RpcSchemas.openProjectCoordinator.input,
+  success: OrchestrationV2RpcSchemas.openProjectCoordinator.output,
+  error: Schema.Union([ProjectCoordinatorError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2LaunchThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.launchThread, {
   payload: OrchestrationV2RpcSchemas.launchThread.input,
   success: OrchestrationV2RpcSchemas.launchThread.output,
@@ -2944,6 +2969,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetWorktreeThreadIdsRpc,
   WsOrchestrationV2GetOlderSettledThreadsRpc,
   WsOrchestrationV2GetThreadProjectionRpc,
+  WsOpenProjectCoordinatorRpc,
+  WsCreateCoordinationProjectRpc,
+  WsUpdateCoordinationProjectRpc,
   WsOrchestrationV2LaunchThreadRpc,
   WsOrchestrationV2SubscribeShellRpc,
   WsOrchestrationV2SubscribeThreadRpc,

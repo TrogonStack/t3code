@@ -9,6 +9,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  isCoordinationProjectThread,
   isListedThreadLineage,
   isProviderNativeSubagentThread,
   OrchestrationV2ThreadShell,
@@ -100,6 +101,21 @@ export function movedThreadCopyKeys(
   return new Set(departed.flatMap((copy) => (listed.has(copy.continuesAs) ? [copy.key] : [])));
 }
 
+function canShowProjectWorker(
+  coordinator:
+    | Pick<OrchestrationV2ThreadShell, "id" | "projectId" | "archivedAt" | "handoff">
+    | Pick<EnvironmentThreadShell, "id" | "projectId" | "archivedAt" | "handoff">
+    | undefined,
+  workerProjectId: ProjectId,
+): boolean {
+  return (
+    coordinator !== undefined &&
+    (coordinator.projectId === workerProjectId || isCoordinationProjectThread(coordinator.id)) &&
+    coordinator.archivedAt === null &&
+    coordinator.handoff?.state !== "departed"
+  );
+}
+
 // Subagents, side chats and tasks delegated from a listed parent have no list row,
 // so an open one is represented by its nearest listed ancestor. A broken chain
 // (missing or archived parent, cycle) resolves to the thread itself, which then matches no row.
@@ -107,7 +123,14 @@ export function resolveListedAncestorThreadRef(
   ref: ScopedThreadRef,
   threads: readonly Pick<
     EnvironmentThreadShell,
-    "id" | "environmentId" | "lineage" | "delegatedFrom" | "archivedAt"
+    | "id"
+    | "environmentId"
+    | "lineage"
+    | "delegatedFrom"
+    | "archivedAt"
+    | "projectCoordinatorThreadId"
+    | "projectId"
+    | "handoff"
   >[],
 ): ScopedThreadRef {
   const findThread = (target: ScopedThreadRef) =>
@@ -122,6 +145,9 @@ export function resolveListedAncestorThreadRef(
     if (!isListedThreadLineage(thread.lineage)) {
       if (thread.lineage.parentThreadId === null) return ref;
       parent = { environmentId: thread.environmentId, threadId: thread.lineage.parentThreadId };
+    } else if (thread.projectCoordinatorThreadId != null) {
+      parent = { environmentId: thread.environmentId, threadId: thread.projectCoordinatorThreadId };
+      if (!canShowProjectWorker(findThread(parent), thread.projectId)) return current;
     } else if (thread.delegatedFrom != null) {
       parent = {
         environmentId: thread.delegatedFrom.environmentId,
@@ -882,38 +908,57 @@ export function createEnvironmentThreadShellAtoms(input: {
     return next;
   }).pipe(Atom.withLabel("environment-quiet-thread-shell-list"));
 
-  let previousDelegatedUnderParent: ReadonlySet<string> = new Set();
-  const delegatedUnderParentAtom = Atom.make((get) => {
+  const tasksUnderParentAtom = Atom.make((get) => {
     const environmentIds = new Set(enabledEnvironmentIds(get(input.catalogValueAtom)));
-    const next = new Set<string>();
+    const delegated = new Set<string>();
+    const projectWorkers = new Set<string>();
     for (const environmentId of environmentIds) {
       for (const thread of get(environmentThreadsAtom(environmentId))) {
         const parent = thread.delegatedFrom;
         if (
           parent !== undefined &&
           environmentIds.has(parent.environmentId) &&
-          // An archived parent leaves navigation; its task there stays listed on its own.
           get(environmentThreadIndexAtom(parent.environmentId)).get(parent.threadId)?.archivedAt ===
             null
         ) {
-          next.add(threadKey({ environmentId, threadId: thread.id }));
+          delegated.add(threadKey({ environmentId, threadId: thread.id }));
+        }
+        const coordinatorId = thread.projectCoordinatorThreadId;
+        if (
+          coordinatorId != null &&
+          canShowProjectWorker(
+            get(environmentThreadIndexAtom(environmentId)).get(coordinatorId),
+            thread.projectId,
+          ) &&
+          !get(hiddenThreadKeysAtom).has(threadKey({ environmentId, threadId: coordinatorId }))
+        ) {
+          projectWorkers.add(threadKey({ environmentId, threadId: thread.id }));
         }
       }
     }
-    if (
-      next.size === previousDelegatedUnderParent.size &&
-      [...next].every((key) => previousDelegatedUnderParent.has(key))
-    ) {
-      return previousDelegatedUnderParent;
-    }
-    previousDelegatedUnderParent = next;
-    return next;
-  }).pipe(Atom.withLabel("environment-delegated-under-parent"));
+    return {
+      delegated,
+      navigation:
+        projectWorkers.size === 0 ? delegated : new Set([...delegated, ...projectWorkers]),
+    };
+  });
+  const underParentKeys = (kind: "delegated" | "navigation") => {
+    let previous: ReadonlySet<string> = new Set();
+    return Atom.make((get) => {
+      const next = get(tasksUnderParentAtom)[kind];
+      if (next.size === previous.size && [...next].every((key) => previous.has(key)))
+        return previous;
+      previous = next;
+      return next;
+    }).pipe(Atom.withLabel(`environment-${kind}-under-parent`));
+  };
+  const delegatedUnderParentAtom = underParentKeys("delegated");
+  const navigationUnderParentAtom = underParentKeys("navigation");
 
   let previousNavigationShells: ReadonlyArray<EnvironmentThreadShell> = [];
   const navigationThreadShellsAtom = Atom.make((get) => {
     const next: EnvironmentThreadShell[] = [];
-    const underParent = get(delegatedUnderParentAtom);
+    const underParent = get(navigationUnderParentAtom);
     const hidden = get(hiddenThreadKeysAtom);
     const remote = get(remoteWorkAtom);
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
@@ -957,6 +1002,7 @@ export function createEnvironmentThreadShellAtoms(input: {
     quietThreadShellsAtom,
     navigationThreadShellsAtom,
     delegatedUnderParentAtom,
+    navigationUnderParentAtom,
     pendingSubagentRequestsAtom,
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),

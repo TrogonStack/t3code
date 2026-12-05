@@ -5,7 +5,12 @@ import type {
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
-import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  projectCoordinatorThreadId,
+} from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -278,6 +283,18 @@ describe("omitOlderSettledShells", () => {
         { projectId: "project-b", count: 1 },
       ],
     });
+  });
+
+  it("keeps the project entry, trims its old settled workers and surfaces orphan workers", () => {
+    const coordinator = row(projectCoordinatorThreadId(ProjectId.make("project-a")), 45);
+    const worker = row("worker", 31, { projectCoordinatorThreadId: coordinator.id });
+    const orphan = row("orphan", 43, { projectCoordinatorThreadId: ThreadId.make("missing") });
+    const result = omit([...newest, coordinator, worker, orphan]);
+    expect(result.threads.slice(25).map((thread) => thread.id)).toEqual([
+      coordinator.id,
+      orphan.id,
+    ]);
+    expect(result.olderSettled.counts).toEqual([{ projectId: coordinator.projectId, count: 1 }]);
   });
 
   it("keeps threads tied with the 25th newest", () => {

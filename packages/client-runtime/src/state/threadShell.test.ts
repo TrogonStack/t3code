@@ -1,4 +1,5 @@
 import {
+  coordinationProjectThreadId,
   EnvironmentId,
   ProjectId,
   RunId,
@@ -18,6 +19,7 @@ import { v2Now, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixt
 import { threadKey } from "./entities.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
 import { isThreadWorking } from "./threadInbox.ts";
+import { filterVisibleThreadListThreads } from "./threadList.ts";
 import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
@@ -69,6 +71,52 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
 }
 
 describe("v2 thread shell lists", () => {
+  it("lists project workers only when their coordinator is unavailable", () => {
+    const { registry, threads, snapshotAtom } = makeHarness([environmentId, remoteEnvironmentId]);
+    const coordinator = { ...v2ThreadShell, id: ThreadId.make("project-conversation") };
+    const worker = {
+      ...v2ThreadShell,
+      id: ThreadId.make("project-worker"),
+      projectCoordinatorThreadId: coordinator.id,
+    };
+    const unrelated = { ...v2ThreadShell, id: ThreadId.make("ordinary-thread") };
+    registry.set(snapshotAtom(remoteEnvironmentId), { ...v2ShellSnapshot, threads: [coordinator] });
+    const dispose = registry.mount(threads.navigationThreadShellsAtom);
+    const sidebar = () =>
+      registry
+        .get(threads.navigationThreadShellsAtom)
+        .filter((row) => row.environmentId === environmentId)
+        .map((row) => row.id);
+    const show = (rows: typeof v2ShellSnapshot.threads) =>
+      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: rows });
+    show([coordinator, worker, unrelated]);
+    expect(sidebar()).toEqual([coordinator.id, unrelated.id]);
+    expect(registry.get(threads.delegatedUnderParentAtom).size).toBe(0);
+    expect(registry.get(threads.threadShellAtom({ environmentId, threadId: worker.id }))?.id).toBe(
+      worker.id,
+    );
+    show([worker, unrelated]);
+    expect(sidebar()).toEqual([worker.id, unrelated.id]);
+    show([{ ...coordinator, archivedAt: v2Now }, worker]);
+    expect(sidebar()).toEqual([worker.id]);
+    show([
+      {
+        ...coordinator,
+        handoff: {
+          state: "departed",
+          handoffId: "moved-coordinator",
+          environmentId: remoteEnvironmentId,
+          label: "Remote",
+          threadId: coordinator.id,
+        },
+      },
+      worker,
+    ]);
+    expect(sidebar()).toContain(worker.id);
+    dispose();
+    registry.dispose();
+  });
+
   it("updates cached point and list reads on connection loss and recovery without changing runtime", () => {
     const { registry, threads, snapshotAtom, connectionPhaseAtom } = makeHarness([
       environmentId,
@@ -835,6 +883,8 @@ describe("resolveListedAncestorThreadRef", () => {
     lineage: { rootThreadId: ThreadId.make(id), parentThreadId: null, relationshipToParent: null },
     archivedAt: null,
     delegatedFrom: null,
+    projectId: v2ThreadShell.projectId,
+    handoff: null,
     ...overrides,
   });
   const subagentOf = (id: string, parentId: ThreadId, environment = environmentId) =>
@@ -872,6 +922,28 @@ describe("resolveListedAncestorThreadRef", () => {
     expect(rowOf(loopA.id, environmentId, [loopA, loopB])).toEqual(ref(environmentId, loopA.id));
   });
 
+  it("selects the project conversation for its worker or the worker's subagent", () => {
+    const coordinator = listed("coordinator");
+    const worker = listed("worker", environmentId, { projectCoordinatorThreadId: coordinator.id });
+    const child = subagentOf("child", worker.id);
+    const threads = [coordinator, worker, child];
+    expect(rowOf(worker.id, environmentId, threads)).toEqual(ref(environmentId, coordinator.id));
+    expect(rowOf(child.id, environmentId, threads)).toEqual(ref(environmentId, coordinator.id));
+    expect(rowOf(child.id, environmentId, [worker, child])).toEqual(ref(environmentId, worker.id));
+  });
+
+  it("selects a named coordinator from a worker in another workspace", () => {
+    const coordinator = listed(coordinationProjectThreadId("checkout-release"));
+    const worker = listed("worker", environmentId, {
+      projectCoordinatorThreadId: coordinator.id,
+      projectId: otherProjectId,
+    });
+    const child = subagentOf("child", worker.id);
+    const threads = [coordinator, worker, child];
+    expect(rowOf(worker.id, environmentId, threads)).toEqual(ref(environmentId, coordinator.id));
+    expect(rowOf(child.id, environmentId, threads)).toEqual(ref(environmentId, coordinator.id));
+  });
+
   it("maps an open task a linked environment delegated to its listed parent", () => {
     const parent = listed("thread-parent", remoteEnvironmentId);
     const task = listed("thread-task", environmentId, {
@@ -881,5 +953,53 @@ describe("resolveListedAncestorThreadRef", () => {
     expect(rowOf(task.id, environmentId, [parent, task])).toEqual(
       ref(remoteEnvironmentId, parent.id),
     );
+  });
+});
+
+describe("filterVisibleThreadListThreads", () => {
+  it("lists a moved thread once, where it continues", () => {
+    const here = EnvironmentId.make("environment-here");
+    const there = EnvironmentId.make("environment-there");
+    const thread = (envId: EnvironmentId, id: string) => ({
+      environmentId: envId,
+      id: ThreadId.make(id),
+      projectId: "project",
+      archivedAt: null,
+      lineage: {
+        rootThreadId: ThreadId.make(id),
+        parentThreadId: null,
+        relationshipToParent: null,
+      },
+    });
+    const visible = filterVisibleThreadListThreads([
+      {
+        ...thread(here, "thread-left-behind"),
+        handoff: {
+          state: "departed" as const,
+          environmentId: there,
+          handoffId: "handoff-1",
+          label: "There",
+          threadId: ThreadId.make("thread-continues"),
+        },
+      },
+      thread(there, "thread-continues"),
+    ]);
+    expect(visible.map((entry) => entry.id)).toEqual(["thread-continues"]);
+
+    // An archived continuation is not listed, so the copy left behind still is.
+    const left = {
+      ...thread(here, "thread-left"),
+      handoff: {
+        state: "departed" as const,
+        environmentId: there,
+        handoffId: "handoff-2",
+        label: "There",
+        threadId: ThreadId.make("thread-archived-there"),
+      },
+    };
+    const archived = { ...thread(there, "thread-archived-there"), archivedAt: "2026-01-01" };
+    expect(filterVisibleThreadListThreads([left, archived]).map((entry) => entry.id)).toEqual([
+      "thread-left",
+    ]);
   });
 });

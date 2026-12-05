@@ -20,6 +20,8 @@ import type { usePendingThreadRequests } from "./usePendingThreadRequests";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
+  isCoordinationProjectThread,
+  isReservedProjectCoordinatorId,
   type EnvironmentId,
   type ScopedThreadRef,
   type ThreadId,
@@ -67,6 +69,8 @@ import { environmentShell } from "../../state/shell";
 import { ThreadStatusLine } from "./ThreadStatusLine";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { waitForQuerySettled } from "../../state/waitForQuerySettled";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -214,20 +218,21 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   });
 
   const serverConfigLoaded = serverConfig !== null;
-  const activeThreadPinned = serverConfigLoaded && activeThreadShell?.pinnedAt != null;
+  const canOrganizeIndividually =
+    serverConfigLoaded &&
+    activeThreadShell !== null &&
+    !isCoordinationProjectThread(activeThreadShell.id);
+  const activeThreadPinned = canOrganizeIndividually && activeThreadShell.pinnedAt != null;
   // A clock read in render would stay frozen in the compiler's cache, so the
   // snooze checks read a snapshot that moves when the wake time changes or passes.
   const snoozeClock = new Date(
     useNowAfter(Date.parse(activeThreadShell?.snoozedUntil ?? "") || null),
   ).toISOString();
   const activeThreadSnoozed =
-    activeThreadShell !== null &&
-    serverConfigLoaded &&
-    effectiveSnoozed(activeThreadShell, { now: snoozeClock });
-  const activeThreadWokeAt =
-    activeThreadShell !== null && serverConfigLoaded
-      ? threadWokeAt(activeThreadShell, { now: snoozeClock })
-      : null;
+    canOrganizeIndividually && effectiveSnoozed(activeThreadShell, { now: snoozeClock });
+  const activeThreadWokeAt = canOrganizeIndividually
+    ? threadWokeAt(activeThreadShell, { now: snoozeClock })
+    : null;
   const acknowledgeThreadWoke = useAcknowledgeThreadWoke();
   const acknowledgeActiveThreadWoke = () => {
     if (activeThreadRef === null || activeThreadWokeAt === null) return;
@@ -248,7 +253,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     latestRunCompletedAt: activeLatestRun?.completedAt ?? null,
   });
   const activeThreadSettled =
-    serverConfigLoaded && activeThreadShell?.settledOverride === "settled";
+    canOrganizeIndividually && activeThreadShell.settledOverride === "settled";
   const unsettleThreadMutation = useOrchestrationCommand(
     threadEnvironment.unsettle,
     { reportFailure: false },
@@ -489,23 +494,42 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       appAtomRegistry.get(environmentShell.stateValueAtom(threadEnvironmentId)).status === "live";
     // The shell can leave idle subagent children out, so absence is not deletion there: the
     // route decides from the thread's own detail.
-    const shellOmitsChildren =
-      appAtomRegistry.get(serverEnvironment.configValueAtom(threadEnvironmentId))
-        ?.shellThreadFamilies === true;
+    const config = appAtomRegistry.get(serverEnvironment.configValueAtom(threadEnvironmentId));
+    const shellOmitsChildren = config?.shellThreadFamilies === true;
+    const location = router.latestLocation;
+    const navigationChanged = () =>
+      generation !== openRelatedThreadGenerationRef.current ||
+      currentRouteThreadKeyRef.current !== routeThreadKey ||
+      router.latestLocation !== location;
     // A just-launched child can reach this timeline before its shell syncs.
     if (!shellOmitsChildren && isEnvironmentLive() && readThreadShell(threadRef) === null) {
-      const location = router.latestLocation;
       await waitForThreadShell(threadRef, RELATED_THREAD_SHELL_WAIT_MS);
-      if (
-        generation !== openRelatedThreadGenerationRef.current ||
-        currentRouteThreadKeyRef.current !== routeThreadKey ||
-        router.latestLocation !== location
-      ) {
-        return;
-      }
+      if (navigationChanged()) return;
     }
     const shell = readThreadShell(threadRef);
-    if (shell === null ? !shellOmitsChildren && isEnvironmentLive() : shell.deletedAt != null) {
+    const workerMetadata =
+      shell === null &&
+      activeThreadRef?.environmentId === threadEnvironmentId &&
+      isReservedProjectCoordinatorId(activeThreadRef.threadId) &&
+      intent === undefined &&
+      config?.threadLinkMetadata === true &&
+      isEnvironmentLive()
+        ? await waitForQuerySettled({
+            registry: appAtomRegistry,
+            atom: orchestrationEnvironment.threadLinkMetadata({
+              environmentId: threadEnvironmentId,
+              input: { threadIds: [threadId] },
+            }),
+            settle: (metadata) => (metadata === null ? undefined : (metadata[threadId] ?? null)),
+            signal: AbortSignal.timeout(RELATED_THREAD_SHELL_WAIT_MS),
+          })
+        : undefined;
+    if (navigationChanged()) return;
+    if (
+      shell === null
+        ? !workerMetadata && !shellOmitsChildren && isEnvironmentLive()
+        : shell.deletedAt != null
+    ) {
       toastManager.add({ type: "info", title: m(msg("This thread is no longer available")) });
       return;
     }
@@ -524,7 +548,11 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       });
       return;
     }
-    const routeRef = resolveThreadOpenRoute(threadRef, shell);
+    const routeRef = resolveThreadOpenRoute(
+      threadRef,
+      shell ?? workerMetadata ?? null,
+      activeThreadRef,
+    );
     if (scopedThreadKey(routeRef) === routeThreadKey) return;
     void navigate({
       to: "/$environmentId/$threadId",
@@ -594,7 +622,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       setOptimisticUserMessages((messages) =>
         messages.filter((message) => message.id !== messageId),
       );
-      resetLocalDispatch();
+      // ChatView stays mounted across threads, so this state may now be another thread's send.
+      if (currentRouteThreadKeyRef.current === routeThreadKey) resetLocalDispatch();
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
         setThreadError(threadId, thrownErrorMessage(error, m) ?? failureMessage);
@@ -712,10 +741,11 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     };
   const shortcuts = {
     "thread.settle": ({ event }) => {
+      if (!canOrganizeIndividually) return false;
       if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return false;
       if (!threadTriagePermitted(environmentId)) return false;
       // A held key would toggle back on every repeat; act on the first press only.
-      if (event.repeat || !activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
+      if (event.repeat || !activeThreadRef) return;
       if (activeThreadSettled) {
         void handleUnsettleActiveThread();
         return;
@@ -726,6 +756,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       );
     },
     "thread.pin": ({ event }) => {
+      if (!canOrganizeIndividually) return false;
       if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return false;
       // An open project list pins its highlighted project with this key instead.
       if (
@@ -735,7 +766,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
         return false;
       }
       if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return false;
-      if (event.repeat || !activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
+      if (event.repeat || !activeThreadRef) return;
       void (
         activeThreadPinned ? confirmAndUnpinThread(activeThreadRef) : pinThread(activeThreadRef)
       ).then(

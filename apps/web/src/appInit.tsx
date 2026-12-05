@@ -17,11 +17,13 @@ import { startPreviewTitleRecording } from "./browserHistoryStore";
 import { setServerRelayTelemetry } from "./cloud/publicConfig";
 import { retainThreadOverlaysForThread } from "./components/chat/threadOverlayRetention";
 import { resolveWindowTitleThreadStatus } from "./components/Sidebar.logic";
+import { threadDisplayTitle } from "./lib/threadDisplayTitle";
 import { startBackgroundThreadAnnouncements } from "./components/BackgroundThreadAnnouncer";
 import { startSshPasswordPromptQueue } from "./components/desktop/SshPasswordPromptDialog";
 import { startHostFreezeToasts } from "./components/HostFreezeToastCoordinator";
 import { startKeybindingsUpdateToasts } from "./components/KeybindingsUpdateToast";
 import { startLegacyThreadMigrationToast } from "./components/LegacyThreadMigrationToast";
+import { startGitHubStarPromptSync } from "./components/GitHubStarPrompt";
 import { startPermissionUpdateNotices } from "./components/PermissionUpdateNotice";
 import { startAgentOpenedPreviews } from "./components/preview/agentOpenedPreviews";
 import { startMainAppLocationTracking } from "./components/sidebar/mainAppLocation";
@@ -58,7 +60,11 @@ import { startProviderAuthDelivery } from "./providerAuthDelivery";
 import { getRouter, type AppRouter } from "./router";
 import { appAtomRegistry } from "./rpc/atomRegistry";
 import { environmentProjects } from "./state/projects";
-import { primaryRelayTracingAllowedAtom, primaryServerConfigAtom } from "./state/server";
+import {
+  primaryRelayTracingAllowedAtom,
+  primaryServerConfigAtom,
+  serverEnvironment,
+} from "./state/server";
 import { environmentShell } from "./state/shell";
 import { installChatRouteCommands } from "./shortcuts/chatRouteCommands";
 import { startWorkspaceFocus } from "./lib/workspaceFocus";
@@ -171,6 +177,11 @@ function startDocumentTitle(router: AppRouter): void {
               scopeProjectRef(thread.environmentId, thread.projectId),
             ),
           );
+    const coordinationProject = thread
+      ? appAtomRegistry
+          .get(serverEnvironment.settingsValueAtom(thread.environmentId))
+          ?.coordinationProjects?.find((effort) => effort.coordinatorThreadId === thread.id)
+      : undefined;
     const title = resolveWindowTitle({
       appDisplayName: resolveServerBackedAppDisplayName({
         baseName: APP_BASE_NAME,
@@ -179,8 +190,10 @@ function startDocumentTitle(router: AppRouter): void {
         primaryServerVersion:
           appAtomRegistry.get(primaryServerConfigAtom)?.environment.serverVersion ?? null,
       }),
-      projectTitle: project?.title ?? null,
-      threadTitle: thread?.title ?? null,
+      projectTitle: coordinationProject?.title ?? project?.title ?? null,
+      threadTitle: thread
+        ? threadDisplayTitle(thread.title, coordinationProject !== undefined, m)
+        : null,
       ...(getClientSettings().screenReaderWindowTitle && {
         screenReader: {
           threadStatus: windowTitleThreadStatus(thread),
@@ -195,13 +208,22 @@ function startDocumentTitle(router: AppRouter): void {
   let unsubscribeOpenThread = () => {};
   const watchOpenThread = () => {
     unsubscribeOpenThread();
-    unsubscribeOpenThread =
-      openThreadRef === null
-        ? () => {}
-        : appAtomRegistry.subscribe(
-            environmentThreadShells.quietThreadShellAtom(openThreadRef),
-            write,
-          );
+    if (openThreadRef === null) {
+      unsubscribeOpenThread = () => {};
+      return;
+    }
+    const stopShell = appAtomRegistry.subscribe(
+      environmentThreadShells.quietThreadShellAtom(openThreadRef),
+      write,
+    );
+    const stopSettings = appAtomRegistry.subscribe(
+      serverEnvironment.settingsValueAtom(openThreadRef.environmentId),
+      write,
+    );
+    unsubscribeOpenThread = () => {
+      stopShell();
+      stopSettings();
+    };
   };
   // The draft store changes on every keystroke; only a new open thread matters here.
   const updateOpenThread = () => {
@@ -287,6 +309,7 @@ export function startAppServices(): AppRouter {
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();
   startModelPreferencesMigration();
+  startGitHubStarPromptSync();
   startAgentOpenedPreviews();
   if (isElectron) startElectronBrowserHost();
   startPreviewTitleRecording();

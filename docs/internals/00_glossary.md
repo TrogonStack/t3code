@@ -16,6 +16,8 @@ Shared vocabulary across T3 Code. Architecture and lifecycle constraints belong 
 | Turn           | One user-to-agent cycle (a run). Provider work can end before checkpoint and diff work settles.   |
 | T3 home        | The base data directory. Runtime state normally lives under its `userdata` directory.             |
 
+A **Coordination Project** is a named effort that owns one coordinator thread and includes one or more workspace projects from the same environment. Use **workspace project** when both meanings appear together. [Coordination Projects](./coordination-projects.md)
+
 ## Orchestration
 
 | Term                    | Meaning                                                                                                   |

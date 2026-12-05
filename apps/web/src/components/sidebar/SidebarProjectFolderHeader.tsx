@@ -43,6 +43,11 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   group: SidebarProjectSnapshot;
   collapsed: boolean;
   hiddenThreads: readonly EnvironmentThreadShell[];
+  onOpenConversation?: (
+    group: SidebarProjectSnapshot,
+    position: { x: number; y: number },
+    source: ContextMenuSource,
+  ) => void;
   onToggle: (group: SidebarProjectSnapshot) => void;
   onNewThread: (group: SidebarProjectSnapshot) => void;
   onContextMenu: (
@@ -79,8 +84,16 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
       <button
         type="button"
         data-sidebar-row={rowId}
-        aria-expanded={!collapsed}
-        onClick={() => props.onToggle(group)}
+        aria-expanded={props.onOpenConversation ? undefined : !collapsed}
+        onClick={(event) => {
+          if (!props.onOpenConversation) return props.onToggle(group);
+          const rect = event.currentTarget.getBoundingClientRect();
+          props.onOpenConversation(
+            group,
+            { x: rect.left, y: rect.bottom },
+            contextMenuSourceOf(event),
+          );
+        }}
         onContextMenu={(event) => {
           event.preventDefault();
           props.onContextMenu(
@@ -118,14 +131,33 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
             </span>
           ) : null}
         </span>
-        <ChevronDownIcon
-          aria-hidden
-          className={cn(
-            "size-3 shrink-0 text-sidebar-muted-foreground transition-transform",
-            collapsed && "-rotate-90",
-          )}
-        />
+        {props.onOpenConversation ? (
+          <span className="w-3 shrink-0" />
+        ) : (
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "size-3 shrink-0 text-sidebar-muted-foreground transition-transform",
+              collapsed && "-rotate-90",
+            )}
+          />
+        )}
       </button>
+      {props.onOpenConversation ? (
+        <span className="absolute inset-y-0 right-0.5 flex items-center">
+          <Button
+            size="icon-xs"
+            variant="ghost-muted"
+            data-sidebar-action-for={rowId}
+            data-sidebar-disclosure-for={rowId}
+            aria-label={gt`Threads in ${{ project: group.displayName }}`}
+            aria-expanded={!collapsed}
+            onClick={() => props.onToggle(group)}
+          >
+            <ChevronDownIcon aria-hidden className={cn("size-3", collapsed && "-rotate-90")} />
+          </Button>
+        </span>
+      ) : null}
       {/* Sits over the count, which hides on hover or focus, and left of the chevron. */}
       <span className="absolute inset-y-0 right-6 flex items-center opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100">
         <SharedTooltipTrigger

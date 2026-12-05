@@ -1,9 +1,19 @@
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
+  ProjectCoordinatorError,
+  coordinationProjectThreadId,
+  OrchestrationDispatchCommandError,
+  type OrchestrationV2RpcSchemas,
+  isProviderAvailable,
+  isRuntimeModeAbove,
+  projectCoordinatorThreadId,
+  resolveProjectProviderInstanceEnabled,
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
@@ -19,7 +29,7 @@ import {
   type ThreadToolOverrides,
   ProjectId,
   type RunId,
-  type RuntimeMode,
+  RuntimeMode,
   type ScheduledTaskId,
   GitCommandError,
   type GitManagerServiceError,
@@ -107,6 +117,7 @@ export interface ThreadLaunchInput {
   readonly commandId: CommandId;
   readonly threadId?: ThreadId;
   readonly reuseExistingThread?: boolean;
+  readonly coordinatorRun?: { readonly threadId: ThreadId; readonly runId: RunId };
   readonly projectId: ProjectId;
   readonly title: string;
   readonly generateTitle?: boolean;
@@ -240,9 +251,32 @@ export class ThreadLaunchNotRepositoryError extends Schema.TaggedError<ThreadLau
   }
 }
 
+type CreateCoordinationProjectInput =
+  typeof OrchestrationV2RpcSchemas.createCoordinationProject.input.Type;
+
+export class ThreadLaunchRepositoryUnusableError extends Schema.TaggedError<ThreadLaunchRepositoryUnusableError>()(
+  "ThreadLaunchRepositoryUnusableError",
+  {
+    projectId: ProjectId,
+    projectTitle: Schema.String,
+    workspaceRoot: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Git cannot use the repository of project "${this.projectTitle}" (${this.workspaceRoot}), so it cannot get a worktree. Check the repository's Git configuration, such as a core.worktree that points outside the project folder.`;
+  }
+}
+
 export class ThreadLaunchService extends Context.Service<
   ThreadLaunchService,
   {
+    readonly createCoordinationProject: (
+      input: CreateCoordinationProjectInput,
+    ) => Effect.Effect<{ readonly threadId: ThreadId }, OrchestrationDispatchCommandError>;
+    readonly openProjectCoordinator: (
+      projectId: ProjectId,
+    ) => Effect.Effect<{ readonly threadId: ThreadId }, ProjectCoordinatorError>;
     readonly launch: (
       input: ThreadLaunchInput,
     ) => Effect.Effect<
@@ -261,6 +295,7 @@ export class ThreadLaunchService extends Context.Service<
       | ThreadLaunchBranchExistsError
       | ThreadLaunchBranchConflictError
       | ThreadLaunchNotRepositoryError
+      | ThreadLaunchRepositoryUnusableError
       | TaskFolderError
     >;
     /** True only when the project's folder is known not to be a Git repository. */
@@ -499,12 +534,14 @@ const make = Effect.gen(function* () {
       ],
       { concurrency: "unbounded" },
     );
-    if (repositoryRoot === null)
-      return yield* new ThreadLaunchNotRepositoryError({
-        projectId: project.id,
-        projectTitle: project.title,
-        workspaceRoot: cwd,
-      });
+    if (repositoryRoot === null) {
+      // The registry reports a repository Git cannot read as none; ask Git whether it is one.
+      const unusable = yield* checkpointStore.isGitRepository(cwd).pipe(Effect.flip, Effect.option);
+      const attributes = { projectId: project.id, projectTitle: project.title, workspaceRoot: cwd };
+      return yield* Option.isSome(unusable)
+        ? new ThreadLaunchRepositoryUnusableError({ ...attributes, cause: unusable.value })
+        : new ThreadLaunchNotRepositoryError(attributes);
+    }
     const baseResolves =
       hasBaseCommit ||
       (yield* Effect.gen(function* () {
@@ -1674,6 +1711,9 @@ const make = Effect.gen(function* () {
                   ? {}
                   : { delegatedFrom: input.delegatedFrom }),
                 ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
+                ...(input.coordinatorRun === undefined
+                  ? {}
+                  : { coordinatorRun: input.coordinatorRun }),
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
                 ...(initialMessage === undefined
@@ -1846,6 +1886,174 @@ const make = Effect.gen(function* () {
     Effect.uninterruptible,
   );
 
+  const coordinatorLock = yield* KeyedLock.make<ProjectId>();
+  const openProjectCoordinator = Effect.fn("ThreadLaunchService.openProjectCoordinator")(
+    function* (projectId: ProjectId, effortThreadId?: ThreadId) {
+      const failure = (message: string) => new ProjectCoordinatorError({ projectId, message });
+      const project = yield* projects.getById(projectId);
+      if (Option.isNone(project) || project.value.deletedAt !== null)
+        return yield* failure("Project not found.");
+      if (project.value.archivedAt != null)
+        return yield* failure("Unarchive the project before opening its coordinator.");
+      // Deletion retains the thread's tombstone. A new coordinator must never recover deleted history.
+      let generation = 0;
+      let threadId = effortThreadId ?? projectCoordinatorThreadId(projectId, generation);
+      let thread = yield* projections.findThread(threadId);
+      while (
+        thread !== null &&
+        (thread.deletedAt !== null ||
+          thread.projectId !== projectId ||
+          thread.handoff?.state === "departed")
+      ) {
+        if (effortThreadId)
+          return yield* failure("The coordination project coordinator is unavailable.");
+        threadId = projectCoordinatorThreadId(projectId, ++generation);
+        thread = yield* projections.findThread(threadId);
+      }
+      if (thread !== null) {
+        if (thread.handoff?.state === "departing")
+          return yield* failure(
+            "The coordinator is moving to another environment. Open it again when the move finishes.",
+          );
+        if (thread.archivedAt !== null) {
+          yield* threads.dispatch({
+            type: "thread.unarchive",
+            commandId: CommandId.make(yield* randomUuidV4),
+            threadId,
+          });
+        }
+        return { threadId };
+      }
+      const settings = resolveProjectSettings(
+        yield* serverSettings.getSettings,
+        projectId,
+        project.value,
+      ).settings;
+      const providers = (yield* providerRegistry.getProviders).filter(
+        (provider) =>
+          provider.enabled &&
+          provider.installed &&
+          isProviderAvailable(provider) &&
+          provider.status !== "error" &&
+          provider.status !== "disabled" &&
+          provider.auth.status !== "unauthenticated" &&
+          resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId),
+      );
+      const preferred = resolveNewThreadModelSelection({
+        defaultSelection: settings.defaultModelSelection,
+        fallbackSelection: settings.fallbackModelSelection,
+        providers,
+        settings,
+        projectId,
+        now: yield* Clock.currentTimeMillis,
+      }).selection;
+      const catalog = providers.map((provider) => {
+        const models =
+          provider.workspaceSnapshots?.find(
+            (snapshot) => snapshot.cwd === project.value.workspaceRoot,
+          )?.models ?? provider.models;
+        const hidden = settings.providerModelPreferences?.[provider.instanceId]?.hiddenModels;
+        return {
+          provider,
+          models: models.filter((model) => model.isCustom || !hidden?.includes(model.slug)),
+          unlisted: models.length === 0 || provider.modelsIncomplete === true,
+        };
+      });
+      const configured =
+        preferred &&
+        catalog.find(
+          ({ provider, models, unlisted }) =>
+            provider.instanceId === preferred.instanceId &&
+            (unlisted || models.some((model) => model.slug === preferred.model)),
+        );
+      const fallback = catalog.find(({ models }) => models.length > 0);
+      const fallbackModel =
+        fallback?.models.find((model) => model.isDefault) ?? fallback?.models[0];
+      const selection = configured
+        ? preferred
+        : fallback && fallbackModel
+          ? { instanceId: fallback.provider.instanceId, model: fallbackModel.slug }
+          : null;
+      if (selection === null)
+        return yield* failure(
+          "Configure an available provider and model in project settings to start the coordinator.",
+        );
+      const supported = (configured || fallback)?.provider.supportedRuntimeModes;
+      const runtimeMode = RuntimeMode.literals.findLast(
+        (mode) =>
+          !isRuntimeModeAbove(mode, settings.defaultRuntimeMode) &&
+          !isRuntimeModeAbove(mode, maxRuntimeMode) &&
+          (!supported?.length || supported.includes(mode)),
+      );
+      if (runtimeMode === undefined)
+        return yield* failure(
+          "The selected provider has no permission mode allowed by the project.",
+        );
+      yield* launch({
+        commandId: CommandId.make(yield* randomUuidV4),
+        threadId,
+        projectId,
+        title: effortThreadId ? "Coordinator" : "Project conversation",
+        titleRenamed: true,
+        modelSelection: selection,
+        runtimeMode,
+        interactionMode: "default",
+        workspaceStrategy: { type: "root" },
+        createdBy: "system",
+        creationSource: "server",
+      });
+      return { threadId };
+    },
+    (effect, projectId, _effortThreadId?) =>
+      coordinatorLock
+        .withLock(projectId, effect)
+        .pipe(
+          Effect.mapError((cause) =>
+            cause._tag === "ProjectCoordinatorError"
+              ? cause
+              : new ProjectCoordinatorError({ projectId, message: cause.message }),
+          ),
+        ),
+  );
+
+  const effortLocks = yield* KeyedLock.make<string>();
+  const createCoordinationProject = Effect.fn("ThreadLaunchService.createCoordinationProject")(
+    function* (input: CreateCoordinationProjectInput) {
+      const workspaceProjectIds = [...new Set(input.workspaceProjectIds)];
+      for (const workspaceId of workspaceProjectIds) {
+        const project = yield* projects.getById(workspaceId);
+        if (
+          Option.isNone(project) ||
+          project.value.deletedAt !== null ||
+          project.value.archivedAt != null ||
+          (yield* managedFolders.isScratchProject(workspaceId))
+        )
+          return yield* new OrchestrationDispatchCommandError({
+            message: "Choose an available workspace project.",
+          });
+      }
+      const { projectId } = yield* managedFolders.ensureScratchProject;
+      const { threadId } = yield* openProjectCoordinator(
+        projectId,
+        coordinationProjectThreadId(input.id),
+      );
+      yield* serverSettings.addCoordinationProject({
+        id: input.id,
+        title: input.title,
+        coordinatorThreadId: threadId,
+        workspaceProjectIds,
+      });
+      return { threadId };
+    },
+    (effect, input) =>
+      effortLocks.withLock(input.id, effect).pipe(
+        Effect.uninterruptible,
+        Effect.mapError(
+          (cause) => new OrchestrationDispatchCommandError({ message: cause.message }),
+        ),
+      ),
+  );
+
   const prepareRun: ThreadLaunchService["Service"]["prepareRun"] = Effect.fn(
     "ThreadLaunchService.prepareRun",
   )(function* (input) {
@@ -1975,6 +2183,8 @@ const make = Effect.gen(function* () {
     });
 
   return ThreadLaunchService.of({
+    openProjectCoordinator,
+    createCoordinationProject,
     launch,
     checkWorktreeBase,
     isNonGitProject,

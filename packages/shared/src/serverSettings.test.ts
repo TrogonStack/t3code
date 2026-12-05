@@ -90,6 +90,45 @@ describe("fallbackTextGenerationModelSelection", () => {
   });
 });
 
+describe("project instructions", () => {
+  it("updates only the selected project's instructions and preserves them across older client writes", () => {
+    const projectId = ProjectId.make("payments");
+    const initial = decodeServerSettings({
+      projectSettingsOverrides: {
+        payments: { defaultAutoPull: true },
+        ledger: { defaultAutoPull: false },
+      },
+    });
+    const edited = applyServerSettingsPatch(
+      initial,
+      decodeServerSettingsPatch({
+        setProjectInstructions: { projectId, instructions: "Use a worktree for each change." },
+      }),
+    );
+    expect(edited.projectSettingsOverrides).toEqual({
+      payments: { defaultAutoPull: true, projectInstructions: "Use a worktree for each change." },
+      ledger: { defaultAutoPull: false },
+    });
+
+    const olderClient = applyServerSettingsPatch(edited, {
+      projectSettingsOverrides: { [projectId]: { defaultAutoPull: false } },
+    });
+    expect(olderClient.projectSettingsOverrides[projectId]?.projectInstructions).toBe(
+      "Use a worktree for each change.",
+    );
+    const cleared = applyServerSettingsPatch(
+      olderClient,
+      decodeServerSettingsPatch({
+        setProjectInstructions: { projectId, instructions: null },
+      }),
+    );
+    expect(cleared.projectSettingsOverrides).toEqual({
+      payments: { defaultAutoPull: false },
+      ledger: { defaultAutoPull: false },
+    });
+  });
+});
+
 describe("serverSettings helpers", () => {
   it("translates a shipped client's idle compaction switch into a mode", () => {
     const off = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { idleCompaction: "off" });

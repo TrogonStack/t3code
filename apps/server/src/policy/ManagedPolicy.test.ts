@@ -63,6 +63,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
     assert.include(paths, "backgroundActivity.overrides.pauseWhenOnBattery");
     assert.notInclude(paths, "backgroundActivity.overrides");
     assert.notInclude(paths, "projectSettingsOverrides");
+    assert.notInclude(paths, "coordinationProjects");
     assert.notInclude(paths, "compactIdleThreads");
     assert.notOk(paths.some((path) => path.startsWith("observability")));
     for (const [path, value] of listed) {
@@ -429,6 +430,23 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
         "Example Corp's policy does not allow the Grok Build provider.",
       );
       assert.isUndefined(disallowedDriverReason(policy.summary, ProviderDriverKind.make("codex")));
+    }),
+  );
+
+  it.effect("keeps a trailing escaped space in locked Codex launch arguments", () =>
+    Effect.gen(function* () {
+      const launchArgs = "--cloud-skills-snapshot /tmp/skills.json\\ ";
+      const policy = yield* loadFrom(
+        JSON.stringify({
+          schemaVersion: 1,
+          organization: "Acme",
+          limits: { providers: { instances: { codex: { locked: true, launchArgs } } } },
+        }),
+      );
+      const effective = policy.providers.applyLimits(DEFAULT_SERVER_SETTINGS);
+      assert.deepEqual(effective.providerInstances[ProviderInstanceId.make("codex")]?.config, {
+        launchArgs,
+      });
     }),
   );
 

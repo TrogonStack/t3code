@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { useOpenProjectCoordinator } from "../../hooks/useOpenProjectCoordinator";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
 import { m as resolveMessage } from "../../i18n/messages";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -52,6 +53,7 @@ import {
   ProjectFaviconPickerDialog,
 } from "./ProjectFaviconPickerDialog";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
+import { ProjectInstructionsEditor } from "./ProjectInstructionsEditor";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ProjectRepositoriesSettings } from "./ProjectRepositoriesSettings";
 import { ProjectWorktreeLayoutSettings } from "./ProjectWorktreeLayoutSettings";
@@ -277,6 +279,7 @@ function ProjectDetail({
   const environmentById = new Map(
     environments.map((environment) => [environment.environmentId, environment]),
   );
+  const openCoordinator = useOpenProjectCoordinator();
   const editableIds = useEnvironmentsWithScope(allMembers, AuthOrchestrationOperateScope);
   const canEditGroup = group.memberProjects.every((member) =>
     editableIds.has(member.environmentId),
@@ -472,6 +475,19 @@ function ProjectDetail({
       <div className="min-w-0 flex-1 @min-[32rem]/settings-row:w-72 @min-[32rem]/settings-row:flex-none">
         <CheckoutGroupingSelect member={member} />
       </div>
+      {!member.archivedAt &&
+      environmentById.get(member.environmentId)?.serverConfig?.environment.capabilities
+        .projectCoordinator === true ? (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!editableIds.has(member.environmentId)}
+          aria-label={gt`Open project conversation`}
+          onClick={() => void openCoordinator(scopeProjectRef(member.environmentId, member.id))}
+        >
+          <T>Open project conversation</T>
+        </Button>
+      ) : null}
       {hasMultipleCheckouts ? (
         <Button
           size="sm"
@@ -485,6 +501,18 @@ function ProjectDetail({
       ) : null}
     </div>
   );
+  const checkoutInstructions = (member: SidebarProjectGroupMember) => {
+    const config = environmentById.get(member.environmentId)?.serverConfig;
+    return config?.environment.capabilities.projectCoordinator === true ? (
+      <ProjectInstructionsEditor
+        environmentId={member.environmentId}
+        projectId={member.id}
+        instructions={
+          config.settings.projectSettingsOverrides[member.id]?.projectInstructions ?? ""
+        }
+      />
+    ) : null;
+  };
   const checkoutChoices = (
     <SettingsSection title={gt`Checkouts`}>
       <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
@@ -501,7 +529,9 @@ function ProjectDetail({
               title={member.environmentLabel ?? gt`Environment`}
               description={member.workspaceRoot}
               control={checkoutControls(member)}
-            />
+            >
+              {checkoutInstructions(member)}
+            </SettingsRow>
           ));
         }
         const firstMember = members[0]!;
@@ -537,23 +567,25 @@ function ProjectDetail({
             {hasMultiple ? (
               <div className="space-y-3 pb-2 pt-1">
                 {members.map((member) => (
-                  <div
-                    key={member.physicalProjectKey}
-                    className="flex min-w-0 flex-col gap-1.5 @min-[36rem]/settings-row:flex-row @min-[36rem]/settings-row:items-center @min-[36rem]/settings-row:justify-between @min-[36rem]/settings-row:gap-3"
-                  >
-                    <SharedTooltipTrigger
-                      render={
-                        <span className="min-w-0 max-w-full truncate text-xs text-muted-foreground/80" />
-                      }
-                      label={member.workspaceRoot}
-                    >
-                      {member.workspaceRoot}
-                    </SharedTooltipTrigger>
-                    <div className="shrink-0">{checkoutControls(member)}</div>
+                  <div key={member.physicalProjectKey} className="flex min-w-0 flex-col gap-2">
+                    <div className="flex min-w-0 flex-col gap-1.5 @min-[36rem]/settings-row:flex-row @min-[36rem]/settings-row:items-center @min-[36rem]/settings-row:justify-between @min-[36rem]/settings-row:gap-3">
+                      <SharedTooltipTrigger
+                        render={
+                          <span className="min-w-0 max-w-full truncate text-xs text-muted-foreground/80" />
+                        }
+                        label={member.workspaceRoot}
+                      >
+                        {member.workspaceRoot}
+                      </SharedTooltipTrigger>
+                      <div className="shrink-0">{checkoutControls(member)}</div>
+                    </div>
+                    {checkoutInstructions(member)}
                   </div>
                 ))}
               </div>
-            ) : null}
+            ) : (
+              checkoutInstructions(firstMember)
+            )}
           </SettingsRow>
         );
       })}
