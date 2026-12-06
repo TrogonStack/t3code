@@ -161,6 +161,15 @@ export const parseGitmodulesPaths = (text: string): ReadonlyArray<string> => {
   return [...paths.values()].filter((path) => path !== "");
 };
 
+// Only a regular file is read: a FIFO with no writer would block the read forever.
+const readRegularFile = Effect.fnUntraced(function* (filePath: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* fileSystem.stat(filePath).pipe(
+    Effect.filterOrFail((info) => info.type === "File"),
+    Effect.flatMap(() => fileSystem.readFileString(filePath)),
+  );
+});
+
 // Built once per operation: the probes share the caller's file system and path services.
 const folderProbes = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -222,8 +231,7 @@ const folderProbes = Effect.gen(function* () {
 
 const readHostText = Effect.fnUntraced(function* (file: string) {
   if (!(yield* WorkspaceHostAccess.isHostPath(file))) return "";
-  const fileSystem = yield* FileSystem.FileSystem;
-  return yield* fileSystem.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+  return yield* readRegularFile(file).pipe(Effect.orElseSucceed(() => ""));
 });
 
 const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFolders")(function* (
@@ -233,11 +241,7 @@ const readCodeWorkspaceFolders = Effect.fn("WorkspaceFolders.readCodeWorkspaceFo
   const path = yield* Path.Path;
   const filePath = path.join(root, fileName);
   if (!(yield* WorkspaceHostAccess.isHostPath(filePath))) return null;
-  const fileSystem = yield* FileSystem.FileSystem;
-  // Only a regular file is read: a FIFO with no writer would block the scan.
-  const document = yield* fileSystem.stat(filePath).pipe(
-    Effect.filterOrFail((info) => info.type === "File"),
-    Effect.flatMap(() => fileSystem.readFileString(filePath)),
+  const document = yield* readRegularFile(filePath).pipe(
     Effect.flatMap(decodeCodeWorkspace),
     Effect.option,
   );
