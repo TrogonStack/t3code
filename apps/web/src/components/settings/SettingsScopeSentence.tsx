@@ -56,6 +56,7 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/diffs",
   "/settings/snap-shot",
   "/settings/connections",
+  "/settings/sandboxes",
   // Access picks its environment on the page itself.
   "/settings/access",
   "/settings/about",
@@ -213,9 +214,12 @@ function ScopeMenu({
   );
   const choices = allOption ? [allOption, ...options] : options;
   if (options.length > 6) {
-    const needle = query.trim().toLowerCase();
+    const needle = query.trim().normalize("NFD").toLowerCase();
     const filteredItems = choices.filter((option) =>
-      `${option.label} ${option.secondary ?? ""} ${option.value}`.toLowerCase().includes(needle),
+      `${option.label} ${option.secondary ?? ""} ${option.value}`
+        .normalize("NFD")
+        .toLowerCase()
+        .includes(needle),
     );
     return (
       <Combobox

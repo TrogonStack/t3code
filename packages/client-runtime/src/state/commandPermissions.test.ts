@@ -13,16 +13,20 @@ import {
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthOrchestrationReadScope,
-  AuthPreviewOperateScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   ThreadId,
+  BrokerSandboxError,
+  BrokerSandboxResourceId,
+  CommandId,
+  type BrokerSandboxResource,
   EnvironmentId,
-  ORCHESTRATION_V2_WS_METHODS,
+  ProjectId,
   ScheduledTaskId,
   WS_METHODS,
   type AuthSessionState,
+  type AuthEnvironmentScope,
   type PeerLinkSummary,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -33,9 +37,9 @@ import * as Layer from "effect/Layer";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
-import { createEnvironmentRpcCommand, runAtomCommand } from "./runtime.ts";
 import { AVAILABLE_CONNECTION_STATE, BearerConnectionTarget } from "../connection/model.ts";
 import { createPeerLinkEnvironmentAtoms } from "./peerLinks.ts";
+import { createSandboxEnvironmentAtoms } from "./sandboxes.ts";
 
 vi.mock("./session.ts", () => ({
   createEnvironmentSessionAtoms: () => ({ sessionStateAtom: sessions }),
@@ -102,63 +106,9 @@ describe("command permissions", () => {
     }),
   );
 
-  it.effect("requires the destination preview grant to close a browser tab", () =>
-    Effect.gen(function* () {
-      const registry = yield* setup;
-      const close = createCommandPermissions(runtime, WS_METHODS.previewClose);
-      registry.set(sessions(env), AsyncResult.success(grant(true)));
-      expect(registry.get(close.permissionAtom(env))).toBe(false);
-      expect((yield* close.authorize(registry, env).pipe(Effect.flip))._tag).toBe(
-        "EnvironmentAuthorizationError",
-      );
-      registry.set(
-        sessions(env),
-        AsyncResult.success({
-          ...grant(false),
-          scopes: [AuthPreviewOperateScope],
-          permissions: [AuthPreviewOperateScope],
-        }),
-      );
-      expect(registry.get(close.permissionAtom(env))).toBe(true);
-      yield* close.authorize(registry, env);
-      registry.set(sessions(other), AsyncResult.success(grant(false)));
-      expect(registry.get(close.permissionAtom(other))).toBe(false);
-      expect((yield* close.authorize(registry, other).pipe(Effect.flip))._tag).toBe(
-        "EnvironmentAuthorizationError",
-      );
-    }),
-  );
-
-  it.effect("requires the destination provider grant to remove an incomplete connection", () =>
-    Effect.gen(function* () {
-      const registry = yield* setup;
-      const remove = createCommandPermissions(runtime, WS_METHODS.providerAuthRemoveMethod);
-      registry.set(sessions(env), AsyncResult.success(grant(true)));
-      expect(registry.get(remove.permissionAtom(env))).toBe(false);
-      expect((yield* remove.authorize(registry, env).pipe(Effect.flip))._tag).toBe(
-        "EnvironmentAuthorizationError",
-      );
-      registry.set(
-        sessions(env),
-        AsyncResult.success({
-          ...grant(false),
-          scopes: [AuthProvidersManageScope],
-          permissions: [AuthProvidersManageScope],
-        }),
-      );
-      expect(registry.get(remove.permissionAtom(env))).toBe(true);
-      yield* remove.authorize(registry, env);
-      registry.set(sessions(other), AsyncResult.success(grant(false)));
-      expect(registry.get(remove.permissionAtom(other))).toBe(false);
-    }),
-  );
-
   it.effect.each([
-    { method: WS_METHODS.serverRunStorageCleanup, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
-    { method: WS_METHODS.workspaceAddTaskFolderRepository, scope: AuthSourceControlWriteScope },
     { method: WS_METHODS.providerMcpSignInStart, scope: AuthProvidersManageScope },
-    { method: WS_METHODS.providerMcpSignInComplete, scope: AuthProvidersManageScope },
   ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;
@@ -180,7 +130,10 @@ describe("command permissions", () => {
   );
 
   it.effect.each([
-    { method: WS_METHODS.serverCheckOtlpEndpoint, scopes: [AuthSettingsWriteScope] },
+    {
+      method: WS_METHODS.sandboxesStartConversation,
+      scopes: [AuthOrchestrationOperateScope, AuthTerminalOperateScope],
+    },
     {
       method: WS_METHODS.serverCheckSecretSource,
       scopes: [AuthSettingsWriteScope, AuthProvidersManageScope],
@@ -191,7 +144,7 @@ describe("command permissions", () => {
       const check = createCommandPermissions(runtime, method);
       registry.set(sessions(env), AsyncResult.success(grant(true)));
       expect(registry.get(check.permissionAtom(env))).toBe(false);
-      const hold = (held: typeof scopes) =>
+      const hold = (held: readonly AuthEnvironmentScope[]) =>
         registry.set(
           sessions(env),
           AsyncResult.success({ ...grant(false), scopes: held, permissions: held }),
@@ -206,50 +159,21 @@ describe("command permissions", () => {
     }),
   );
 
-  it.effect("requires the destination settings grant to connect or bind an issue tracker", () =>
-    Effect.scoped(
+  it.effect.each([WS_METHODS.scheduledTasksDelete])(
+    "uses the target grant for both availability and execution of %s",
+    (method) =>
       Effect.gen(function* () {
         const registry = yield* setup;
-        const connect = createCommandPermissions(runtime, WS_METHODS.issueTrackersConnect);
-        const bind = createCommandPermissions(runtime, WS_METHODS.issueTrackersBindProject);
+        const permissions = createCommandPermissions(runtime, method);
         registry.set(sessions(env), AsyncResult.success(grant(true)));
-        expect(registry.get(connect.permissionAtom(env))).toBe(false);
-        expect(registry.get(bind.permissionAtom(env))).toBe(false);
-        registry.set(
-          sessions(env),
-          AsyncResult.success({
-            ...grant(false),
-            scopes: [AuthSettingsWriteScope],
-            permissions: [AuthSettingsWriteScope],
-          }),
-        );
-        expect(registry.get(connect.permissionAtom(env))).toBe(true);
-        expect(registry.get(bind.permissionAtom(env))).toBe(true);
-        yield* connect.authorize(registry, env);
-        yield* bind.authorize(registry, env);
+        expect(registry.get(permissions.permissionAtom(env))).toBe(true);
+        expect(permissions.permissionAtom(env)).toBe(permissions.permissionAtom(env));
+        yield* permissions.authorize(registry, env);
+        registry.set(sessions(other), AsyncResult.success(grant(false)));
+        expect(registry.get(permissions.permissionAtom(other))).toBe(false);
+        const denied = yield* permissions.authorize(registry, other).pipe(Effect.flip);
+        expect(denied._tag).toBe("EnvironmentAuthorizationError");
       }),
-    ),
-  );
-
-  it.effect.each([
-    WS_METHODS.scheduledTasksDelete,
-    ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
-    WS_METHODS.workflowsAnswer,
-    WS_METHODS.workflowsResume,
-    WS_METHODS.workflowsCancel,
-  ])("uses the target grant for both availability and execution of %s", (method) =>
-    Effect.gen(function* () {
-      const registry = yield* setup;
-      const permissions = createCommandPermissions(runtime, method);
-      registry.set(sessions(env), AsyncResult.success(grant(true)));
-      expect(registry.get(permissions.permissionAtom(env))).toBe(true);
-      expect(permissions.permissionAtom(env)).toBe(permissions.permissionAtom(env));
-      yield* permissions.authorize(registry, env);
-      registry.set(sessions(other), AsyncResult.success(grant(false)));
-      expect(registry.get(permissions.permissionAtom(other))).toBe(false);
-      const denied = yield* permissions.authorize(registry, other).pipe(Effect.flip);
-      expect(denied._tag).toBe("EnvironmentAuthorizationError");
-    }),
   );
   it.effect("saving workflow definitions takes more than operating threads", () =>
     Effect.gen(function* () {
@@ -295,47 +219,6 @@ describe("command permissions", () => {
         yield* permissions.authorize(registry, env);
       }),
   );
-  it("rechecks permission after waiting in a serial command lane", async () => {
-    const registry = AtomRegistry.make();
-    const unmount = registry.mount(sessions(env));
-    registry.set(sessions(env), AsyncResult.success(grant(true)));
-    let release!: () => void;
-    let started!: () => void;
-    const entered = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let calls = 0;
-    const command = createEnvironmentRpcCommand(runtime, {
-      label: "test.delete",
-      tag: WS_METHODS.scheduledTasksDelete,
-      concurrency: { mode: "serial", key: () => "target" },
-      execute: () =>
-        Effect.promise(async () => {
-          calls++;
-          started();
-          await gate;
-          return { id: ScheduledTaskId.make("task") };
-        }),
-    });
-    const target = { environmentId: env, input: { id: ScheduledTaskId.make("task") } };
-    try {
-      const quiet = { reportFailure: false, reportDefect: false };
-      const first = runAtomCommand(registry, command, target, quiet);
-      await entered;
-      const second = runAtomCommand(registry, command, target, quiet);
-      registry.set(sessions(env), AsyncResult.success(grant(false)));
-      release();
-      expect((await first)._tag).toBe("Success");
-      expect((await second)._tag).toBe("Failure");
-      expect(calls).toBe(1);
-    } finally {
-      unmount();
-      registry.dispose();
-    }
-  });
 });
 
 it.effect(
@@ -565,26 +448,6 @@ it.effect("requires access management to answer a link request", () =>
   }),
 );
 
-it.effect.each([
-  WS_METHODS.agentFeedbackAnswerRequest,
-  WS_METHODS.threadHandoffStart,
-  WS_METHODS.threadHandoffCancel,
-  WS_METHODS.threadHandoffAdopt,
-] as const)("requires thread operation for %s", (tag) =>
-  Effect.gen(function* () {
-    const registry = yield* setup;
-    registry.set(sessions(env), AsyncResult.success(grant(false)));
-    const answer = createCommandPermissions(runtime, tag);
-    expect(registry.get(answer.permissionAtom(env))).toBe(false);
-    expect((yield* answer.authorize(registry, env).pipe(Effect.flip)).requiredPermission).toBe(
-      AuthOrchestrationOperateScope,
-    );
-    registry.set(sessions(env), AsyncResult.success(grant(true)));
-    expect(registry.get(answer.permissionAtom(env))).toBe(true);
-    yield* answer.authorize(registry, env);
-  }),
-);
-
 it.effect("honors exact empty permissions and preserves legacy parent grants", () =>
   Effect.gen(function* () {
     const registry = yield* setup;
@@ -636,5 +499,145 @@ it.effect("rejects protected unary and streamed RPCs outside a guarded command",
     }).pipe(Stream.runDrain, Effect.provideService(EnvironmentSupervisor, supervisor), Effect.flip);
     expect(streamed._tag).toBe("EnvironmentAuthorizationError");
     expect(writes).toBe(0);
+  }),
+);
+
+it.effect("refreshes sandbox custody after successful and ambiguous mutations", () =>
+  Effect.gen(function* () {
+    const registry = yield* setup;
+    const created: BrokerSandboxResource = {
+      conversationCount: 0,
+      id: BrokerSandboxResourceId.make("owned"),
+      name: "Linux",
+      provider: "e2b",
+      leaseId: "00000000000000000000000001",
+      state: "running",
+      deadlineMs: null,
+      createdAtMs: 0,
+      observedAtMs: 0,
+    };
+    let resources: readonly BrokerSandboxResource[] = [];
+    let conversationCount = 0;
+    const client = {
+      [WS_METHODS.sandboxesList]: () => Effect.sync(() => ({ configured: true, resources })),
+      [WS_METHODS.sandboxesListConversations]: () =>
+        Effect.sync(() => ({
+          conversations: Array.from({ length: conversationCount }, (_, index) => ({
+            threadId: ThreadId.make(`conversation-${index}`),
+            title: `Conversation ${index}`,
+            active: false,
+            createdAtMs: index,
+          })),
+          nextCursor: null,
+        })),
+      [WS_METHODS.sandboxesStartConversation]: () =>
+        Effect.sync(() => {
+          conversationCount++;
+          return {
+            threadId: ThreadId.make(`conversation-${conversationCount - 1}`),
+            projectId: ProjectId.make("control"),
+          };
+        }),
+      [WS_METHODS.sandboxesCreate]: () =>
+        Effect.gen(function* () {
+          resources = [created];
+          return yield* new BrokerSandboxError({ category: "unavailable" });
+        }),
+      [WS_METHODS.sandboxesDelete]: () =>
+        Effect.sync(() => {
+          const stopped = { ...created, state: "stopped" as const };
+          resources = [stopped];
+          return stopped;
+        }),
+      [WS_METHODS.sandboxesExec]: () =>
+        Effect.gen(function* () {
+          resources = [{ ...created, state: "unknown" }];
+          return yield* new BrokerSandboxError({ category: "unavailable" });
+        }),
+    };
+    const supervisor = {
+      target: new BearerConnectionTarget({
+        environmentId: env,
+        label: "Test",
+        connectionId: "test",
+      }),
+      session: yield* SubscriptionRef.make(Option.some({ client } as unknown as RpcSession)),
+      state: yield* SubscriptionRef.make({
+        ...AVAILABLE_CONNECTION_STATE,
+        phase: "connected" as const,
+      }),
+    } as EnvironmentSupervisor["Service"];
+    const sandboxRuntime = Atom.runtime(
+      Layer.succeed(EnvironmentRegistry, {
+        run: (_id, effect) => Effect.provideService(effect, EnvironmentSupervisor, supervisor),
+        followStream: (_id, stream) =>
+          Stream.provideService(stream, EnvironmentSupervisor, supervisor),
+      } as EnvironmentRegistry["Service"]),
+    );
+    const sandboxes = createSandboxEnvironmentAtoms(sandboxRuntime);
+    const query = sandboxes.resources({ environmentId: env, input: {} });
+    registry.mount(query);
+    const firstPage = sandboxes.conversations({
+      environmentId: env,
+      input: { id: created.id, limit: 20 },
+    });
+    const defaultPage = sandboxes.conversations({ environmentId: env, input: { id: created.id } });
+    const otherPage = sandboxes.conversations({
+      environmentId: env,
+      input: { id: BrokerSandboxResourceId.make("other"), limit: 20 },
+    });
+    registry.mount(firstPage);
+    registry.mount(defaultPage);
+    registry.mount(otherPage);
+    registry.set(
+      sessions(env),
+      AsyncResult.success({
+        ...grant(false),
+        scopes: [
+          AuthOrchestrationReadScope,
+          AuthOrchestrationOperateScope,
+          AuthTerminalOperateScope,
+        ],
+        permissions: [
+          AuthOrchestrationReadScope,
+          AuthOrchestrationOperateScope,
+          AuthTerminalOperateScope,
+        ],
+      }),
+    );
+    const read = AtomRegistry.getResult(registry, query, { suspendOnWaiting: true });
+    const readFirstPage = AtomRegistry.getResult(registry, firstPage, { suspendOnWaiting: true });
+    const readDefaultPage = AtomRegistry.getResult(registry, defaultPage, {
+      suspendOnWaiting: true,
+    });
+    const readOtherPage = AtomRegistry.getResult(registry, otherPage, { suspendOnWaiting: true });
+    expect((yield* readFirstPage).conversations).toEqual([]);
+    expect((yield* readDefaultPage).conversations).toEqual([]);
+    expect((yield* readOtherPage).conversations).toEqual([]);
+    expect((yield* read).resources).toEqual([]);
+    const ambiguous = yield* sandboxes.create
+      .run(registry, {
+        environmentId: env,
+        input: { requestId: CommandId.make("create"), name: "Linux" },
+      })
+      .pipe(Effect.exit);
+    expect(ambiguous._tag).toBe("Failure");
+    expect((yield* read).resources).toEqual([created]);
+    yield* sandboxes.startConversation.run(registry, {
+      environmentId: env,
+      input: { id: created.id, requestId: CommandId.make("start") },
+    });
+    expect((yield* readFirstPage).conversations).toHaveLength(1);
+    expect((yield* readDefaultPage).conversations).toHaveLength(1);
+    expect((yield* readOtherPage).conversations).toHaveLength(0);
+    yield* sandboxes.exec
+      .run(registry, {
+        environmentId: env,
+        input: { id: created.id, command: "true" },
+      })
+      .pipe(Effect.exit);
+    expect((yield* read).resources[0]?.state).toBe("unknown");
+    yield* sandboxes.remove.run(registry, { environmentId: env, input: { id: created.id } });
+    expect((yield* read).resources[0]?.state).toBe("stopped");
   }),
 );

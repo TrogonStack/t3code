@@ -1,4 +1,10 @@
-import { CommandId, GitRefName, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  GitRefName,
+  ProviderInstanceId,
+  type ServerSandboxInventory,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
@@ -172,6 +178,7 @@ export interface GuestLaunch {
 export class ManagedWorkspaceSlots extends Context.Service<
   ManagedWorkspaceSlots,
   {
+    readonly inventory: Effect.Effect<ServerSandboxInventory, ManagedWorkspaceError>;
     readonly findProject: (
       projectRoot: string,
     ) => Effect.Effect<ManagedProject | null, ManagedWorkspaceError>;
@@ -350,6 +357,51 @@ const make = Effect.gen(function* () {
       return resolvedProjects;
     }),
   );
+
+  const readInventory = Effect.fn("ManagedWorkspaceSlots.readInventory")(function* () {
+    const configuration = yield* configuredProjects.pipe(Effect.result);
+    const records = yield* sql<Custody>`
+      SELECT ${columnSelection} FROM managed_workspace_slots
+      WHERE released = 0 ORDER BY project_root, thread_id
+    `.pipe(Effect.mapError(custodyError));
+    const now = yield* Clock.currentTimeMillis;
+    const projects: ServerSandboxInventory["projects"] =
+      configuration._tag === "Failure"
+        ? []
+        : configuration.success.map((project) => ({
+            projectRoot: project.projectRoot,
+            repository: project.repository,
+            poolRoot: project.poolRoot,
+            slotCount: project.slotCount,
+            execution: project.guest === undefined ? "host" : "darwin_vm",
+            profile: project.guest?.profile ?? null,
+            providerInstanceId: project.guest?.providerInstanceId ?? null,
+          }));
+    return {
+      configured: Option.isSome(operatorFile),
+      configurationStatus:
+        platform === "win32"
+          ? "unsupported"
+          : configuration._tag === "Failure"
+            ? "error"
+            : Option.isNone(operatorFile)
+              ? "not-configured"
+              : "ready",
+      projects,
+      workspaces: records.map((record) => ({
+        threadId: record.threadId,
+        projectRoot: record.projectRoot,
+        repository: record.repository,
+        branch: record.branch,
+        path: record.path,
+        execution: record.guestConfig === null ? "host" : "darwin_vm",
+        guestState: record.guestState,
+        leaseId: record.guestLeaseId,
+        deadlineMs: record.guestDeadlineMs,
+        expired: record.guestDeadlineMs !== null && record.guestDeadlineMs <= now,
+      })),
+    } satisfies ServerSandboxInventory;
+  });
 
   const findProject = Effect.fn("ManagedWorkspaceSlots.findProject")(function* (
     projectRoot: string,
@@ -715,6 +767,7 @@ const make = Effect.gen(function* () {
     const roots = yield* sql<{ readonly root: string }>`
       SELECT path AS root FROM managed_workspace_slots
       WHERE guest_config IS NOT NULL AND released = 0 AND path IS NOT NULL
+      UNION SELECT control_root AS root FROM broker_sandbox_conversations
     `.pipe(Effect.mapError(custodyError));
     const projects = yield* configuredProjects;
     const protectedRoots = [
@@ -918,6 +971,7 @@ const make = Effect.gen(function* () {
   );
 
   return ManagedWorkspaceSlots.of({
+    inventory: readInventory(),
     findProject,
     acquire,
     rollback,

@@ -73,5 +73,7 @@ Each entry uses these sections:
   active, [#208](https://github.com/TrogonStack/t3code/pull/208)
 - **0050** [Pullfrog reviews pull requests](./0050-pullfrog-reviews-pull-requests.md)
   active, [#276](https://github.com/TrogonStack/t3code/pull/276)
-- **0051** [The update button rebuilds a local build from its checkout](./0051-the-update-button-rebuilds-from-source.md)
+- **0051** [Coordinate work across workspace projects](./0051-coordination-projects.md)
+  active, [#289](https://github.com/TrogonStack/t3code/pull/289)
+- **0052** [The update button rebuilds a local build from its checkout](./0052-the-update-button-rebuilds-from-source.md)
   active, [#290](https://github.com/TrogonStack/t3code/pull/290)

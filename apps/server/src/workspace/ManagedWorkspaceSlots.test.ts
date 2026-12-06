@@ -402,3 +402,145 @@ if (argv[2] === "create") {
       }).pipe(Effect.provide(slotsLayer));
     }).pipe(Effect.provide(fixtureLayer)),
 );
+
+it.live(
+  "lists reservations without launching helpers and retains them when configuration is unreadable",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sql = yield* SqlClient.SqlClient;
+      yield* runForkMigrations();
+      const fixture = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-sandbox-inventory-" }),
+      );
+      const projectRoot = path.join(fixture, "project");
+      const poolRoot = path.join(fixture, "pool");
+      const poolConfig = path.join(fixture, "pool.json");
+      const operator = path.join(fixture, "operator.json");
+      const binary = path.join(fixture, "must-not-execute");
+      yield* fs.makeDirectory(projectRoot);
+      yield* fs.makeDirectory(poolRoot);
+      yield* fs.writeFileString(binary, "not an executable");
+      yield* fs.writeFileString(poolConfig, JSON.stringify({ root: poolRoot, slot_count: 3 }));
+      const guest = {
+        binary,
+        profile: "test-darwin",
+        image: `registry.example/guest@sha256:${"a".repeat(64)}`,
+        providerInstanceId: "acpRegistry-test",
+        command: "/private/provider-command",
+        args: ["private-launch-argument"],
+      };
+      yield* fs.writeFileString(
+        operator,
+        JSON.stringify({
+          projects: [{ projectRoot, poolConfig, binary, repository: "repo", guest }],
+        }),
+      );
+      for (const [threadId, state, deadline, released] of [
+        ["expired", "ready", 1, 0],
+        ["preparing", "creating", null, 0],
+        ["current", "ready", 4_000_000_000_000, 0],
+        ["released", "stopped", null, 1],
+      ] as const) {
+        yield* sql`
+        INSERT INTO managed_workspace_slots (
+          reservation_id, thread_id, preparation_id, project_root, binary, pool_config,
+          pool_root, slot_count, repository, commit_sha, branch, path, released,
+          guest_config, guest_state, guest_lease_id, guest_deadline_ms
+        ) VALUES (
+          ${threadId}, ${threadId}, 'preparation', ${projectRoot}, ${binary}, ${poolConfig},
+          ${poolRoot}, 3, 'repo', ${"a".repeat(40)}, 'branch',
+          ${state === "creating" ? null : path.join(poolRoot, "slots", threadId)}, ${released},
+          ${JSON.stringify(guest)}, ${state}, ${deadline === null ? null : threadId}, ${deadline}
+        )
+      `;
+      }
+      const config = ConfigProvider.layer(
+        ConfigProvider.fromUnknown({ T3CODE_MANAGED_WORKSPACE_CONFIG: operator }),
+      );
+      const inventory = yield* Effect.gen(function* () {
+        return yield* (yield* ManagedWorkspaceSlots.ManagedWorkspaceSlots).inventory;
+      }).pipe(Effect.provide(ManagedWorkspaceSlots.layer.pipe(Layer.provide(config))));
+      assert.equal(inventory.configurationStatus, "ready");
+      assert.deepEqual(inventory.projects, [
+        {
+          projectRoot,
+          repository: "repo",
+          poolRoot,
+          slotCount: 3,
+          execution: "darwin_vm",
+          profile: "test-darwin",
+          providerInstanceId: ProviderInstanceId.make("acpRegistry-test"),
+        },
+      ]);
+      assert.deepEqual(
+        inventory.workspaces.map(({ threadId, guestState, expired }) => ({
+          threadId,
+          guestState,
+          expired,
+        })),
+        [
+          { threadId: ThreadId.make("current"), guestState: "ready", expired: false },
+          { threadId: ThreadId.make("expired"), guestState: "ready", expired: true },
+          { threadId: ThreadId.make("preparing"), guestState: "creating", expired: false },
+        ],
+      );
+      assert.isNull(inventory.workspaces[2]!.path);
+      assert.notInclude(JSON.stringify(inventory), "private-launch-argument");
+      assert.notInclude(JSON.stringify(inventory), "/private/provider-command");
+      assert.notInclude(JSON.stringify(inventory), "must-not-execute");
+
+      yield* fs.writeFileString(operator, "invalid config");
+      const recovery = yield* Effect.gen(function* () {
+        return yield* (yield* ManagedWorkspaceSlots.ManagedWorkspaceSlots).inventory;
+      }).pipe(Effect.provide(ManagedWorkspaceSlots.layer.pipe(Layer.provide(config))));
+      assert.equal(recovery.configurationStatus, "error");
+      assert.deepEqual(recovery.projects, []);
+      assert.deepEqual(recovery.workspaces, inventory.workspaces);
+
+      const unconfigured = yield* Effect.gen(function* () {
+        return yield* (yield* ManagedWorkspaceSlots.ManagedWorkspaceSlots).inventory;
+      }).pipe(
+        Effect.provide(
+          ManagedWorkspaceSlots.layer.pipe(
+            Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
+          ),
+        ),
+      );
+      assert.equal(unconfigured.configurationStatus, "not-configured");
+      assert.isFalse(unconfigured.configured);
+      assert.deepEqual(unconfigured.workspaces, inventory.workspaces);
+    }).pipe(Effect.provide(fixtureLayer), Effect.scoped),
+);
+
+it.effect(
+  "protects sandbox conversation control roots and their aliases from host workspace access",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sql = yield* SqlClient.SqlClient;
+      yield* runForkMigrations();
+      const fixture = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-control-guard-" }),
+      );
+      const control = path.join(fixture, "control");
+      const alias = path.join(fixture, "alias");
+      yield* fs.makeDirectory(control);
+      yield* fs.symlink(control, alias);
+      yield* sql`INSERT INTO broker_sandbox_conversations (thread_id,resource_id,request_id,project_id,provider_instance_id,control_root,created_at_ms) VALUES ('thread','sandbox','request','project','agent',${control},0)`;
+      const service = yield* ManagedWorkspaceSlots.ManagedWorkspaceSlots.pipe(
+        Effect.provide(
+          ManagedWorkspaceSlots.layer.pipe(
+            Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
+          ),
+        ),
+      );
+      assert.isTrue(yield* service.isGuestWorkspacePath(control));
+      assert.isTrue(yield* service.isGuestWorkspacePath(path.join(control, "future-file")));
+      assert.isTrue(yield* service.isGuestWorkspacePath(path.join(alias, "future-file")));
+      assert.isTrue(yield* service.isGuestWorkspacePath(fixture, "subtree"));
+      assert.isFalse(yield* service.isGuestWorkspacePath(path.join(fixture, "unrelated")));
+    }).pipe(Effect.provide(fixtureLayer)),
+);
