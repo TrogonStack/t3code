@@ -24,12 +24,12 @@ export const orchestrationEventsProcessedTotal = Metric.counter(
   },
 );
 
-export const orchestrationCommandsTotal = Metric.counter("t3_orchestration_commands_total", {
+const orchestrationCommandsTotal = Metric.counter("t3_orchestration_commands_total", {
   description: "Total orchestration commands dispatched, by outcome.",
   incremental: true,
 });
 
-export const orchestrationCommandDuration = Metric.timer("t3_orchestration_command_duration", {
+const orchestrationCommandDuration = Metric.timer("t3_orchestration_command_duration", {
   description: "Orchestration command handling duration, excluding thread dispatch lock wait.",
 });
 

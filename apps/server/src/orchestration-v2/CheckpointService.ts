@@ -35,10 +35,10 @@ import { GUEST_CHECKPOINT_RESTORE_OPERATION } from "../checkpointing/GuestGitChe
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { guestWorkspacePath } from "../workspace/GuestWorkspacePaths.ts";
 import * as ManagedGuestWorkspace from "../workspace/ManagedGuestWorkspace.ts";
+import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as WorkspaceHostAccess from "../workspace/WorkspaceHostAccess.ts";
 
-const CHECKPOINT_REFS_PREFIX = "refs/t3/orchestration-v2/checkpoints";
 const ROOT_CHECKPOINT_SCOPE_NAME = "root";
 // The provider turn waits on the baseline, so a workspace too slow for this starts without one.
 // It bounds a copy and the snapshot each; waiting on the lock lets a capture finish the same ref.

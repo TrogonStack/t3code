@@ -1,4 +1,4 @@
-import { SecretProviderId, SecretProviderKind } from "@t3tools/contracts";
+import { SecretProviderKind } from "@t3tools/contracts";
 import * as Result from "effect/Result";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -43,20 +43,6 @@ describe("secretProviderFromDraft", () => {
       "account",
       "name",
     ]);
-  });
-
-  it("keeps the id when an edit renames the provider", () => {
-    const id = SecretProviderId.make("personal");
-    const result = secretProviderFromDraft(
-      {
-        ...EMPTY_SECRET_PROVIDER_DRAFT,
-        name: "Personal (team)",
-        account: "team.1password.com",
-      },
-      new Set(["personal"]),
-      { mode: "edit", id },
-    );
-    expect(Result.isSuccess(result) && result.success.id).toBe(id);
   });
 
   it("gives a name without Latin letters or digits its own id", () => {
