@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #MISE description="Resolve the published desktop tag and check for its installer"
 set -euo pipefail
-if [[ "$TAG" != v* ]]; then
-  echo "::error::Expected a v-prefixed desktop CalVer tag."
+if [[ "$TAG" != t3code@v* ]]; then
+  echo "::error::Expected a t3code@v-prefixed desktop CalVer tag."
   exit 1
 fi
-version=${TAG#v}
+version=${TAG#t3code@v}
 node "$MISE_PROJECT_ROOT/.config/mise/lib/fork-desktop-calver.mjs" validate "$version"
 release=$(gh release view "$TAG" --json isDraft,isPrerelease,assets)
 jq -e '.isDraft == false and .isPrerelease == false' <<<"$release" >/dev/null

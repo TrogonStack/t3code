@@ -17,10 +17,10 @@ fi
 
 source_ref=$COMMIT_SHA
 if [[ -n "$REQUESTED_REF" ]]; then
-  source_ref="refs/tags/v$VERSION"
+  source_ref="refs/tags/t3code@v$VERSION"
 fi
 if [[ "$GITHUB_EVENT_NAME" == release ]]; then
-  test "$RELEASE_TAG" = "v$VERSION"
+  test "$RELEASE_TAG" = "t3code@v$VERSION"
   test "$COMMIT_SHA" = "$GITHUB_SHA"
 fi
 

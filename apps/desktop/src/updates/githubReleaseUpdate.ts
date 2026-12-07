@@ -14,9 +14,12 @@ const Release = Schema.Struct({
 });
 
 const decodeReleaseTag = Schema.decodeUnknownEffect(
-  Schema.String.check(
-    Schema.isPattern(/^v[1-9]\d{3}\.(?:1[0-2]|[1-9])(?:0[1-9]|[12]\d|3[01])\.(?:0|[1-9]\d*)$/),
-  ),
+  Schema.TemplateLiteralParser([
+    forkBranding.releaseTagPrefix,
+    Schema.String.check(
+      Schema.isPattern(/^[1-9]\d{3}\.(?:1[0-2]|[1-9])(?:0[1-9]|[12]\d|3[01])\.(?:0|[1-9]\d*)$/),
+    ),
+  ]),
 );
 
 export const checkGitHubReleaseUpdate = Effect.fn("desktop.updates.checkGitHubReleaseUpdate")(
@@ -30,8 +33,7 @@ export const checkGitHubReleaseUpdate = Effect.fn("desktop.updates.checkGitHubRe
     const release = yield* HttpClientResponse.schemaBodyJson(Release)(response);
     if (release.prerelease || release.draft) return { _tag: "NoRelease" } as const;
 
-    const tag = yield* decodeReleaseTag(release.tag_name);
-    const version = tag.slice(1);
+    const [, version] = yield* decodeReleaseTag(release.tag_name);
     if (compareSemverVersions(version, currentVersion) <= 0) return { _tag: "Current" } as const;
     const file = `${forkBranding.name.replaceAll(/\s+/g, "-")}-${version}-arm64.dmg`;
     if (
@@ -44,7 +46,7 @@ export const checkGitHubReleaseUpdate = Effect.fn("desktop.updates.checkGitHubRe
     return {
       _tag: "Available",
       version,
-      downloadUrl: `${forkBranding.repositoryUrl}/releases/download/${tag}/${file}`,
+      downloadUrl: `${forkBranding.repositoryUrl}/releases/download/${release.tag_name}/${file}`,
     } as const;
   },
   Effect.timeout("15 seconds"),

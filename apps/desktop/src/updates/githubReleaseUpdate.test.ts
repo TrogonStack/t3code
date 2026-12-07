@@ -7,7 +7,12 @@ import { checkGitHubReleaseUpdate } from "./githubReleaseUpdate.ts";
 const version = "2026.1207.10";
 const file = `TrogonAi-Code-Desktop-${version}-arm64.dmg`;
 const asset = { name: file, state: "uploaded", size: 100 };
-const release = { tag_name: `v${version}`, draft: false, prerelease: false, assets: [asset] };
+const release = {
+  tag_name: `t3code@v${version}`,
+  draft: false,
+  prerelease: false,
+  assets: [asset],
+};
 
 function check(currentVersion: string, body: unknown = release, status = 200) {
   const client = HttpClient.make((request) => {
@@ -27,7 +32,7 @@ describe("GitHub desktop release updates", () => {
       assert.deepEqual(found, {
         _tag: "Available",
         version,
-        downloadUrl: `https://github.com/TrogonStack/t3code/releases/download/v${version}/${file}`,
+        downloadUrl: `https://github.com/TrogonStack/t3code/releases/download/t3code@v${version}/${file}`,
       });
       assert.deepEqual(yield* check(version), { _tag: "Current" });
       assert.deepEqual(yield* check("2027.101.0"), { _tag: "Current" });
@@ -56,7 +61,9 @@ describe("GitHub desktop release updates", () => {
       });
       assert.deepEqual(yield* check(version, { ...release, draft: true }), { _tag: "NoRelease" });
       assert.isTrue(yield* Effect.isFailure(check(version, {}, 403)));
-      assert.isTrue(yield* Effect.isFailure(check(version, { ...release, tag_name: "../other" })));
+      for (const tag_name of [`v${version}`, "t3code@v../other", "t3code@v2026.1307.0"]) {
+        assert.isTrue(yield* Effect.isFailure(check(version, { ...release, tag_name })));
+      }
     }),
   );
 });

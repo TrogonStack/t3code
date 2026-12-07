@@ -4,13 +4,15 @@
   "release-type": "simple",
   "bump-minor-pre-major": true,
   "bump-patch-for-minor-pre-major": false,
-  "include-component-in-tag": false,
+  "include-component-in-tag": true,
+  "tag-separator": "@",
   "include-v-in-tag": true,
   "draft": false,
   "draft-pull-request": false,
   "prerelease": false,
   "packages": {
     ".": {
+      "component": "t3code",
       "initial-version": "2026.1206.0",
       "changelog-path": "docs/fork/desktop-changelog.md"
     }
