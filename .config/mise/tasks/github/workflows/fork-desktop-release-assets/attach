@@ -3,7 +3,7 @@
 set -euo pipefail
 dmg="desktop-dmg/TrogonAi-Code-Desktop-$VERSION-arm64.dmg"
 test -s "$dmg"
-tag="v$VERSION"
+tag="t3code@v$VERSION"
 sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$tag" --jq .sha)
 if [[ "$sha" != "$RELEASE_SHA" ]]; then
   echo "::error::The release tag moved after packaging."
