@@ -14,7 +14,7 @@ The installer is written to `release/desktop-build/`.
 
 To request a release, set `packages["."].release-as` in [the release-please config](../../.github/release-please-config.json) and merge the request to `main`. Use the UTC release date as `YYYY.MDD.N` with an unpadded month, a two-digit day, and a counter starting at zero each day. For example, two releases on December 6 would be `2026.1206.0` and `2026.1206.1`. Leave the field absent until the first release is wanted.
 
-Review the version and changelog in the release PR. Merging it lets the Releaser GitHub App publish the tag and release. The packaging workflow builds the tagged commit, checks the bundle, and attaches the DMG. Verify the release asset is present before sharing the download link. To retry delivery for an existing release, run **Deliver fork desktop release** from `main` with its `vYYYY.MDD.N` tag. This build uses ad hoc signing. Install subsequent releases by replacing the app with the copy in the new DMG.
+Review the version and changelog in the release PR. Merging it lets the Releaser GitHub App publish the tag and release. The packaging workflow builds the tagged commit, checks the bundle, and attaches the DMG. Verify the release asset is present before sharing the download link. To retry delivery for an existing release, run **Deliver fork desktop release** from `main` with its `t3code@vYYYY.MDD.N` tag. This build uses ad hoc signing. Install subsequent releases by replacing the app with the copy in the new DMG.
 
 ## Channels and triggers
 
