@@ -380,13 +380,17 @@ function bootstrapTitlePlugin(): Plugin {
       development = !config.isProduction;
     },
     transformIndexHtml(html) {
-      if (isTrogonDesktop) return html.replaceAll("T3 Code", TROGONAI_DESKTOP.name);
+      const appName = isTrogonDesktop ? TROGONAI_DESKTOP.name : "T3 Code";
       const stageLabel = resolveWebAppStageLabel({
         hostedAppChannel: configuredHostedAppChannel,
         development,
       });
-      const title = formatAppDisplayName({ baseName: "T3 Code", stageLabel });
-      return html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
+      const title = isTrogonDesktop
+        ? appName
+        : formatAppDisplayName({ baseName: appName, stageLabel });
+      return html
+        .replace("__T3CODE_BOOT_TITLE__", title)
+        .replaceAll("__T3CODE_BOOT_APP_NAME__", appName);
     },
   };
 }

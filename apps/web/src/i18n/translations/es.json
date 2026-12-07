@@ -21495,7 +21495,7 @@
   "5d79960ab601b701": "Elegir atajo",
   "2fbd421139ce3c29": "Atrás",
   "c4828c33d09ed09c": "Adelante",
-  "18600b36873c0a35": "Inicio de T3 Code",
+  "1b8d12f1c3904289": ["Inicio de ", ["appName"]],
   "5d951bbad16901a1": "Fijados",
   "263a68303cccdf1c": ["Acciones de ", ["name"]],
   "a19edfd5d4a6b98f": "Proyectos pospuestos",

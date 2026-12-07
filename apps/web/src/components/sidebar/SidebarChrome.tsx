@@ -1,5 +1,4 @@
-import { APP_WORDMARK_LABEL } from "../../branding";
-import { isTrogonDesktop, TROGONAI_DESKTOP } from "@t3tools/shared/desktopDistribution";
+import { APP_BASE_NAME, APP_WORDMARK_LABEL } from "../../branding";
 import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
@@ -176,7 +175,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
   const gt = useGT();
   return (
     <Link
-      aria-label={isTrogonDesktop ? TROGONAI_DESKTOP.name : gt`T3 Code home`}
+      aria-label={gt`${{ appName: APP_BASE_NAME }} home`}
       className={cn(
         "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
         onBackdrop ? "text-white" : "text-foreground",

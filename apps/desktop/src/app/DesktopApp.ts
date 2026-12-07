@@ -152,7 +152,7 @@ const handleFatalStartupError = Effect.fn("desktop.startup.handleFatalStartupErr
   const wasQuitting = yield* Ref.getAndSet(state.quitting, true);
   if (!wasQuitting) {
     yield* electronDialog.showErrorBox(
-      m(msg("T3 Code failed to start")).replace("T3 Code", desktopProductName),
+      m(msg`${{ appName: desktopProductName }} failed to start`),
       `Stage: ${stage}\n${message}${detail}`,
     );
   }

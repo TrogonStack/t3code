@@ -21524,7 +21524,7 @@
   "5d79960ab601b701": "Escolher atalho",
   "2fbd421139ce3c29": "Voltar",
   "c4828c33d09ed09c": "Avançar",
-  "18600b36873c0a35": "Início do T3 Code",
+  "1b8d12f1c3904289": ["Início do ", ["appName"]],
   "5d951bbad16901a1": "Fixadas",
   "263a68303cccdf1c": ["Ações de ", ["name"]],
   "a19edfd5d4a6b98f": "Projetos adiados",

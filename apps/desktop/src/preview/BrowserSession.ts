@@ -197,19 +197,10 @@ const mediaRequestMessage = (devices: ReadonlyArray<MediaDevice>, origin: string
 
 const mediaBlockedMessage = (devices: ReadonlyArray<MediaDevice>): string =>
   devices.length === 2
-    ? m(msg("macOS blocked T3 Code from using your camera and microphone")).replace(
-        "T3 Code",
-        desktopProductName,
-      )
+    ? m(msg`macOS blocked ${{ appName: desktopProductName }} from using your camera and microphone`)
     : devices[0] === "microphone"
-      ? m(msg("macOS blocked T3 Code from using your microphone")).replace(
-          "T3 Code",
-          desktopProductName,
-        )
-      : m(msg("macOS blocked T3 Code from using your camera")).replace(
-          "T3 Code",
-          desktopProductName,
-        );
+      ? m(msg`macOS blocked ${{ appName: desktopProductName }} from using your microphone`)
+      : m(msg`macOS blocked ${{ appName: desktopProductName }} from using your camera`);
 
 /**
  * macOS gates capture devices per app and lists an app under Privacy & Security
@@ -606,9 +597,7 @@ ${{ url: truncateForPrompt(url) }}`),
                         electronDialog.showErrorBox(
                           m(msg`Could not trust the certificate for ${{ host }}`),
                           m(
-                            msg(
-                              "T3 Code could not save this approval, so the page stays blocked. Check that the disk is not full and its data folder is writable, then try again.",
-                            ),
+                            msg`${{ appName: desktopProductName }} could not save this approval, so the page stays blocked. Check that the disk is not full and its data folder is writable, then try again.`,
                           ),
                         ),
                       ),
@@ -828,10 +817,8 @@ ${{ url: truncateForPrompt(url) }}`),
                             buttons: [m(msg("OK"))],
                             message: mediaBlockedMessage(blocked),
                             detail: m(
-                              msg(
-                                "Allow T3 Code in System Settings › Privacy & Security, then restart T3 Code.",
-                              ),
-                            ).replaceAll("T3 Code", desktopProductName),
+                              msg`Allow ${{ appName: desktopProductName }} in System Settings › Privacy & Security, then restart ${{ appName: desktopProductName }}.`,
+                            ),
                           },
                           previewHostWindow(requester),
                         )

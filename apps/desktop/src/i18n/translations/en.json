@@ -1,20 +1,24 @@
 {
-  "eb8939d7f18bd058": "T3 Code failed to start",
+  "65d4bc196fd81a0c": [["appName"], " failed to start"],
   "eb7a98801da6a8d7": "This T3 home is unavailable",
   "0d4569fb5cff90e0": "Checking for a newer version…",
   "be924a534cb8ecc5": ["Version ", ["version"], " is available. It can contain a fix."],
   "72dea87608e4858d": ["Update to ", ["version"]],
-  "f5d6ce2d99bfd656": [
+  "cd210c6ef966634d": [
     "Downloading ",
     ["version"],
-    ". T3 Code restarts when the download is done."
+    ". ",
+    ["appName"],
+    " restarts when the download is done."
   ],
-  "0bd4046617777107": [
+  "c41232066d357813": [
     "Downloading ",
     ["version"],
     " (",
     ["percent"],
-    "%). T3 Code restarts when the download is done."
+    "%). ",
+    ["appName"],
+    " restarts when the download is done."
   ],
   "bf2b26aeee1552f1": [
     "Version ",
@@ -24,15 +28,21 @@
   "518893f91e445430": ["Download ", ["version"]],
   "60372d4553a730fd": "Get a different version from the releases page.",
   "c53bda742e62e95f": "Open releases",
-  "d9798df2bfdb7606": "Your organization's managed policy stopped T3 Code from starting. Send the details below to your IT administrator.",
-  "c92718b6fe31d19d": "T3 Code could not start",
+  "ba48b3522bf113ea": [
+    "Your organization's managed policy stopped ",
+    ["appName"],
+    " from starting. Send the details below to your IT administrator."
+  ],
+  "ab2be87aefb7cd2e": [["appName"], " could not start"],
   "2a1bb6d6e945a5e9": "Copy details",
   "36376190a4b2e0fa": "Quit",
   "8ac85f6f6b935f15": "The server wrote no output.",
-  "c7854618856ecd2f": [
+  "7e2630622a455d35": [
     "Version ",
     ["version"],
-    ". T3 Code tries again in the background. Logs: ",
+    ". ",
+    ["appName"],
+    " tries again in the background. Logs: ",
     ["logDir"]
   ],
   "4f12f349194f1c68": "WSL backend is still unavailable",
@@ -76,17 +86,17 @@
   "bec9cd92b8557fb9": "Set up Accessibility",
   "b4083a48aa3b4572": "Set up Full Disk Access",
   "399c67c8d01fcfa7": "Close permission helper",
-  "66f4021184b218f3": "↑ Drag T3 Code into the list above",
-  "0ba0dfc92fae4ea6": "Drag T3 Code to System Settings, or click to reveal in Finder",
+  "50b0934ec6b10829": ["↑ Drag ", ["appName"], " into the list above"],
+  "ea9fe067437bddfb": ["Drag ", ["appName"], " to System Settings, or click to reveal in Finder"],
   "8930286b4c6e67d8": "No trusted authority issued this certificate.",
   "fafa28a9a0c86ad8": "This certificate is not for this address.",
   "534feb3050ddeb82": "This certificate has expired or is not valid yet.",
   "b5c3a0e2519a5be0": [["origin"], " wants to use your camera and microphone"],
   "b1ae3d5ae4066f18": [["origin"], " wants to use your microphone"],
   "fae6dfa023d0a4a4": [["origin"], " wants to use your camera"],
-  "30a8ef3bc97aaaae": "macOS blocked T3 Code from using your camera and microphone",
-  "124158efd50f261b": "macOS blocked T3 Code from using your microphone",
-  "f000bce73720651f": "macOS blocked T3 Code from using your camera",
+  "bca8bf5dc44e55da": ["macOS blocked ", ["appName"], " from using your camera and microphone"],
+  "7554ed445a535657": ["macOS blocked ", ["appName"], " from using your microphone"],
+  "58ace1b3ed8db1ca": ["macOS blocked ", ["appName"], " from using your camera"],
   "c345d00924a92be1": "Open",
   "744985ab3a0d1e4e": "Cancel",
   "7fbe6d61df6b59b8": ["Open this ", ["protocol"], " link?"],
@@ -99,13 +109,22 @@
   "b6885e2f5a4dda1a": ["Fingerprint: ", ["fingerprint"]],
   "adb80c5e0028772a": "Trust it only if you know this certificate belongs to the site. Clearing this browser profile's cookies forgets it.",
   "08b5d738539b7463": ["Could not trust the certificate for ", ["host"]],
-  "ee00a5e4bf95c9bf": "T3 Code could not save this approval, so the page stays blocked. Check that the disk is not full and its data folder is writable, then try again.",
+  "a7e2919c69d8f523": [
+    ["appName"],
+    " could not save this approval, so the page stays blocked. Check that the disk is not full and its data folder is writable, then try again."
+  ],
   "68efd8afc5acda41": "Allow",
   "b99b41c2bbd45a69": "Block",
   "50f30c68d9047924": [["origin"], " wants to know your location"],
   "d2531b5fc19c58b3": [["origin"], " wants to see text and images copied to the clipboard"],
   "e65bbe9fcd576a10": "OK",
-  "3e5d36d1fd7f2bf4": "Allow T3 Code in System Settings › Privacy & Security, then restart T3 Code.",
+  "7b2d0026068d234f": [
+    "Allow ",
+    ["appName"],
+    " in System Settings › Privacy & Security, then restart ",
+    ["appName"],
+    "."
+  ],
   "2605288cfd106cc8": ["Preview · ", ["title"]],
   "5fc83e63e028cfed": "Browser preview",
   "9a977b37cce7d9ea": "Unnamed passkey",
