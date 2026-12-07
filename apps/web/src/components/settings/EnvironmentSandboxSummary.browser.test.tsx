@@ -89,6 +89,7 @@ const environment: EnvironmentPresentation = {
   label: "E2B controller",
   displayUrl: "https://controller.example",
   relayManaged: false,
+  pinned: false,
   entry: {
     target: new BearerConnectionTarget({
       environmentId: id,
@@ -162,6 +163,7 @@ function SavedManagerRow({ entry = environment }: { entry?: EnvironmentPresentat
       environment={entry}
       removingEnvironmentId={null}
       onSetEnabled={() => {}}
+      onSetPinned={() => {}}
       onRemove={() => {}}
       onAddRoute={() => {}}
     />
