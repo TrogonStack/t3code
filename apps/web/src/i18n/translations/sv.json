@@ -13051,7 +13051,8 @@
     ]
   ],
   "e91952ce5869d80c": "nu",
-  "edf393ff951b533a": "Välkommen till T3 Code",
+  "851f15eec2ea8e4e": ["Välkommen till ", { "i": 1, "v": "v" }],
+  "b6ec3f8644d779ae": "Inofficiell förgrening av T3 Code som underhålls oberoende. T3 Tools, Inc. är inte knutet till projektet och står inte bakom det.",
   "85e54785ad23f0a9": [
     "Konfigurerar",
     " ",
@@ -13100,12 +13101,10 @@
   "41c978af6006ea19": "Fler agenter i ACP Registry",
   "2e2db5059c528f47": "Bläddra",
   "53d6f3510e1d2505": "Ta med dina projekt",
-  "01c6bbc1f4d6794d": [
-    "T3 Code kan läsa din sessionshistorik från ",
-    {
-      "i": 1,
-      "v": "v"
-    },
+  "9a104df0a71d6dd8": [
+    { "i": 1, "v": "v" },
+    " kan läsa din sessionshistorik från ",
+    { "i": 2, "v": "v" },
     " för att hitta mapparna du arbetat i och deras git-remotes."
   ],
   "f38cfff76578bff1": "Hitta mina projekt",
@@ -19268,7 +19267,11 @@
   "4caaafb5bd6e5556": "Juridiskt",
   "3f03f3e80b3c8c28": "Hur vi hanterar dina data, inklusive de pseudonyma produktanvändningsdata som T3 Code samlar in.",
   "839480a750be0623": ["Hur vi hanterar dina data. ", ["telemetryOff"]],
-  "54519fa37a8ba2b2": "Meddelanden för beroenden, resurser och valfria verktyg som T3 Code använder.",
+  "99c700648a053a4c": [
+    "Meddelanden för beroenden, resurser och valfria verktyg som ",
+    ["appName"],
+    " använder."
+  ],
   "e39a57514be028e9": "Granska",
   "7c0512387c3a42ea": "Stable",
   "3476687eaa175b32": "Nightly",

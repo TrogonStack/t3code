@@ -12,6 +12,8 @@ import * as Hash from "effect/Hash";
 import pkg from "./package.json" with { type: "json" };
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 
+import { TROGONAI_DESKTOP } from "@t3tools/shared/desktopDistribution";
+import { forkDesktopWebIcons } from "../../scripts/lib/fork-desktop-web-icons";
 import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
 import { cliTestFiles } from "../../scripts/lib/cli-test-files";
@@ -24,6 +26,8 @@ import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.lo
 
 const repoEnv = loadRepoEnv();
 Object.assign(process.env, repoEnv);
+
+const isTrogonDesktop = process.env.T3CODE_DESKTOP_DISTRIBUTION === "trogonai";
 
 // Signal single-origin dev explicitly; loadRepoEnv can restore deleted URL keys from .env.
 const isSingleOriginDev = process.env.T3CODE_SINGLE_ORIGIN_DEV === "1";
@@ -376,6 +380,7 @@ function bootstrapTitlePlugin(): Plugin {
       development = !config.isProduction;
     },
     transformIndexHtml(html) {
+      if (isTrogonDesktop) return html.replaceAll("T3 Code", TROGONAI_DESKTOP.name);
       const stageLabel = resolveWebAppStageLabel({
         hostedAppChannel: configuredHostedAppChannel,
         development,
@@ -414,6 +419,7 @@ export default defineConfig(({ command, mode }) => {
     assetsInclude: ["**/*.wasm"],
     plugins: [
       bootstrapTitlePlugin(),
+      isTrogonDesktop ? forkDesktopWebIcons(TROGONAI_DESKTOP.name) : undefined,
       devCompressionPlugin(),
       chunkCycleGuardPlugin(),
       dropUnreferencedAssetsPlugin(),
@@ -452,6 +458,7 @@ export default defineConfig(({ command, mode }) => {
       ],
     },
     define: {
+      __TROGONAI_DESKTOP__: JSON.stringify(isTrogonDesktop),
       "import.meta.env.VITE_WS_URL": JSON.stringify(configuredWsUrl ?? ""),
       // Override .env URLs with empty values in single-origin dev so clients use window.location.origin.
       "import.meta.env.VITE_HTTP_URL": JSON.stringify(configuredHttpUrl ?? ""),

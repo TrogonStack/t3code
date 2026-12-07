@@ -1,3 +1,4 @@
+import { isTrogonDesktop, TROGONAI_DESKTOP } from "@t3tools/shared/desktopDistribution";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
@@ -38,7 +39,13 @@ import { createModelSelection, pickModelSelection } from "@t3tools/shared/model"
 import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
-import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
+import {
+  UPSTREAM_APP_NAME,
+  APP_BASE_NAME,
+  APP_VERSION,
+  HOSTED_APP_CHANNEL,
+  HOSTED_APP_CHANNEL_LABEL,
+} from "../../branding";
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
@@ -2531,7 +2538,12 @@ export function AboutSettingsPanel() {
   const telemetryOff = managedTelemetryOffMessage(primaryPolicy, messages);
   return (
     <SettingsPageContainer>
-      <SettingsSection id="about" title={gt`App`}>
+      <SettingsSection id="about" title={isTrogonDesktop ? TROGONAI_DESKTOP.name : gt`App`}>
+        {isTrogonDesktop ? (
+          <SettingsRow
+            title={gt`Unofficial fork of T3 Code, independently maintained. T3 Tools, Inc. has no affiliation with this project and does not endorse it.`}
+          />
+        ) : null}
         {primaryPolicy ? (
           <SettingsRow
             title={gt`Organization`}
@@ -2580,9 +2592,11 @@ export function AboutSettingsPanel() {
         <SettingsRow
           {...setting("privacy-policy")}
           description={
-            telemetryOff === undefined
-              ? gt`How we handle your data, including the pseudonymous product usage data T3 Code collects.`
-              : gt`How we handle your data. ${{ telemetryOff }}`
+            isTrogonDesktop
+              ? UPSTREAM_APP_NAME
+              : telemetryOff === undefined
+                ? gt`How we handle your data, including the pseudonymous product usage data T3 Code collects.`
+                : gt`How we handle your data. ${{ telemetryOff }}`
           }
           control={
             <Button
@@ -2596,7 +2610,7 @@ export function AboutSettingsPanel() {
         />
         <SettingsRow
           {...setting("open-source-licenses")}
-          description={gt`Notices for dependencies, assets, and optional tools used by T3 Code.`}
+          description={gt`Notices for dependencies, assets, and optional tools used by ${{ appName: APP_BASE_NAME }}.`}
           control={
             <Button
               render={<Link to="/settings/open-source-licenses" />}

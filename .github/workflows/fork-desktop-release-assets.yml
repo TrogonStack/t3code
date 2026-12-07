@@ -1,0 +1,100 @@
+name: Deliver fork desktop release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing published desktop release tag (vYYYY.MDD.N)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-desktop-dmg-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: |
+      github.repository == 'TrogonStack/t3code' &&
+      ((github.event_name == 'release' && !github.event.release.prerelease) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }}
+      needs_dmg: ${{ steps.release.outputs.needs_dmg }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: main
+          sparse-checkout: .github
+          persist-credentials: false
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$TAG" != v* ]]; then
+            echo "::error::Expected a v-prefixed desktop CalVer tag."
+            exit 1
+          fi
+          version=${TAG#v}
+          VERSION="$version" node --input-type=module -e 'import { parseCalver } from "./.github/scripts/fork-desktop-calver.mjs"; parseCalver(process.env.VERSION)'
+          release=$(gh release view "$TAG" --json isDraft,isPrerelease,assets)
+          jq -e '.isDraft == false and .isPrerelease == false' <<<"$release" >/dev/null
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$TAG" --jq .sha)
+          needs_dmg=$(jq -r --arg name "TrogonAI-Desktop-$version-arm64.dmg" 'any(.assets[]; .name == $name and .state == "uploaded" and .size > 0) | not' <<<"$release")
+          {
+            echo "version=$version"
+            echo "sha=$sha"
+            echo "needs_dmg=$needs_dmg"
+          } >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: resolve
+    if: needs.resolve.outputs.needs_dmg == 'true'
+    uses: ./.github/workflows/fork-desktop-package.yml
+    with:
+      ref: ${{ needs.resolve.outputs.sha }}
+      version: ${{ needs.resolve.outputs.version }}
+
+  attach:
+    needs: [resolve, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fork-desktop-macos-arm64
+          path: desktop-dmg
+      - name: Attach the installer to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          dmg="desktop-dmg/TrogonAI-Desktop-$VERSION-arm64.dmg"
+          test -s "$dmg"
+          tag="v$VERSION"
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$tag" --jq .sha)
+          if [[ "$sha" != "$RELEASE_SHA" ]]; then
+            echo "::error::The release tag moved after packaging."
+            exit 1
+          fi
+          notice="TrogonAI Desktop is an unofficial fork of T3 Code. It is independently maintained and is not affiliated with or endorsed by T3 Tools, Inc."
+          notes="$RUNNER_TEMP/desktop-release-notes.md"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$notes"
+          if ! grep -Fxq "$notice" "$notes"; then
+            { echo "$notice"; echo; cat "$notes"; } > "$notes.new"
+            mv "$notes.new" "$notes"
+          fi
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "TrogonAI Desktop $VERSION" --notes-file "$notes"
+          gh release upload "$tag" "$dmg" --repo "$GITHUB_REPOSITORY" --clobber

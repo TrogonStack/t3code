@@ -1,3 +1,5 @@
+import { APP_WORDMARK_LABEL } from "../../branding";
+import { isTrogonDesktop, TROGONAI_DESKTOP } from "@t3tools/shared/desktopDistribution";
 import type { ReactNode } from "react";
 
 import { T3Wordmark } from "../T3Wordmark";
@@ -23,10 +25,13 @@ export function StandalonePageHeader({
   return (
     <>
       <div className="flex items-baseline justify-between gap-3 text-muted-foreground">
-        <span className="flex items-baseline gap-1.5" role="img" aria-label="T3 Code">
+        <span
+          className="flex items-baseline gap-1.5"
+          role="img"
+          aria-label={isTrogonDesktop ? TROGONAI_DESKTOP.name : "T3 Code"}
+        >
           <T3Wordmark className="h-3 w-auto shrink-0 text-foreground" aria-hidden />
-          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
-          <span className="text-lg font-medium tracking-tight">Code</span>
+          <span className="text-lg font-medium tracking-tight">{APP_WORDMARK_LABEL}</span>
         </span>
         {context ? <span className="text-sm">{context}</span> : null}
       </div>

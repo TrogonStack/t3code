@@ -13,6 +13,7 @@ import * as Exit from "effect/Exit";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { TROGONAI_DESKTOP_BUNDLE_BANNER } from "@t3tools/shared/desktopDistribution";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 
 import {
@@ -29,6 +30,7 @@ import {
   resolveMacPasskeySigningConfiguration,
   resolveMergedStageDependencies,
   stageWslRuntimeArchive,
+  validateDesktopBundleDistribution,
   validateLinuxPackagedPayload,
   validateMacPackagedPayload,
   validateWindowsPackagedPayload,
@@ -358,6 +360,82 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       Effect.provide(
         ConfigProvider.layer(
           ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("checks the native and rendered distribution before reusing bundles", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const mainBundle = path.join(dir, "main.cjs");
+        const webManifest = path.join(dir, "manifest.webmanifest");
+
+        for (const fork of [false, true]) {
+          for (const nativeFork of [false, true]) {
+            for (const rendererFork of [false, true]) {
+              yield* fs.writeFileString(
+                mainBundle,
+                nativeFork
+                  ? `${TROGONAI_DESKTOP_BUNDLE_BANNER}\nrequire("electron");`
+                  : 'require("electron");',
+              );
+              yield* fs.writeFileString(
+                webManifest,
+                JSON.stringify({ name: rendererFork ? "TrogonAI Desktop" : "T3 Code" }),
+              );
+              const verify = validateDesktopBundleDistribution({ fork, mainBundle, webManifest });
+              if (nativeFork !== fork || rendererFork !== fork) {
+                const error = yield* Effect.flip(verify);
+                assert.strictEqual(error._tag, "DesktopBundleDistributionMismatchError");
+                if (error._tag === "DesktopBundleDistributionMismatchError") {
+                  assert.equal(error.component, nativeFork !== fork ? "native app" : "web client");
+                }
+              } else {
+                yield* verify;
+              }
+            }
+          }
+        }
+      }),
+    ),
+  );
+
+  it.effect("packages the macOS fork with its own identity and manual updates", () =>
+    Effect.gen(function* () {
+      const config = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "2026.1206.0",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      assert.equal(config.productName, "TrogonAI Desktop");
+      assert.equal(config.appId, "com.trogonai.desktop");
+      assert.equal(config.artifactName, "TrogonAI-Desktop-${version}-${arch}.${ext}");
+      assert.isNull(config.publish);
+      assert.deepInclude(config.dmg, {
+        title: "TrogonAI Desktop 2026.1206.0 Installer",
+      });
+      assert.notProperty(config.dmg, "background");
+      assert.nestedInclude(config.mac, {
+        "protocols[0].name": "TrogonAI Desktop",
+        "protocols[0].schemes[0]": "trogonai-desktop",
+      });
+    }).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: {
+              GITHUB_REPOSITORY: "TrogonStack/t3code",
+              T3CODE_DESKTOP_DISTRIBUTION: "trogonai",
+            },
+          }),
         ),
       ),
     ),

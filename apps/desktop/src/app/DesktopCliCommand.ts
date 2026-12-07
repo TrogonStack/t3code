@@ -2,6 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 
 import type { DesktopCliCommandState } from "@t3tools/contracts";
+import { isTrogonDesktop } from "@t3tools/shared/desktopDistribution";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -78,6 +79,21 @@ export class DesktopCliCommand extends Context.Service<
 >()("@t3tools/desktop/app/DesktopCliCommand") {}
 
 export const make = Effect.gen(function* () {
+  if (isTrogonDesktop) {
+    const state = Effect.succeed({
+      supported: false,
+      installedPath: null,
+      onPath: false,
+      launcherPath: null,
+    } as const);
+    return DesktopCliCommand.of({
+      state,
+      install: state,
+      uninstall: state,
+      addToPath: state,
+      installOnFirstLaunch: Effect.void,
+    });
+  }
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fs = yield* FileSystem.FileSystem;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;

@@ -1,3 +1,4 @@
+import { desktopProductName } from "@t3tools/shared/desktopDistribution";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { Certificate, Session, WebContents } from "electron";
 import { app, BrowserWindow, session, systemPreferences } from "electron";
@@ -196,10 +197,19 @@ const mediaRequestMessage = (devices: ReadonlyArray<MediaDevice>, origin: string
 
 const mediaBlockedMessage = (devices: ReadonlyArray<MediaDevice>): string =>
   devices.length === 2
-    ? m(msg("macOS blocked T3 Code from using your camera and microphone"))
+    ? m(msg("macOS blocked T3 Code from using your camera and microphone")).replace(
+        "T3 Code",
+        desktopProductName,
+      )
     : devices[0] === "microphone"
-      ? m(msg("macOS blocked T3 Code from using your microphone"))
-      : m(msg("macOS blocked T3 Code from using your camera"));
+      ? m(msg("macOS blocked T3 Code from using your microphone")).replace(
+          "T3 Code",
+          desktopProductName,
+        )
+      : m(msg("macOS blocked T3 Code from using your camera")).replace(
+          "T3 Code",
+          desktopProductName,
+        );
 
 /**
  * macOS gates capture devices per app and lists an app under Privacy & Security
@@ -821,7 +831,7 @@ ${{ url: truncateForPrompt(url) }}`),
                               msg(
                                 "Allow T3 Code in System Settings › Privacy & Security, then restart T3 Code.",
                               ),
-                            ),
+                            ).replaceAll("T3 Code", desktopProductName),
                           },
                           previewHostWindow(requester),
                         )

@@ -1,3 +1,8 @@
+import {
+  desktopProductName,
+  isTrogonDesktop,
+  TROGONAI_DESKTOP,
+} from "@t3tools/shared/desktopDistribution";
 import type {
   DesktopAppBranding,
   DesktopAppStageLabel,
@@ -86,8 +91,6 @@ export class DesktopEnvironment extends Context.Service<
   }
 >()("@t3tools/desktop/app/DesktopEnvironment") {}
 
-const APP_BASE_NAME = "T3 Code";
-
 function resolveDesktopAppStageLabel(input: {
   readonly isDevelopment: boolean;
   readonly appVersion: string;
@@ -105,9 +108,12 @@ export function resolveDesktopAppBranding(input: {
 }): DesktopAppBranding {
   const stageLabel = resolveDesktopAppStageLabel(input);
   return {
-    baseName: APP_BASE_NAME,
+    baseName: desktopProductName,
     stageLabel,
-    displayName: `${APP_BASE_NAME} (${stageLabel})`,
+    displayName:
+      isTrogonDesktop && stageLabel === "Beta"
+        ? desktopProductName
+        : `${desktopProductName} (${stageLabel})`,
   };
 }
 
@@ -149,7 +155,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
   const homeDirectory = input.homeDirectory;
   const devServerUrl = config.devServerUrl;
   const isDevelopment = Option.isSome(devServerUrl);
-  const platformAppDataDirectory =
+  const platformAppDataRoot =
     input.platform === "win32"
       ? Option.getOrElse(config.appDataDirectory, () =>
           path.join(homeDirectory, "AppData", "Roaming"),
@@ -157,6 +163,9 @@ const make = Effect.fn("desktop.environment.make")(function* (
       : input.platform === "darwin"
         ? path.join(homeDirectory, "Library", "Application Support")
         : Option.getOrElse(config.xdgConfigHome, () => path.join(homeDirectory, ".config"));
+  const platformAppDataDirectory = isTrogonDesktop
+    ? path.join(platformAppDataRoot, TROGONAI_DESKTOP.bundleId)
+    : platformAppDataRoot;
   // Chromium locks its profile per running app, so a second dev app (a worktree
   // next to the main checkout) needs its own. The dev runner points this at the
   // isolated T3 home it already selected.
@@ -236,7 +245,11 @@ const make = Effect.fn("desktop.environment.make")(function* (
     branding,
     displayName,
     appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
-      isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
+      isTrogonDesktop
+        ? TROGONAI_DESKTOP.bundleId
+        : isDevelopment
+          ? "com.t3tools.t3code.dev"
+          : "com.t3tools.t3code",
     ),
     linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
     linuxApplicationsDir,

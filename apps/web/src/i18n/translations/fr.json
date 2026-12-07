@@ -13184,7 +13184,8 @@
     ]
   ],
   "e91952ce5869d80c": "maintenant",
-  "edf393ff951b533a": "Bienvenue dans T3 Code",
+  "851f15eec2ea8e4e": ["Bienvenue dans ", { "i": 1, "v": "v" }],
+  "b6ec3f8644d779ae": "Version non officielle de T3 Code, maintenue de manière indépendante. T3 Tools, Inc. n’est pas affiliée à ce projet et ne le cautionne pas.",
   "85e54785ad23f0a9": [
     "Configuration de",
     " ",
@@ -13233,12 +13234,10 @@
   "41c978af6006ea19": "Plus d’agents dans l’ACP Registry",
   "2e2db5059c528f47": "Parcourir",
   "53d6f3510e1d2505": "Importez vos projets",
-  "01c6bbc1f4d6794d": [
-    "T3 Code peut lire votre historique de sessions ",
-    {
-      "i": 1,
-      "v": "v"
-    },
+  "9a104df0a71d6dd8": [
+    { "i": 1, "v": "v" },
+    " peut lire votre historique de sessions ",
+    { "i": 2, "v": "v" },
     " pour trouver les dossiers dans lesquels vous avez travaillé et leurs remotes git."
   ],
   "f38cfff76578bff1": "Trouver mes projets",
@@ -19469,7 +19468,11 @@
   "4caaafb5bd6e5556": "Mentions légales",
   "3f03f3e80b3c8c28": "Comment nous traitons vos données, y compris les données d’utilisation du produit pseudonymisées collectées par T3 Code.",
   "839480a750be0623": ["Comment nous traitons vos données. ", ["telemetryOff"]],
-  "54519fa37a8ba2b2": "Mentions relatives aux dépendances, ressources et outils facultatifs utilisés par T3 Code.",
+  "99c700648a053a4c": [
+    "Mentions relatives aux dépendances, ressources et outils facultatifs utilisés par ",
+    ["appName"],
+    "."
+  ],
   "e39a57514be028e9": "Consulter",
   "7c0512387c3a42ea": "Stable",
   "3476687eaa175b32": "Nightly",
