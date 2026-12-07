@@ -12,6 +12,7 @@ import {
   literalProviderInstanceEnvironment,
   mergeProviderInstanceEnvironment,
   overlayProviderInstanceEnvironment,
+  withVendorCliInstallPath,
 } from "./instanceEnvironment.ts";
 
 const LAUNCHED = "t3code.launched=true";
@@ -242,4 +243,53 @@ describe("literalProviderInstanceEnvironment", () => {
       { name: "REFERENCE_LOOKALIKE", value: "op://Private/item/field", sensitive: false },
     ]);
   });
+});
+
+describe("withVendorCliInstallPath", () => {
+  it.effect.each([
+    {
+      label: "appends them after the user's entries",
+      path: "/usr/bin",
+      expected: "/usr/bin:/home/ada/.local/bin",
+    },
+    {
+      label: "keeps an entry the user already has",
+      path: "/home/ada/.local/bin/:/usr/bin",
+      expected: "/home/ada/.local/bin/:/usr/bin",
+    },
+    // An empty POSIX PATH entry means the working directory, so it stays.
+    { label: "keeps an empty PATH entry", path: "", expected: ":/home/ada/.local/bin" },
+    {
+      label: "follows the instance's HOME, where its installer writes",
+      path: "/usr/bin",
+      home: "/srv/work",
+      expected: "/usr/bin:/srv/work/.local/bin",
+    },
+  ])("puts vendor CLI install folders on PATH: $label", ({ path, home, expected }) =>
+    Effect.gen(function* () {
+      const env = home === undefined ? { PATH: path } : { PATH: path, HOME: home };
+      expect((yield* withVendorCliInstallPath(env)).PATH).toBe(expected);
+      // No PATH means the platform default; adding one would hide it.
+      expect(yield* withVendorCliInstallPath({})).toEqual({});
+    }).pipe(
+      Effect.provideService(HostProcess.HomeDirectory, "/home/ada"),
+      Effect.provideService(HostProcess.Platform, "linux"),
+    ),
+  );
+
+  it.effect("puts each Windows vendor CLI install folder on the PATH spelling it finds", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* withVendorCliInstallPath({
+          Path: "C:\\Windows;c:\\users\\ada\\.local\\bin",
+          USERPROFILE: "C:\\Users\\ada",
+          LOCALAPPDATA: "D:\\Local",
+        }),
+      ).toEqual({
+        Path: "C:\\Windows;c:\\users\\ada\\.local\\bin;D:\\Local\\Programs\\OpenAI\\Codex\\bin;D:\\Local\\agy\\bin",
+        USERPROFILE: "C:\\Users\\ada",
+        LOCALAPPDATA: "D:\\Local",
+      });
+    }).pipe(Effect.provideService(HostProcess.Platform, "win32")),
+  );
 });
