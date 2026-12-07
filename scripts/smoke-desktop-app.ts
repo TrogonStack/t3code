@@ -106,10 +106,6 @@ try {
     step = "opening the thread";
     await thread.click();
     await page.getByText(THREAD_MESSAGE).waitFor({ timeout: STEP_TIMEOUT_MS });
-    if (values["artifacts-dir"]) {
-      NodeFS.mkdirSync(artifactsDir, { recursive: true });
-      await page.screenshot({ path: NodePath.join(artifactsDir, "window.png") });
-    }
   } catch (error) {
     NodeFS.mkdirSync(artifactsDir, { recursive: true });
     await page

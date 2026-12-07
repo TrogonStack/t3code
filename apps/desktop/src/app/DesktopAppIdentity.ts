@@ -1,4 +1,4 @@
-import { isTrogonDesktop } from "@t3tools/shared/desktopDistribution";
+import { desktopFork } from "@t3tools/shared/desktopDistribution";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -93,13 +93,9 @@ export const make = Effect.gen(function* () {
   const configure = Effect.gen(function* () {
     const commitHash = yield* resolveAboutCommitHash;
     // Electron strips spaces but keeps parentheses in its User-Agent token, breaking Turnstile in preview sessions.
-    yield* electronApp.setName(
-      isTrogonDesktop && environment.branding.stageLabel === "Beta"
-        ? environment.branding.baseName
-        : `${environment.branding.baseName} ${environment.branding.stageLabel}`,
-    );
+    yield* electronApp.setName(environment.displayName.replace(/[()]/g, ""));
     yield* electronApp.setAboutPanelOptions({
-      applicationName: isTrogonDesktop
+      applicationName: desktopFork
         ? `${environment.displayName} (Unofficial fork)`
         : environment.displayName,
       applicationVersion: environment.appVersion,

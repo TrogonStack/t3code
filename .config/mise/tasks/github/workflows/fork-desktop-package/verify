@@ -17,7 +17,7 @@ test "$(plutil -extract CFBundleName raw "$plist")" = 'TrogonAI Desktop'
 test "$(plutil -extract CFBundleIdentifier raw "$plist")" = 'com.trogonai.desktop'
 test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$VERSION"
 plutil -extract CFBundleURLTypes json -o - "$plist" | jq -e '
-  [.[].CFBundleURLSchemes[]] | sort == ["http", "https", "trogonai-desktop"]
+  [.[].CFBundleURLSchemes[]] | sort == ["http", "https", "t3code", "t3code-dev"]
 ' >/dev/null
 icon=$(plutil -extract CFBundleIconFile raw "$plist")
 iconutil -c iconset "$contents/Resources/${icon%.icns}.icns" -o "$RUNNER_TEMP/app.iconset"

@@ -16,8 +16,10 @@ import {
 } from "@electron/asar";
 
 import {
-  TROGONAI_DESKTOP,
-  TROGONAI_DESKTOP_BUNDLE_BANNER,
+  DESKTOP_FORK_BANNER_PREFIX,
+  desktopForkBanner,
+  resolveDesktopFork,
+  type DesktopFork,
 } from "@t3tools/shared/desktopDistribution";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -73,13 +75,13 @@ const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
 const BuildArch = Schema.Literals(["arm64", "x64", "universal"]);
 
-const isTrogonMacDistribution = (platform: typeof BuildPlatform.Type) =>
+const configuredMacFork = (platform: typeof BuildPlatform.Type) =>
   platform === "mac"
     ? Config.String("T3CODE_DESKTOP_DISTRIBUTION").pipe(
         Config.withDefault(""),
-        Effect.map((distribution) => distribution === "trogonai"),
+        Effect.map(resolveDesktopFork),
       )
-    : Effect.succeed(false);
+    : Effect.undefined;
 
 const WorkspaceConfig = Schema.Struct({
   catalog: Schema.optional(Schema.Record(Schema.String, Schema.String)),
@@ -2705,27 +2707,34 @@ class DesktopBundleDistributionMismatchError extends Schema.TaggedError<DesktopB
 }
 
 const decodeWebManifest = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ name: Schema.String })),
+  Schema.fromJsonString(
+    Schema.Struct({
+      name: Schema.String,
+      t3codeDesktopDistribution: Schema.optional(Schema.String),
+    }),
+  ),
 );
 
 export const validateDesktopBundleDistribution = Effect.fn(
   "desktopArtifact.validateDesktopBundleDistribution",
-)(function* (input: { fork: boolean; mainBundle: string; webManifest: string }) {
+)(function* (input: { fork: DesktopFork | undefined; mainBundle: string; webManifest: string }) {
   const fs = yield* FileSystem.FileSystem;
+  const marker = input.fork ? desktopForkBanner(input.fork) : DESKTOP_FORK_BANNER_PREFIX;
   const header = yield* Effect.scoped(
     fs
       .open(input.mainBundle)
-      .pipe(Effect.flatMap((file) => file.readAlloc(TROGONAI_DESKTOP_BUNDLE_BANNER.length))),
+      .pipe(Effect.flatMap((file) => file.readAlloc(Buffer.byteLength(marker)))),
   );
-  const nativeFork =
-    Option.isSome(header) &&
-    new TextDecoder().decode(header.value) === TROGONAI_DESKTOP_BUNDLE_BANNER;
-  const expected = input.fork ? TROGONAI_DESKTOP.name : "T3 Code";
-  if (nativeFork !== input.fork) {
+  const marked = Option.isSome(header) && new TextDecoder().decode(header.value) === marker;
+  const expected = input.fork?.id ?? "upstream";
+  if (marked !== Boolean(input.fork)) {
     return yield* new DesktopBundleDistributionMismatchError({ component: "native app", expected });
   }
   const manifest = yield* decodeWebManifest(yield* fs.readFileString(input.webManifest));
-  if ((manifest.name === TROGONAI_DESKTOP.name) !== input.fork) {
+  if (
+    manifest.t3codeDesktopDistribution !== input.fork?.id ||
+    manifest.name !== (input.fork?.name ?? "T3 Code")
+  ) {
     return yield* new DesktopBundleDistributionMismatchError({ component: "web client", expected });
   }
 });
@@ -2871,16 +2880,15 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  fork?: DesktopFork,
 ) {
-  const fork = yield* isTrogonMacDistribution(platform);
-  const productName = fork ? TROGONAI_DESKTOP.name : resolveDesktopProductName(version);
+  const productName = fork?.name ?? resolveDesktopProductName(version);
+  const artifactPrefix = fork?.name.replaceAll(/\s+/g, "-") ?? "T3-Code";
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
-    appId: fork ? TROGONAI_DESKTOP.bundleId : DESKTOP_APP_ID,
+    appId: fork?.bundleId ?? DESKTOP_APP_ID,
     productName,
-    artifactName: fork
-      ? "TrogonAI-Desktop-${version}-${arch}.${ext}"
-      : "T3-Code-${version}-${arch}.${ext}",
+    artifactName: artifactPrefix + "-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
     // binary as Node, and that mode still accepts inspector flags.
@@ -2941,7 +2949,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac") {
     const path = yield* Path.Path;
     const repoRoot = yield* RepoRoot;
-    const displayName = fork ? TROGONAI_DESKTOP.name : "T3 Code";
+    const displayName = fork?.name ?? "T3 Code";
     buildConfig.mac = {
       target: target === "dmg" && !fork ? [target, "zip"] : [target],
       icon: "icon.icns",
@@ -2973,8 +2981,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       },
       protocols: [
         {
-          name: displayName,
-          schemes: fork ? [TROGONAI_DESKTOP.scheme] : ["t3code", "t3code-dev"],
+          name: "T3 Code",
+          schemes: ["t3code", "t3code-dev"],
         },
         {
           name: "Web site URL",
@@ -3911,7 +3919,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   const appVersion =
     options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
-  const fork = yield* isTrogonMacDistribution(options.platform);
+  const fork = yield* configuredMacFork(options.platform);
   const iconAssets = resolveDesktopBuildIconAssets(appVersion);
   const commitHash = yield* resolveGitCommitHash(repoRoot);
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
@@ -4081,10 +4089,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     options.platform,
     stageResourcesDir,
     {
-      macIconPng: path.join(
-        repoRoot,
-        fork ? "assets/trogonai-desktop/icon.png" : iconAssets.macIconPng,
-      ),
+      macIconPng: path.join(repoRoot, fork?.iconPath ?? iconAssets.macIconPng),
       linuxIconPng: path.join(repoRoot, iconAssets.linuxIconPng),
       windowsIconIco: path.join(repoRoot, iconAssets.windowsIconIco),
     },
@@ -4101,7 +4106,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
           try: () =>
             resolveMacPasskeySigningConfiguration(
               loadRepoEnv({ repoRoot }),
-              fork ? TROGONAI_DESKTOP.bundleId : DESKTOP_APP_ID,
+              fork?.bundleId ?? DESKTOP_APP_ID,
             ),
           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
         })
@@ -4157,7 +4162,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
   const stagePackageJson: StagePackageJson = {
-    name: fork ? TROGONAI_DESKTOP.scheme : "t3code",
+    name: "t3code",
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
@@ -4170,7 +4175,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       : "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
     license: "MIT",
     ...(fork
-      ? { homepage: "https://github.com/TrogonStack/t3code" }
+      ? { homepage: fork.repositoryUrl }
       : { homepage: "https://t3.codes", author: "T3 Tools" }),
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
@@ -4188,6 +4193,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
+      fork,
     ),
     dependencies: stageDependencies,
     devDependencies: {

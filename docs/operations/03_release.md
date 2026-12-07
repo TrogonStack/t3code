@@ -4,7 +4,7 @@ Unified release workflow: `.github/workflows/release.yml`. Beta is a product lab
 
 ## TrogonAI Desktop downloads
 
-Use the fork release workflow to distribute an Apple Silicon DMG through GitHub Releases. TrogonAI Desktop uses its own profile and starts looking for a free backend port at `13773`. Upstream T3 Code starts at `3773`. An explicit `T3CODE_PORT` takes precedence for either app. Before the first release, provision the organization's `github-app-releaser` environment for this repository. To build the DMG locally, run
+Use the fork release workflow to distribute an Apple Silicon DMG through GitHub Releases. The package uses the standard T3 Code profile and URL schemes. Quit any running T3 Code desktop app before opening the fork. Before the first release, provision the organization's `github-app-releaser` environment for this repository. To build the DMG locally, run
 
 ```sh
 VERSION=2026.1206.0 RUNNER_TEMP="$PWD/release" mise run github:workflows:fork-desktop-package:build

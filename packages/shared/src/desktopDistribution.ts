@@ -1,21 +1,40 @@
-declare const __TROGONAI_DESKTOP__: boolean;
-
-export const TROGONAI_DESKTOP_BUNDLE_BANNER = "/* T3CODE_DESKTOP_DISTRIBUTION=trogonai */";
-
-export const TROGONAI_DESKTOP = {
-  name: "TrogonAI Desktop",
-  bundleId: "com.trogonai.desktop",
-  scheme: "trogonai-desktop",
-} as const;
-
-export const isTrogonDesktop = typeof __TROGONAI_DESKTOP__ !== "undefined" && __TROGONAI_DESKTOP__;
-
-export const desktopScheme = isTrogonDesktop ? TROGONAI_DESKTOP.scheme : "t3code";
-
-export const desktopProductName = isTrogonDesktop ? TROGONAI_DESKTOP.name : "T3 Code";
-
-export function isDesktopLinkProtocol(protocol: string): boolean {
-  return isTrogonDesktop
-    ? protocol === `${desktopScheme}:` || protocol === `${desktopScheme}-dev:`
-    : /^t3code(?:-[a-z]+)?:$/.test(protocol);
+export interface DesktopFork {
+  readonly id: string;
+  readonly name: string;
+  readonly bundleId: string;
+  readonly repositoryUrl: string;
+  readonly iconPath: string;
 }
+
+const desktopForks: ReadonlyArray<DesktopFork> = [
+  {
+    id: "trogonai",
+    name: "TrogonAI Desktop",
+    bundleId: "com.trogonai.desktop",
+    repositoryUrl: "https://github.com/TrogonStack/t3code",
+    iconPath: "assets/trogonai-desktop/icon.png",
+  },
+];
+
+export function resolveDesktopFork(id: string | undefined): DesktopFork | undefined {
+  return desktopForks.find((fork) => fork.id === id);
+}
+
+export const DESKTOP_FORK_BANNER_PREFIX = "/* T3CODE_DESKTOP_DISTRIBUTION=";
+
+export function desktopForkBanner(fork: DesktopFork): string {
+  return `${DESKTOP_FORK_BANNER_PREFIX}${fork.id} */`;
+}
+
+export function desktopForkDefines(fork: DesktopFork | undefined) {
+  return { __T3CODE_DESKTOP_FORK__: JSON.stringify(fork) ?? "undefined" };
+}
+
+declare const __T3CODE_DESKTOP_FORK__: DesktopFork | undefined;
+
+export const desktopFork =
+  typeof __T3CODE_DESKTOP_FORK__ === "undefined" ? undefined : __T3CODE_DESKTOP_FORK__;
+
+export const desktopProductName = desktopFork?.name ?? "T3 Code";
+export const desktopRepositoryUrl =
+  desktopFork?.repositoryUrl ?? "https://github.com/pingdotgg/t3code";

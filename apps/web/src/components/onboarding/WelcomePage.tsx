@@ -1,4 +1,4 @@
-import { isTrogonDesktop } from "@t3tools/shared/desktopDistribution";
+import { useDesktopForkNotice } from "../desktop/useDesktopForkNotice";
 import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import type {
@@ -140,6 +140,7 @@ export function WelcomePage({
 }) {
   const { environments } = useEnvironments();
   const gt = useGT();
+  const forkNotice = useDesktopForkNotice();
   const label =
     environments.find((environment) => environment.environmentId === environmentId)?.label ??
     gt`this computer`;
@@ -296,10 +297,8 @@ export function WelcomePage({
                 Welcome to <Var>{APP_BASE_NAME}</Var>
               </T>
             </h1>
-            {isTrogonDesktop ? (
-              <p className="mt-1.5 text-sm text-muted-foreground">
-                {gt`Unofficial fork of T3 Code, independently maintained. T3 Tools, Inc. has no affiliation with this project and does not endorse it.`}
-              </p>
+            {forkNotice ? (
+              <p className="mt-1.5 text-sm text-muted-foreground">{forkNotice.disclosure}</p>
             ) : null}
             <p className="mt-1.5 text-sm text-muted-foreground">
               <T>

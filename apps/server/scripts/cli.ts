@@ -15,6 +15,7 @@ import { cliAssets } from "../../../scripts/lib/cli-assets.ts";
 import { findEsmImportsOfExternalPackages } from "../../../scripts/lib/cli-executable-imports.ts";
 import { injectLinuxArm64Sea } from "../../../scripts/lib/linux-arm64-sea.ts";
 import rootPackageJson from "../../../package.json" with { type: "json" };
+import { resolveDesktopFork } from "@t3tools/shared/desktopDistribution";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
@@ -99,7 +100,7 @@ const buildCmd = Command.make(
         const distribution = yield* Config.String("T3CODE_DESKTOP_DISTRIBUTION").pipe(
           Config.withDefault(""),
         );
-        if (distribution !== "trogonai") {
+        if (!resolveDesktopFork(distribution)) {
           yield* applyDevelopmentIconOverrides(repoRoot, serverDir);
         }
         yield* Effect.log("[cli] Bundled web app into dist/client");

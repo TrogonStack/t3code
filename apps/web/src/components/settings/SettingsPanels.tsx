@@ -1,11 +1,11 @@
-import { isTrogonDesktop, TROGONAI_DESKTOP } from "@t3tools/shared/desktopDistribution";
+import { useDesktopForkNotice } from "../desktop/useDesktopForkNotice";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
-import { PRIVACY_POLICY_URL } from "../../legalLinks";
+import { PRIVACY_POLICY_PROVIDER, PRIVACY_POLICY_URL } from "../../legalLinks";
 import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -40,7 +40,6 @@ import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import {
-  UPSTREAM_APP_NAME,
   APP_BASE_NAME,
   APP_VERSION,
   HOSTED_APP_CHANNEL,
@@ -2529,6 +2528,7 @@ export function MaintenanceSettingsPanel() {
 }
 
 export function AboutSettingsPanel() {
+  const forkNotice = useDesktopForkNotice();
   const setting = useSearchableSetting();
   const gt = useGT();
   const messages = useMessages();
@@ -2538,12 +2538,8 @@ export function AboutSettingsPanel() {
   const telemetryOff = managedTelemetryOffMessage(primaryPolicy, messages);
   return (
     <SettingsPageContainer>
-      <SettingsSection id="about" title={isTrogonDesktop ? TROGONAI_DESKTOP.name : gt`App`}>
-        {isTrogonDesktop ? (
-          <SettingsRow
-            title={gt`Unofficial fork of T3 Code, independently maintained. T3 Tools, Inc. has no affiliation with this project and does not endorse it.`}
-          />
-        ) : null}
+      <SettingsSection id="about" title={forkNotice?.name ?? gt`App`}>
+        {forkNotice ? <SettingsRow title={forkNotice.disclosure} /> : null}
         {primaryPolicy ? (
           <SettingsRow
             title={gt`Organization`}
@@ -2592,11 +2588,10 @@ export function AboutSettingsPanel() {
         <SettingsRow
           {...setting("privacy-policy")}
           description={
-            isTrogonDesktop
-              ? UPSTREAM_APP_NAME
-              : telemetryOff === undefined
-                ? gt`How we handle your data, including the pseudonymous product usage data T3 Code collects.`
-                : gt`How we handle your data. ${{ telemetryOff }}`
+            PRIVACY_POLICY_PROVIDER ??
+            (telemetryOff === undefined
+              ? gt`How we handle your data, including the pseudonymous product usage data T3 Code collects.`
+              : gt`How we handle your data. ${{ telemetryOff }}`)
           }
           control={
             <Button

@@ -1,15 +1,16 @@
 import * as NodeURL from "node:url";
+import type { DesktopFork } from "@t3tools/shared/desktopDistribution";
 import type { Plugin } from "vite-plus";
 import { encodePngIco } from "./icon-export.ts";
 
-export function forkDesktopWebIcons(appName: string): Plugin {
+export function forkDesktopWebIcons(fork: DesktopFork): Plugin {
   return {
     name: "fork-desktop-web-icons",
     apply: "build",
     async generateBundle() {
       const { default: sharp } = await import("sharp");
       const icon = NodeURL.fileURLToPath(
-        new URL("../../assets/trogonai-desktop/icon.png", import.meta.url),
+        new URL(fork.iconPath, new URL("../../", import.meta.url)),
       );
       const sizes = [
         ["favicon-16x16.png", 16],
@@ -39,7 +40,12 @@ export function forkDesktopWebIcons(appName: string): Plugin {
       this.emitFile({
         type: "asset",
         fileName: "manifest.webmanifest",
-        source: JSON.stringify({ ...manifest, name: appName, short_name: appName }),
+        source: JSON.stringify({
+          ...manifest,
+          name: fork.name,
+          short_name: fork.name,
+          t3codeDesktopDistribution: fork.id,
+        }),
       });
     },
   };

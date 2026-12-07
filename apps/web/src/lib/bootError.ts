@@ -1,11 +1,9 @@
-import { isTrogonDesktop } from "@t3tools/shared/desktopDistribution";
-import { APP_BASE_NAME, DESKTOP_DOWNLOAD_URL } from "../branding";
+import { desktopRepositoryUrl } from "@t3tools/shared/desktopDistribution";
+import { APP_BASE_NAME, DESKTOP_DOWNLOAD_URL, NIGHTLY_DESKTOP_DOWNLOAD_URL } from "../branding";
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 
 const FALLBACK_TRIAGE_COMMAND = "npx t3 triage";
-const ISSUE_URL = isTrogonDesktop
-  ? "https://github.com/TrogonStack/t3code/issues/new"
-  : "https://github.com/pingdotgg/t3code/issues/new";
+const ISSUE_URL = `${desktopRepositoryUrl}/issues/new`;
 const LAST_FAILURE_KEY = "t3code:boot-failed-at";
 const REPEAT_FAILURE_MS = 5 * 60_000;
 const MAX_CAUSES = 3;
@@ -361,15 +359,16 @@ export function showBootError(error: unknown) {
   issue.searchParams.set("environment", `${environment.surface}, ${environment.platform}`);
   const link = (href: string, textContent: string) =>
     element("a", { href, textContent, target: "_blank", rel: "noreferrer" });
-  const nightly = !isTrogonDesktop && environment.channel === "nightly";
+  const nightlyDownload =
+    environment.channel === "nightly" ? NIGHTLY_DESKTOP_DOWNLOAD_URL : undefined;
 
   const more = element("details", { open: isRepeatFailure(Date.now()) }, [
     element("summary", { textContent: "More options if it keeps failing" }),
     ...(bridge
       ? [
           link(
-            nightly ? `${DESKTOP_DOWNLOAD_URL}?channel=nightly` : DESKTOP_DOWNLOAD_URL,
-            nightly
+            nightlyDownload ?? DESKTOP_DOWNLOAD_URL,
+            nightlyDownload
               ? "Download and reinstall the latest nightly build"
               : `Download and reinstall ${APP_BASE_NAME}`,
           ),

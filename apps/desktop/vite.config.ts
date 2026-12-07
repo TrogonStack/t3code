@@ -1,7 +1,11 @@
 import "vite-plus/test/config";
 import * as NodeOS from "node:os";
 
-import { TROGONAI_DESKTOP_BUNDLE_BANNER } from "@t3tools/shared/desktopDistribution";
+import {
+  desktopForkBanner,
+  desktopForkDefines,
+  resolveDesktopFork,
+} from "@t3tools/shared/desktopDistribution";
 import { defaultInclude, defineConfig } from "vite-plus";
 import { Rolldown } from "vite-plus/pack";
 
@@ -22,9 +26,9 @@ const devElectronCommand =
   NodeOS.platform() === "win32"
     ? "node scripts/dev-electron.mjs"
     : "exec node scripts/dev-electron.mjs";
-const isTrogonDesktop = process.env.T3CODE_DESKTOP_DISTRIBUTION === "trogonai";
+const desktopFork = resolveDesktopFork(process.env.T3CODE_DESKTOP_DISTRIBUTION);
 const publicConfigDefine = {
-  __TROGONAI_DESKTOP__: JSON.stringify(isTrogonDesktop),
+  ...desktopForkDefines(desktopFork),
   __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(
     repoEnv.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() ?? "",
   ),
@@ -100,7 +104,7 @@ export default defineConfig({
       define: publicConfigDefine,
       outputOptions: {
         codeSplitting: false,
-        ...(isTrogonDesktop ? { banner: TROGONAI_DESKTOP_BUNDLE_BANNER } : {}),
+        ...(desktopFork ? { banner: desktopForkBanner(desktopFork) } : {}),
       },
       entry: ["src/main.ts"],
       clean: true,
