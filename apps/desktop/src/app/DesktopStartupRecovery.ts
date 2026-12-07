@@ -1,4 +1,4 @@
-import { desktopProductName, desktopRepositoryUrl } from "@t3tools/shared/desktopDistribution";
+import { desktopRepositoryUrl } from "@t3tools/shared/desktopDistribution";
 import type { DesktopUpdateState } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -95,10 +95,10 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
         text:
           offer.percent === null
             ? m(
-                msg`Downloading ${{ version: offer.version }}. ${{ appName: desktopProductName }} restarts when the download is done.`,
+                msg`Downloading ${{ version: offer.version }}. T3 Code restarts when the download is done.`,
               )
             : m(
-                msg`Downloading ${{ version: offer.version }} (${{ percent: String(Math.floor(offer.percent / 10) * 10) }}%). ${{ appName: desktopProductName }} restarts when the download is done.`,
+                msg`Downloading ${{ version: offer.version }} (${{ percent: String(Math.floor(offer.percent / 10) * 10) }}%). T3 Code restarts when the download is done.`,
               ),
         action: "",
       };
@@ -117,7 +117,9 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
     case "ManagedPolicy":
       return {
         text: m(
-          msg`Your organization's managed policy stopped ${{ appName: desktopProductName }} from starting. Send the details below to your IT administrator.`,
+          msg(
+            "Your organization's managed policy stopped T3 Code from starting. Send the details below to your IT administrator.",
+          ),
         ),
         action: "",
       };
@@ -132,7 +134,7 @@ function buildStartupRecoveryHtml(input: {
 }): string {
   const offer = describeOffer(input.offer);
   const output = input.failure.output.trim();
-  const title = escapeHtml(m(msg`${{ appName: desktopProductName }} could not start`));
+  const title = escapeHtml(m(msg("T3 Code could not start")));
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>${title}</title><style>
 :root{color-scheme:light dark;--bg:#fff;--fg:#111;--muted:#666;--line:#ddd;--code:#f4f4f4}
 @media (prefers-color-scheme:dark){:root{--bg:#000;--fg:#fff;--muted:#999;--line:#333;--code:#111}}
@@ -149,7 +151,7 @@ pre{flex:1;min-height:60px;margin:0;overflow:auto;background:var(--code);border:
 <p>${escapeHtml(offer.text)}</p>
 <div class="actions">${offer.action}${actionLink("copy", m(msg("Copy details")))}${actionLink("quit", m(msg({ context: "button, quits the app" })`Quit`))}</div>
 <pre>${escapeHtml(output.length > 0 ? output : m(msg("The server wrote no output.")))}</pre>
-<p class="muted">${escapeHtml(m(msg`Version ${{ version: input.appVersion }}. ${{ appName: desktopProductName }} tries again in the background. Logs: ${{ logDir: input.logDir }}`))}</p>
+<p class="muted">${escapeHtml(m(msg`Version ${{ version: input.appVersion }}. T3 Code tries again in the background. Logs: ${{ logDir: input.logDir }}`))}</p>
 </body></html>`;
 }
 
@@ -250,7 +252,7 @@ export const listen: Effect.Effect<
         const failure = yield* Ref.get(failureRef);
         if (Option.isNone(failure)) return;
         yield* electronShell.copyText(
-          `${desktopProductName} ${environment.appVersion} (${environment.platform} ${environment.processArch}) could not start.\n${failure.value.reason}\n\n${failure.value.output}`,
+          `T3 Code ${environment.appVersion} (${environment.platform} ${environment.processArch}) could not start.\n${failure.value.reason}\n\n${failure.value.output}`,
         );
         return;
       }
@@ -285,7 +287,7 @@ export const listen: Effect.Effect<
           minWidth: 420,
           minHeight: 320,
           show: false,
-          title: m(msg`${{ appName: desktopProductName }} could not start`),
+          title: m(msg("T3 Code could not start")),
           autoHideMenuBar: true,
           backgroundColor: shouldUseDarkColors ? "#000000" : "#ffffff",
           webPreferences: {

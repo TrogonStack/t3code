@@ -1,5 +1,5 @@
 {
-  "65d4bc196fd81a0c": [["appName"], " no pudo iniciarse"],
+  "eb8939d7f18bd058": "T3 Code no pudo iniciarse",
   "eb7a98801da6a8d7": "Este directorio de T3 no está disponible",
   "0d4569fb5cff90e0": "Buscando una versión más reciente…",
   "be924a534cb8ecc5": [
@@ -8,21 +8,17 @@
     " está disponible. Puede incluir una corrección."
   ],
   "72dea87608e4858d": ["Actualizar a ", ["version"]],
-  "cd210c6ef966634d": [
+  "f5d6ce2d99bfd656": [
     "Descargando ",
     ["version"],
-    ". ",
-    ["appName"],
-    " se reiniciará cuando termine la descarga."
+    ". T3 Code se reiniciará cuando termine la descarga."
   ],
-  "c41232066d357813": [
+  "0bd4046617777107": [
     "Descargando ",
     ["version"],
     " (",
     ["percent"],
-    " %). ",
-    ["appName"],
-    " se reiniciará cuando termine la descarga."
+    " %). T3 Code se reiniciará cuando termine la descarga."
   ],
   "bf2b26aeee1552f1": [
     "La versión ",
@@ -32,21 +28,15 @@
   "518893f91e445430": ["Descargar ", ["version"]],
   "60372d4553a730fd": "Consigue otra versión en la página de versiones.",
   "c53bda742e62e95f": "Abrir versiones",
-  "ba48b3522bf113ea": [
-    "La política gestionada de tu organización impidió que ",
-    ["appName"],
-    " se iniciara. Envía los detalles de abajo a tu administrador de TI."
-  ],
-  "ab2be87aefb7cd2e": [["appName"], " no pudo iniciarse"],
+  "d9798df2bfdb7606": "La política gestionada de tu organización impidió que T3 Code se iniciara. Envía los detalles de abajo a tu administrador de TI.",
+  "c92718b6fe31d19d": "T3 Code no pudo iniciarse",
   "2a1bb6d6e945a5e9": "Copiar detalles",
   "36376190a4b2e0fa": "Salir",
   "8ac85f6f6b935f15": "El servidor no escribió ninguna salida.",
-  "7e2630622a455d35": [
+  "c7854618856ecd2f": [
     "Versión ",
     ["version"],
-    ". ",
-    ["appName"],
-    " lo vuelve a intentar en segundo plano. Registros: ",
+    ". T3 Code lo vuelve a intentar en segundo plano. Registros: ",
     ["logDir"]
   ],
   "4f12f349194f1c68": "El backend de WSL sigue sin estar disponible",
@@ -90,21 +80,17 @@
   "bec9cd92b8557fb9": "Configurar Accesibilidad",
   "b4083a48aa3b4572": "Configurar Acceso total al disco",
   "399c67c8d01fcfa7": "Cerrar el asistente de permisos",
-  "50b0934ec6b10829": ["↑ Arrastra ", ["appName"], " a la lista de arriba"],
-  "ea9fe067437bddfb": [
-    "Arrastra ",
-    ["appName"],
-    " a Ajustes del Sistema o haz clic para mostrarlo en el Finder"
-  ],
+  "66f4021184b218f3": "↑ Arrastra T3 Code a la lista de arriba",
+  "0ba0dfc92fae4ea6": "Arrastra T3 Code a Ajustes del Sistema o haz clic para mostrarlo en el Finder",
   "8930286b4c6e67d8": "Ninguna autoridad de confianza emitió este certificado.",
   "fafa28a9a0c86ad8": "Este certificado no es para esta dirección.",
   "534feb3050ddeb82": "Este certificado ha caducado o aún no es válido.",
   "b5c3a0e2519a5be0": [["origin"], " quiere usar tu cámara y tu micrófono"],
   "b1ae3d5ae4066f18": [["origin"], " quiere usar tu micrófono"],
   "fae6dfa023d0a4a4": [["origin"], " quiere usar tu cámara"],
-  "bca8bf5dc44e55da": ["macOS ha impedido que ", ["appName"], " use tu cámara y tu micrófono"],
-  "7554ed445a535657": ["macOS ha impedido que ", ["appName"], " use tu micrófono"],
-  "58ace1b3ed8db1ca": ["macOS ha impedido que ", ["appName"], " use tu cámara"],
+  "30a8ef3bc97aaaae": "macOS ha impedido que T3 Code use tu cámara y tu micrófono",
+  "124158efd50f261b": "macOS ha impedido que T3 Code use tu micrófono",
+  "f000bce73720651f": "macOS ha impedido que T3 Code use tu cámara",
   "c345d00924a92be1": "Abrir",
   "744985ab3a0d1e4e": "Cancelar",
   "7fbe6d61df6b59b8": ["¿Abrir este enlace ", ["protocol"], "?"],
@@ -117,22 +103,13 @@
   "b6885e2f5a4dda1a": ["Huella digital: ", ["fingerprint"]],
   "adb80c5e0028772a": "Confía en él solo si sabes que este certificado pertenece al sitio. Al borrar las cookies de este perfil del navegador se olvida.",
   "08b5d738539b7463": ["No se pudo confiar en el certificado de ", ["host"]],
-  "a7e2919c69d8f523": [
-    ["appName"],
-    " no pudo guardar esta aprobación, así que la página sigue bloqueada. Comprueba que el disco no está lleno y que se puede escribir en su carpeta de datos y vuelve a intentarlo."
-  ],
+  "ee00a5e4bf95c9bf": "T3 Code no pudo guardar esta aprobación, así que la página sigue bloqueada. Comprueba que el disco no está lleno y que se puede escribir en su carpeta de datos y vuelve a intentarlo.",
   "68efd8afc5acda41": "Permitir",
   "b99b41c2bbd45a69": "Bloquear",
   "50f30c68d9047924": [["origin"], " quiere conocer tu ubicación"],
   "d2531b5fc19c58b3": [["origin"], " quiere ver el texto y las imágenes copiados al portapapeles"],
   "e65bbe9fcd576a10": "Aceptar",
-  "7b2d0026068d234f": [
-    "Permite ",
-    ["appName"],
-    " en Ajustes del Sistema › Privacidad y seguridad y, después, reinicia ",
-    ["appName"],
-    "."
-  ],
+  "3e5d36d1fd7f2bf4": "Permite T3 Code en Ajustes del Sistema › Privacidad y seguridad y, después, reinicia T3 Code.",
   "2605288cfd106cc8": ["Vista previa · ", ["title"]],
   "5fc83e63e028cfed": "Vista previa del navegador",
   "9a977b37cce7d9ea": "Llave de acceso sin nombre",

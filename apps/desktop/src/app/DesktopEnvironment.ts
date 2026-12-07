@@ -74,6 +74,7 @@ export class DesktopEnvironment extends Context.Service<
     readonly otlpHeaders: Option.Option<Record<string, string>>;
     readonly otlpProtocol: OtlpProtocol;
     readonly branding: DesktopAppBranding;
+    readonly nativeAppName: string;
     readonly displayName: string;
     readonly appUserModelId: string;
     readonly linuxDesktopEntryName: string;
@@ -101,15 +102,15 @@ function resolveDesktopAppStageLabel(input: {
 export function resolveDesktopAppBranding(input: {
   readonly isDevelopment: boolean;
   readonly appVersion: string;
-}): DesktopAppBranding {
+}) {
   const stageLabel = resolveDesktopAppStageLabel(input);
+  const showStage = !desktopFork || stageLabel !== "Beta";
   return {
     baseName: desktopProductName,
     stageLabel,
-    displayName:
-      desktopFork && stageLabel === "Beta"
-        ? desktopProductName
-        : `${desktopProductName} (${stageLabel})`,
+    displayName: showStage ? `${desktopProductName} (${stageLabel})` : desktopProductName,
+    // Electron uses this name as a User-Agent token. Parentheses in the stage suffix break Turnstile.
+    nativeAppName: showStage ? `${desktopProductName} ${stageLabel}` : desktopProductName,
   };
 }
 
@@ -176,7 +177,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
     input.isPackaged && input.platform === "win32"
       ? path.join(input.resourcesPath, "server.asar")
       : appRoot;
-  const branding = resolveDesktopAppBranding({
+  const { nativeAppName, ...branding } = resolveDesktopAppBranding({
     isDevelopment,
     appVersion: input.appVersion,
   });
@@ -236,6 +237,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
     otlpHeaders: config.otlpHeaders,
     otlpProtocol: config.otlpProtocol,
     branding,
+    nativeAppName,
     displayName,
     appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
       isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",

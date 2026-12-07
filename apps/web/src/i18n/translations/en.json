@@ -11720,6 +11720,7 @@
     ". T3 Code passes your response to the local SSH process and keeps it in memory to reuse for this host. T3 Code does not write it to disk."
   ],
   "1c26f62937f27d39": "SSH keys may replace a password, but your server can still require a verification code.",
+  "b6ec3f8644d779ae": "Unofficial fork of T3 Code, independently maintained. T3 Tools, Inc. has no affiliation with this project and does not endorse it.",
   "542ef10ed251b050": "Fold command timed out.",
   "f3e4e502366e1243": "Could not change fold posture.",
   "0529864c1b04faee": "Android fold controls",
@@ -12901,7 +12902,6 @@
   ],
   "e91952ce5869d80c": "now",
   "851f15eec2ea8e4e": ["Welcome to ", { "i": 1, "v": "v" }],
-  "b6ec3f8644d779ae": "Unofficial fork of T3 Code, independently maintained. T3 Tools, Inc. has no affiliation with this project and does not endorse it.",
   "85e54785ad23f0a9": [
     "Setting up",
     " ",
@@ -12950,10 +12950,12 @@
   "41c978af6006ea19": "More agents in the ACP Registry",
   "2e2db5059c528f47": "Browse",
   "53d6f3510e1d2505": "Bring in your projects",
-  "9a104df0a71d6dd8": [
-    { "i": 1, "v": "v" },
-    " can read your ",
-    { "i": 2, "v": "v" },
+  "01c6bbc1f4d6794d": [
+    "T3 Code can read your ",
+    {
+      "i": 1,
+      "v": "v"
+    },
     " session history to find the folders you worked in, and their git remotes."
   ],
   "f38cfff76578bff1": "Find my projects",
@@ -19148,11 +19150,7 @@
   "4caaafb5bd6e5556": "Legal",
   "3f03f3e80b3c8c28": "How we handle your data, including the pseudonymous product usage data T3 Code collects.",
   "839480a750be0623": ["How we handle your data. ", ["telemetryOff"]],
-  "99c700648a053a4c": [
-    "Notices for dependencies, assets, and optional tools used by ",
-    ["appName"],
-    "."
-  ],
+  "54519fa37a8ba2b2": "Notices for dependencies, assets, and optional tools used by T3 Code.",
   "e39a57514be028e9": "Review",
   "7c0512387c3a42ea": "Stable",
   "3476687eaa175b32": "Nightly",

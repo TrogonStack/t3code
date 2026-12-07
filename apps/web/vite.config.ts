@@ -12,11 +12,7 @@ import * as Hash from "effect/Hash";
 import pkg from "./package.json" with { type: "json" };
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 
-import {
-  desktopForkDefines,
-  desktopProductName,
-  resolveDesktopFork,
-} from "@t3tools/shared/desktopDistribution";
+import { resolveDesktopFork } from "@t3tools/shared/desktopDistribution";
 import { forkDesktopWebIcons } from "../../scripts/lib/fork-desktop-web-icons";
 import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
@@ -384,7 +380,7 @@ function bootstrapTitlePlugin(): Plugin {
       development = !config.isProduction;
     },
     transformIndexHtml(html) {
-      const appName = desktopFork?.name ?? desktopProductName;
+      const appName = desktopFork?.name ?? "T3 Code";
       const stageLabel = resolveWebAppStageLabel({
         hostedAppChannel: configuredHostedAppChannel,
         development,
@@ -464,8 +460,7 @@ export default defineConfig(({ command, mode }) => {
       ],
     },
     define: {
-      ...desktopForkDefines(desktopFork),
-      "import.meta.env.T3CODE_FORK_MARKS": Boolean(desktopFork),
+      __T3CODE_DESKTOP_FORK__: Boolean(desktopFork),
       "import.meta.env.VITE_WS_URL": JSON.stringify(configuredWsUrl ?? ""),
       // Override .env URLs with empty values in single-origin dev so clients use window.location.origin.
       "import.meta.env.VITE_HTTP_URL": JSON.stringify(configuredHttpUrl ?? ""),

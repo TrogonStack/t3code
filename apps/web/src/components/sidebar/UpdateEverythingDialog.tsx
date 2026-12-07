@@ -1,4 +1,3 @@
-import { APP_BASE_NAME } from "../../branding";
 import { useAtomValue } from "@effect/atom-react";
 import { EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
@@ -167,7 +166,7 @@ function UpdateEverythingDialogContent({
               </T>
             ) : (
               <>
-                {APP_BASE_NAME} <span className="font-mono text-xs">{version}</span>
+                T3 Code <span className="font-mono text-xs">{version}</span>
               </>
             )}
             {version !== null && providerCount > 0 ? " · " : null}
@@ -207,7 +206,7 @@ function UpdateEverythingDialogContent({
                   <span role="columnheader">
                     <T>Machine</T>
                   </span>
-                  <span role="columnheader">{APP_BASE_NAME}</span>
+                  <span role="columnheader">T3 Code</span>
                   <span role="columnheader">
                     <T>Providers</T>
                   </span>

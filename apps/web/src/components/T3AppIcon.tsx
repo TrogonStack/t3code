@@ -3,7 +3,7 @@ import { AppWindowIcon } from "lucide-react";
 import appIconUrl from "../../../../assets/prod/t3-black-web-apple-touch-180.png";
 
 export function T3AppIcon(props: { readonly className?: string }) {
-  return import.meta.env.T3CODE_FORK_MARKS ? (
+  return __T3CODE_DESKTOP_FORK__ ? (
     <AppWindowIcon aria-hidden className={props.className} />
   ) : (
     <img src={appIconUrl} alt="" className={props.className} />

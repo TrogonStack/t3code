@@ -11946,6 +11946,7 @@
     ". O T3 Code repassa sua resposta ao processo SSH local e a mantém na memória para reutilizar com este host. O T3 Code não a grava no disco."
   ],
   "1c26f62937f27d39": "Chaves SSH podem substituir uma senha, mas seu servidor ainda pode exigir um código de verificação.",
+  "b6ec3f8644d779ae": "Versão não oficial do T3 Code, mantida de forma independente. A T3 Tools, Inc. não tem vínculo com este projeto nem o endossa.",
   "542ef10ed251b050": "O comando de dobrar atingiu o tempo limite.",
   "f3e4e502366e1243": "Não foi possível mudar a posição da dobra.",
   "0529864c1b04faee": "Controles de dobra do Android",
@@ -13147,7 +13148,6 @@
   ],
   "e91952ce5869d80c": "agora",
   "851f15eec2ea8e4e": ["Boas-vindas ao ", { "i": 1, "v": "v" }],
-  "b6ec3f8644d779ae": "Versão não oficial do T3 Code, mantida de forma independente. A T3 Tools, Inc. não tem vínculo com este projeto nem o endossa.",
   "85e54785ad23f0a9": [
     "Configurando",
     " ",
@@ -13196,11 +13196,12 @@
   "41c978af6006ea19": "Mais agentes no ACP Registry",
   "2e2db5059c528f47": "Navegar",
   "53d6f3510e1d2505": "Traga seus projetos",
-  "9a104df0a71d6dd8": [
-    "O ",
-    { "i": 1, "v": "v" },
-    " pode ler seu histórico de sessões do ",
-    { "i": 2, "v": "v" },
+  "01c6bbc1f4d6794d": [
+    "O T3 Code pode ler seu histórico de sessões do ",
+    {
+      "i": 1,
+      "v": "v"
+    },
     " para encontrar as pastas em que você trabalhou e seus remotos git."
   ],
   "f38cfff76578bff1": "Encontrar meus projetos",
@@ -19399,11 +19400,7 @@
   "4caaafb5bd6e5556": "Jurídico",
   "3f03f3e80b3c8c28": "Como tratamos seus dados, incluindo os dados de uso do produto pseudonimizados que o T3 Code coleta.",
   "839480a750be0623": ["Como tratamos seus dados. ", ["telemetryOff"]],
-  "99c700648a053a4c": [
-    "Avisos de dependências, recursos e ferramentas opcionais usados pelo ",
-    ["appName"],
-    "."
-  ],
+  "54519fa37a8ba2b2": "Avisos de dependências, recursos e ferramentas opcionais usados pelo T3 Code.",
   "e39a57514be028e9": "Revisar",
   "7c0512387c3a42ea": "Estável",
   "3476687eaa175b32": "Nightly",

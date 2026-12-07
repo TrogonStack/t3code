@@ -1,9 +1,8 @@
-import { desktopRepositoryUrl } from "@t3tools/shared/desktopDistribution";
-import { APP_BASE_NAME, DESKTOP_DOWNLOAD_URL, NIGHTLY_DESKTOP_DOWNLOAD_URL } from "../branding";
+import { DESKTOP_DOWNLOAD_URL, NIGHTLY_DESKTOP_DOWNLOAD_URL } from "../branding";
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 
 const FALLBACK_TRIAGE_COMMAND = "npx t3 triage";
-const ISSUE_URL = `${desktopRepositoryUrl}/issues/new`;
+const ISSUE_URL = "https://github.com/pingdotgg/t3code/issues/new";
 const LAST_FAILURE_KEY = "t3code:boot-failed-at";
 const REPEAT_FAILURE_MS = 5 * 60_000;
 const MAX_CAUSES = 3;
@@ -239,7 +238,7 @@ function mountUpdateButton(
           : undefined;
     run?.then(
       (result) => render(result.state),
-      (error: unknown) => console.warn(`Could not update ${APP_BASE_NAME}.`, error),
+      (error: unknown) => console.warn("Could not update T3 Code.", error),
     );
   });
   // A pushed state is newer than the initial read, so the read must not overwrite it.
@@ -259,7 +258,7 @@ function mountUpdateButton(
 }
 
 export function showBootError(error: unknown) {
-  console.error(`${APP_BASE_NAME} failed to start.`, error);
+  console.error("T3 Code failed to start.", error);
   const bootShell = document.getElementById("boot-shell");
   if (!bootShell) return;
 
@@ -278,7 +277,7 @@ export function showBootError(error: unknown) {
   };
 
   const message = element("div", {}, [
-    element("h1", { textContent: `${APP_BASE_NAME} failed to start` }),
+    element("h1", { textContent: "T3 Code failed to start" }),
     element("p", {
       textContent: offline
         ? "This browser appears to be offline. Check the connection, then reload."
@@ -353,7 +352,7 @@ export function showBootError(error: unknown) {
 
   const issue = new URL(ISSUE_URL);
   issue.searchParams.set("template", "bug_report.yml");
-  issue.searchParams.set("title", `${APP_BASE_NAME} failed to start`);
+  issue.searchParams.set("title", "T3 Code failed to start");
   issue.searchParams.set("area", "apps/web");
   issue.searchParams.set("version", `${environment.version} (${environment.channel})`);
   issue.searchParams.set("environment", `${environment.surface}, ${environment.platform}`);
@@ -370,13 +369,14 @@ export function showBootError(error: unknown) {
             nightlyDownload ?? DESKTOP_DOWNLOAD_URL,
             nightlyDownload
               ? "Download and reinstall the latest nightly build"
-              : `Download and reinstall ${APP_BASE_NAME}`,
+              : "Download and reinstall",
           ),
         ]
       : []),
     element("div", {}, [
       element("p", {
-        textContent: `Run this on the computer that runs ${APP_BASE_NAME}. Your agent can check the local logs and help you file a bug report.`,
+        textContent:
+          "Run this on the computer that runs T3 Code. Your agent can check the local logs and help you file a bug report.",
       }),
       element("div", { id: "boot-error-command" }, [command, copyCommand]),
     ]),

@@ -15,12 +15,7 @@ import {
   type DirectoryRecord,
 } from "@electron/asar";
 
-import {
-  DESKTOP_FORK_BANNER_PREFIX,
-  desktopForkBanner,
-  resolveDesktopFork,
-  type DesktopFork,
-} from "@t3tools/shared/desktopDistribution";
+import { resolveDesktopFork, type forkBranding } from "@t3tools/shared/desktopDistribution";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
@@ -38,6 +33,7 @@ import {
 import { applyWebBrandAssets } from "./apply-web-brand-assets.ts";
 import {
   BRAND_ASSET_PATHS,
+  FORK_BUNDLE_BANNER,
   resolveWebAssetBrandForChannel,
   type WebAssetBrand,
 } from "./lib/brand-assets.ts";
@@ -2707,34 +2703,30 @@ class DesktopBundleDistributionMismatchError extends Schema.TaggedError<DesktopB
 }
 
 const decodeWebManifest = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      name: Schema.String,
-      t3codeDesktopDistribution: Schema.optional(Schema.String),
-    }),
-  ),
+  Schema.fromJsonString(Schema.Struct({ name: Schema.String })),
 );
 
 export const validateDesktopBundleDistribution = Effect.fn(
   "desktopArtifact.validateDesktopBundleDistribution",
-)(function* (input: { fork: DesktopFork | undefined; mainBundle: string; webManifest: string }) {
+)(function* (input: {
+  fork: typeof forkBranding | undefined;
+  mainBundle: string;
+  webManifest: string;
+}) {
   const fs = yield* FileSystem.FileSystem;
-  const marker = input.fork ? desktopForkBanner(input.fork) : DESKTOP_FORK_BANNER_PREFIX;
   const header = yield* Effect.scoped(
     fs
       .open(input.mainBundle)
-      .pipe(Effect.flatMap((file) => file.readAlloc(Buffer.byteLength(marker)))),
+      .pipe(Effect.flatMap((file) => file.readAlloc(FORK_BUNDLE_BANNER.length))),
   );
-  const marked = Option.isSome(header) && new TextDecoder().decode(header.value) === marker;
+  const marked =
+    Option.isSome(header) && new TextDecoder().decode(header.value) === FORK_BUNDLE_BANNER;
   const expected = input.fork?.id ?? "upstream";
   if (marked !== Boolean(input.fork)) {
     return yield* new DesktopBundleDistributionMismatchError({ component: "native app", expected });
   }
   const manifest = yield* decodeWebManifest(yield* fs.readFileString(input.webManifest));
-  if (
-    manifest.t3codeDesktopDistribution !== input.fork?.id ||
-    manifest.name !== (input.fork?.name ?? "T3 Code")
-  ) {
+  if (manifest.name !== (input.fork?.name ?? "T3 Code")) {
     return yield* new DesktopBundleDistributionMismatchError({ component: "web client", expected });
   }
 });
@@ -2880,7 +2872,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
-  fork?: DesktopFork,
+  fork?: typeof forkBranding,
 ) {
   const productName = fork?.name ?? resolveDesktopProductName(version);
   const artifactPrefix = fork?.name.replaceAll(/\s+/g, "-") ?? "T3-Code";

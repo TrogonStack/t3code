@@ -1,4 +1,3 @@
-import { desktopFork } from "@t3tools/shared/desktopDistribution";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -92,12 +91,9 @@ export const make = Effect.gen(function* () {
 
   const configure = Effect.gen(function* () {
     const commitHash = yield* resolveAboutCommitHash;
-    // Electron strips spaces but keeps parentheses in its User-Agent token, breaking Turnstile in preview sessions.
-    yield* electronApp.setName(environment.displayName.replace(/[()]/g, ""));
+    yield* electronApp.setName(environment.nativeAppName);
     yield* electronApp.setAboutPanelOptions({
-      applicationName: desktopFork
-        ? `${environment.displayName} (Unofficial fork)`
-        : environment.displayName,
+      applicationName: environment.displayName,
       applicationVersion: environment.appVersion,
       version: Option.getOrElse(commitHash, () => "unknown"),
     });

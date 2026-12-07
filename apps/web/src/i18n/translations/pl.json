@@ -12957,6 +12957,7 @@
     ". T3 Code przekazuje Twoją odpowiedź do lokalnego procesu SSH i trzyma ją w pamięci, aby ponownie użyć dla tego hosta. T3 Code nie zapisuje jej na dysk."
   ],
   "1c26f62937f27d39": "Klucze SSH mogą zastąpić hasło, ale Twój serwer może nadal wymagać kodu weryfikacyjnego.",
+  "b6ec3f8644d779ae": "Nieoficjalny, niezależnie utrzymywany fork T3 Code. Firma T3 Tools, Inc. nie jest powiązana z tym projektem ani go nie popiera.",
   "542ef10ed251b050": "Polecenie składania przekroczyło czas oczekiwania.",
   "f3e4e502366e1243": "Nie udało się zmienić pozycji składania.",
   "0529864c1b04faee": "Sterowanie składaniem Android",
@@ -14225,7 +14226,6 @@
   ],
   "e91952ce5869d80c": "teraz",
   "851f15eec2ea8e4e": ["Witamy w ", { "i": 1, "v": "v" }],
-  "b6ec3f8644d779ae": "Nieoficjalny, niezależnie utrzymywany fork T3 Code. Firma T3 Tools, Inc. nie jest powiązana z tym projektem ani go nie popiera.",
   "85e54785ad23f0a9": [
     "Konfigurowanie",
     " ",
@@ -14274,10 +14274,12 @@
   "41c978af6006ea19": "Więcej agentów w rejestrze ACP",
   "2e2db5059c528f47": "Przeglądaj",
   "53d6f3510e1d2505": "Zaimportuj swoje projekty",
-  "9a104df0a71d6dd8": [
-    { "i": 1, "v": "v" },
-    " może odczytać historię sesji ",
-    { "i": 2, "v": "v" },
+  "01c6bbc1f4d6794d": [
+    "T3 Code może odczytać historię sesji ",
+    {
+      "i": 1,
+      "v": "v"
+    },
     ", aby znaleźć foldery, w których pracowano, oraz ich zdalne repozytoria git."
   ],
   "f38cfff76578bff1": "Znajdź moje projekty",
@@ -20827,11 +20829,7 @@
   "4caaafb5bd6e5556": "Informacje prawne",
   "3f03f3e80b3c8c28": "Jak postępujemy z Twoimi danymi, w tym z pseudonimowymi danymi o użytkowaniu produktu, które zbiera T3 Code.",
   "839480a750be0623": ["Jak przetwarzamy Twoje dane. ", ["telemetryOff"]],
-  "99c700648a053a4c": [
-    "Uwagi o zależnościach, zasobach i opcjonalnych narzędziach używanych przez ",
-    ["appName"],
-    "."
-  ],
+  "54519fa37a8ba2b2": "Uwagi o zależnościach, zasobach i opcjonalnych narzędziach używanych przez T3 Code.",
   "e39a57514be028e9": "Przegląd",
   "7c0512387c3a42ea": "Stable",
   "3476687eaa175b32": "Nightly",

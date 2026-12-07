@@ -1,5 +1,5 @@
 {
-  "65d4bc196fd81a0c": ["Échec du démarrage de ", ["appName"]],
+  "eb8939d7f18bd058": "Échec du démarrage de T3 Code",
   "eb7a98801da6a8d7": "Ce home T3 n’est pas disponible",
   "0d4569fb5cff90e0": "Recherche d’une version plus récente…",
   "be924a534cb8ecc5": [
@@ -8,21 +8,17 @@
     " est disponible. Elle peut contenir un correctif."
   ],
   "72dea87608e4858d": ["Mettre à jour vers ", ["version"]],
-  "cd210c6ef966634d": [
+  "f5d6ce2d99bfd656": [
     "Téléchargement de ",
     ["version"],
-    ". ",
-    ["appName"],
-    " redémarrera une fois le téléchargement terminé."
+    ". T3 Code redémarrera une fois le téléchargement terminé."
   ],
-  "c41232066d357813": [
+  "0bd4046617777107": [
     "Téléchargement de ",
     ["version"],
     " (",
     ["percent"],
-    " %). ",
-    ["appName"],
-    " redémarrera une fois le téléchargement terminé."
+    " %). T3 Code redémarrera une fois le téléchargement terminé."
   ],
   "bf2b26aeee1552f1": [
     "La version ",
@@ -32,21 +28,15 @@
   "518893f91e445430": ["Télécharger ", ["version"]],
   "60372d4553a730fd": "Obtenez une autre version depuis la page des versions.",
   "c53bda742e62e95f": "Ouvrir les versions",
-  "ba48b3522bf113ea": [
-    "La politique gérée de votre organisation a empêché ",
-    ["appName"],
-    " de démarrer. Envoyez les détails ci-dessous à votre administrateur informatique."
-  ],
-  "ab2be87aefb7cd2e": [["appName"], " n’a pas pu démarrer"],
+  "d9798df2bfdb7606": "La politique gérée de votre organisation a empêché T3 Code de démarrer. Envoyez les détails ci-dessous à votre administrateur informatique.",
+  "c92718b6fe31d19d": "T3 Code n’a pas pu démarrer",
   "2a1bb6d6e945a5e9": "Copier les détails",
   "36376190a4b2e0fa": "Quitter",
   "8ac85f6f6b935f15": "Le serveur n’a écrit aucune sortie.",
-  "7e2630622a455d35": [
+  "c7854618856ecd2f": [
     "Version ",
     ["version"],
-    ". ",
-    ["appName"],
-    " réessaie en arrière-plan. Journaux : ",
+    ". T3 Code réessaie en arrière-plan. Journaux : ",
     ["logDir"]
   ],
   "4f12f349194f1c68": "Le backend WSL est toujours indisponible",
@@ -90,21 +80,17 @@
   "bec9cd92b8557fb9": "Configurer l’accessibilité",
   "b4083a48aa3b4572": "Configurer l’accès complet au disque",
   "399c67c8d01fcfa7": "Fermer l’assistant d’autorisations",
-  "50b0934ec6b10829": ["↑ Faites glisser ", ["appName"], " dans la liste ci-dessus"],
-  "ea9fe067437bddfb": [
-    "Faites glisser ",
-    ["appName"],
-    " vers Réglages Système, ou cliquez pour l’afficher dans le Finder"
-  ],
+  "66f4021184b218f3": "↑ Faites glisser T3 Code dans la liste ci-dessus",
+  "0ba0dfc92fae4ea6": "Faites glisser T3 Code vers Réglages Système, ou cliquez pour l’afficher dans le Finder",
   "8930286b4c6e67d8": "Aucune autorité de confiance n’a émis ce certificat.",
   "fafa28a9a0c86ad8": "Ce certificat ne correspond pas à cette adresse.",
   "534feb3050ddeb82": "Ce certificat a expiré ou n’est pas encore valide.",
   "b5c3a0e2519a5be0": [["origin"], " veut utiliser votre caméra et votre micro"],
   "b1ae3d5ae4066f18": [["origin"], " veut utiliser votre micro"],
   "fae6dfa023d0a4a4": [["origin"], " veut utiliser votre caméra"],
-  "bca8bf5dc44e55da": ["macOS a empêché ", ["appName"], " d’utiliser votre caméra et votre micro"],
-  "7554ed445a535657": ["macOS a empêché ", ["appName"], " d’utiliser votre micro"],
-  "58ace1b3ed8db1ca": ["macOS a empêché ", ["appName"], " d’utiliser votre caméra"],
+  "30a8ef3bc97aaaae": "macOS a empêché T3 Code d’utiliser votre caméra et votre micro",
+  "124158efd50f261b": "macOS a empêché T3 Code d’utiliser votre micro",
+  "f000bce73720651f": "macOS a empêché T3 Code d’utiliser votre caméra",
   "c345d00924a92be1": "Ouvrir",
   "744985ab3a0d1e4e": "Annuler",
   "7fbe6d61df6b59b8": ["Ouvrir ce lien ", ["protocol"], " ?"],
@@ -117,10 +103,7 @@
   "b6885e2f5a4dda1a": ["Empreinte : ", ["fingerprint"]],
   "adb80c5e0028772a": "Faites-lui confiance uniquement si vous savez que ce certificat appartient au site. Effacer les cookies de ce profil de navigateur l’oublie.",
   "08b5d738539b7463": ["Impossible de faire confiance au certificat de ", ["host"]],
-  "a7e2919c69d8f523": [
-    ["appName"],
-    " n’a pas pu enregistrer cette approbation, la page reste donc bloquée. Vérifiez que le disque n’est pas plein et que son dossier de données est accessible en écriture, puis réessayez."
-  ],
+  "ee00a5e4bf95c9bf": "T3 Code n’a pas pu enregistrer cette approbation, la page reste donc bloquée. Vérifiez que le disque n’est pas plein et que son dossier de données est accessible en écriture, puis réessayez.",
   "68efd8afc5acda41": "Autoriser",
   "b99b41c2bbd45a69": "Bloquer",
   "50f30c68d9047924": [["origin"], " souhaite connaître votre position"],
@@ -129,13 +112,7 @@
     " veut voir le texte et les images copiés dans le presse-papiers"
   ],
   "e65bbe9fcd576a10": "OK",
-  "7b2d0026068d234f": [
-    "Autorisez ",
-    ["appName"],
-    " dans Réglages Système › Confidentialité et sécurité, puis redémarrez ",
-    ["appName"],
-    "."
-  ],
+  "3e5d36d1fd7f2bf4": "Autorisez T3 Code dans Réglages Système › Confidentialité et sécurité, puis redémarrez T3 Code.",
   "2605288cfd106cc8": ["Aperçu · ", ["title"]],
   "5fc83e63e028cfed": "Aperçu du navigateur",
   "9a977b37cce7d9ea": "Clé d’accès sans nom",

@@ -5,7 +5,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
-import { PRIVACY_POLICY_PROVIDER, PRIVACY_POLICY_URL } from "../../legalLinks";
+import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -39,12 +39,7 @@ import { createModelSelection, pickModelSelection } from "@t3tools/shared/model"
 import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
-import {
-  APP_BASE_NAME,
-  APP_VERSION,
-  HOSTED_APP_CHANNEL,
-  HOSTED_APP_CHANNEL_LABEL,
-} from "../../branding";
+import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
@@ -2588,10 +2583,9 @@ export function AboutSettingsPanel() {
         <SettingsRow
           {...setting("privacy-policy")}
           description={
-            PRIVACY_POLICY_PROVIDER ??
-            (telemetryOff === undefined
+            telemetryOff === undefined
               ? gt`How we handle your data, including the pseudonymous product usage data T3 Code collects.`
-              : gt`How we handle your data. ${{ telemetryOff }}`)
+              : gt`How we handle your data. ${{ telemetryOff }}`
           }
           control={
             <Button
@@ -2605,7 +2599,7 @@ export function AboutSettingsPanel() {
         />
         <SettingsRow
           {...setting("open-source-licenses")}
-          description={gt`Notices for dependencies, assets, and optional tools used by ${{ appName: APP_BASE_NAME }}.`}
+          description={gt`Notices for dependencies, assets, and optional tools used by T3 Code.`}
           control={
             <Button
               render={<Link to="/settings/open-source-licenses" />}

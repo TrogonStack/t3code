@@ -12034,6 +12034,7 @@
     " verlangt. T3 Code gibt deine Antwort an den lokalen SSH-Prozess weiter und hält sie im Arbeitsspeicher, um sie für diesen Host wiederzuverwenden. T3 Code schreibt sie nicht auf die Festplatte."
   ],
   "1c26f62937f27d39": "SSH-Schlüssel können ein Passwort ersetzen, aber dein Server kann trotzdem einen Verifizierungscode verlangen.",
+  "b6ec3f8644d779ae": "Inoffizieller, unabhängig gepflegter Fork von T3 Code. T3 Tools, Inc. ist mit diesem Projekt nicht verbunden und unterstützt es nicht.",
   "542ef10ed251b050": "Zeitüberschreitung beim Faltbefehl.",
   "f3e4e502366e1243": "Faltzustand konnte nicht geändert werden.",
   "0529864c1b04faee": "Android-Faltsteuerung",
@@ -13250,7 +13251,6 @@
   ],
   "e91952ce5869d80c": "jetzt",
   "851f15eec2ea8e4e": ["Willkommen bei ", { "i": 1, "v": "v" }],
-  "b6ec3f8644d779ae": "Inoffizieller, unabhängig gepflegter Fork von T3 Code. T3 Tools, Inc. ist mit diesem Projekt nicht verbunden und unterstützt es nicht.",
   "85e54785ad23f0a9": [
     {
       "t": "span",
@@ -13296,10 +13296,12 @@
   "41c978af6006ea19": "Weitere Agenten in der ACP Registry",
   "2e2db5059c528f47": "Durchsuchen",
   "53d6f3510e1d2505": "Bring deine Projekte mit",
-  "9a104df0a71d6dd8": [
-    { "i": 1, "v": "v" },
-    " kann deinen ",
-    { "i": 2, "v": "v" },
+  "01c6bbc1f4d6794d": [
+    "T3 Code kann deinen ",
+    {
+      "i": 1,
+      "v": "v"
+    },
     " Sitzungsverlauf lesen, um die Ordner zu finden, in denen du gearbeitet hast, und ihre Git-Remotes."
   ],
   "f38cfff76578bff1": "Meine Projekte finden",
@@ -19427,11 +19429,7 @@
   "4caaafb5bd6e5556": "Rechtliches",
   "3f03f3e80b3c8c28": "Wie wir mit deinen Daten umgehen, einschließlich der pseudonymen Produktnutzungsdaten, die T3 Code erfasst.",
   "839480a750be0623": ["Wie wir mit deinen Daten umgehen. ", ["telemetryOff"]],
-  "99c700648a053a4c": [
-    "Hinweise zu Abhängigkeiten, Assets und optionalen Tools, die ",
-    ["appName"],
-    " verwendet."
-  ],
+  "54519fa37a8ba2b2": "Hinweise zu Abhängigkeiten, Assets und optionalen Tools, die T3 Code verwendet.",
   "e39a57514be028e9": "Review",
   "7c0512387c3a42ea": "Stable",
   "3476687eaa175b32": "Nightly",

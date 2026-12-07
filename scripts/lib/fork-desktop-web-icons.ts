@@ -1,9 +1,9 @@
 import * as NodeURL from "node:url";
-import type { DesktopFork } from "@t3tools/shared/desktopDistribution";
+import type { forkBranding } from "@t3tools/shared/desktopDistribution";
 import type { Plugin } from "vite-plus";
 import { encodePngIco } from "./icon-export.ts";
 
-export function forkDesktopWebIcons(fork: DesktopFork): Plugin {
+export function forkDesktopWebIcons(fork: typeof forkBranding): Plugin {
   return {
     name: "fork-desktop-web-icons",
     apply: "build",
@@ -44,7 +44,6 @@ export function forkDesktopWebIcons(fork: DesktopFork): Plugin {
           ...manifest,
           name: fork.name,
           short_name: fork.name,
-          t3codeDesktopDistribution: fork.id,
         }),
       });
     },

@@ -1,4 +1,3 @@
-import { desktopRepositoryUrl } from "@t3tools/shared/desktopDistribution";
 import {
   AuthSettingsWriteScope,
   type EnvironmentId,
@@ -291,13 +290,7 @@ async function starRepository(environmentId: EnvironmentId) {
  * or once the environment's GitHub account starred the repo.
  */
 export async function recordPromptSent(environmentId: EnvironmentId): Promise<void> {
-  if (
-    desktopRepositoryUrl !== `https://github.com/${REPOSITORY}` ||
-    shownThisSession ||
-    promptCheckInFlight ||
-    isDismissedAnywhere()
-  )
-    return;
+  if (shownThisSession || promptCheckInFlight || isDismissedAnywhere()) return;
   try {
     const sent = (getLocalStorageItem(SENT_KEY, Schema.Number) ?? 0) + 1;
     setLocalStorageItem(SENT_KEY, sent, Schema.Number);

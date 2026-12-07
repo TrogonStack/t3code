@@ -13,7 +13,8 @@ import * as Exit from "effect/Exit";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { desktopForkBanner, type DesktopFork } from "@t3tools/shared/desktopDistribution";
+import { forkBranding } from "@t3tools/shared/desktopDistribution";
+import { FORK_BUNDLE_BANNER } from "./lib/brand-assets.ts";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 
 import {
@@ -52,14 +53,6 @@ import {
 } from "./update-release-package-versions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
-
-const fixtureFork: DesktopFork = {
-  id: "fixture",
-  name: "Fixture Desktop",
-  bundleId: "org.example.fixture",
-  repositoryUrl: "https://github.com/example/fixture",
-  iconPath: "assets/fixture/icon.png",
-};
 
 // Keeps pnpm from auto-installing TypeScript, a types-only peer, into the app.
 
@@ -382,37 +375,20 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         const mainBundle = path.join(dir, "main.cjs");
         const webManifest = path.join(dir, "manifest.webmanifest");
 
-        const distributions = [undefined, fixtureFork, { ...fixtureFork, id: "other-fixture" }];
-        for (const fork of distributions) {
-          for (const native of distributions) {
-            for (const renderer of distributions) {
-              yield* fs.writeFileString(
-                mainBundle,
-                native ? `${desktopForkBanner(native)}\n` : 'require("electron");',
-              );
-              yield* fs.writeFileString(
-                webManifest,
-                JSON.stringify({
-                  name: renderer?.name ?? "T3 Code",
-                  t3codeDesktopDistribution: renderer?.id,
-                }),
-              );
-              const verify = validateDesktopBundleDistribution({ fork, mainBundle, webManifest });
-              if (native?.id !== fork?.id || renderer?.id !== fork?.id) {
-                const error = yield* Effect.flip(verify);
-                assert.strictEqual(error._tag, "DesktopBundleDistributionMismatchError");
-                if (error._tag === "DesktopBundleDistributionMismatchError") {
-                  assert.equal(
-                    error.component,
-                    native?.id !== fork?.id ? "native app" : "web client",
-                  );
-                }
-              } else {
-                yield* verify;
-              }
-            }
-          }
-        }
+        const verify = (fork?: typeof forkBranding) =>
+          validateDesktopBundleDistribution({ fork, mainBundle, webManifest });
+
+        yield* fs.writeFileString(mainBundle, 'require("electron");');
+        yield* fs.writeFileString(webManifest, JSON.stringify({ name: "T3 Code" }));
+        yield* verify();
+        assert.include(yield* Effect.flip(verify(forkBranding)), { component: "native app" });
+
+        yield* fs.writeFileString(mainBundle, FORK_BUNDLE_BANNER);
+        assert.include(yield* Effect.flip(verify()), { component: "native app" });
+        assert.include(yield* Effect.flip(verify(forkBranding)), { component: "web client" });
+
+        yield* fs.writeFileString(webManifest, JSON.stringify({ name: forkBranding.name }));
+        yield* verify(forkBranding);
       }),
     ),
   );
@@ -429,13 +405,13 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         undefined,
         false,
         "arm64",
-        fixtureFork,
+        forkBranding,
       );
-      assert.equal(config.productName, fixtureFork.name);
-      assert.equal(config.appId, fixtureFork.bundleId);
-      assert.equal(config.artifactName, "Fixture-Desktop-${version}-${arch}.${ext}");
+      assert.equal(config.productName, forkBranding.name);
+      assert.equal(config.appId, forkBranding.bundleId);
+      assert.equal(config.artifactName, "TrogonAi-Code-Desktop-${version}-${arch}.${ext}");
       assert.isNull(config.publish);
-      assert.deepInclude(config.dmg, { title: "Fixture Desktop 2026.1206.0 Installer" });
+      assert.deepInclude(config.dmg, { title: "TrogonAi Code Desktop 2026.1206.0 Installer" });
       assert.notProperty(config.dmg, "background");
       assert.nestedInclude(config.mac, {
         "protocols[0].name": "T3 Code",
