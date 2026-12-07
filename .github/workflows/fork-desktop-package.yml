@@ -44,6 +44,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/drop-checkout-credentials/
+            /.github/release-please-config.json
             /.config/mise/lib/fork-desktop-calver.mjs
             /.config/mise/tasks/github/workflows/fork-desktop-package/checkout-source
 
