@@ -1,7 +1,7 @@
 export const forkBranding = {
   id: "trogonai",
   name: "TrogonAi Code Desktop",
-  bundleId: "com.trogonai.desktop",
+  bundleId: "com.trogonai.code.desktop",
   repositoryUrl: "https://github.com/TrogonStack/t3code",
   iconPath: "assets/trogonai-desktop/icon.png",
 } as const;

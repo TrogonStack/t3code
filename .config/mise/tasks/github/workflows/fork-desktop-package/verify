@@ -14,7 +14,7 @@ codesign -dvv "$mount/TrogonAi Code Desktop.app" 2> "$RUNNER_TEMP/desktop-signat
 grep -Fxq 'Signature=adhoc' "$RUNNER_TEMP/desktop-signature.txt"
 plist="$contents/Info.plist"
 test "$(plutil -extract CFBundleName raw "$plist")" = 'TrogonAi Code Desktop'
-test "$(plutil -extract CFBundleIdentifier raw "$plist")" = 'com.trogonai.desktop'
+test "$(plutil -extract CFBundleIdentifier raw "$plist")" = 'com.trogonai.code.desktop'
 test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$VERSION"
 plutil -extract CFBundleURLTypes json -o - "$plist" | jq -e '
   [.[].CFBundleURLSchemes[]] | sort == ["http", "https", "t3code", "t3code-dev"]

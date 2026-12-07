@@ -1,4 +1,4 @@
-import { desktopRepositoryUrl } from "@t3tools/shared/desktopDistribution";
+import { desktopFork, desktopRepositoryUrl } from "@t3tools/shared/desktopDistribution";
 import type { DesktopUpdateState } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -22,7 +22,9 @@ import * as DesktopObservability from "./DesktopObservability.ts";
 import * as DesktopState from "./DesktopState.ts";
 
 const RELEASES_URL = `${desktopRepositoryUrl}/releases`;
-const LAST_STARTED_VERSION_FILE = "desktop-last-started-version";
+const LAST_STARTED_VERSION_FILE = desktopFork
+  ? `desktop-last-started-version-${desktopFork.id}`
+  : "desktop-last-started-version";
 // Buttons are plain links to this host; will-navigate cancels them and runs the action.
 const ACTION_ORIGIN = "https://startup-recovery.invalid";
 
