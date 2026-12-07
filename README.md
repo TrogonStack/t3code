@@ -2,13 +2,13 @@
   <img src="./assets/trogonai-desktop/icon.png" width="96" height="96" alt="" />
 </p>
 
-<h1 align="center">TrogonAI Desktop</h1>
+<h1 align="center">TrogonAi Code Desktop</h1>
 
-TrogonAI Desktop is an unofficial fork of T3 Code for Apple Silicon Macs.
+TrogonAi Code Desktop is an unofficial fork of T3 Code for Apple Silicon Macs.
 It is independently maintained and is not affiliated with or endorsed by T3 Tools, Inc.
 
-Download the DMG attached to a [TrogonAI Desktop release](https://github.com/TrogonStack/t3code/releases).
-Open the disk image and drag **TrogonAI Desktop** into Applications. If you already use T3 Code, quit it first. Both apps use the same settings and threads by default. The initial builds use ad hoc signing, so macOS may block the first launch. If you trust the download, follow [Apple’s instructions for opening an app from an unidentified developer](https://support.apple.com/en-us/102445). To update, quit the app and replace it with the copy from the new DMG.
+Download the DMG attached to a [TrogonAi Code Desktop release](https://github.com/TrogonStack/t3code/releases).
+Open the disk image and drag **TrogonAi Code Desktop** into Applications. If you already use T3 Code, quit it first. Both apps use the same settings and threads by default. The initial builds use ad hoc signing, so macOS may block the first launch. If you trust the download, follow [Apple’s instructions for opening an app from an unidentified developer](https://support.apple.com/en-us/102445). To update, quit the app and replace it with the copy from the new DMG.
 
 <details>
 <summary>Upstream T3 Code features, downloads, and contributor documentation</summary>

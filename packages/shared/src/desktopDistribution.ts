@@ -9,7 +9,7 @@ export interface DesktopFork {
 const desktopForks: ReadonlyArray<DesktopFork> = [
   {
     id: "trogonai",
-    name: "TrogonAI Desktop",
+    name: "TrogonAi Code Desktop",
     bundleId: "com.trogonai.desktop",
     repositoryUrl: "https://github.com/TrogonStack/t3code",
     iconPath: "assets/trogonai-desktop/icon.png",

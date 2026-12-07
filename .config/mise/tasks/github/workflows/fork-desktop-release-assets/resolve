@@ -10,7 +10,7 @@ node "$MISE_PROJECT_ROOT/.config/mise/lib/fork-desktop-calver.mjs" validate "$ve
 release=$(gh release view "$TAG" --json isDraft,isPrerelease,assets)
 jq -e '.isDraft == false and .isPrerelease == false' <<<"$release" >/dev/null
 sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$TAG" --jq .sha)
-needs_dmg=$(jq -r --arg name "TrogonAI-Desktop-$version-arm64.dmg" 'any(.assets[]; .name == $name and .state == "uploaded" and .size > 0) | not' <<<"$release")
+needs_dmg=$(jq -r --arg name "TrogonAi-Code-Desktop-$version-arm64.dmg" 'any(.assets[]; .name == $name and .state == "uploaded" and .size > 0) | not' <<<"$release")
 {
   echo "version=$version"
   echo "sha=$sha"

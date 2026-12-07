@@ -2,7 +2,7 @@
 
 Unified release workflow: `.github/workflows/release.yml`. Beta is a product label, not a release channel—channels remain `stable` and `nightly` (plus `preview` for maintainer test builds).
 
-## TrogonAI Desktop downloads
+## TrogonAi Code Desktop downloads
 
 Use the fork release workflow to distribute an Apple Silicon DMG through GitHub Releases. The package uses the standard T3 Code profile and URL schemes. Quit any running T3 Code desktop app before opening the fork. Before the first release, provision the organization's `github-app-releaser` environment for this repository. To build the DMG locally, run
 
