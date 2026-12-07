@@ -7,8 +7,10 @@ Unified release workflow: `.github/workflows/release.yml`. Beta is a product lab
 Use the fork release workflow to distribute an Apple Silicon DMG through GitHub Releases. TrogonAI Desktop uses its own profile and starts looking for a free backend port at `13773`. Upstream T3 Code starts at `3773`. An explicit `T3CODE_PORT` takes precedence for either app. Before the first release, provision the organization's `github-app-releaser` environment for this repository. To build the DMG locally, run
 
 ```sh
-T3CODE_DESKTOP_DISTRIBUTION=trogonai vp run dist:desktop:dmg:arm64 --build-version 2026.1206.0
+VERSION=2026.1206.0 RUNNER_TEMP="$PWD/release" mise run github:workflows:fork-desktop-package:build
 ```
+
+The installer is written to `release/desktop-build/`.
 
 To request a release, set `packages["."].release-as` in [the release-please config](../../.github/release-please-config.json) and merge the request to `main`. Use the UTC release date as `YYYY.MDD.N` with an unpadded month, a two-digit day, and a counter starting at zero each day. For example, two releases on December 6 would be `2026.1206.0` and `2026.1206.1`. Leave the field absent until the first release is wanted.
 

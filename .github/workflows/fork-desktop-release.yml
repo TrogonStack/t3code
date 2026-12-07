@@ -25,21 +25,21 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          sparse-checkout: .github
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            .github
+            .config/mise/lib
+            .config/mise/tasks/github/workflows/fork-desktop-release
           persist-credentials: false
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
       - id: calver
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          version=$(node .github/scripts/fork-desktop-calver.mjs)
-          if [[ -z "$version" ]]; then exit 0; fi
-          tag=$(git ls-remote --refs origin "refs/tags/v$version")
-          if [[ -n "$tag" ]]; then
-            gh release view "v$version" --json tagName
-          else
-            echo "version=$version" >> "$GITHUB_OUTPUT"
-          fi
+        run: mise run github:workflows:fork-desktop-release:request-version
 
   release-please:
     needs: request

@@ -36,7 +36,7 @@ export function validateNextVersion(previous, requested) {
   }
 }
 
-if (process.argv[1] && NodeURL.pathToFileURL(process.argv[1]).href === import.meta.url) {
+function printRequestedVersion() {
   const config = JSON.parse(NodeFS.readFileSync(".github/release-please-config.json", "utf8"));
   const requested = config.packages["."]["release-as"];
   if (requested !== undefined) {
@@ -44,5 +44,16 @@ if (process.argv[1] && NodeURL.pathToFileURL(process.argv[1]).href === import.me
     if (current === requested) parseCalver(requested);
     else validateNextVersion(current, requested);
     console.log(requested);
+  }
+}
+
+if (process.argv[1] && NodeURL.pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const args = process.argv.slice(2);
+  if (args.length === 0) {
+    printRequestedVersion();
+  } else if (args.length === 2 && args[0] === "validate") {
+    parseCalver(args[1]);
+  } else {
+    throw new Error("Usage: fork-desktop-calver.mjs [validate YYYY.MDD.N]");
   }
 }

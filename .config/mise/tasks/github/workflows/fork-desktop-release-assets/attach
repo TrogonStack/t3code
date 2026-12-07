@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#MISE description="Attach the installer to the verified desktop release"
+set -euo pipefail
+dmg="desktop-dmg/TrogonAI-Desktop-$VERSION-arm64.dmg"
+test -s "$dmg"
+tag="v$VERSION"
+sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$tag" --jq .sha)
+if [[ "$sha" != "$RELEASE_SHA" ]]; then
+  echo "::error::The release tag moved after packaging."
+  exit 1
+fi
+notice="TrogonAI Desktop is an unofficial fork of T3 Code. It is independently maintained and is not affiliated with or endorsed by T3 Tools, Inc."
+notes="$RUNNER_TEMP/desktop-release-notes.md"
+gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$notes"
+if ! grep -Fxq "$notice" "$notes"; then
+  { echo "$notice"; echo; cat "$notes"; } > "$notes.new"
+  mv "$notes.new" "$notes"
+fi
+gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "TrogonAI Desktop $VERSION" --notes-file "$notes"
+gh release upload "$tag" "$dmg" --repo "$GITHUB_REPOSITORY" --clobber

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Check whether the requested desktop release should run"
+set -euo pipefail
+version=$(node "$MISE_PROJECT_ROOT/.config/mise/lib/fork-desktop-calver.mjs")
+if [[ -z "$version" ]]; then exit 0; fi
+tag=$(git ls-remote --refs origin "refs/tags/v$version")
+if [[ -n "$tag" ]]; then
+  gh release view "v$version" --json tagName
+else
+  echo "version=$version" >> "$GITHUB_OUTPUT"
+fi

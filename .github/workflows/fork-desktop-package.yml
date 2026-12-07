@@ -35,48 +35,48 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
     steps:
-      # actions/checkout credential cleanup fails on orphaned gitlinks in .repos.
+      - name: Check out trusted release tasks
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          # Checkout's immediate credential cleanup walks orphaned vendored gitlinks.
+          persist-credentials: true
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/drop-checkout-credentials/
+            /.config/mise/lib/fork-desktop-calver.mjs
+            /.config/mise/tasks/github/workflows/fork-desktop-package/checkout-source
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
+
       - name: Check out the exact desktop source
-        shell: bash
         env:
           COMMIT_SHA: ${{ inputs.ref || github.sha }}
           REQUESTED_REF: ${{ inputs.ref }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if ! [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ && "$VERSION" =~ ^[1-9][0-9]{3}\.[1-9][0-9]{2,3}\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Expected a commit SHA and a numeric desktop CalVer."
-            exit 1
-          fi
-          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$COMMIT_SHA...$DEFAULT_BRANCH?per_page=1" --jq .status)
-          if [[ "$status" != ahead && "$status" != identical ]]; then
-            echo "::error::The release commit must be reachable from the default branch."
-            exit 1
-          fi
-          source_ref=$COMMIT_SHA
-          if [[ -n "$REQUESTED_REF" ]]; then
-            source_ref="refs/tags/v$VERSION"
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
-            test "$RELEASE_TAG" = "v$VERSION"
-            test "$COMMIT_SHA" = "$GITHUB_SHA"
-          fi
-          git init .
-          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
-          git fetch --no-tags --depth=1 origin "$source_ref"
-          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$COMMIT_SHA"
-          git sparse-checkout set --no-cone '/*' '!/.repos/'
-          git checkout --detach "$COMMIT_SHA"
-
-      - name: Validate the desktop version
-        run: node --input-type=module -e 'import { parseCalver } from "./.github/scripts/fork-desktop-calver.mjs"; parseCalver(process.env.VERSION)'
+        run: mise run github:workflows:fork-desktop-package:checkout-source
 
       - name: Set up desktop dependencies
-        uses: ./.github/actions/setup-ci-deps
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
         with:
-          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+          node-version-file: package.json
+          cache: true
+          run-install: |
+            args:
+              - --frozen-lockfile
+              - --filter=t3...
+              - --filter=@t3tools/web...
+              - --filter=@t3tools/desktop...
+              - --filter=@t3tools/scripts...
 
       - name: Set up Rust for native helpers
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -85,39 +85,10 @@ jobs:
           targets: aarch64-apple-darwin
 
       - name: Build the ad hoc Apple Silicon DMG
-        env:
-          T3CODE_DESKTOP_DISTRIBUTION: trogonai
-        run: vp run dist:desktop:dmg:arm64 --build-version "$VERSION" --output-dir "$RUNNER_TEMP/desktop-build"
+        run: mise run github:workflows:fork-desktop-package:build
 
       - name: Verify and launch the packaged app
-        shell: bash
-        run: |
-          set -euo pipefail
-          dmg="TrogonAI-Desktop-$VERSION-arm64.dmg"
-          mount="$RUNNER_TEMP/desktop-mount"
-          hdiutil verify "$RUNNER_TEMP/desktop-build/$dmg"
-          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$RUNNER_TEMP/desktop-build/$dmg"
-          trap 'hdiutil detach "$mount" -force >/dev/null' EXIT
-          contents="$mount/TrogonAI Desktop.app/Contents"
-          codesign --verify --deep --strict "$mount/TrogonAI Desktop.app"
-          codesign -dvv "$mount/TrogonAI Desktop.app" 2> "$RUNNER_TEMP/desktop-signature.txt"
-          grep -Fxq 'Signature=adhoc' "$RUNNER_TEMP/desktop-signature.txt"
-          plist="$contents/Info.plist"
-          test "$(plutil -extract CFBundleName raw "$plist")" = 'TrogonAI Desktop'
-          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = 'com.trogonai.desktop'
-          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$VERSION"
-          plutil -extract CFBundleURLTypes json -o - "$plist" | jq -e '
-            [.[].CFBundleURLSchemes[]] | sort == ["http", "https", "trogonai-desktop"]
-          ' >/dev/null
-          icon=$(plutil -extract CFBundleIconFile raw "$plist")
-          iconutil -c iconset "$contents/Resources/${icon%.icns}.icns" -o "$RUNNER_TEMP/app.iconset"
-          sips -s format bmp "$RUNNER_TEMP/app.iconset/icon_512x512@2x.png" --out "$RUNNER_TEMP/actual.bmp"
-          sips -s format bmp assets/trogonai-desktop/icon.png --out "$RUNNER_TEMP/expected.bmp"
-          cmp "$RUNNER_TEMP/expected.bmp" "$RUNNER_TEMP/actual.bmp"
-          executable="$contents/MacOS/$(plutil -extract CFBundleExecutable raw "$plist")"
-          test "$(lipo -archs "$executable")" = arm64
-          test ! -e "$contents/Resources/app-update.yml"
-          node scripts/smoke-desktop-app.ts --executable "$executable" --artifacts-dir "$RUNNER_TEMP/desktop-launch-check"
+        run: mise run github:workflows:fork-desktop-package:verify
 
       - name: Upload the verified DMG
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
