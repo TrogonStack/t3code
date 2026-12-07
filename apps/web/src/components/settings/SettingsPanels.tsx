@@ -1,3 +1,4 @@
+import { useDesktopForkNotice } from "../desktop/useDesktopForkNotice";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
@@ -2522,6 +2523,7 @@ export function MaintenanceSettingsPanel() {
 }
 
 export function AboutSettingsPanel() {
+  const forkNotice = useDesktopForkNotice();
   const setting = useSearchableSetting();
   const gt = useGT();
   const messages = useMessages();
@@ -2531,7 +2533,8 @@ export function AboutSettingsPanel() {
   const telemetryOff = managedTelemetryOffMessage(primaryPolicy, messages);
   return (
     <SettingsPageContainer>
-      <SettingsSection id="about" title={gt`App`}>
+      <SettingsSection id="about" title={forkNotice?.name ?? gt`App`}>
+        {forkNotice ? <SettingsRow title={forkNotice.disclosure} /> : null}
         {primaryPolicy ? (
           <SettingsRow
             title={gt`Organization`}

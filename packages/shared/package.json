@@ -255,6 +255,10 @@
       "types": "./src/desktopBootstrapToken.ts",
       "import": "./src/desktopBootstrapToken.ts"
     },
+    "./desktopDistribution": {
+      "types": "./src/desktopDistribution.ts",
+      "import": "./src/desktopDistribution.ts"
+    },
     "./desktopReadinessProof": {
       "types": "./src/desktopReadinessProof.ts",
       "import": "./src/desktopReadinessProof.ts"

@@ -1,3 +1,7 @@
+import { forkBranding } from "@t3tools/shared/desktopDistribution";
+
+export const FORK_BUNDLE_BANNER = `/* T3CODE_DESKTOP_DISTRIBUTION=${forkBranding.id} */`;
+
 export const BRAND_ASSET_PATHS = {
   developmentIconComposerProject: "assets/dev/app-icon.icon",
   developmentIosIconPng: "assets/dev/blueprint-ios-1024.png",

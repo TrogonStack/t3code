@@ -1,27 +1,17 @@
 <p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
+  <img src="./assets/trogonai-desktop/icon.png" width="96" height="96" alt="" />
 </p>
 
-<h1 align="center">T3 Code</h1>
+<h1 align="center">TrogonAi Code Desktop</h1>
 
-<p align="center">The open-source control plane for coding agents.</p>
+TrogonAi Code Desktop is an unofficial fork of T3 Code for Apple Silicon Macs.
+It is independently maintained and is not affiliated with or endorsed by T3 Tools, Inc.
 
-<p align="center">
-  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
-  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
-  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
-  <a href="https://app.t3.codes">Web</a> ·
-  <a href="./docs/README.md">Docs</a> ·
-  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
-</p>
+Download the DMG attached to a [TrogonAi Code Desktop release](https://github.com/TrogonStack/t3code/releases).
+Open the disk image and drag **TrogonAi Code Desktop** into Applications. If you already use T3 Code, quit it first. Both apps use the same settings and threads by default. The initial builds use ad hoc signing, so macOS may block the first launch. If you trust the download, follow [Apple’s instructions for opening an app from an unidentified developer](https://support.apple.com/en-us/102445). To update, quit the app and replace it with the copy from the new DMG.
 
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
-  </a>
-</p>
+<details>
+<summary>Upstream T3 Code features, downloads, and contributor documentation</summary>
 
 T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
 
@@ -119,3 +109,5 @@ If you fork, redistribute, or build on T3 Code's source code:
 Using our name, wordmark, logo, or branding in a way that suggests official status or affiliation is trademark infringement and unlawful. **Any project indicating or implying that it is an official version of T3 Code when it is not will be pursued to the full extent of the law.**
 
 See [TRADEMARK.md](./TRADEMARK.md) for the full trademark and branding policy.
+
+</details>

@@ -12957,6 +12957,7 @@
     ". T3 Code przekazuje Twoją odpowiedź do lokalnego procesu SSH i trzyma ją w pamięci, aby ponownie użyć dla tego hosta. T3 Code nie zapisuje jej na dysk."
   ],
   "1c26f62937f27d39": "Klucze SSH mogą zastąpić hasło, ale Twój serwer może nadal wymagać kodu weryfikacyjnego.",
+  "b6ec3f8644d779ae": "Nieoficjalny, niezależnie utrzymywany fork T3 Code. Firma T3 Tools, Inc. nie jest powiązana z tym projektem ani go nie popiera.",
   "542ef10ed251b050": "Polecenie składania przekroczyło czas oczekiwania.",
   "f3e4e502366e1243": "Nie udało się zmienić pozycji składania.",
   "0529864c1b04faee": "Sterowanie składaniem Android",
@@ -14224,7 +14225,7 @@
     ]
   ],
   "e91952ce5869d80c": "teraz",
-  "edf393ff951b533a": "Witamy w T3 Code",
+  "851f15eec2ea8e4e": ["Witamy w ", { "i": 1, "v": "v" }],
   "85e54785ad23f0a9": [
     "Konfigurowanie",
     " ",
@@ -23030,7 +23031,7 @@
   "5d79960ab601b701": "Wybierz skrót",
   "2fbd421139ce3c29": "Wstecz",
   "c4828c33d09ed09c": "Do przodu",
-  "18600b36873c0a35": "Strona główna T3 Code",
+  "1b8d12f1c3904289": ["Strona główna ", ["appName"]],
   "5d951bbad16901a1": "Przypięty",
   "263a68303cccdf1c": ["Akcje dla ", ["name"]],
   "a19edfd5d4a6b98f": "Uśpione projekty",

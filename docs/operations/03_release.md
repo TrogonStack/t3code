@@ -2,6 +2,20 @@
 
 Unified release workflow: `.github/workflows/release.yml`. Beta is a product label, not a release channel—channels remain `stable` and `nightly` (plus `preview` for maintainer test builds).
 
+## TrogonAi Code Desktop downloads
+
+Use the fork release workflow to distribute an Apple Silicon DMG through GitHub Releases. The package uses the standard T3 Code profile and URL schemes. Quit any running T3 Code desktop app before opening the fork. Before the first release, provision the organization's `github-app-releaser` environment for this repository. To build the DMG locally, run
+
+```sh
+VERSION=2026.1206.0 RUNNER_TEMP="$PWD/release" mise run github:workflows:fork-desktop-package:build
+```
+
+The installer is written to `release/desktop-build/`.
+
+To request a release, set `packages["."].release-as` in [the release-please config](../../.github/release-please-config.json) and merge the request to `main`. Use the UTC release date as `YYYY.MDD.N` with an unpadded month, a two-digit day, and a counter starting at zero each day. For example, two releases on December 6 would be `2026.1206.0` and `2026.1206.1`. Leave the field absent until the first release is wanted.
+
+Review the version and changelog in the release PR. Merging it lets the Releaser GitHub App publish the tag and release. The packaging workflow builds the tagged commit, checks the bundle, and attaches the DMG. Verify the release asset is present before sharing the download link. To retry delivery for an existing release, run **Deliver fork desktop release** from `main` with its `vYYYY.MDD.N` tag. This build uses ad hoc signing. Install subsequent releases by replacing the app with the copy in the new DMG.
+
 ## Channels and triggers
 
 - **Stable (`channel=stable` on `main`, or pushing a `vX.Y.Z` tag):** Manual dispatch promotes the **latest published nightly commit** (not `main` HEAD) using its base version unless overridden. Pushing a `vX.Y.Z` tag ships that exact commit. Finalization commits version bumps to `main` using `RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY`.

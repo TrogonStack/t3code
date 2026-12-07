@@ -1,3 +1,4 @@
+import { useDesktopForkNotice } from "../desktop/useDesktopForkNotice";
 import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import type {
@@ -43,7 +44,7 @@ import { msg, T, useGT, useLocale, useMessages, Var, plural, part } from "gt-rea
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
-import { MOBILE_APP_URL } from "../../branding";
+import { APP_BASE_NAME, MOBILE_APP_URL } from "../../branding";
 import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { usePersistEnvironmentProviderInstanceMutation } from "../../hooks/useSettings";
@@ -139,6 +140,7 @@ export function WelcomePage({
 }) {
   const { environments } = useEnvironments();
   const gt = useGT();
+  const forkNotice = useDesktopForkNotice();
   const label =
     environments.find((environment) => environment.environmentId === environmentId)?.label ??
     gt`this computer`;
@@ -291,8 +293,13 @@ export function WelcomePage({
         <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
           <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-6 pt-12 pb-8 sm:pt-20">
             <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-              <T>Welcome to T3 Code</T>
+              <T>
+                Welcome to <Var>{APP_BASE_NAME}</Var>
+              </T>
             </h1>
+            {forkNotice ? (
+              <p className="mt-1.5 text-sm text-muted-foreground">{forkNotice.disclosure}</p>
+            ) : null}
             <p className="mt-1.5 text-sm text-muted-foreground">
               <T>
                 Setting up{" "}

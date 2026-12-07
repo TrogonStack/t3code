@@ -12034,6 +12034,7 @@
     " verlangt. T3 Code gibt deine Antwort an den lokalen SSH-Prozess weiter und hält sie im Arbeitsspeicher, um sie für diesen Host wiederzuverwenden. T3 Code schreibt sie nicht auf die Festplatte."
   ],
   "1c26f62937f27d39": "SSH-Schlüssel können ein Passwort ersetzen, aber dein Server kann trotzdem einen Verifizierungscode verlangen.",
+  "b6ec3f8644d779ae": "Inoffizieller, unabhängig gepflegter Fork von T3 Code. T3 Tools, Inc. ist mit diesem Projekt nicht verbunden und unterstützt es nicht.",
   "542ef10ed251b050": "Zeitüberschreitung beim Faltbefehl.",
   "f3e4e502366e1243": "Faltzustand konnte nicht geändert werden.",
   "0529864c1b04faee": "Android-Faltsteuerung",
@@ -13249,7 +13250,7 @@
     ]
   ],
   "e91952ce5869d80c": "jetzt",
-  "edf393ff951b533a": "Willkommen bei T3 Code",
+  "851f15eec2ea8e4e": ["Willkommen bei ", { "i": 1, "v": "v" }],
   "85e54785ad23f0a9": [
     {
       "t": "span",
@@ -21574,7 +21575,7 @@
   "5d79960ab601b701": "Tastenkürzel wählen",
   "2fbd421139ce3c29": "Zurück",
   "c4828c33d09ed09c": "Vorwärts",
-  "18600b36873c0a35": "T3-Code-Startseite",
+  "1b8d12f1c3904289": ["Startseite von ", ["appName"]],
   "5d951bbad16901a1": "Angeheftet",
   "263a68303cccdf1c": ["Aktionen für ", ["name"]],
   "a19edfd5d4a6b98f": "Zurückgestellte Projekte",

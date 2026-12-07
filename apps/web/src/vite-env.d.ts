@@ -23,6 +23,8 @@ interface ImportMeta {
 }
 
 declare global {
+  const __T3CODE_DESKTOP_FORK__: boolean;
+
   interface Window {
     desktopBridge?: DesktopBridge;
     /** Dev builds only, from DevReplayHost. Agents call these from the browser console. */

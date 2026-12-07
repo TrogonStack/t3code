@@ -11720,6 +11720,7 @@
     ". T3 Code passes your response to the local SSH process and keeps it in memory to reuse for this host. T3 Code does not write it to disk."
   ],
   "1c26f62937f27d39": "SSH keys may replace a password, but your server can still require a verification code.",
+  "b6ec3f8644d779ae": "Unofficial fork of T3 Code, independently maintained. T3 Tools, Inc. has no affiliation with this project and does not endorse it.",
   "542ef10ed251b050": "Fold command timed out.",
   "f3e4e502366e1243": "Could not change fold posture.",
   "0529864c1b04faee": "Android fold controls",
@@ -12900,7 +12901,7 @@
     ]
   ],
   "e91952ce5869d80c": "now",
-  "edf393ff951b533a": "Welcome to T3 Code",
+  "851f15eec2ea8e4e": ["Welcome to ", { "i": 1, "v": "v" }],
   "85e54785ad23f0a9": [
     "Setting up",
     " ",
@@ -21232,7 +21233,7 @@
   "5d79960ab601b701": "Choose shortcut",
   "2fbd421139ce3c29": "Go back",
   "c4828c33d09ed09c": "Go forward",
-  "18600b36873c0a35": "T3 Code home",
+  "1b8d12f1c3904289": [["appName"], " home"],
   "5d951bbad16901a1": "Pinned",
   "263a68303cccdf1c": ["Actions for ", ["name"]],
   "a19edfd5d4a6b98f": "Snoozed projects",

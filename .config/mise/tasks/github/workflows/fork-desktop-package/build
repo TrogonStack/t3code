@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Build the ad hoc Apple Silicon desktop DMG"
+set -euo pipefail
+
+cd "$MISE_PROJECT_ROOT"
+T3CODE_DESKTOP_DISTRIBUTION=trogonai vp run dist:desktop:dmg:arm64 --build-version "$VERSION" --output-dir "$RUNNER_TEMP/desktop-build"

@@ -11946,6 +11946,7 @@
     ". O T3 Code repassa sua resposta ao processo SSH local e a mantém na memória para reutilizar com este host. O T3 Code não a grava no disco."
   ],
   "1c26f62937f27d39": "Chaves SSH podem substituir uma senha, mas seu servidor ainda pode exigir um código de verificação.",
+  "b6ec3f8644d779ae": "Versão não oficial do T3 Code, mantida de forma independente. A T3 Tools, Inc. não tem vínculo com este projeto nem o endossa.",
   "542ef10ed251b050": "O comando de dobrar atingiu o tempo limite.",
   "f3e4e502366e1243": "Não foi possível mudar a posição da dobra.",
   "0529864c1b04faee": "Controles de dobra do Android",
@@ -13146,7 +13147,7 @@
     ]
   ],
   "e91952ce5869d80c": "agora",
-  "edf393ff951b533a": "Boas-vindas ao T3 Code",
+  "851f15eec2ea8e4e": ["Boas-vindas ao ", { "i": 1, "v": "v" }],
   "85e54785ad23f0a9": [
     "Configurando",
     " ",
@@ -21520,7 +21521,7 @@
   "5d79960ab601b701": "Escolher atalho",
   "2fbd421139ce3c29": "Voltar",
   "c4828c33d09ed09c": "Avançar",
-  "18600b36873c0a35": "Início do T3 Code",
+  "1b8d12f1c3904289": ["Início do ", ["appName"]],
   "5d951bbad16901a1": "Fixadas",
   "263a68303cccdf1c": ["Ações de ", ["name"]],
   "a19edfd5d4a6b98f": "Projetos adiados",

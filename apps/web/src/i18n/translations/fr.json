@@ -11986,6 +11986,7 @@
     ". T3 Code transmet votre réponse au processus SSH local et la garde en mémoire pour la réutiliser avec cet hôte. T3 Code ne l’écrit pas sur le disque."
   ],
   "1c26f62937f27d39": "Des clés SSH peuvent remplacer un mot de passe, mais votre serveur peut toujours exiger un code de vérification.",
+  "b6ec3f8644d779ae": "Version non officielle de T3 Code, maintenue de manière indépendante. T3 Tools, Inc. n’est pas affiliée à ce projet et ne le cautionne pas.",
   "542ef10ed251b050": "Délai dépassé pour la commande de pliage.",
   "f3e4e502366e1243": "Impossible de changer la position de pliage.",
   "0529864c1b04faee": "Commandes de pliage Android",
@@ -13184,7 +13185,7 @@
     ]
   ],
   "e91952ce5869d80c": "maintenant",
-  "edf393ff951b533a": "Bienvenue dans T3 Code",
+  "851f15eec2ea8e4e": ["Bienvenue dans ", { "i": 1, "v": "v" }],
   "85e54785ad23f0a9": [
     "Configuration de",
     " ",
@@ -21612,7 +21613,7 @@
   "5d79960ab601b701": "Choisir un raccourci",
   "2fbd421139ce3c29": "Revenir en arrière",
   "c4828c33d09ed09c": "Avancer",
-  "18600b36873c0a35": "Accueil T3 Code",
+  "1b8d12f1c3904289": ["Accueil ", ["appName"]],
   "5d951bbad16901a1": "Épinglés",
   "263a68303cccdf1c": ["Actions pour ", ["name"]],
   "a19edfd5d4a6b98f": "Projets reportés",

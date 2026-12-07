@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+#MISE description="Resolve the published desktop tag and check for its installer"
+set -euo pipefail
+if [[ "$TAG" != v* ]]; then
+  echo "::error::Expected a v-prefixed desktop CalVer tag."
+  exit 1
+fi
+version=${TAG#v}
+node "$MISE_PROJECT_ROOT/.config/mise/lib/fork-desktop-calver.mjs" validate "$version"
+release=$(gh release view "$TAG" --json isDraft,isPrerelease,assets)
+jq -e '.isDraft == false and .isPrerelease == false' <<<"$release" >/dev/null
+sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$TAG" --jq .sha)
+needs_dmg=$(jq -r --arg name "TrogonAi-Code-Desktop-$version-arm64.dmg" 'any(.assets[]; .name == $name and .state == "uploaded" and .size > 0) | not' <<<"$release")
+{
+  echo "version=$version"
+  echo "sha=$sha"
+  echo "needs_dmg=$needs_dmg"
+} >> "$GITHUB_OUTPUT"

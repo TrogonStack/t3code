@@ -12,6 +12,8 @@ import * as Hash from "effect/Hash";
 import pkg from "./package.json" with { type: "json" };
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 
+import { resolveDesktopFork } from "@t3tools/shared/desktopDistribution";
+import { forkDesktopWebIcons } from "../../scripts/lib/fork-desktop-web-icons";
 import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
 import { cliTestFiles } from "../../scripts/lib/cli-test-files";
@@ -24,6 +26,8 @@ import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.lo
 
 const repoEnv = loadRepoEnv();
 Object.assign(process.env, repoEnv);
+
+const desktopFork = resolveDesktopFork(process.env.T3CODE_DESKTOP_DISTRIBUTION);
 
 // Signal single-origin dev explicitly; loadRepoEnv can restore deleted URL keys from .env.
 const isSingleOriginDev = process.env.T3CODE_SINGLE_ORIGIN_DEV === "1";
@@ -376,12 +380,15 @@ function bootstrapTitlePlugin(): Plugin {
       development = !config.isProduction;
     },
     transformIndexHtml(html) {
+      const appName = desktopFork?.name ?? "T3 Code";
       const stageLabel = resolveWebAppStageLabel({
         hostedAppChannel: configuredHostedAppChannel,
         development,
       });
-      const title = formatAppDisplayName({ baseName: "T3 Code", stageLabel });
-      return html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
+      const title = desktopFork?.name ?? formatAppDisplayName({ baseName: appName, stageLabel });
+      return html
+        .replace("__T3CODE_BOOT_TITLE__", title)
+        .replaceAll("__T3CODE_BOOT_APP_NAME__", appName);
     },
   };
 }
@@ -414,6 +421,7 @@ export default defineConfig(({ command, mode }) => {
     assetsInclude: ["**/*.wasm"],
     plugins: [
       bootstrapTitlePlugin(),
+      desktopFork && forkDesktopWebIcons(desktopFork),
       devCompressionPlugin(),
       chunkCycleGuardPlugin(),
       dropUnreferencedAssetsPlugin(),
@@ -452,6 +460,7 @@ export default defineConfig(({ command, mode }) => {
       ],
     },
     define: {
+      __T3CODE_DESKTOP_FORK__: Boolean(desktopFork),
       "import.meta.env.VITE_WS_URL": JSON.stringify(configuredWsUrl ?? ""),
       // Override .env URLs with empty values in single-origin dev so clients use window.location.origin.
       "import.meta.env.VITE_HTTP_URL": JSON.stringify(configuredHttpUrl ?? ""),
