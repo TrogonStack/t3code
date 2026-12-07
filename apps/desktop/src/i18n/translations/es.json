@@ -146,6 +146,16 @@
     "."
   ],
   "1f5f812f6dfbddce": "Se produjo un error desconocido. Vuelve a intentarlo más tarde.",
+  "647c5b9ba61988a5": ["Versión instalada: ", ["version"]],
+  "4d3a55cba6d64c35": [["appName"], " ", ["version"], " está disponible."],
+  "7dd16a7a51d1ffb7": "Abre la imagen de disco descargada, cierra la aplicación y arrastra la nueva copia a Aplicaciones.",
+  "880a215a3b3bd42d": "No se pudo abrir la descarga en el navegador.",
+  "96005d116493eeb9": [
+    "Se está publicando la versión ",
+    ["version"],
+    ". Vuelve a comprobarlo en unos minutos."
+  ],
+  "f122307a82663b7b": "Todavía no se ha publicado ninguna versión.",
   "21f3082feec7a4a3": "Actualizaciones no disponibles",
   "f50c240922fc42a6": "Las actualizaciones automáticas no están disponibles ahora mismo.",
   "461d2709ee66419a": ["Acerca de ", ["appName"]],

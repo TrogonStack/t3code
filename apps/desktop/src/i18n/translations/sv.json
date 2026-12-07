@@ -146,6 +146,16 @@
     " igen."
   ],
   "1f5f812f6dfbddce": "Ett okänt fel inträffade. Försök igen senare.",
+  "647c5b9ba61988a5": ["Installerad version: ", ["version"]],
+  "4d3a55cba6d64c35": [["appName"], " ", ["version"], " är tillgänglig."],
+  "7dd16a7a51d1ffb7": "Öppna den hämtade skivavbilden, avsluta appen och dra den nya kopian till mappen Program.",
+  "880a215a3b3bd42d": "Det gick inte att öppna nedladdningslänken i webbläsaren.",
+  "96005d116493eeb9": [
+    "Version ",
+    ["version"],
+    " håller på att publiceras. Försök igen om en stund."
+  ],
+  "f122307a82663b7b": "Inga versioner har publicerats ännu.",
   "21f3082feec7a4a3": "Uppdateringar är inte tillgängliga",
   "f50c240922fc42a6": "Automatiska uppdateringar är inte tillgängliga just nu.",
   "461d2709ee66419a": ["Om ", ["appName"]],

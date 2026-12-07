@@ -9,6 +9,7 @@ import {
   type DesktopUpdateCheckResult,
   type DesktopUpdateState,
 } from "@t3tools/contracts";
+import { desktopFork } from "@t3tools/shared/desktopDistribution";
 import { errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -209,6 +210,7 @@ export class DesktopUpdates extends Context.Service<
       Scope.Scope
     >;
     readonly emitState: Effect.Effect<void>;
+    readonly canCheckReleaseDownload: Effect.Effect<boolean>;
     readonly disabledReason: Effect.Effect<Option.Option<string>>;
     readonly configure: Effect.Effect<void, never, Scope.Scope>;
     /** `minimumVersion` is a track switch's checked release; nothing older is offered after. */
@@ -1368,6 +1370,19 @@ export const make = Effect.gen(function* () {
       }),
     ),
     emitState,
+    canCheckReleaseDownload: hasUpdateFeedConfig.pipe(
+      Effect.map(
+        (hasFeed) =>
+          desktopFork !== undefined &&
+          environment.platform === "darwin" &&
+          environment.runtimeInfo.appArch === "arm64" &&
+          environment.isPackaged &&
+          !environment.isDevelopment &&
+          !config.disableAutoUpdate &&
+          policy.mode !== "off" &&
+          !hasFeed,
+      ),
+    ),
     disabledReason: Ref.get(updateStateRef).pipe(
       Effect.flatMap((state) => resolveStateDisabledReason(state.channel)),
     ),

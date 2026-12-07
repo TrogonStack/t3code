@@ -142,6 +142,12 @@
     "."
   ],
   "1f5f812f6dfbddce": "An unknown error occurred. Please try again later.",
+  "647c5b9ba61988a5": ["Installed version: ", ["version"]],
+  "4d3a55cba6d64c35": [["appName"], " ", ["version"], " is available."],
+  "7dd16a7a51d1ffb7": "Open the downloaded disk image, quit the app, and drag the new copy into Applications.",
+  "880a215a3b3bd42d": "Could not open the download in your browser.",
+  "96005d116493eeb9": ["Version ", ["version"], " is being published. Check again shortly."],
+  "f122307a82663b7b": "No releases have been published yet.",
   "21f3082feec7a4a3": "Updates unavailable",
   "f50c240922fc42a6": "Automatic updates are not available right now.",
   "461d2709ee66419a": ["About ", ["appName"]],
