@@ -149,6 +149,16 @@
     "."
   ],
   "1f5f812f6dfbddce": "Une erreur inconnue s’est produite. Veuillez réessayer plus tard.",
+  "647c5b9ba61988a5": ["Version installée : ", ["version"]],
+  "4d3a55cba6d64c35": [["appName"], " ", ["version"], " est disponible."],
+  "7dd16a7a51d1ffb7": "Ouvrez l’image disque téléchargée, quittez l’application et faites glisser la nouvelle copie dans le dossier Applications.",
+  "880a215a3b3bd42d": "Impossible d’ouvrir le lien de téléchargement dans votre navigateur.",
+  "96005d116493eeb9": [
+    "La version ",
+    ["version"],
+    " est en cours de publication. Réessayez dans quelques instants."
+  ],
+  "f122307a82663b7b": "Aucune version n’a encore été publiée.",
   "21f3082feec7a4a3": "Mises à jour indisponibles",
   "f50c240922fc42a6": "Les mises à jour automatiques ne sont pas disponibles pour le moment.",
   "461d2709ee66419a": ["À propos de ", ["appName"]],

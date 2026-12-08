@@ -244,7 +244,9 @@ export const listen: Effect.Effect<
       }
       case "reinstall":
         if (current._tag === "Reinstall") {
-          yield* electronShell.openExternal(`${RELEASES_URL}/tag/v${current.version}`);
+          yield* electronShell.openExternal(
+            `${RELEASES_URL}/tag/${desktopFork?.releaseTagPrefix ?? "v"}${current.version}`,
+          );
         }
         return;
       case "releases":

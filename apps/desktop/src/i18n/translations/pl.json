@@ -142,6 +142,12 @@
     "."
   ],
   "1f5f812f6dfbddce": "Wystąpił nieznany błąd. Spróbuj ponownie później.",
+  "647c5b9ba61988a5": ["Zainstalowana wersja: ", ["version"]],
+  "4d3a55cba6d64c35": ["Dostępna jest wersja ", ["version"], " aplikacji ", ["appName"], "."],
+  "7dd16a7a51d1ffb7": "Otwórz pobrany obraz dysku, zamknij aplikację i przeciągnij nową kopię do folderu Aplikacje.",
+  "880a215a3b3bd42d": "Nie udało się otworzyć odnośnika do pobrania w przeglądarce.",
+  "96005d116493eeb9": ["Trwa publikowanie wersji ", ["version"], ". Sprawdź ponownie za chwilę."],
+  "f122307a82663b7b": "Nie opublikowano jeszcze żadnej wersji.",
   "21f3082feec7a4a3": "Aktualizacje niedostępne",
   "f50c240922fc42a6": "Automatyczne aktualizacje są obecnie niedostępne.",
   "461d2709ee66419a": ["O aplikacji ", ["appName"]],

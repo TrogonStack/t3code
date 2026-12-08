@@ -1,3 +1,5 @@
+import { FetchHttpClient } from "effect/http";
+import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
@@ -83,6 +85,7 @@ const layerDesktopUpdates = ({ checkResult }: MenuServices) =>
     isInstallActive: Effect.succeed(false),
     subscribe: Effect.die("unexpected subscribe"),
     emitState: Effect.void,
+    canCheckReleaseDownload: Effect.succeed(false),
     disabledReason: Effect.succeedNone,
     configure: Effect.void,
     setChannel: () => Effect.die("unexpected setChannel"),
@@ -150,6 +153,8 @@ const configureMenu = (
         Layer.provideMerge(layerDesktopUpdates(services)),
         Layer.provideMerge(layerElectronDialog(services)),
         Layer.provideMerge(layerElectronApp),
+        Layer.provideMerge(ElectronShell.layer),
+        Layer.provideMerge(FetchHttpClient.layer),
         Layer.provideMerge(
           DesktopEnvironment.layer({ ...environmentInput, ...environment }).pipe(
             Layer.provide(Layer.mergeAll(NodeServices.layer, DesktopConfig.layerTest({}))),
