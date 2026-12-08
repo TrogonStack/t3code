@@ -533,6 +533,8 @@ import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
 
 export const WS_METHODS = {
+  serverGetComposerDrafts: "server.getComposerDrafts",
+  serverSaveComposerDrafts: "server.saveComposerDrafts",
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -1171,6 +1173,30 @@ const WsServerGetSettingsRpc = Rpc.make(WS_METHODS.serverGetSettings, {
   payload: Schema.Struct({}),
   success: ServerSettings,
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+export class ComposerDraftStorageError extends Schema.TaggedError<ComposerDraftStorageError>()(
+  "ComposerDraftStorageError",
+  { message: Schema.String },
+) {}
+
+export const ComposerDraftDocument = Schema.Struct({
+  revision: Schema.Int,
+  content: Schema.NullOr(Schema.String),
+});
+
+const WsServerGetComposerDraftsRpc = Rpc.make(WS_METHODS.serverGetComposerDrafts, {
+  payload: Schema.Struct({}),
+  success: ComposerDraftDocument,
+  error: Schema.Union([ComposerDraftStorageError, EnvironmentAuthorizationError]),
+});
+const WsServerSaveComposerDraftsRpc = Rpc.make(WS_METHODS.serverSaveComposerDrafts, {
+  payload: Schema.Struct({
+    revision: Schema.Int,
+    content: Schema.String.check(Schema.isMaxLength(16 * 1024 * 1024)),
+  }),
+  success: ComposerDraftDocument,
+  error: Schema.Union([ComposerDraftStorageError, EnvironmentAuthorizationError]),
 });
 
 const WsServerUpdateSettingsRpc = Rpc.make(WS_METHODS.serverUpdateSettings, {
@@ -2781,6 +2807,8 @@ export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthori
 ) {}
 
 export const WsRpcGroup = RpcGroup.make(
+  WsServerGetComposerDraftsRpc,
+  WsServerSaveComposerDraftsRpc,
   WsIssuesListRpc,
   WsIssuesDetailRpc,
   WsIssuesCommentsRpc,

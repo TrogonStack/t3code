@@ -15,13 +15,24 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { beforeEach, vi } from "vite-plus/test";
 
-const { handleMock, netFetchMock, unhandleMock } = vi.hoisted(() => ({
+const {
+  handleMock,
+  netFetchMock,
+  unhandleMock,
+  partitionHandleMock,
+  partitionUnhandleMock,
+  fromPartitionMock,
+} = vi.hoisted(() => ({
+  partitionHandleMock: vi.fn(),
+  partitionUnhandleMock: vi.fn(),
+  fromPartitionMock: vi.fn(),
   handleMock: vi.fn(),
   netFetchMock: vi.fn(),
   unhandleMock: vi.fn(),
 }));
 
 vi.mock("electron", () => ({
+  session: { fromPartition: fromPartitionMock },
   net: { fetch: netFetchMock },
   protocol: { handle: handleMock, unhandle: unhandleMock },
 }));
@@ -51,6 +62,12 @@ const frontendLayer = (settings = DesktopAppSettings.layerTest()) =>
 
 describe("ElectronProtocol", () => {
   beforeEach(() => {
+    partitionHandleMock.mockReset();
+    partitionUnhandleMock.mockReset();
+    fromPartitionMock.mockReset();
+    fromPartitionMock.mockReturnValue({
+      protocol: { handle: partitionHandleMock, unhandle: partitionUnhandleMock },
+    });
     handleMock.mockReset();
     netFetchMock.mockReset();
     unhandleMock.mockReset();
@@ -323,3 +340,32 @@ describe("ElectronProtocol", () => {
     }).pipe(Effect.provide(layerProtocol)),
   );
 });
+
+it.effect("registers memory-only routes in the uncached session and releases them", () =>
+  Effect.gen(function* () {
+    handleMock.mockReset();
+    partitionHandleMock.mockReset();
+    partitionUnhandleMock.mockReset();
+    fromPartitionMock.mockReturnValue({
+      protocol: { handle: partitionHandleMock, unhandle: partitionUnhandleMock },
+    });
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const protocol = yield* ElectronProtocol.ElectronProtocol;
+        yield* protocol.registerDesktopProtocol({
+          scheme: "t3code",
+          partition: "t3-private-client",
+          assetDirectory: "/unused",
+          clerkFrontendApiHostname: undefined,
+        });
+        assert.deepEqual(fromPartitionMock.mock.calls.at(-1), [
+          "t3-private-client",
+          { cache: false },
+        ]);
+        assert.equal(partitionHandleMock.mock.calls.length, 1);
+        assert.equal(handleMock.mock.calls.length, 0);
+      }).pipe(Effect.provide(layerProtocol)),
+    );
+    assert.equal(partitionUnhandleMock.mock.calls.length, 1);
+  }),
+);

@@ -57,6 +57,7 @@ export class ElectronProtocolUnregistrationError extends Schema.TaggedError<Elec
 
 export type DesktopProtocolRegistrationInput = {
   readonly scheme: string;
+  readonly partition?: string;
   readonly clerkFrontendApiHostname: string | undefined;
   readonly custom: () => CustomFrontendSource | undefined;
 } & ({ readonly assetDirectory: string } | { readonly targetOrigin: URL });
@@ -211,11 +212,14 @@ export const make = Effect.gen(function* () {
       if (yield* Ref.get(registered)) return;
 
       const contentSecurityPolicy = makeDesktopContentSecurityPolicy(input);
+      const protocol = input.partition
+        ? Electron.session.fromPartition(input.partition, { cache: false }).protocol
+        : Electron.protocol;
 
       yield* Effect.acquireRelease(
         Effect.try({
           try: () => {
-            Electron.protocol.handle(input.scheme, async (request) => {
+            protocol.handle(input.scheme, async (request) => {
               const custom = input.custom();
               const source = custom ?? input;
               const response = await runPromise(
@@ -257,7 +261,7 @@ export const make = Effect.gen(function* () {
         }).pipe(Effect.andThen(Ref.set(registered, true))),
         () =>
           Effect.try({
-            try: () => Electron.protocol.unhandle(input.scheme),
+            try: () => protocol.unhandle(input.scheme),
             catch: (cause) =>
               new ElectronProtocolUnregistrationError({
                 scheme: input.scheme,

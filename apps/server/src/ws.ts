@@ -1,3 +1,4 @@
+import * as ComposerDrafts from "./persistence/ComposerDrafts.ts";
 import {
   AgentToolsListError,
   GitCommandError,
@@ -2159,6 +2160,7 @@ export const layerWsRpc = (
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
+      const composerDrafts = yield* ComposerDrafts.ComposerDrafts;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const hostEnvironment = yield* HostProcess.Environment;
       const secretResolver = yield* SecretResolver.SecretResolver;
@@ -3264,6 +3266,8 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.getWebhookDelivery(input)),
           ),
+        [WS_METHODS.serverGetComposerDrafts]: () => composerDrafts.read,
+        [WS_METHODS.serverSaveComposerDrafts]: (input) => composerDrafts.save(input),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
         [WS_METHODS.serverGetConfig]: (_input) =>

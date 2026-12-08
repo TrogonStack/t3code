@@ -1,3 +1,10 @@
+import { msg } from "gt-react";
+import { m } from "./i18n/messages";
+import {
+  isPrivateClient,
+  getPrivateClientStatus,
+  setPrivateClientStatus,
+} from "./privateClientState";
 import {
   composerFileAttachmentMimeType,
   composerImageDedupKey,
@@ -234,21 +241,104 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
   COMPOSER_PERSIST_DEBOUNCE_MS,
 );
 
+const serializeComposerState = (value: StorageValue<ComposerPersistState>) =>
+  JSON.stringify({
+    state:
+      "capturedState" in value.state
+        ? partializeComposerDraftStoreState(value.state.capturedState)
+        : value.state,
+    version: value.version,
+  });
+let pendingPrivateContent: string | null = null;
+let privateSaveVersion = 0;
+
+export async function retryPrivateDraftSave() {
+  if (pendingPrivateContent === null) return;
+  const content = pendingPrivateContent;
+  const version = privateSaveVersion;
+  setPrivateClientStatus({
+    phase: "saving",
+    dirty: true,
+    message: m(msg("Saving drafts on the server.")),
+  });
+  try {
+    const { savePrivateClientDrafts } = await import("./privateClientDrafts");
+    await savePrivateClientDrafts(content);
+    if (version === privateSaveVersion) {
+      pendingPrivateContent = null;
+      setPrivateClientStatus({
+        phase: "ready",
+        dirty: false,
+        message: m(msg("Drafts saved on the server.")),
+      });
+    }
+  } catch (error) {
+    setPrivateClientStatus({
+      phase: "error",
+      dirty: true,
+      message:
+        error instanceof Error
+          ? error.message
+          : m(msg("Drafts were not saved. Keep this window open and reconnect.")),
+    });
+  }
+}
+
+const privateDebouncedStorage = createDeferredStorage<StorageValue<ComposerPersistState>>(
+  {
+    getItem: () => null,
+    setItem: () => {
+      void retryPrivateDraftSave();
+    },
+    removeItem: () => undefined,
+  },
+  serializeComposerState,
+  COMPOSER_PERSIST_DEBOUNCE_MS,
+);
+
 const composerPersistStorage: PersistStorage<ComposerPersistState> = {
   getItem: (name) => {
+    if (isPrivateClient)
+      return import("./privateClientDrafts").then(async ({ readPrivateClientDrafts }) => {
+        const raw = await readPrivateClientDrafts();
+        return raw === null ? null : (JSON.parse(raw) as StorageValue<ComposerPersistState>);
+      });
     const raw = composerDebouncedStorage.getItem(name);
-    if (typeof raw !== "string") {
-      return null;
-    }
-    return JSON.parse(raw) as StorageValue<ComposerPersistState>;
+    return typeof raw === "string" ? (JSON.parse(raw) as StorageValue<ComposerPersistState>) : null;
   },
-  setItem: (name, value) => composerDebouncedStorage.setItem(name, value),
-  removeItem: (name) => composerDebouncedStorage.removeItem(name),
+  setItem: (name, value) => {
+    if (!isPrivateClient) return composerDebouncedStorage.setItem(name, value);
+    if (!getPrivateClientStatus().hydrated) return;
+    pendingPrivateContent = serializeComposerState(value);
+    privateSaveVersion += 1;
+    setPrivateClientStatus({
+      phase: "saving",
+      dirty: true,
+      message: m(msg("Saving drafts on the server.")),
+    });
+    privateDebouncedStorage.setItem(name, value);
+  },
+  removeItem: (name) => {
+    if (!isPrivateClient) return composerDebouncedStorage.removeItem(name);
+    return composerPersistStorage.setItem(name, {
+      version: COMPOSER_DRAFT_STORAGE_VERSION,
+      state: {
+        draftsByThreadKey: {},
+        draftThreadsByThreadKey: {},
+        logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+      },
+    });
+  },
 };
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-  window.addEventListener("beforeunload", () => {
-    composerDebouncedStorage.flush();
+  window.addEventListener("beforeunload", (event) => {
+    if (!isPrivateClient) return composerDebouncedStorage.flush();
+    privateDebouncedStorage.flush();
+    if (getPrivateClientStatus().dirty) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
   });
 }
 
@@ -4690,6 +4780,23 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
       name: COMPOSER_DRAFT_STORAGE_KEY,
       version: COMPOSER_DRAFT_STORAGE_VERSION,
       storage: composerPersistStorage,
+      onRehydrateStorage: () => (_state, error) => {
+        if (!isPrivateClient) return;
+        if (error)
+          setPrivateClientStatus({
+            phase: "error",
+            hydrated: false,
+            message:
+              error instanceof Error ? error.message : m(msg("Could not load server drafts.")),
+          });
+        else
+          setPrivateClientStatus({
+            phase: "ready",
+            hydrated: true,
+            dirty: false,
+            message: m(msg("Drafts saved on the server.")),
+          });
+      },
       migrate: migratePersistedComposerDraftStoreState,
       partialize: (state): ComposerPersistState => ({ capturedState: state }),
       merge: (persistedState, currentState) => {

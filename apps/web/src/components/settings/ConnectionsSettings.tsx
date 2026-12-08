@@ -49,6 +49,7 @@ import { ManagedByOrganization } from "../ManagedPolicy";
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
 import { EnvironmentRow, EnvironmentTransportLabel } from "./EnvironmentRow";
 import { EnvironmentSandboxSummary } from "./SandboxesSettings";
+import { ClientStorageSetting } from "./ClientStorageSetting";
 import { useSearchableSetting } from "./settingsSearch";
 import { ConnectDeviceApprovalSettings } from "./ConnectDeviceApprovalSettings";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
@@ -1852,6 +1853,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
     <SettingsPageContainer>
       {desktopBridge ? (
         <SettingsSection id="this-app" title={gt`This app`}>
+          <ClientStorageSetting />
           <LocalEnvironmentSetting />
         </SettingsSection>
       ) : null}

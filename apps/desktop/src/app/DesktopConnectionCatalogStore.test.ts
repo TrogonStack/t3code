@@ -58,6 +58,7 @@ function layerFor(
   encryptionAvailable = true,
   key: Ref.Ref<string> | null = null,
   fileSystemLayer: Layer.Layer<FileSystem.FileSystem> = NodeServices.layer,
+  privateClient = false,
 ) {
   const layerEnvironment = DesktopEnvironment.layer({
     dirname: "/repo/apps/desktop/src",
@@ -71,7 +72,13 @@ function layerFor(
     runningUnderArm64Translation: false,
   }).pipe(
     Layer.provide(
-      Layer.mergeAll(NodeServices.layer, DesktopConfig.layerTest({ T3CODE_HOME: baseDir })),
+      Layer.mergeAll(
+        NodeServices.layer,
+        DesktopConfig.layerTest({
+          T3CODE_HOME: baseDir,
+          T3CODE_PRIVATE_CLIENT: String(privateClient),
+        }),
+      ),
     ),
   );
   const layerSafeStorage = layerSafeStorageFor(encryptionAvailable, key);
@@ -105,6 +112,26 @@ const withStore = <A, E, R>(
   }).pipe(Effect.provide(NodeServices.layer));
 
 describe("DesktopConnectionCatalogStore", () => {
+  it.effect("forgets private connection credentials without writing them to disk", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "private-catalog-" });
+      const privateLayer = () => layerFor(baseDir, false, null, NodeServices.layer, true);
+      yield* Effect.gen(function* () {
+        const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        assert.isTrue(Option.isNone(yield* store.get));
+        assert.isTrue(yield* store.set("private-credential-canary"));
+        assert.equal(Option.getOrNull(yield* store.get), "private-credential-canary");
+        assert.isFalse(yield* fs.exists(`${environment.stateDir}/connection-catalog.json`));
+      }).pipe(Effect.provide(privateLayer()));
+      yield* Effect.gen(function* () {
+        const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
+        assert.isTrue(Option.isNone(yield* store.get));
+      }).pipe(Effect.provide(privateLayer()));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   const emptyCatalog =
     '{"schemaVersion":1,"targets":[],"profiles":[],"credentials":[],"remoteDpopTokens":[],"disabledEnvironmentIds":[]}';
 

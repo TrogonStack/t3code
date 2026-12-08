@@ -1493,6 +1493,15 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("machine glyph sidebar mac mini studio laptop desktop server cloud vm")],
   },
   {
+    id: "memory-only-client-storage",
+    title: msg("Memory-only client storage"),
+    to: "/settings/connections",
+    searchTerms: [
+      msg("privacy memory ephemeral temporary storage cache credentials drafts restart client"),
+    ],
+    desktopOnly: true,
+  },
+  {
     id: "local-environment",
     title: msg("Local environment"),
     to: "/settings/connections",
