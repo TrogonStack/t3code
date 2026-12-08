@@ -30,7 +30,7 @@ jobs:
        (github.event_name == 'release' && github.event.action == 'published' &&
         !github.event.release.prerelease && !github.event.release.draft &&
         github.ref == format('refs/tags/{0}', github.event.release.tag_name)))
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       VERSION: ${{ inputs.version }}
