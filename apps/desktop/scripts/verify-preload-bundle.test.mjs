@@ -15,6 +15,9 @@ const validPreload = `
 `;
 
 describe("desktop preload bundle verifier", () => {
+  it("provides launch arguments for storage-mode detection", () => {
+    verifyPreloadBundle(`${validPreload}\nprocess.argv.includes("--t3-private-client");`);
+  });
   it("rejects a required API whose exposed value is not callable", () => {
     assert.throws(
       () =>
