@@ -194,6 +194,8 @@ export default defineConfig({
       "infra/task-cache/vendor/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
       ".macroscope/ignore.md",
+      // Release-please rewrites the fork desktop changelog on every release PR.
+      "docs/fork/desktop-changelog.md",
       ".alchemy",
       "dist",
       "dist-electron",
