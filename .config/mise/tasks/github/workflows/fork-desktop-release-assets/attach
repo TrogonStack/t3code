@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #MISE description="Attach the installer to the verified desktop release"
 set -euo pipefail
+component=$(jq -r '.packages["."].component' "$MISE_PROJECT_ROOT/.github/release-please-config.json")
 dmg="desktop-dmg/TrogonAi-Code-Desktop-$VERSION-arm64.dmg"
 test -s "$dmg"
-tag="t3code@v$VERSION"
+tag="${component}@v${VERSION}"
 sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$tag" --jq .sha)
 if [[ "$sha" != "$RELEASE_SHA" ]]; then
   echo "::error::The release tag moved after packaging."

@@ -144,6 +144,16 @@
     " erneut zu versuchen."
   ],
   "1f5f812f6dfbddce": "Ein unbekannter Fehler ist aufgetreten. Bitte versuche es später erneut.",
+  "647c5b9ba61988a5": ["Installierte Version: ", ["version"]],
+  "4d3a55cba6d64c35": [["appName"], " ", ["version"], " ist verfügbar."],
+  "7dd16a7a51d1ffb7": "Öffne das heruntergeladene Image, beende die App und ziehe die neue Version in den Ordner „Programme“.",
+  "880a215a3b3bd42d": "Der Download konnte nicht im Browser geöffnet werden.",
+  "96005d116493eeb9": [
+    "Version ",
+    ["version"],
+    " wird gerade veröffentlicht. Versuche es in Kürze erneut."
+  ],
+  "f122307a82663b7b": "Es wurde noch keine Version veröffentlicht.",
   "21f3082feec7a4a3": "Updates nicht verfügbar",
   "f50c240922fc42a6": "Automatische Updates sind derzeit nicht verfügbar.",
   "461d2709ee66419a": ["Über ", ["appName"]],
