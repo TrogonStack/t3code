@@ -17,5 +17,5 @@ if ! grep -Fxq "$notice" "$notes"; then
   { echo "$notice"; echo; cat "$notes"; } > "$notes.new"
   mv "$notes.new" "$notes"
 fi
-gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "TrogonAi Code Desktop $VERSION" --notes-file "$notes"
+gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file "$notes"
 gh release upload "$tag" "$dmg" --repo "$GITHUB_REPOSITORY" --clobber

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing published desktop release tag (t3code@vYYYY.MDD.N)
+        description: Existing published desktop release tag (trogonai-code-desktop@vYYYY.MDD.N)
         required: true
         type: string
 

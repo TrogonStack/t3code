@@ -3,7 +3,7 @@ export const forkBranding = {
   name: "TrogonAi Code Desktop",
   bundleId: "com.trogonai.code.desktop",
   repositoryUrl: "https://github.com/TrogonStack/t3code",
-  releaseTagPrefix: "t3code@v",
+  releaseTagPrefix: "trogonai-code-desktop@v",
   iconPath: "assets/trogonai-desktop/icon.png",
 } as const;
 
