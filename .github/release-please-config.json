@@ -12,7 +12,7 @@
   "prerelease": false,
   "packages": {
     ".": {
-      "component": "t3code",
+      "component": "trogonai-code-desktop",
       "release-as": "2026.1207.0",
       "initial-version": "2026.1206.0",
       "changelog-path": "docs/fork/desktop-changelog.md"
