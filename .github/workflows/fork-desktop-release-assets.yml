@@ -52,6 +52,10 @@ jobs:
     needs: resolve
     if: needs.resolve.outputs.needs_dmg == 'true'
     uses: ./.github/workflows/fork-desktop-package.yml
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     with:
       ref: ${{ needs.resolve.outputs.sha }}
       version: ${{ needs.resolve.outputs.version }}
