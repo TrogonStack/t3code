@@ -22,7 +22,9 @@ permissions:
   contents: read
 
 jobs:
-  package:
+  # GitHub-hosted macOS can stop assigning runners for the whole organization, so RelayRunner picks
+  # any Apple silicon Mac in the workspace runner order, with GitHub-hosted still in that order.
+  relay-package:
     if: >-
       github.repository == 'TrogonStack/t3code' &&
       ((github.event_name == 'workflow_dispatch' &&
@@ -30,7 +32,15 @@ jobs:
        (github.event_name == 'release' && github.event.action == 'published' &&
         !github.event.release.prerelease && !github.event.release.draft &&
         github.ref == format('refs/tags/{0}', github.event.release.tag_name)))
-    runs-on: macos-15
+    uses: relayrunner/actions/.github/workflows/relay.yml@75ca5b9bd0fefa7ef9d4dcac71d8d25841d70edf # v1.4.0
+    with:
+      os: macos
+      arch: arm64
+      github: macos-15
+
+  package:
+    needs: relay-package
+    runs-on: ${{ needs.relay-package.outputs.runner }}
     timeout-minutes: 60
     env:
       VERSION: ${{ inputs.version }}
