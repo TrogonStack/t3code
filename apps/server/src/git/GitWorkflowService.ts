@@ -46,7 +46,7 @@ import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import { signalField } from "../vcs/processSignal.ts";
 import * as ManagedWorkspaceSlots from "../workspace/ManagedWorkspaceSlots.ts";
 import * as ManagedGuestWorkspace from "../workspace/ManagedGuestWorkspace.ts";
-import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { withGitCheckoutLease, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
 export class GitWorkflowService extends Context.Service<
   GitWorkflowService,
@@ -239,7 +239,7 @@ export const make = Effect.gen(function* () {
   const withCheckoutLease = <A, E, R>(rootPath: string, effect: Effect.Effect<A, E, R>) =>
     fileSystem.realPath(rootPath).pipe(
       Effect.orElseSucceed(() => rootPath),
-      Effect.flatMap((cwd) => withWorkspaceLease(cwd, effect)),
+      Effect.flatMap((cwd) => withGitCheckoutLease(cwd, effect)),
     );
 
   const ensureGit = Effect.fn("GitWorkflowService.ensureGit")(function* (
