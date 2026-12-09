@@ -14,13 +14,15 @@ export class DesktopClientStorageConfigurationError extends Schema.TaggedError<D
 
 export class DesktopClientStorageError extends Schema.TaggedError<DesktopClientStorageError>()(
   "DesktopClientStorageError",
-  { operation: Schema.Literals(["read", "write"]), cause: Schema.Defect() },
+  { cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return `Could not ${this.operation} the desktop client storage preference.`;
+    return "Could not write the desktop client storage preference.";
   }
 }
 
+// Never fails, so a damaged file or a mode from a newer release cannot stop the app from starting.
+// A preference that exists but can't be read keeps storage in memory rather than writing to disk.
 export const readPreference = Effect.fn("desktop.clientStorage.readPreference")(function* (
   file: string,
 ) {
@@ -32,7 +34,12 @@ export const readPreference = Effect.fn("desktop.clientStorage.readPreference")(
       (error) => "reason" in error && error.reason._tag === "NotFound",
       () => Effect.succeed("persistent" as const),
     ),
-    Effect.mapError((cause) => new DesktopClientStorageError({ operation: "read", cause })),
+    Effect.catch((cause) =>
+      Effect.logWarning("Unreadable client storage preference; using memory-only storage", {
+        file,
+        cause,
+      }).pipe(Effect.as("memory" as const)),
+    ),
   );
 });
 
@@ -42,6 +49,6 @@ export const writePreference = Effect.fn("desktop.clientStorage.writePreference"
 ) {
   const contents = yield* encodePreference({ mode });
   yield* writeFileStringAtomically({ filePath: file, contents }).pipe(
-    Effect.mapError((cause) => new DesktopClientStorageError({ operation: "write", cause })),
+    Effect.mapError((cause) => new DesktopClientStorageError({ cause })),
   );
 });

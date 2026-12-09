@@ -66,7 +66,9 @@ const storage = createPrivateDraftStorage({
 
 export async function readPrivateClientDrafts(): Promise<string | null> {
   setPrivateClientStatus({ phase: "loading", message: m(msg("Loading drafts from the server.")) });
-  return storage.read();
+  const content = await storage.read();
+  setPrivateClientStatus({ unavailableServers: storage.unavailableCount() });
+  return content;
 }
 
 export async function savePrivateClientDrafts(content: string): Promise<void> {

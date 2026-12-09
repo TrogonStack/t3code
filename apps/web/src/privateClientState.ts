@@ -8,12 +8,14 @@ type Status = {
   phase: "loading" | "ready" | "saving" | "error";
   hydrated: boolean;
   dirty: boolean;
+  unavailableServers: number;
   message: string;
 };
 let status: Status = {
   phase: isPrivateClient ? "loading" : "ready",
   hydrated: !isPrivateClient,
   dirty: false,
+  unavailableServers: 0,
   message: m(msg("Connect to the server to load drafts.")),
 };
 const listeners = new Set<() => void>();
@@ -34,4 +36,17 @@ export function usePrivateClientStatus() {
       listeners.delete(listener);
     };
   }, getPrivateClientStatus);
+}
+
+export function settledPrivateClientStatus(): Pick<Status, "phase" | "message"> {
+  return status.unavailableServers === 0
+    ? { phase: "ready", message: m(msg("Drafts saved on the server.")) }
+    : {
+        phase: "error",
+        message: m(
+          msg(
+            "Some servers could not load drafts. Their drafts stay in this window only. Retry to load them.",
+          ),
+        ),
+      };
 }

@@ -4,6 +4,7 @@ import {
   isPrivateClient,
   getPrivateClientStatus,
   setPrivateClientStatus,
+  settledPrivateClientStatus,
 } from "./privateClientState";
 import {
   composerFileAttachmentMimeType,
@@ -266,11 +267,7 @@ export async function retryPrivateDraftSave() {
     await savePrivateClientDrafts(content);
     if (version === privateSaveVersion) {
       pendingPrivateContent = null;
-      setPrivateClientStatus({
-        phase: "ready",
-        dirty: false,
-        message: m(msg("Drafts saved on the server.")),
-      });
+      setPrivateClientStatus({ ...settledPrivateClientStatus(), dirty: false });
     }
   } catch (error) {
     setPrivateClientStatus({
@@ -4791,10 +4788,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           });
         else
           setPrivateClientStatus({
-            phase: "ready",
+            ...settledPrivateClientStatus(),
             hydrated: true,
             dirty: false,
-            message: m(msg("Drafts saved on the server.")),
           });
       },
       migrate: migratePersistedComposerDraftStoreState,

@@ -11,6 +11,7 @@ vi.mock("./privateClientState", () => ({
   setPrivateClientStatus: (patch: Partial<typeof fixture.status>) => {
     Object.assign(fixture.status, patch);
   },
+  settledPrivateClientStatus: () => ({ phase: "ready", message: "" }),
 }));
 vi.mock("./privateClientDrafts", () => ({
   readPrivateClientDrafts: async () => null,

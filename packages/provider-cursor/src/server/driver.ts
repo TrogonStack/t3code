@@ -74,7 +74,6 @@ export const CursorDriver: ProviderDriver<
   usage: {
     kind: "scan",
     provider: "cursor",
-    historyEnvironment: () => ["CURSOR_API_KEY"],
     rateModel: cursorRateModel,
     historyEnvironment: () => ["CURSOR_API_KEY"],
     scan: ({ instances, windowStartMs, retentionCutoffMs, awaitRefresh }) =>

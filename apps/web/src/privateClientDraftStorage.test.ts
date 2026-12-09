@@ -64,6 +64,30 @@ describe("private server drafts", () => {
     await expect(storage.save(document("a", "draft"))).rejects.toThrow("Connect");
   });
 
+  it("keeps working beside a server without drafts and never writes to it", async () => {
+    const writes: string[] = [];
+    const storage = createPrivateDraftStorage({
+      environments: async () => ["current", "older", "other-format"],
+      read: async (id) => {
+        if (id === "older") throw new Error("unknown method");
+        if (id === "other-format")
+          return {
+            revision: 2,
+            content: document("other-format", "x").replace('"version":9', '"version":8'),
+          };
+        return { revision: 0, content: document("current", "kept") };
+      },
+      save: async (id, input) => {
+        writes.push(id);
+        return { revision: input.revision + 1, content: input.content };
+      },
+    });
+    expect(await storage.read()).toContain("kept");
+    expect(storage.unavailableCount()).toBe(2);
+    await storage.save(document("current", "edited"));
+    expect(writes).toEqual(["current"]);
+  });
+
   it("does not treat corrupt remote drafts as an empty document", async () => {
     const storage = createPrivateDraftStorage({
       environments: async () => ["a"],

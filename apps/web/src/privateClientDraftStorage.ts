@@ -35,8 +35,6 @@ function draftsForEnvironment(document: StoredDrafts, environmentId: string): St
 }
 
 function mergeDrafts(left: StoredDrafts, right: StoredDrafts): StoredDrafts {
-  if (left.version !== right.version)
-    throw new Error("Servers use different draft formats. Update both servers before connecting.");
   return {
     version: right.version,
     state: {
@@ -81,28 +79,52 @@ function parseDocument(content: string): StoredDrafts {
   return value as StoredDrafts;
 }
 
+// A server that can't serve drafts (an older release, or one unreachable right now) is left
+// untouched: its drafts stay in this window until a later read succeeds.
 export function createPrivateDraftStorage(transport: {
   environments: () => Promise<readonly string[]>;
   read: (environmentId: string) => Promise<Document>;
   save: (environmentId: string, input: { revision: number; content: string }) => Promise<Document>;
 }) {
   const revisions = new Map<string, number>();
+  let unavailable = new Set<string>();
   let queue: Promise<unknown> = Promise.resolve();
   let hydrated = false;
   return {
+    unavailableCount: () => unavailable.size,
     async read() {
       await queue;
       const environments = await transport.environments();
-      let merged: StoredDrafts | null = null;
+      const loaded: Array<{ environmentId: string; document: StoredDrafts }> = [];
       const nextRevisions = new Map<string, number>();
+      const nextUnavailable = new Set<string>();
       for (const environmentId of environments) {
-        const result = await transport.read(environmentId);
+        const result = await transport.read(environmentId).catch(() => null);
+        if (result === null) {
+          nextUnavailable.add(environmentId);
+          continue;
+        }
         nextRevisions.set(environmentId, result.revision);
         if (result.content === null) continue;
-        const document = draftsForEnvironment(parseDocument(result.content), environmentId);
+        loaded.push({
+          environmentId,
+          document: draftsForEnvironment(parseDocument(result.content), environmentId),
+        });
+      }
+      // Drafts written by a different client release can't share one store; leave those servers alone.
+      const version = Math.max(...loaded.map((entry) => entry.document.version));
+      let merged: StoredDrafts | null = null;
+      for (const { environmentId, document } of loaded) {
+        if (document.version !== version) {
+          nextRevisions.delete(environmentId);
+          nextUnavailable.add(environmentId);
+          continue;
+        }
         merged = merged === null ? document : mergeDrafts(merged, document);
       }
+      revisions.clear();
       for (const [id, revision] of nextRevisions) revisions.set(id, revision);
+      unavailable = nextUnavailable;
       hydrated = true;
       return merged === null ? null : JSON.stringify(merged);
     },
@@ -118,12 +140,12 @@ export function createPrivateDraftStorage(transport: {
             throw new Error("A draft server disconnected. Keep this window open and reconnect.");
         }
         for (const environmentId of environments) {
-          if (!revisions.has(environmentId))
+          if (!revisions.has(environmentId) && !unavailable.has(environmentId))
             throw new Error("Load the new server drafts before saving.");
         }
         for (const environmentId of environments) {
           const revision = revisions.get(environmentId);
-          if (revision === undefined) throw new Error("Load the new server drafts before saving.");
+          if (revision === undefined) continue;
           const result = await transport.save(environmentId, {
             revision,
             content: JSON.stringify(draftsForEnvironment(document, environmentId)),

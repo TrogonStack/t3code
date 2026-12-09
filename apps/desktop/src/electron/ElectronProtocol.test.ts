@@ -357,6 +357,7 @@ it.effect("registers memory-only routes in the uncached session and releases the
           partition: "t3-private-client",
           assetDirectory: "/unused",
           clerkFrontendApiHostname: undefined,
+          custom: () => undefined,
         });
         assert.deepEqual(fromPartitionMock.mock.calls.at(-1), [
           "t3-private-client",

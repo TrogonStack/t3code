@@ -1,4 +1,3 @@
-import * as SqlClient from "effect/sql/SqlClient";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -18,7 +17,6 @@ import {
   ComposerContextId,
   type ChatAttachment,
   CommandId,
-  RunId,
   DEFAULT_SERVER_SETTINGS,
   projectCoordinatorThreadId,
   EnvironmentId,
