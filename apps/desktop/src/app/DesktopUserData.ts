@@ -35,10 +35,19 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
   function* (input: {
     readonly appDataDirectory: string;
     readonly isDevelopment: boolean;
+    readonly privateClient?: boolean;
+    readonly appUserModelId?: string;
     readonly platform: NodeJS.Platform;
   }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    if (input.privateClient) {
+      const identity = (input.appUserModelId ?? "com.t3tools.t3code").replace(
+        /[^a-zA-Z0-9._-]/g,
+        "_",
+      );
+      return path.join(input.appDataDirectory, "t3code-memory-client", identity);
+    }
     const names = input.isDevelopment
       ? { current: "t3code-dev", legacy: "T3 Code (Dev)" }
       : { current: "t3code-v2", legacy: "T3 Code (Alpha)" };

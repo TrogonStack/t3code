@@ -1,6 +1,6 @@
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
 import { environmentSession } from "../../state/session";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { AppBar } from "../../components/ui/AppBar";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useGT, useMessages } from "gt-react-native";
@@ -17,12 +17,13 @@ import { preloadWorkspaceFileContents } from "./preload-workspace-file";
 export function ThreadFileNavigatorPane(props: {
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
+  readonly threadId?: ThreadId | null | undefined;
   readonly projectName: string;
   readonly selectedPath: string | null;
   readonly onSelectFile: (path: string) => void;
 }) {
   const gt = useGT();
-  const workspaceKey = JSON.stringify([props.environmentId, props.cwd]);
+  const workspaceKey = JSON.stringify([props.environmentId, props.threadId ?? null, props.cwd]);
   // The pane stays mounted across thread switches; a query only filters the workspace it was typed in.
   const [search, setSearch] = useState({ workspaceKey, query: "" });
   const searchQuery = search.workspaceKey === workspaceKey ? search.query : "";
@@ -45,6 +46,7 @@ export function ThreadFileNavigatorPane(props: {
   const { canReadFiles } = fileAccess;
   const entriesQuery = useFileTreeEntries({
     environmentId: props.environmentId,
+    threadId: props.threadId,
     cwd: canReadFiles ? props.cwd : null,
     searchQuery,
   });
@@ -52,6 +54,7 @@ export function ThreadFileNavigatorPane(props: {
     preloadWorkspaceFileContents({
       cwd: props.cwd,
       environmentId: props.environmentId,
+      threadId: props.threadId,
       relativePath,
       theme: highlightTheme,
     });
@@ -70,7 +73,7 @@ export function ThreadFileNavigatorPane(props: {
           ? entriesQuery.error
           : fileAccess.isPending
             ? null
-            : (fileAccess.error ?? gt("This connection cannot read host files."))
+            : (fileAccess.error ?? gt`This connection cannot read host files.`)
       }
       isPending={fileAccess.isPending || entriesQuery.isPending}
       isRefreshing={entriesQuery.isRefreshing}
@@ -90,14 +93,14 @@ export function ThreadFileNavigatorPane(props: {
   return (
     <SheetPane>
       <AppBar
-        title={gt("Files", { $context: "screen title, workspace files" })}
+        title={gt({ context: "screen title, workspace files" })`Files`}
         subtitle={props.projectName}
         search={{
           value: searchQuery,
           onChangeText: setSearchQuery,
-          placeholder: gt("Search files"),
+          placeholder: gt`Search files`,
         }}
-        refresh={{ accessibilityLabel: gt("Refresh files"), onPress: entriesQuery.refresh }}
+        refresh={{ accessibilityLabel: gt`Refresh files`, onPress: entriesQuery.refresh }}
       />
       <ScreenContent insetHorizontal>{fileTree}</ScreenContent>
     </SheetPane>

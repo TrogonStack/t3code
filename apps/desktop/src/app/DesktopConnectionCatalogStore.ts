@@ -25,6 +25,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Ref from "effect/Ref";
 
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as DesktopSavedEnvironments from "../settings/DesktopSavedEnvironments.ts";
@@ -366,12 +367,22 @@ const migrateSavedEnvironmentRecords = Effect.fn(
     credentials,
     remoteDpopTokens: [],
     disabledEnvironmentIds: [],
+    pinnedEnvironmentIds: [],
   };
 });
 
 /** @public */
 export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  if (environment.privateClient) {
+    const catalog = yield* Ref.make(Option.none<string>());
+    return DesktopConnectionCatalogStore.of({
+      get: Ref.get(catalog),
+      set: Effect.fn("desktop.connectionCatalogStore.set")((value: string) =>
+        Ref.set(catalog, Option.some(value)).pipe(Effect.as(true)),
+      ),
+    });
+  }
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;

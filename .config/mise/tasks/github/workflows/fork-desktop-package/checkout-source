@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+#MISE description="Validate the desktop release and check out its exact commit"
+set -euo pipefail
+
+cd "$MISE_PROJECT_ROOT"
+component=$(jq -r '.packages["."].component' "$MISE_PROJECT_ROOT/.github/release-please-config.json")
+node "$MISE_PROJECT_ROOT/.config/mise/lib/fork-desktop-calver.mjs" validate "$VERSION"
+if ! [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "::error::Expected a full release commit SHA."
+  exit 1
+fi
+
+status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$COMMIT_SHA...$DEFAULT_BRANCH?per_page=1" --jq .status)
+if [[ "$status" != ahead && "$status" != identical ]]; then
+  echo "::error::The release commit must be reachable from the default branch."
+  exit 1
+fi
+
+source_ref=$COMMIT_SHA
+if [[ -n "$REQUESTED_REF" ]]; then
+  source_ref="refs/tags/${component}@v${VERSION}"
+fi
+if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+  test "$RELEASE_TAG" = "${component}@v${VERSION}"
+  test "$COMMIT_SHA" = "$GITHUB_SHA"
+fi
+
+git fetch --no-tags --depth=1 origin "$source_ref"
+test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$COMMIT_SHA"
+git checkout --detach "$COMMIT_SHA"
+git sparse-checkout set --no-cone '/*' '!/.repos/'

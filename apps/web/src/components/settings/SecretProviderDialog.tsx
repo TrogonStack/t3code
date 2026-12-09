@@ -153,9 +153,7 @@ export function SecretProviderDialog({
       <DialogPopup className="max-w-md">
         <DialogHeader>
           <DialogTitle>
-            {existing
-              ? gt("Edit {label}", { label: existing.config.label })
-              : gt("Add a secret provider")}
+            {existing ? gt`Edit ${{ label: existing.config.label }}` : gt`Add a secret provider`}
           </DialogTitle>
           <DialogDescription>
             <T>
@@ -427,7 +425,7 @@ export function SecretProviderDialog({
             form="secret-provider-form"
             disabled={submitted && Result.isFailure(result)}
           >
-            {existing ? gt("Save changes") : gt("Add provider")}
+            {existing ? gt`Save changes` : gt`Add provider`}
           </Button>
         </DialogFooter>
       </DialogPopup>

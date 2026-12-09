@@ -1,6 +1,16 @@
-import { AuthFilesystemWriteScope, type EnvironmentId } from "@t3tools/contracts";
-import { type AtomCommandResult, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { AuthFilesystemWriteScope, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { msg } from "gt-react";
 import { useEffect } from "react";
+
+import { toastManager } from "~/components/ui/toast";
+import { m } from "~/i18n/messages";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { projectEnvironment } from "~/state/projects";
@@ -16,6 +26,7 @@ export interface FileSaveTarget {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
   readonly relativePath: string;
+  readonly threadId?: ThreadId | undefined;
 }
 
 export type FilePendingListener = (relativePath: string, pending: boolean) => void;
@@ -30,6 +41,15 @@ export interface FileSaveSessionDeps {
     contents: string,
   ) => Promise<AtomCommandResult<unknown, unknown>>;
   readonly confirm: (target: FileSaveTarget, contents: string) => boolean;
+  /**
+   * Shows a failed write until the user or a timeout dismisses it, then calls `onDismissed`.
+   * Returns a function that dismisses it early.
+   */
+  readonly reportFailure: (
+    target: FileSaveTarget,
+    result: AtomCommandResult<unknown, unknown>,
+    onDismissed: () => void,
+  ) => () => void;
   readonly readUnsaved: (target: FileSaveTarget) => string | null;
 }
 
@@ -51,6 +71,8 @@ interface FileSaveSession {
  */
 export function createFileSaveSessions(deps: FileSaveSessionDeps) {
   const sessions = new Map<string, FileSaveSession>();
+  /** Dismisses each file's visible failure; it outlives the session that reported it. */
+  const visibleFailures = new Map<string, () => void>();
 
   const recover = (target: FileSaveTarget, coordinator: FileSaveCoordinator) => {
     if (!deps.canPersist(target)) return;
@@ -69,7 +91,21 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
         for (const listener of listeners.keys()) listener(target.relativePath, pending);
       },
       persist: (contents) => deps.persist(target, contents),
-      onConfirmed: (contents) => deps.confirm(target, contents),
+      // A successful write means the file saves again, so an earlier failure is outdated.
+      onConfirmed: (contents) => {
+        const dismissFailure = visibleFailures.get(key);
+        visibleFailures.delete(key);
+        dismissFailure?.();
+        return deps.confirm(target, contents);
+      },
+      // One visible error per file: a draft that keeps failing while the user types does not stack errors.
+      onFailed: (result) => {
+        if (visibleFailures.has(key)) return;
+        const dismiss = deps.reportFailure(target, result, () => {
+          if (visibleFailures.get(key) === dismiss) visibleFailures.delete(key);
+        });
+        visibleFailures.set(key, dismiss);
+      },
       onSettled: () => {
         if (!session.flushingOnRelease) return;
         session.flushingOnRelease = false;
@@ -132,8 +168,8 @@ export function createFileSaveSessions(deps: FileSaveSessionDeps) {
   };
 }
 
-function fileSaveKey({ environmentId, cwd, relativePath }: FileSaveTarget): string {
-  return `${environmentId}\u0000${cwd}\u0000${relativePath}`;
+function fileSaveKey({ environmentId, cwd, relativePath, threadId }: FileSaveTarget): string {
+  return JSON.stringify([environmentId, threadId, cwd, relativePath]);
 }
 
 const fileSaveSessions = createFileSaveSessions({
@@ -150,26 +186,39 @@ const fileSaveSessions = createFileSaveSessions({
       },
     );
   },
-  persist: ({ environmentId, cwd, relativePath }, contents) =>
+  persist: ({ environmentId, cwd, relativePath, threadId }, contents) =>
     runAtomCommand(appAtomRegistry, projectEnvironment.writeFile, {
       environmentId,
-      input: { cwd, relativePath, contents },
+      input: { cwd, relativePath, contents, ...(threadId === undefined ? {} : { threadId }) },
     }),
-  confirm: ({ environmentId, cwd, relativePath }, contents) =>
-    confirmProjectFileQueryData(environmentId, cwd, relativePath, contents),
-  readUnsaved: ({ environmentId, cwd, relativePath }) =>
-    getUnsavedProjectFileQueryData(environmentId, cwd, relativePath)?.contents ?? null,
+  confirm: ({ environmentId, cwd, relativePath, threadId }, contents) =>
+    confirmProjectFileQueryData(environmentId, cwd, relativePath, contents, threadId),
+  reportFailure: (_target, result, onDismissed) => {
+    const reason =
+      result._tag === "Failure" && !isAtomCommandInterrupted(result)
+        ? thrownErrorMessage(squashAtomCommandFailure(result), m)
+        : null;
+    const toastId = toastManager.add({
+      type: "error",
+      title: m(msg("Could not save file")),
+      description: reason ?? m(msg("Please try again.")),
+      onRemove: onDismissed,
+    });
+    return () => toastManager.close(toastId);
+  },
+  readUnsaved: ({ environmentId, cwd, relativePath, threadId }) =>
+    getUnsavedProjectFileQueryData(environmentId, cwd, relativePath, threadId)?.contents ?? null,
 });
 
 /** Holds the file's save session while the surface is mounted; the last surface to leave flushes. */
 export function useFileSaveSession(
-  { environmentId, cwd, relativePath }: FileSaveTarget,
+  { environmentId, cwd, relativePath, threadId }: FileSaveTarget,
   onPendingChange: FilePendingListener,
 ): void {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the lease is a mount-scoped external resource; React runs every unmount cleanup before mount setups, so a surface switch flushes before the next surface recovers.
   useEffect(
-    () => fileSaveSessions.acquire({ environmentId, cwd, relativePath }, onPendingChange),
-    [environmentId, cwd, relativePath, onPendingChange],
+    () => fileSaveSessions.acquire({ environmentId, cwd, relativePath, threadId }, onPendingChange),
+    [environmentId, cwd, relativePath, threadId, onPendingChange],
   );
 }
 

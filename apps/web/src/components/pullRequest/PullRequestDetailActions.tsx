@@ -5,7 +5,7 @@ import type {
   PullRequestUpdateMethod,
 } from "@t3tools/contracts";
 import { CheckIcon, ChevronDownIcon, FolderGit2Icon, GitBranchIcon, PlayIcon } from "lucide-react";
-import { Branch, T, useGT } from "gt-react";
+import { part, plural, Select, T, useGT } from "gt-react";
 import type { ReactNode } from "react";
 
 import { AnimatedWidth } from "~/components/AnimatedWidth";
@@ -108,13 +108,11 @@ export function PullRequestCheckoutMenu({
               <Button
                 size="xs"
                 variant="outline"
-                aria-label={
-                  handoff?.startsWith("checkout") ? gt("Checking out...") : gt("Check out")
-                }
+                aria-label={handoff?.startsWith("checkout") ? gt`Checking out...` : gt`Check out`}
               >
                 <GitBranchIcon aria-hidden className="size-3.5" />
                 <span className="@max-[35rem]/pr-header:hidden">
-                  {handoff?.startsWith("checkout") ? gt("Checking out...") : gt("Check out")}
+                  {handoff?.startsWith("checkout") ? gt`Checking out...` : gt`Check out`}
                 </span>
                 <ChevronDownIcon aria-hidden className="size-3.5 text-muted-foreground" />
               </Button>
@@ -125,9 +123,9 @@ export function PullRequestCheckoutMenu({
           <>
             <T>
               Check out this{" "}
-              <Branch branch={term} mr="merge request" cr="change request">
+              <Select value={term} mr="merge request" cr="change request">
                 pull request
-              </Branch>
+              </Select>
             </T>
           </>
         }
@@ -187,16 +185,16 @@ export function PullRequestResolveConflictsButton({
             variant="destructive-outline"
             disabled={handoff !== null || unavailable}
             onClick={onResolve}
-            aria-label={handoff === "conflicts" ? gt("Preparing...") : gt("Resolve conflicts")}
+            aria-label={handoff === "conflicts" ? gt`Preparing...` : gt`Resolve conflicts`}
           >
             <PullRequestGlyph.conflicting aria-hidden className="size-3.5" />
             <span className="@max-[30rem]/pr-header:hidden">
-              {handoff === "conflicts" ? gt("Preparing...") : gt("Resolve conflicts")}
+              {handoff === "conflicts" ? gt`Preparing...` : gt`Resolve conflicts`}
             </span>
           </Button>
         </span>
       }
-      label={handoff === "conflicts" ? gt("Preparing...") : gt("Resolve conflicts")}
+      label={handoff === "conflicts" ? gt`Preparing...` : gt`Resolve conflicts`}
     />
   );
 }
@@ -204,37 +202,43 @@ export function PullRequestResolveConflictsButton({
 function watchDogTooltip(status: WatchDogStatus, gt: ReturnType<typeof useGT>): string {
   switch (status.kind) {
     case "clear":
-      return gt(
-        "All checks pass, no review threads are unresolved, and no review requests changes. Hand this to an agent to watch for later reviews.",
-      );
+      return gt`All checks pass, no review threads are unresolved, and no review requests changes. Hand this to an agent to watch for later reviews.`;
     case "unknown":
-      return gt(
-        "Checks or review threads have not fully loaded yet. Hand this to an agent to watch.",
-      );
+      return gt`Checks or review threads have not fully loaded yet. Hand this to an agent to watch.`;
     case "pending":
-      return gt("CI is still running. Hand this to an agent to watch.");
+      return gt`CI is still running. Hand this to an agent to watch.`;
     case "attention": {
       const parts = [
         status.failedChecks > 0
-          ? gt("{count, plural, one {{count} failed job} other {{count} failed jobs}}", {
-              count: status.failedChecks,
-            })
+          ? gt`${plural(
+              { count: status.failedChecks },
+              {
+                one: part`${{ count: status.failedChecks }} failed job`,
+                other: part`${{ count: status.failedChecks }} failed jobs`,
+              },
+            )}`
           : null,
         status.unresolvedThreads > 0
-          ? gt(
-              "{count, plural, one {{count} unresolved thread} other {{count} unresolved threads}}",
+          ? gt`${plural(
               { count: status.unresolvedThreads },
-            )
+              {
+                one: part`${{ count: status.unresolvedThreads }} unresolved thread`,
+                other: part`${{ count: status.unresolvedThreads }} unresolved threads`,
+              },
+            )}`
           : null,
         status.changeRequests > 0
-          ? gt(
-              "{count, plural, one {{count} review requests changes} other {{count} reviews request changes}}",
+          ? gt`${plural(
               { count: status.changeRequests },
-            )
+              {
+                one: part`${{ count: status.changeRequests }} review requests changes`,
+                other: part`${{ count: status.changeRequests }} reviews request changes`,
+              },
+            )}`
           : null,
-        status.conflicting ? gt("merge conflicts") : null,
-      ].filter((part) => part !== null);
-      return gt("{parts}. Hand this to an agent to fix.", { parts: parts.join(", ") });
+        status.conflicting ? gt`merge conflicts` : null,
+      ].filter((entry) => entry !== null);
+      return gt`${{ parts: parts.join(", ") }}. Hand this to an agent to fix.`;
     }
   }
 }
@@ -253,7 +257,7 @@ export function PullRequestWatchDogButton({
   const gt = useGT();
   const clear = status.kind === "clear";
   const preparing = handoff === "watch-dog";
-  const label = preparing ? gt("Preparing...") : clear ? gt("All clear") : gt("Watch Dog");
+  const label = preparing ? gt`Preparing...` : clear ? gt`All clear` : gt`Watch Dog`;
   return (
     <SharedTooltipTrigger
       render={
@@ -272,7 +276,7 @@ export function PullRequestWatchDogButton({
           </Button>
         </span>
       }
-      label={preparing ? gt("Preparing...") : watchDogTooltip(status, gt)}
+      label={preparing ? gt`Preparing...` : watchDogTooltip(status, gt)}
     />
   );
 }
@@ -318,9 +322,7 @@ export function PullRequestPrimaryAction({
               <span className="@max-[30rem]/pr-header:hidden">{armedAutoMergeLabel}</span>
             </Badge>
           }
-          label={gt("{label}: the host will merge this on its own once its requirements are met", {
-            label: armedAutoMergeLabel,
-          })}
+          label={gt`${{ label: armedAutoMergeLabel }}: the host will merge this on its own once its requirements are met`}
         />
       ) : null}
       {primaryAction === "resolve" ? (
@@ -334,7 +336,7 @@ export function PullRequestPrimaryAction({
                 variant="default"
                 disabled={actionPending}
                 onClick={() => void perform("ready")}
-                aria-label={gt("Ready for review")}
+                aria-label={gt`Ready for review`}
               >
                 <PullRequestGlyph.pullRequest aria-hidden className="size-3.5" />
                 <span className="@max-[30rem]/pr-header:hidden">
@@ -367,9 +369,9 @@ export function PullRequestPrimaryAction({
                   : {})}
                 aria-label={
                   pendingAction === "enable-auto-merge"
-                    ? gt("Enabling...")
+                    ? gt`Enabling...`
                     : inlineConfirm.isArmed("enable-auto-merge")
-                      ? gt("Confirm auto-merge?")
+                      ? gt`Confirm auto-merge?`
                       : pendingAutoMergeLabel
                 }
               >
@@ -385,9 +387,9 @@ export function PullRequestPrimaryAction({
                     </span>
                     <span className="col-start-1 row-start-1">
                       {pendingAction === "enable-auto-merge"
-                        ? gt("Enabling...")
+                        ? gt`Enabling...`
                         : inlineConfirm.isArmed("enable-auto-merge")
-                          ? gt("Confirm auto-merge?")
+                          ? gt`Confirm auto-merge?`
                           : pendingAutoMergeLabel}
                     </span>
                   </span>
@@ -398,9 +400,9 @@ export function PullRequestPrimaryAction({
           label={
             mergeBlockedReason ??
             (pendingAction === "enable-auto-merge"
-              ? gt("Enabling...")
+              ? gt`Enabling...`
               : inlineConfirm.isArmed("enable-auto-merge")
-                ? gt("Confirm auto-merge?")
+                ? gt`Confirm auto-merge?`
                 : pendingAutoMergeLabel)
           }
         />
@@ -412,9 +414,7 @@ export function PullRequestPrimaryAction({
               <span className="@max-[30rem]/pr-header:hidden">{armedAutoMergeLabel}</span>
             </Badge>
           }
-          label={gt("{label}: the host will merge this on its own once its requirements are met", {
-            label: armedAutoMergeLabel,
-          })}
+          label={gt`${{ label: armedAutoMergeLabel }}: the host will merge this on its own once its requirements are met`}
         />
       ) : primaryAction === "merge" ? (
         <SharedTooltipTrigger
@@ -431,9 +431,9 @@ export function PullRequestPrimaryAction({
                   : {})}
                 aria-label={
                   pendingAction === "merge"
-                    ? gt("Merging...")
+                    ? gt`Merging...`
                     : inlineConfirm.isArmed("merge")
-                      ? gt("Confirm merge?")
+                      ? gt`Confirm merge?`
                       : selectedMergeMethodLabel
                 }
               >
@@ -449,9 +449,9 @@ export function PullRequestPrimaryAction({
                     </span>
                     <span className="col-start-1 row-start-1">
                       {pendingAction === "merge"
-                        ? gt("Merging...")
+                        ? gt`Merging...`
                         : inlineConfirm.isArmed("merge")
-                          ? gt("Confirm merge?")
+                          ? gt`Confirm merge?`
                           : selectedMergeMethodLabel}
                     </span>
                   </span>
@@ -462,9 +462,9 @@ export function PullRequestPrimaryAction({
           label={
             mergeBlockedReason ??
             (pendingAction === "merge"
-              ? gt("Merging...")
+              ? gt`Merging...`
               : inlineConfirm.isArmed("merge")
-                ? gt("Confirm merge?")
+                ? gt`Confirm merge?`
                 : selectedMergeMethodLabel)
           }
         />
@@ -504,10 +504,10 @@ export function PullRequestApproveWorkflowsButton({
             {...inlineConfirm.props("approve-workflows", () => void perform("approve-workflows"))}
             aria-label={
               pendingAction === "approve-workflows"
-                ? gt("Approving...")
+                ? gt`Approving...`
                 : inlineConfirm.isArmed("approve-workflows")
-                  ? gt("Confirm approve?")
-                  : gt("Approve workflows to run")
+                  ? gt`Confirm approve?`
+                  : gt`Approve workflows to run`
             }
           >
             <PlayIcon aria-hidden className="size-3.5" />
@@ -520,10 +520,10 @@ export function PullRequestApproveWorkflowsButton({
               </span>
               <span className="col-start-1 row-start-1">
                 {pendingAction === "approve-workflows"
-                  ? gt("Approving...")
+                  ? gt`Approving...`
                   : inlineConfirm.isArmed("approve-workflows")
-                    ? gt("Confirm approve?")
-                    : gt("Approve workflows to run")}
+                    ? gt`Confirm approve?`
+                    : gt`Approve workflows to run`}
               </span>
             </span>
           </Button>
@@ -531,10 +531,10 @@ export function PullRequestApproveWorkflowsButton({
       }
       label={
         pendingAction === "approve-workflows"
-          ? gt("Approving...")
+          ? gt`Approving...`
           : inlineConfirm.isArmed("approve-workflows")
-            ? gt("Confirm approve?")
-            : gt("Approve workflows to run")
+            ? gt`Confirm approve?`
+            : gt`Approve workflows to run`
       }
     />
   );

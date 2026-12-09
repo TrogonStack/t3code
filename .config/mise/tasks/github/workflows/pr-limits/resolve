@@ -1,0 +1,14 @@
+#!/usr/bin/env node
+//MISE description="Validate the recorded pull request event against the pull request"
+// The repository is an ES module package; the shared code is CommonJS.
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+const path = require("node:path");
+const { resolve } = require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib/pr-event-resolve.cjs"));
+
+resolve().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

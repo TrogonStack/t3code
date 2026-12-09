@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+#MISE description="List the closed pull requests that still carry the relay:preview label"
+set -euo pipefail
+
+: "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+: "${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
+
+# The issues endpoint is paginated by gh, so there is no listing cap. Pull requests appear there
+# with a `pull_request` key.
+numbers=$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/issues" \
+  -f labels=relay:preview -f state=closed -f per_page=100 \
+  --jq '.[] | select(.pull_request) | .number') \
+  || { echo "Could not list closed relay:preview PRs" >&2; exit 1; }
+json=$(printf '%s\n' "$numbers" | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)')
+echo "Closed relay:preview PRs: $json"
+echo "numbers=$json" >> "$GITHUB_OUTPUT"

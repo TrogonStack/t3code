@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#MISE description="Resolve the preview version and the public configuration the bundle was built with"
+set -euo pipefail
+
+: "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+: "${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
+: "${RUNNER_TEMP:?RUNNER_TEMP is required}"
+: "${PR_NUMBER:?PR_NUMBER is required}"
+: "${HEAD_SHA:?HEAD_SHA is required}"
+: "${BUILD_RUN_NUMBER:?BUILD_RUN_NUMBER is required}"
+
+# Same inputs as the build workflow, read from the built commit through the contents API as data:
+# the desktop manifest's base version plus the build run's number reproduces the version baked into
+# the bundle, and .env.example holds the public T3 Connect identifiers the bundle was compiled with,
+# which the signed app's passkey entitlement must match. Both are validated before they reach a
+# file name or an entitlement.
+head_file() {
+  gh api "repos/${GITHUB_REPOSITORY}/contents/$1?ref=${HEAD_SHA}" --jq '.content' | base64 --decode
+}
+
+base_version="$(head_file apps/desktop/package.json | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version")"
+# The committed desktop version is always a plain X.Y.Z; every prerelease identifier is added by a
+# release run. Anything else would also let a foreign -pr.N. marker into the asset name, which is
+# what publish and cleanup key on.
+if [[ ! "$base_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "Unexpected desktop version '$base_version' at $HEAD_SHA; expected X.Y.Z." >&2
+  exit 1
+fi
+echo "version=${base_version}-pr.${PR_NUMBER}.${BUILD_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+head_file .env.example > "$RUNNER_TEMP/head.env.example"
+for key in clerk_publishable_key:T3CODE_CLERK_PUBLISHABLE_KEY clerk_jwt_template:T3CODE_CLERK_JWT_TEMPLATE clerk_cli_oauth_client_id:T3CODE_CLERK_CLI_OAUTH_CLIENT_ID relay_url:T3CODE_RELAY_URL; do
+  output="${key%%:*}"
+  name="${key##*:}"
+  value="$(sed -n "s/^${name}=//p" "$RUNNER_TEMP/head.env.example" | head -n 1)"
+  if [[ ! "$value" =~ ^[A-Za-z0-9._:/-]+$ ]]; then
+    echo "$name is missing or malformed in .env.example at $HEAD_SHA." >&2
+    exit 1
+  fi
+  echo "${output}=${value}" >> "$GITHUB_OUTPUT"
+done

@@ -208,7 +208,7 @@ export function useVisibleThreadShells(): ReadonlyArray<EnvironmentThreadShell> 
 
 /** Tasks linked environments run for a listed thread, by thread key; lists show them under it. */
 export function useDelegatedUnderParent(): ReadonlySet<string> {
-  return useAtomValue(environmentThreadShells.delegatedUnderParentAtom);
+  return useAtomValue(environmentThreadShells.navigationUnderParentAtom);
 }
 
 export function useNavigationThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
@@ -264,9 +264,9 @@ export function useLiveThreadLinkLabels(
       // A thread only the message's environment can reach keeps its written name.
       const machine = linked.get(ref.environmentId);
       if (machine !== undefined) {
-        return label?.trim() || gt("Thread on {label}", { label: machine });
+        return label?.trim() || gt`Thread on ${{ label: machine }}`;
       }
-      return title && resolve(msg("Thread", { $context: "fallback title of a linked thread" }));
+      return title && resolve(msg({ context: "fallback title of a linked thread" })`Thread`);
     },
     resolve,
   );

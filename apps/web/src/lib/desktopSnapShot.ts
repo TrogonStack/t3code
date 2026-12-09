@@ -14,5 +14,7 @@ export function subscribeSnapShotComposerFocus(listener: () => void): () => void
 }
 
 export function getDesktopSnapShotBridge(): DesktopBridge | undefined {
-  return typeof window === "undefined" ? undefined : window.desktopBridge;
+  return typeof window === "undefined" || window.desktopBridge?.privateClient
+    ? undefined
+    : window.desktopBridge;
 }

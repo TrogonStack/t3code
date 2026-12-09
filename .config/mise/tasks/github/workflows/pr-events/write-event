@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#MISE description="Record the pull request number, action and label for the workflows that act on it"
+set -euo pipefail
+
+# Data only: the receiving workflows check every value against the API before using it.
+: "${PR_NUMBER:?PR_NUMBER is required}"
+: "${PR_ACTION:?PR_ACTION is required}"
+: "${EVENT_DIR:?EVENT_DIR is required}"
+
+mkdir -p "$EVENT_DIR"
+printf "%s\n" "$PR_NUMBER" > "$EVENT_DIR/number"
+printf "%s\n" "$PR_ACTION" > "$EVENT_DIR/action"
+printf "%s\n" "${PR_LABEL:-}" > "$EVENT_DIR/label"

@@ -36,10 +36,11 @@ import {
   type VcsStatusRemoteResult,
   VcsStatusResult,
   ModelSelection,
-  type OrchestrationV2TurnItem,
   type ProjectId,
   PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
+  type PullRequestDetail,
+  type PullRequestRef,
   SourceControlProviderError,
   type SourceControlWritingStyleSettings,
   type ThreadId,
@@ -76,9 +77,12 @@ import {
 import {
   historicalMessage,
   renderHistory,
+  limitCommandOutput,
   selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { TextGenerators } from "../textGeneration/TextGenerators.ts";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import {
   conventionalCommitsTextGenerationPolicy,
   customTextGenerationPolicy,
@@ -93,9 +97,18 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import type { GitManagerServiceError } from "@t3tools/contracts";
+import { GitManagerServiceError } from "@t3tools/contracts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
+import {
+  createGuestGitRef,
+  listGuestGitLocalBranchNames,
+  readGuestGitCurrentBranch,
+  switchGuestGitRef,
+} from "../vcs/GuestGitActions.ts";
+import { commitGuestGit, prepareGuestGitCommit } from "../vcs/GuestGitCommit.ts";
+import { pushGuestGitBranch } from "../vcs/GuestGitRemote.ts";
+import type { GuestWorkspace } from "../workspace/ManagedGuestWorkspace.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -108,6 +121,8 @@ export interface GitActionProgressReporter {
 export interface GitRunStackedActionOptions {
   readonly actionId?: string;
   readonly progressReporter?: GitActionProgressReporter;
+  /** Runs right before a feature branch is checked out, after its name is prepared. */
+  readonly beforeCheckout?: Effect.Effect<void, GitManagerServiceError>;
 }
 
 export interface GitLocalStatusOptions {
@@ -150,6 +165,28 @@ export class GitPushHooksUnapprovedError extends Schema.TaggedError<GitPushHooks
   }
 }
 
+/** The branch reached the remote, so a retry must not read this as a failed push. */
+export class GitPullRequestNotOpenedError extends Schema.TaggedError<GitPullRequestNotOpenedError>()(
+  "GitPullRequestNotOpenedError",
+  {
+    cwd: Schema.String,
+    branch: Schema.String,
+    push: Schema.Literals(["pushed", "already_pushed", "not_needed"]),
+    pushedTo: Schema.optional(Schema.String),
+    cause: GitManagerServiceError,
+  },
+) {
+  override get message(): string {
+    const pushed =
+      this.push === "pushed"
+        ? `Pushed ${this.branch}${this.pushedTo === undefined ? "" : ` to ${this.pushedTo}`}`
+        : this.push === "not_needed"
+          ? `${this.branch} needed no push`
+          : `${this.branch} was already pushed`;
+    return `${pushed}, but could not open the pull request.`;
+  }
+}
+
 const isPushHooksUnapproved = Schema.is(GitVcsDriver.PushHooksUnapprovedError);
 
 export interface GitCreatePullRequestResult {
@@ -160,6 +197,10 @@ export interface GitCreatePullRequestResult {
   readonly baseBranch: string;
   readonly headBranch: string;
   readonly title: string;
+  /** False when labels were asked for and could not be added; the pull request is open anyway. */
+  readonly labelsAdded?: boolean;
+  /** Why an open pull request asked for as a draft was not made one. */
+  readonly notDrafted?: string;
 }
 
 export class GitManager extends Context.Service<
@@ -169,6 +210,11 @@ export class GitManager extends Context.Service<
       input: VcsCreateWorktreeInput,
       options?: GitVcsDriver.CreateWorktreeOptions,
     ) => Effect.Effect<VcsCreateWorktreeResult, GitCommandError>;
+    /** Checks out the submodules of a worktree of the repository at `cwd`, as creating it does. */
+    readonly updateWorktreeSubmodules: (input: {
+      readonly cwd: string;
+      readonly worktreePath: string;
+    }) => Effect.Effect<void>;
     readonly status: (
       input: VcsStatusInput,
     ) => Effect.Effect<VcsStatusResult, GitManagerServiceError>;
@@ -189,18 +235,36 @@ export class GitManager extends Context.Service<
       input: { readonly cwd: string; readonly branch: string },
       options?: {
         readonly refresh?: boolean;
+        /** With refresh, also retry a host failure still in its backoff, for user-started work. */
+        readonly retryFailure?: boolean;
         readonly freshGitState?: boolean;
         readonly confirmTerminal?: boolean;
         /** Also accept a pull request merged inside a fork when the host searched upstream. */
         readonly includeHeadRepository?: boolean;
       },
     ) => Effect.Effect<GitBranchPullRequest | null, GitManagerServiceError>;
+    /**
+     * The pull request whose head the primary remote publishes at this commit, for a checkout
+     * that is on no branch. Null when the host publishes no such ref or none is at the commit.
+     */
+    readonly commitPullRequest: (input: {
+      readonly cwd: string;
+      readonly commit: string;
+    }) => Effect.Effect<GitBranchPullRequest | null, GitManagerServiceError>;
     /** Whether T3 checked this pull request out onto the branch, which ties it to later threads. */
     readonly checkedOutPullRequest: (input: {
       readonly cwd: string;
       readonly branch: string;
       readonly url: string;
     }) => Effect.Effect<boolean>;
+    /**
+     * A pull request's detail, read again when its cached head is one this checkout's own push
+     * left behind. A shell `git push` clears no cache, but it moves the remote-tracking ref.
+     */
+    readonly pullRequestDetail: (input: {
+      readonly cwd: string;
+      readonly reference: PullRequestRef;
+    }) => Effect.Effect<PullRequestDetail, PullRequestService.PullRequestError>;
     readonly invalidateLocalStatus: (cwd: string) => Effect.Effect<void, never>;
     readonly invalidateRemoteStatus: (cwd: string) => Effect.Effect<void, never>;
     readonly invalidateStatus: (cwd: string) => Effect.Effect<void, never>;
@@ -214,9 +278,19 @@ export class GitManager extends Context.Service<
       input: GitRunStackedActionInput,
       options?: GitRunStackedActionOptions,
     ) => Effect.Effect<GitRunStackedActionResult, GitManagerServiceError>;
+    readonly runGuestStackedAction: (
+      workspace: GuestWorkspace,
+      input: GitRunStackedActionInput,
+      options?: GitRunStackedActionOptions,
+    ) => Effect.Effect<GitRunStackedActionResult, GitManagerServiceError>;
     /** Pushes the checkout's branch when needed, then opens its PR or returns the one already open. */
     readonly createPullRequest: (input: {
       readonly cwd: string;
+      /**
+       * Opens the PR from this branch's worktree of `cwd`'s repository instead of from `cwd`.
+       * Fails when no worktree has the branch checked out.
+       */
+      readonly headBranch?: string | undefined;
       readonly projectId: ProjectId;
       readonly title: string;
       readonly body: string;
@@ -228,6 +302,7 @@ export class GitManager extends Context.Service<
        * without private pull requests.
        */
       readonly private?: boolean | undefined;
+      readonly labels?: ReadonlyArray<string> | undefined;
       /**
        * For a caller whose own commands wait for a person: the push runs the repository's hooks
        * only when `approvedDigest` is the digest of what it would run, and otherwise fails with
@@ -236,7 +311,7 @@ export class GitManager extends Context.Service<
       readonly pushHooks?: { readonly approvedDigest: string | null } | "off" | undefined;
     }) => Effect.Effect<
       GitCreatePullRequestResult,
-      GitManagerServiceError | GitPushHooksUnapprovedError
+      GitManagerServiceError | GitPushHooksUnapprovedError | GitPullRequestNotOpenedError
     >;
     readonly subscribePullRequestStateChanges: Effect.Effect<
       Stream.Stream<ThreadPullRequestKey>,
@@ -266,7 +341,6 @@ const SETTLED_PR_LOOKUP_RECHECK_INTERVAL = Duration.minutes(15);
 const BRANCH_PR_LOOKUP_CONCURRENCY = 4;
 const PR_THREAD_CONTEXT_BYTES = 16_000;
 const NO_THREAD_CONTEXT = { history: undefined, producedBy: undefined };
-const PR_THREAD_COMMAND_OUTPUT_CHARS = 2_000;
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
 
 /**
@@ -382,6 +456,8 @@ function isPullRequestWorktreeLocalBranchName(branch: string): boolean {
   return /^t3code[/-]pr-\d+[/-]/u.test(branch);
 }
 
+const isCommitSha = (value: string) => /^[0-9a-f]{7,64}$/i.test(value);
+
 function resolvePullRequestWorktreeLocalBranchName(
   pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
   localBranches: ReadonlySet<string>,
@@ -412,7 +488,7 @@ function resolvePullRequestWorktreeLocalBranchName(
   }
 }
 
-export function parseRepositoryNameWithOwnerFromRemoteUrl(
+function parseRepositoryNameWithOwnerFromRemoteUrl(
   url: string | null,
   provider?: Pick<
     SourceControlProvider.SourceControlProvider["Service"],
@@ -498,9 +574,12 @@ export function matchesBranchHeadContext(
 
   const expectedHead = resolveExpectedHeadIdentity(headContext);
   const pullRequestHead = resolvePullRequestHeadIdentity(pr);
+  // A same-repo PR's head is the repository the host listed it from; the remote URL may
+  // still carry that repository's name from before a rename.
+  const isSameRepository = !headContext.isCrossRepository && pr.isCrossRepository === false;
 
   if (expectedHead.repositoryNameWithOwner) {
-    if (pullRequestHead.repositoryNameWithOwner) {
+    if (pullRequestHead.repositoryNameWithOwner && !isSameRepository) {
       if (expectedHead.repositoryNameWithOwner !== pullRequestHead.repositoryNameWithOwner) {
         return false;
       }
@@ -574,17 +653,26 @@ function limitContext(value: string, maxChars: number): string {
   return `${value.slice(0, maxChars)}\n\n[truncated]`;
 }
 
-// Preserve command evidence when selectHistory drops oversized items; test verdicts are at the tail.
-function limitCommandOutput(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
-  if (item.type !== "command_execution" || item.output === undefined) return item;
-  if (item.output.length <= PR_THREAD_COMMAND_OUTPUT_CHARS) return item;
-  const tail = item.output.slice(-PR_THREAD_COMMAND_OUTPUT_CHARS).replace(/^[\uDC00-\uDFFF]/u, "");
-  return { ...item, output: `[truncated]\n${tail}` };
-}
-
 function shortenSha(sha: string | undefined): string | null {
   if (!sha) return null;
   return sha.slice(0, SHORT_SHA_LENGTH);
+}
+
+const textGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+// Cut at a grapheme boundary: never a mark off its letter, half a flag or a joined emoji.
+function cutText(value: string, end: number): string {
+  const boundaries = [0];
+  for (const { index, segment } of textGraphemes.segment(value)) {
+    if (index + segment.length > end) break;
+    boundaries.push(index + segment.length);
+  }
+  // Segmenter splits some dependent vowel signs (Myanmar ါ) off their letter; drop the letter too.
+  let cut = boundaries.pop() ?? 0;
+  while (cut > 0 && /^\p{M}/u.test(value.slice(cut, cut + 2))) {
+    cut = boundaries.pop() ?? 0;
+  }
+  return value.slice(0, cut);
 }
 
 function truncateText(
@@ -594,15 +682,15 @@ function truncateText(
   if (!value) return undefined;
   if (value.length <= maxLength) return value;
   if (maxLength <= 3) return "...".slice(0, maxLength);
-  return `${value
-    .slice(0, Math.max(0, maxLength - 3))
-    .replace(/[\uD800-\uDBFF]$/u, "")
-    .trimEnd()}...`;
+  return `${cutText(value, Math.max(0, maxLength - 3)).trimEnd()}...`;
 }
 
 function withDescription(title: string, description: string | undefined) {
   return description ? { title, description } : { title };
 }
+
+const COMMIT_INDEX_SYNC_FAILED_DESCRIPTION =
+  "Git could not update its index after the commit. Check git status before your next commit.";
 
 function summarizeGitActionResult(
   result: Pick<GitRunStackedActionResult, "commit" | "push" | "pr">,
@@ -681,10 +769,7 @@ function sanitizeProgressText(value: string): string | null {
   if (trimmed.length <= MAX_PROGRESS_TEXT_LENGTH) {
     return trimmed;
   }
-  return trimmed
-    .slice(0, MAX_PROGRESS_TEXT_LENGTH)
-    .replace(/[\uD800-\uDBFF]$/u, "")
-    .trimEnd();
+  return cutText(trimmed, MAX_PROGRESS_TEXT_LENGTH).trimEnd();
 }
 
 interface CommitAndBranchSuggestion {
@@ -827,6 +912,7 @@ export const make = Effect.gen(function* () {
   const gitCore = yield* GitVcsDriver.GitVcsDriver;
   const sourceControlProviders = yield* SourceControlProviderRegistry.SourceControlProviderRegistry;
   const textGeneration = yield* TextGeneration.TextGeneration;
+  const textGenerators = Option.getOrUndefined(yield* Effect.serviceOption(TextGenerators));
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const projectSetupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const random = yield* SecureRandom.SecureRandom;
@@ -834,6 +920,20 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
 
   const sourceControlProvider = (cwd: string) => sourceControlProviders.resolve({ cwd });
+  // A pull request URL on a forge's own public host (a TanStack Source PR in a checkout whose
+  // origin is GitHub) is read by that forge, not the one the checkout's remotes name.
+  const changeRequestProvider = Effect.fn("GitManager.changeRequestProvider")(function* (
+    cwd: string,
+    reference: string,
+  ) {
+    const parsed = sourceControlDefinitions.parseChangeRequestUrl(reference);
+    const provider = yield* sourceControlProvider(cwd);
+    return parsed !== null &&
+      parsed.definition.kind !== provider.kind &&
+      parsed.definition.publicHost === parsed.link.host
+      ? yield* sourceControlProviders.get(parsed.definition.kind)
+      : provider;
+  });
   // Git fetches from a remote's first URL; `config --get` returns the last of several.
   const readRemoteUrl = (cwd: string, remoteName: string) =>
     gitCore
@@ -961,8 +1061,9 @@ export const make = Effect.gen(function* () {
   const pushCurrentBranch = Effect.fn("GitManager.pushCurrentBranch")(function* (
     cwd: string,
     branch: string | null,
+    expectedBranch?: string,
   ) {
-    const result = yield* gitCore.pushCurrentBranch(cwd, branch);
+    const result = yield* gitCore.pushCurrentBranch(cwd, branch, { expectedBranch });
     if (result.status === "pushed" && result.branch) {
       yield* shareBranchBase(cwd, result.branch);
     }
@@ -1055,6 +1156,16 @@ export const make = Effect.gen(function* () {
     return result;
   });
 
+  const updateWorktreeSubmodules: GitManager["Service"]["updateWorktreeSubmodules"] = Effect.fn(
+    "GitManager.updateWorktreeSubmodules",
+  )(function* (input) {
+    const submodules = yield* projectSettingsFor(input).pipe(
+      Effect.map(({ settings }) => settings.worktreeSubmodules),
+      Effect.orElseSucceed(() => null),
+    );
+    yield* gitCore.updateWorktreeSubmodules(input.worktreePath, { submodules });
+  });
+
   const readRepositoryInstructions = Effect.fn("GitManager.readRepositoryInstructions")(
     function* (cwd: string, fileName: string) {
       const root = yield* fileSystem.realPath(cwd);
@@ -1090,7 +1201,7 @@ export const make = Effect.gen(function* () {
       );
 
   const resolveStylePolicy = Effect.fn("GitManager.resolveStylePolicy")(function* (
-    cwd: string,
+    cwd: string | null,
     settings: SourceControlTextGenerationSettings,
   ) {
     switch (settings.style.mode) {
@@ -1106,6 +1217,7 @@ export const make = Effect.gen(function* () {
             : {},
         );
       case "repo_conventions": {
+        if (cwd === null) return repositoryConventionsTextGenerationPolicy;
         const subjects = yield* readRecentCommitSubjects(cwd);
         const agentInstructions = yield* readRepositoryInstructions(cwd, "AGENTS.md");
         const isClaudeWriter =
@@ -1184,6 +1296,34 @@ export const make = Effect.gen(function* () {
     return host ? { host } : {};
   };
 
+  const ensurePullRequestHeadRemote = Effect.fn("GitManager.ensurePullRequestHeadRemote")(
+    function* (
+      cwd: string,
+      pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
+      repositoryNameWithOwner: string,
+    ) {
+      const cloneUrls = yield* (yield* changeRequestProvider(
+        cwd,
+        pullRequest.url,
+      )).getRepositoryCloneUrls({
+        cwd,
+        repository: repositoryNameWithOwner,
+        ...pullRequestHostOptions(pullRequest.url),
+      });
+      const originRemoteUrl = yield* readRemoteUrl(cwd, "origin");
+      const remoteUrl = shouldPreferSshRemote(originRemoteUrl) ? cloneUrls.sshUrl : cloneUrls.url;
+      const preferredRemoteName =
+        pullRequest.headRepositoryOwnerLogin?.trim() ||
+        repositoryNameWithOwner.split("/")[0]?.trim() ||
+        "fork";
+      return yield* gitCore.ensureRemote({
+        cwd,
+        preferredName: preferredRemoteName,
+        url: remoteUrl,
+      });
+    },
+  );
+
   const configurePullRequestHeadUpstreamBase = Effect.fn("configurePullRequestHeadUpstream")(
     function* (
       cwd: string,
@@ -1211,22 +1351,11 @@ export const make = Effect.gen(function* () {
         return;
       }
 
-      const cloneUrls = yield* (yield* sourceControlProvider(cwd)).getRepositoryCloneUrls({
+      const remoteName = yield* ensurePullRequestHeadRemote(
         cwd,
-        repository: repositoryNameWithOwner,
-        ...pullRequestHostOptions(pullRequest.url),
-      });
-      const originRemoteUrl = yield* readRemoteUrl(cwd, "origin");
-      const remoteUrl = shouldPreferSshRemote(originRemoteUrl) ? cloneUrls.sshUrl : cloneUrls.url;
-      const preferredRemoteName =
-        pullRequest.headRepositoryOwnerLogin?.trim() ||
-        repositoryNameWithOwner.split("/")[0]?.trim() ||
-        "fork";
-      const remoteName = yield* gitCore.ensureRemote({
-        cwd,
-        preferredName: preferredRemoteName,
-        url: remoteUrl,
-      });
+        pullRequest,
+        repositoryNameWithOwner,
+      );
 
       yield* gitCore.fetchRemoteTrackingBranch({
         cwd,
@@ -1258,28 +1387,49 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  // The kind comes from the provider, not the remote alone: an unrecognised remote can resolve
-  // to a known host.
+  // The kind comes from the provider, not the remote alone. A pull request on another forge
+  // (a TanStack Source PR in a GitHub checkout) is fetched from a remote of its own
+  // repository: the same number on the checkout's primary remote is an unrelated PR.
   const changeRequestHeadRef = Effect.fn("GitManager.changeRequestHeadRef")(function* (
     cwd: string,
-    number: number,
+    pullRequest: { readonly number: number; readonly url: string },
   ) {
     const provider = yield* sourceControlProvider(cwd);
-    const ref = sourceControlDefinitions.get(provider.kind).changeRequestHeadRef?.(number);
-    if (ref === undefined) {
+    const owner = yield* changeRequestProvider(cwd, pullRequest.url);
+    const ref = sourceControlDefinitions.get(owner.kind).changeRequestHeadRef?.(pullRequest.number);
+    const repository = sourceControlDefinitions.parseChangeRequestUrl(pullRequest.url)?.link
+      .repository;
+    if (ref !== undefined && owner.kind !== provider.kind && repository !== undefined) {
+      const cloneUrls = yield* owner.getRepositoryCloneUrls({
+        cwd,
+        repository,
+        ...pullRequestHostOptions(pullRequest.url),
+      });
+      const remoteName = yield* gitCore.ensureRemote({
+        cwd,
+        preferredName: repository.split("/")[0] || "pull-request",
+        url: cloneUrls.url,
+      });
+      return { ref, remoteName };
+    }
+    if (ref === undefined || owner.kind !== provider.kind) {
       return yield* new GitManagerError({
         operation: "changeRequestHeadRef",
         cwd,
         detail: "This host publishes no ref for a change request's head.",
       });
     }
-    return ref;
+    return { ref };
   });
 
   const fetchChangeRequestHeadIntoBranch = Effect.fn("GitManager.fetchChangeRequestHeadIntoBranch")(
-    function* (cwd: string, number: number, branch: string) {
-      const ref = yield* changeRequestHeadRef(cwd, number);
-      yield* gitCore.fetchRefIntoBranch({ cwd, ref, branch });
+    function* (
+      cwd: string,
+      pullRequest: { readonly number: number; readonly url: string },
+      branch: string,
+    ) {
+      const head = yield* changeRequestHeadRef(cwd, pullRequest);
+      yield* gitCore.fetchRefIntoBranch({ cwd, ...head, branch });
     },
   );
 
@@ -1292,7 +1442,7 @@ export const make = Effect.gen(function* () {
       const repositoryNameWithOwner = resolveHeadRepositoryNameWithOwner(pullRequest) ?? "";
 
       if (repositoryNameWithOwner.length === 0) {
-        yield* fetchChangeRequestHeadIntoBranch(cwd, pullRequest.number, localBranch).pipe(
+        yield* fetchChangeRequestHeadIntoBranch(cwd, pullRequest, localBranch).pipe(
           // Fall back to a branch fetch only for an open PR in the primary remote's repository.
           // A host can resolve a PR number from another repository, so verify the repository first.
           // Closed PR branches may have moved past the head recorded at closure.
@@ -1325,22 +1475,11 @@ export const make = Effect.gen(function* () {
         return;
       }
 
-      const cloneUrls = yield* (yield* sourceControlProvider(cwd)).getRepositoryCloneUrls({
+      const remoteName = yield* ensurePullRequestHeadRemote(
         cwd,
-        repository: repositoryNameWithOwner,
-        ...pullRequestHostOptions(pullRequest.url),
-      });
-      const originRemoteUrl = yield* readRemoteUrl(cwd, "origin");
-      const remoteUrl = shouldPreferSshRemote(originRemoteUrl) ? cloneUrls.sshUrl : cloneUrls.url;
-      const preferredRemoteName =
-        pullRequest.headRepositoryOwnerLogin?.trim() ||
-        repositoryNameWithOwner.split("/")[0]?.trim() ||
-        "fork";
-      const remoteName = yield* gitCore.ensureRemote({
-        cwd,
-        preferredName: preferredRemoteName,
-        url: remoteUrl,
-      });
+        pullRequest,
+        repositoryNameWithOwner,
+      );
 
       yield* gitCore.fetchRemoteBranch({
         cwd,
@@ -1364,7 +1503,7 @@ export const make = Effect.gen(function* () {
   ) =>
     materializePullRequestHeadBranchBase(cwd, pullRequest, localBranch).pipe(
       Effect.catch((primaryCause) =>
-        fetchChangeRequestHeadIntoBranch(cwd, pullRequest.number, localBranch).pipe(
+        fetchChangeRequestHeadIntoBranch(cwd, pullRequest, localBranch).pipe(
           Effect.mapError(
             (fallbackCause) =>
               new GitPullRequestMaterializationError({
@@ -1383,6 +1522,60 @@ export const make = Effect.gen(function* () {
         ),
       ),
     );
+
+  // A closed or merged pull request's source branch can move on without it, so its branch starts
+  // at the commit the host recorded, not at a tip. The host's head ref carries that commit until
+  // the host drops the ref (GitLab does, 14 days on); the source branch still does unless it was
+  // rewritten or deleted.
+  const materializeSettledPullRequestHead = Effect.fn(
+    "GitManager.materializeSettledPullRequestHead",
+  )(function* (
+    cwd: string,
+    pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
+    headSha: string,
+    localBranch: string,
+  ) {
+    const recordedHead = gitCore.resolveCommit({ cwd, revision: headSha }).pipe(Effect.option);
+    const fetchHeadRef = changeRequestHeadRef(cwd, pullRequest).pipe(
+      Effect.flatMap((head) => gitCore.fetchRefCommit({ cwd, ...head })),
+    );
+    const fetchSourceBranch = Effect.gen(function* () {
+      const repositoryNameWithOwner = resolveHeadRepositoryNameWithOwner(pullRequest);
+      if (repositoryNameWithOwner === null && pullRequest.isCrossRepository === true) {
+        return;
+      }
+      yield* gitCore.fetchRemoteTrackingBranch({
+        cwd,
+        remoteName:
+          repositoryNameWithOwner === null
+            ? yield* gitCore.resolvePrimaryRemoteName(cwd)
+            : yield* ensurePullRequestHeadRemote(cwd, pullRequest, repositoryNameWithOwner),
+        remoteBranch: pullRequest.headBranch,
+      });
+    });
+
+    const fetchFailures: Array<unknown> = [];
+    const noteFailure = (cause: unknown) => Effect.sync(() => void fetchFailures.push(cause));
+    let head = yield* recordedHead;
+    for (const fetch of [
+      fetchHeadRef.pipe(Effect.catch(noteFailure)),
+      fetchSourceBranch.pipe(Effect.catch(noteFailure)),
+    ]) {
+      if (Option.isSome(head)) break;
+      yield* fetch;
+      head = yield* recordedHead;
+    }
+    if (Option.isNone(head)) {
+      return yield* new GitManagerError({
+        operation: "preparePullRequestThread",
+        cwd,
+        detail: `Pull request #${pullRequest.number} is no longer open, and the commit it ended on is gone from its host, so it can't be checked out.`,
+        cause: new AggregateError(fetchFailures),
+      });
+    }
+    yield* gitCore.createBranch({ cwd, branch: localBranch, startPoint: head.value.commitSha });
+    return head.value.commitSha;
+  });
   const tempDir = yield* Config.String("TMPDIR").pipe(
     Config.orElse(() => Config.String("TEMP")),
     Config.orElse(() => Config.String("TMP")),
@@ -1977,12 +2170,18 @@ export const make = Effect.gen(function* () {
 
     const remoteUrl = yield* readRemoteUrlNullable(cwd, remoteName);
     let repositoryNameWithOwner = parseRepositoryNameWithOwnerFromRemoteUrl(remoteUrl);
+    const knownKind =
+      remoteUrl === null ? undefined : sourceControlDefinitions.recognizeRemote(remoteUrl)?.kind;
+    // A URL path the generic parser can't settle (a mount, percent escapes, or a known host's own
+    // spelling such as TanStack Source's `@owner`) is the host's to read.
     if (
       remoteUrl !== null &&
       /^https?:\/\//iu.test(remoteUrl) &&
-      (repositoryNameWithOwner?.split("/").length ?? 0) > 2
+      ((repositoryNameWithOwner?.split("/").length ?? 0) > 2 ||
+        repositoryNameWithOwner?.includes("%") ||
+        (knownKind !== undefined && knownKind !== "unknown"))
     ) {
-      const kind = sourceControlDefinitions.recognizeRemote(remoteUrl)?.kind;
+      const kind = knownKind;
       const provider =
         kind === undefined
           ? undefined
@@ -2227,13 +2426,17 @@ export const make = Effect.gen(function* () {
     },
   ) {
     const headContext = yield* resolveBranchHeadContext(cwd, details);
-    if (details.upstreamRef === null) {
+    if (details.upstreamRef === null || headContext.remoteName === null) {
       const remoteName = yield* findPublishedBranchRemote(cwd, details.branch).pipe(
         Effect.orElseSucceed(() => null),
       );
       if (remoteName !== null && remoteName !== headContext.remoteName) {
         return {
-          headContext: yield* resolveBranchHeadContext(cwd, { ...details, remoteName }),
+          headContext: yield* resolveBranchHeadContext(cwd, {
+            branch: details.branch,
+            upstreamRef: null,
+            remoteName,
+          }),
           lookup: true,
         };
       }
@@ -2308,6 +2511,29 @@ export const make = Effect.gen(function* () {
     }).pipe(Effect.orElseSucceed(() => false));
   });
 
+  // A branch whose upstream is on another forge than the checkout's remotes name (a TanStack
+  // Source companion in a GitHub checkout) has its pull request on that forge.
+  const branchChangeRequestProvider = Effect.fn("GitManager.branchChangeRequestProvider")(
+    function* (cwd: string, remoteName: string | null) {
+      const provider = yield* sourceControlProvider(cwd);
+      if (remoteName === null) return provider;
+      const remoteUrl = yield* readRemoteUrlNullable(cwd, remoteName);
+      const remoteProvider =
+        remoteUrl === null ? null : sourceControlDefinitions.recognizeRemote(remoteUrl);
+      if (
+        remoteUrl === null ||
+        remoteProvider === null ||
+        remoteProvider.kind === "unknown" ||
+        remoteProvider.kind === provider.kind
+      )
+        return provider;
+      return (yield* sourceControlProviders.resolveHandle({
+        cwd,
+        context: { provider: remoteProvider, remoteName, remoteUrl },
+      })).provider;
+    },
+  );
+
   const findOpenPr = Effect.fn("findOpenPr")(function* (
     cwd: string,
     headContext: Pick<
@@ -2317,10 +2543,11 @@ export const make = Effect.gen(function* () {
       | "headRepositoryNameWithOwner"
       | "headRepositoryOwnerLogin"
       | "isCrossRepository"
+      | "remoteName"
     >,
     ownerHeadSelector?: string,
   ) {
-    const provider = yield* sourceControlProvider(cwd);
+    const provider = yield* branchChangeRequestProvider(cwd, headContext.remoteName);
     const probe = headBranchProbe(provider, headContext.headSelectors, "open", ownerHeadSelector);
     for (const headSelector of probe.headSelectors) {
       const pullRequests = yield* provider.listChangeRequests({
@@ -2378,7 +2605,7 @@ export const make = Effect.gen(function* () {
   ) {
     const parsedByNumber = new Map<number, PullRequestInfo>();
 
-    const provider = yield* sourceControlProvider(cwd);
+    const provider = yield* branchChangeRequestProvider(cwd, headContext.remoteName);
     const probe = headBranchProbe(
       provider,
       headContext.headSelectors,
@@ -2669,6 +2896,7 @@ export const make = Effect.gen(function* () {
     filePaths?: readonly string[],
     progressReporter?: GitActionProgressReporter,
     actionId?: string,
+    expectedBranch?: string,
   ) {
     const emit = (event: GitActionProgressPayload) =>
       progressReporter && actionId
@@ -2761,6 +2989,7 @@ export const make = Effect.gen(function* () {
     const committed = yield* gitCore
       .commit(cwd, suggestion.subject, suggestion.body, {
         timeoutMs: COMMIT_TIMEOUT_MS,
+        ...(expectedBranch !== undefined ? { expectedBranch } : {}),
         stage: {
           ...(filePaths ? { filePaths } : {}),
           ...(!preResolvedSuggestion && customCommit ? { unverified: true } : {}),
@@ -2771,7 +3000,7 @@ export const make = Effect.gen(function* () {
     if (!committed) {
       return { status: "skipped_no_changes" as const };
     }
-    const { commitSha } = committed;
+    const { commitSha, indexSyncFailed = false } = committed;
     if (currentHookName !== null) {
       yield* emit({
         kind: "hook_finished",
@@ -2785,6 +3014,7 @@ export const make = Effect.gen(function* () {
       status: "created" as const,
       commitSha,
       subject: suggestion.subject,
+      indexSyncFailed,
     };
   });
 
@@ -2829,10 +3059,12 @@ export const make = Effect.gen(function* () {
       readonly baseRef: string;
       readonly headBranch: string;
     }) => Effect.Effect<{ readonly title: string; readonly body: string }, E>,
+    expectedBranch?: string,
   ) {
     const provider = yield* sourceControlProvider(cwd);
     const terms = sourceControlDefinitions.get(provider.kind).changeRequest;
     const details = yield* gitCore.statusDetails(cwd);
+    yield* requireHeadBranch({ cwd, headBranch: expectedBranch }, details.branch);
     const branch = details.branch ?? fallbackBranch;
     if (!branch) {
       return yield* new GitManagerError({
@@ -2960,7 +3192,8 @@ export const make = Effect.gen(function* () {
     fallbackBranch: string | null,
     threadId: ThreadId | undefined,
     emit: GitActionProgressEmitter,
-    pushRemoteRef?: { readonly remoteName: string; readonly upstreamRef: string },
+    pushRemoteRef: { readonly remoteName: string; readonly upstreamRef: string } | undefined,
+    expectedBranch: string | undefined,
   ) =>
     openPrFromBranch(
       cwd,
@@ -3003,7 +3236,21 @@ export const make = Effect.gen(function* () {
             projectId: settings.projectId,
           });
         }),
+      expectedBranch,
     );
+
+  /** The worktree found for a named head can change branch before each read of its status. */
+  const requireHeadBranch = Effect.fn("GitManager.requireHeadBranch")(function* (
+    input: { readonly cwd: string; readonly headBranch?: string | undefined },
+    branch: string | null,
+  ) {
+    if (input.headBranch === undefined || input.headBranch === branch) return;
+    return yield* new GitManagerError({
+      operation: "createPullRequest",
+      cwd: input.cwd,
+      detail: `${input.headBranch} is no longer checked out at ${input.cwd}. No pull request was opened. Try again.`,
+    });
+  });
 
   const openPrivatePullRequest = Effect.fn("GitManager.openPrivatePullRequest")(function* (
     input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
@@ -3026,6 +3273,7 @@ export const make = Effect.gen(function* () {
     }
     const status = yield* gitCore.statusDetails(cwd);
     const branch = status.branch;
+    yield* requireHeadBranch(input, branch);
     if (!branch) return yield* fail("Cannot create a pull request from detached HEAD.");
     const resolved = yield* resolvePrBase(cwd, branch, status.upstreamRef, {
       isCrossRepository: false,
@@ -3085,10 +3333,16 @@ export const make = Effect.gen(function* () {
         ),
         Effect.tapError(() => invalidateStatus(cwd)),
       );
+    const afterPush = notOpenedAfter({
+      cwd,
+      branch,
+      push: "pushed",
+      pushedTo: companion.repository,
+    });
     // The companion branch is the pull request's head, so status finds it through the upstream.
     yield* gitCore
       .setBranchUpstream({ cwd, branch, remoteName, remoteBranch: branch })
-      .pipe(Effect.ensuring(invalidateStatus(cwd)));
+      .pipe(Effect.ensuring(invalidateStatus(cwd)), afterPush);
     const findOpen = provider
       .listChangeRequests({ cwd, headSelector: branch, state: "open" })
       .pipe(
@@ -3102,7 +3356,7 @@ export const make = Effect.gen(function* () {
             ) ?? null,
         ),
       );
-    const existing = yield* findOpen;
+    const existing = yield* findOpen.pipe(afterPush);
     if (existing) {
       return {
         status: "opened_existing" as const,
@@ -3117,11 +3371,10 @@ export const make = Effect.gen(function* () {
       tempDir,
       `t3code-pr-body-${process.pid}-${yield* randomUUIDv4(cwd)}.md`,
     );
-    yield* fileSystem
-      .writeFileString(bodyFile, input.body)
-      .pipe(
-        Effect.mapError((cause) => fail("Failed to write pull request body temp file.", cause)),
-      );
+    yield* fileSystem.writeFileString(bodyFile, input.body).pipe(
+      Effect.mapError((cause) => fail("Failed to write pull request body temp file.", cause)),
+      afterPush,
+    );
     yield* provider
       .createChangeRequest({
         cwd,
@@ -3135,6 +3388,7 @@ export const make = Effect.gen(function* () {
       .pipe(
         Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)),
         Effect.ensuring(invalidateStatus(cwd)),
+        afterPush,
       );
     // The PR already exists at this point, so a failed lookup only loses its metadata.
     const created = yield* findOpen.pipe(Effect.orElseSucceed(() => null));
@@ -3147,10 +3401,18 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const notOpenedAfter =
+    (attributes: Omit<ConstructorParameters<typeof GitPullRequestNotOpenedError>[0], "cause">) =>
+    <A, R>(effect: Effect.Effect<A, GitManagerServiceError, R>) =>
+      effect.pipe(
+        Effect.mapError((cause) => new GitPullRequestNotOpenedError({ ...attributes, cause })),
+      );
+
   const pushAndOpenPullRequest = Effect.fn("GitManager.pushAndOpenPullRequest")(function* (
     input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
   ) {
     const status = yield* gitCore.statusDetails(input.cwd);
+    yield* requireHeadBranch(input, status.branch);
     const needsPush = yield* createPrNeedsPush(input.cwd, status);
     if (needsPush && status.branch) {
       yield* ensurePrHeadIsNotBase(
@@ -3161,7 +3423,7 @@ export const make = Effect.gen(function* () {
       yield* requireApprovedPushHooks(input.cwd, status.branch);
     }
     const push = needsPush
-      ? yield* pushCurrentBranch(input.cwd, status.branch).pipe(
+      ? yield* pushCurrentBranch(input.cwd, status.branch, input.headBranch).pipe(
           Effect.mapError(
             (cause) =>
               pushHooksUnapproved(status.branch ?? "HEAD", cause) ??
@@ -3183,7 +3445,7 @@ export const make = Effect.gen(function* () {
           detail: `Pushed ${status.branch} to ${push.upstreamBranch}, but could not record it as the branch's upstream. Set the upstream, then try again.`,
         });
       }
-      return yield* openPrFromBranch(
+      const opened = openPrFromBranch(
         input.cwd,
         null,
         () => Effect.void,
@@ -3193,6 +3455,17 @@ export const make = Effect.gen(function* () {
         input.baseBranch,
         input.draft === true,
         () => Effect.succeed({ title: input.title, body: input.body }),
+        input.headBranch,
+      );
+      if (!status.branch || (push === null && !status.hasUpstream)) return yield* opened;
+      return yield* opened.pipe(
+        notOpenedAfter({
+          cwd: input.cwd,
+          branch: push?.status === "pushed" && push.branch ? push.branch : status.branch,
+          push:
+            push?.status === "pushed" ? "pushed" : push === null ? "not_needed" : "already_pushed",
+          pushedTo: push?.status === "pushed" ? push.upstreamBranch : undefined,
+        }),
       );
     }).pipe(
       // A push changes the ahead count, and a new PR changes the branch's PR lookup, so
@@ -3206,12 +3479,65 @@ export const make = Effect.gen(function* () {
     return result;
   });
 
+  const worktreeOfBranch = Effect.fn("GitManager.worktreeOfBranch")(function* (
+    cwd: string,
+    branch: string,
+  ) {
+    const fail = (detail: string) =>
+      new GitManagerError({ operation: "createPullRequest", cwd, detail });
+    const refName = `refs/heads/${branch}`;
+    const listed = yield* gitCore.execute({
+      operation: "GitManager.worktreeOfBranch",
+      cwd,
+      args: ["for-each-ref", "--format=%(refname)%00%(worktreepath)%00", refName],
+    });
+    // The pattern also matches refs under `<branch>/`, and a path may hold a newline.
+    const fields = listed.stdout.split("\0").map((field) => field.replace(/^\n/, ""));
+    const index = fields.findIndex((field, at) => at % 2 === 0 && field === refName);
+    if (index === -1) {
+      return yield* fail(`This repository has no local branch ${branch}. Nothing was pushed.`);
+    }
+    const worktree = fields[index + 1] ?? "";
+    if (worktree === "") {
+      return yield* fail(
+        `${branch} is not checked out in any worktree of this repository. Nothing was pushed. Check it out in a worktree, then try again.`,
+      );
+    }
+    // Git keeps the path of a worktree that was moved by hand, and anything may be there now.
+    const commonDir = Effect.fn("GitManager.worktreeOfBranch.commonDir")(
+      function* (checkout: string) {
+        const result = yield* gitCore.execute({
+          operation: "GitManager.worktreeOfBranch.commonDir",
+          cwd: checkout,
+          args: ["rev-parse", "--git-common-dir"],
+        });
+        // Without --path-format, which Git before 2.31 lacks: absolute, or from the physical
+        // `checkout`, so a symlinked subdirectory resolves `..` the way Git did.
+        return yield* fileSystem.realPath(
+          path.resolve(yield* fileSystem.realPath(checkout), result.stdout.replace(/\n$/, "")),
+        );
+      },
+      Effect.orElseSucceed(() => null),
+    );
+    const own = yield* commonDir(cwd);
+    if (own === null || own !== (yield* commonDir(worktree))) {
+      return yield* fail(
+        `${worktree}, where Git lists ${branch}, is not a worktree of this repository now. Nothing was pushed. Run git worktree repair or prune, then try again.`,
+      );
+    }
+    return worktree;
+  });
+
   const createPullRequest: GitManager["Service"]["createPullRequest"] = Effect.fn(
     "GitManager.createPullRequest",
-  )(function* (input) {
+  )(function* (request) {
+    const input =
+      request.headBranch === undefined
+        ? request
+        : { ...request, cwd: yield* worktreeOfBranch(request.cwd, request.headBranch) };
     const opening =
       input.private === true ? openPrivatePullRequest(input) : pushAndOpenPullRequest(input);
-    const result = yield* input.pushHooks === undefined
+    const opened = yield* input.pushHooks === undefined
       ? opening
       : opening.pipe(
           Effect.provideService(
@@ -3222,20 +3548,37 @@ export const make = Effect.gen(function* () {
           ),
         );
     const openedAsDraft =
-      result.status === "created" &&
+      opened.status === "created" &&
       (yield* sourceControlProvider(input.cwd)).createsDraftChangeRequests === true;
-    if (input.draft === true && !openedAsDraft && !(yield* draftOpened(input, result))) {
-      // A retry finds the open PR and drafts it then.
-      return yield* new GitManagerError({
-        operation: "createPullRequest",
-        cwd: input.cwd,
-        detail: "Opened the pull request, but the host does not list it yet to make it a draft.",
-      });
-    }
-    return result;
+    // The pull request is open either way, so a draft that could not be made is reported with it.
+    const notDrafted =
+      input.draft === true && !openedAsDraft ? yield* draftOpened(input, opened) : undefined;
+    const result = notDrafted === undefined ? opened : { ...opened, notDrafted };
+    if (input.labels === undefined) return result;
+    const project = yield* projects.getShell(input.projectId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
+    const key = createdPullRequestKey({ pr: result }, project?.repositoryIdentity);
+    const labelsAdded =
+      key !== null &&
+      (yield* pullRequests
+        .setLabels({ projectId: input.projectId, ...key, labels: input.labels, applied: true })
+        .pipe(
+          Effect.as(true),
+          Effect.catch((cause) =>
+            Effect.logWarning("GitManager.createPullRequest labels failed", {
+              errorTag: cause._tag,
+            }).pipe(Effect.as(false)),
+          ),
+        ));
+    return { ...result, labelsAdded };
   });
 
-  /** A retry after a failed draft finds the PR it opened, so an open one is checked too. */
+  /**
+   * Makes the pull request a draft, and answers why when it is not one. A host with no draft
+   * conversion, such as Forgejo or Bitbucket, always answers why.
+   */
   const draftOpened = Effect.fn("GitManager.draftOpened")(
     function* (
       input: { readonly cwd: string; readonly projectId: ProjectId },
@@ -3246,26 +3589,15 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       );
       const key = createdPullRequestKey({ pr: result }, project?.repositoryIdentity);
-      if (key === null) return false;
+      if (key === null) return "The host does not list it yet.";
       const ref = { projectId: input.projectId, ...key };
       const isDraft =
         result.status === "opened_existing" &&
         (yield* pullRequests.summary({ ...ref, allowStale: false })).isDraft;
       if (!isDraft) yield* pullRequests.runAction({ ...ref, action: "draft" });
-      return true;
+      return undefined;
     },
-    (effect, input) =>
-      effect.pipe(
-        Effect.mapError(
-          (cause) =>
-            new GitManagerError({
-              operation: "createPullRequest",
-              cwd: input.cwd,
-              detail: `Opened the pull request, but could not make it a draft: ${cause.message}`,
-              cause,
-            }),
-        ),
-      ),
+    (effect) => effect.pipe(Effect.catch((cause) => Effect.succeed(cause.message))),
   );
 
   const localStatus: GitManager["Service"]["localStatus"] = Effect.fn("localStatus")(
@@ -3451,6 +3783,7 @@ export const make = Effect.gen(function* () {
     branch: string,
     options: {
       readonly refresh: boolean;
+      readonly retryFailure?: boolean | undefined;
       readonly freshGitState: boolean;
       readonly includeHeadRepository?: boolean | undefined;
     },
@@ -3485,9 +3818,11 @@ export const make = Effect.gen(function* () {
           detail: `Saved upstream for ${branch} is incomplete.`,
         });
       }
-      remoteName = savedRemoteName;
-      const upstreamBranch = savedRemoteRef.replace(/^refs\/heads\//, "");
-      upstreamRef = `${remoteName}/${upstreamBranch}`;
+      remoteName = publishedRemoteName(savedRemoteName);
+      if (remoteName !== null) {
+        const upstreamBranch = savedRemoteRef.replace(/^refs\/heads\//, "");
+        upstreamRef = `${remoteName}/${upstreamBranch}`;
+      }
     } else if (!localBranchExists) {
       const trackingRemotes = yield* remember(
         `trackingRemotes\u0000${branch}`,
@@ -3539,10 +3874,9 @@ export const make = Effect.gen(function* () {
       ...(localBranchExists ? {} : { remoteName }),
     });
     if (options.refresh) {
-      const cached = yield* Cache.getOption(prLookupCache, cacheKey).pipe(
-        Effect.orElseSucceed(() => Option.none()),
-      );
-      if (Option.isSome(cached)) yield* Cache.invalidate(prLookupCache, cacheKey);
+      const cached = yield* Effect.exit(Cache.getOption(prLookupCache, cacheKey));
+      if (Exit.isSuccess(cached) ? Option.isSome(cached.value) : options.retryFailure === true)
+        yield* Cache.invalidate(prLookupCache, cacheKey);
     }
     let cached = yield* getPrLookup(cacheKey);
     // Lookup may use a fork instead of the saved upstream; verify the remote actually queried.
@@ -3616,6 +3950,45 @@ export const make = Effect.gen(function* () {
     };
   }, withBranchPullRequestGitReads);
 
+  const commitPullRequest: GitManager["Service"]["commitPullRequest"] = Effect.fn(
+    "GitManager.commitPullRequest",
+  )(function* ({ cwd, commit }) {
+    const provider = yield* sourceControlProvider(cwd);
+    const headRef = sourceControlDefinitions.get(provider.kind).changeRequestHeadRef;
+    if (headRef === undefined) return null;
+    let number: number | null = null;
+    // Git cannot ask a remote for the refs at a commit, so the listing is read line by line.
+    yield* gitCore.execute({
+      operation: "GitManager.commitPullRequest.remoteRefs",
+      cwd,
+      args: ["ls-remote", "--refs", "--", yield* gitCore.resolvePrimaryRemoteName(cwd)],
+      timeoutMs: 20_000,
+      maxOutputBytes: 64 * 1024,
+      appendTruncationMarker: true,
+      keepLineCallbacksAfterTruncation: true,
+      progress: {
+        onStdoutLine: (line) =>
+          Effect.sync(() => {
+            const [objectName, ref] = line.trim().split("\t");
+            if (number !== null || objectName !== commit || ref === undefined) return;
+            const candidate = Number(/\d+/.exec(ref)?.[0]);
+            if (Number.isSafeInteger(candidate) && headRef(candidate) === ref) number = candidate;
+          }),
+      },
+    });
+    if (number === null) return null;
+    const pullRequest = toPullRequestInfo(
+      yield* provider.getChangeRequest({ cwd, reference: String(number) }),
+    );
+    return {
+      ...toStatusPr(pullRequest),
+      closedAt: pullRequest.closedAt ?? null,
+      mergedAt: pullRequest.mergedAt ?? null,
+      headSha: pullRequest.headSha ?? null,
+      repositoryKey: pullRequestRepositoryKey(pullRequest.url),
+    };
+  });
+
   const checkedOutPullRequestKey = (branch: string) => `branch.${branch}.t3-pull-request`;
 
   const branchPullRequest: GitManager["Service"]["branchPullRequest"] = Effect.fn(
@@ -3626,6 +3999,7 @@ export const make = Effect.gen(function* () {
     const freshGitState = refresh || options?.freshGitState === true;
     const pullRequest = yield* lookupBranchPullRequest(cacheCwd, branch, {
       refresh,
+      retryFailure: options?.retryFailure,
       freshGitState,
       includeHeadRepository: options?.includeHeadRepository,
     });
@@ -3681,6 +4055,57 @@ export const make = Effect.gen(function* () {
     return checkedOutUrl === url;
   });
 
+  // Whether this checkout holds `commit` and last saw its remotes hold `branch` elsewhere. A
+  // commit it never fetched is someone else's push, which is newer than the checkout's view.
+  const remoteBranchLeftCommit = Effect.fn("GitManager.remoteBranchLeftCommit")(
+    function* (cwd: string, branch: string, commit: string) {
+      if (!/^[0-9a-f]{7,64}$/i.test(commit)) return false;
+      const remoteNames = yield* readLookupRemotes(
+        cwd,
+        "GitManager.remoteBranchLeftCommit.remotes",
+      );
+      if (remoteNames.length === 0) return false;
+      const refs = new Set(remoteNames.map((name) => `refs/remotes/${name}/${branch}`));
+      const listed = yield* gitCore.execute({
+        operation: "GitManager.remoteBranchLeftCommit",
+        cwd,
+        args: ["for-each-ref", "--format=%(refname)%00%(objectname)", ...refs],
+        timeoutMs: 5_000,
+      });
+      // for-each-ref also lists refs below a pattern, such as origin/feature/x for feature.
+      const tracked = listed.stdout
+        .split("\n")
+        .map((line) => trimAsciiWhitespace(line).split("\u0000"))
+        .flatMap(([ref, oid]) => (ref !== undefined && oid && refs.has(ref) ? [oid] : []));
+      if (tracked.length === 0 || tracked.some((oid) => oid.startsWith(commit.toLowerCase()))) {
+        return false;
+      }
+      yield* gitCore.resolveCommit({ cwd, revision: commit });
+      return true;
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
+  const pullRequestDetail: GitManager["Service"]["pullRequestDetail"] = Effect.fn(
+    "GitManager.pullRequestDetail",
+  )(function* ({ cwd, reference }) {
+    const startedAt = yield* Clock.currentTimeMillis;
+    // Agents pin merges to this headSha, so it must not come from a stale snapshot.
+    const read = pullRequests.detail({ ...reference, allowStale: false });
+    const detail = yield* read;
+    if (
+      detail.state !== "open" ||
+      detail.headSha === undefined ||
+      detail.observedAt === undefined ||
+      detail.observedAt >= startedAt ||
+      !(yield* remoteBranchLeftCommit(cwd, detail.headBranch, detail.headSha))
+    ) {
+      return detail;
+    }
+    yield* pullRequests.invalidate({ reference });
+    return yield* read;
+  });
+
   const invalidateLocalStatus: GitManager["Service"]["invalidateLocalStatus"] = Effect.fn(
     "invalidateLocalStatus",
   )(function* (cwd) {
@@ -3706,11 +4131,9 @@ export const make = Effect.gen(function* () {
   const resolvePullRequest: GitManager["Service"]["resolvePullRequest"] = Effect.fn(
     "resolvePullRequest",
   )(function* (input) {
-    const pullRequest = yield* (yield* sourceControlProvider(input.cwd))
-      .getChangeRequest({
-        cwd: input.cwd,
-        reference: normalizePullRequestReference(input.reference),
-      })
+    const reference = normalizePullRequestReference(input.reference);
+    const pullRequest = yield* (yield* changeRequestProvider(input.cwd, reference))
+      .getChangeRequest({ cwd: input.cwd, reference })
       .pipe(Effect.map((resolved) => toResolvedPullRequest(resolved)));
 
     return { pullRequest };
@@ -3736,7 +4159,7 @@ export const make = Effect.gen(function* () {
 
   // Some hosts only switch branches on checkout; use the existing lossless refresh to advance them.
   const moveToPullRequestHead = (cwd: string, headSha: string | undefined) =>
-    headSha === undefined || !/^[0-9a-f]{7,64}$/i.test(headSha)
+    headSha === undefined || !isCommitSha(headSha)
       ? Effect.succeed(false)
       : gitCore.resolveCommit({ cwd, revision: headSha }).pipe(
           Effect.flatMap(({ commitSha }) =>
@@ -3771,8 +4194,8 @@ export const make = Effect.gen(function* () {
     };
     return yield* Effect.gen(function* () {
       const normalizedReference = normalizePullRequestReference(input.reference);
-      const rootWorktreePath = yield* canonicalizeExistingPath(input.cwd);
-      const pullRequestSummary = yield* (yield* sourceControlProvider(input.cwd)).getChangeRequest({
+      const provider = yield* changeRequestProvider(input.cwd, normalizedReference);
+      const pullRequestSummary = yield* provider.getChangeRequest({
         cwd: input.cwd,
         reference: normalizedReference,
       });
@@ -3780,7 +4203,7 @@ export const make = Effect.gen(function* () {
 
       if (input.mode === "local") {
         yield* ensureNoTrackedChanges(input.cwd, pullRequest.number);
-        yield* (yield* sourceControlProvider(input.cwd)).checkoutChangeRequest({
+        yield* provider.checkoutChangeRequest({
           cwd: input.cwd,
           reference: normalizedReference,
         });
@@ -3802,19 +4225,18 @@ export const make = Effect.gen(function* () {
         };
       }
 
-      const ensureExistingWorktreeUpstream = Effect.fn("ensureExistingWorktreeUpstream")(function* (
-        worktreePath: string,
-      ) {
-        const details = yield* gitCore.statusDetails(worktreePath);
-        yield* configurePullRequestHeadUpstream(
-          worktreePath,
-          {
-            ...pullRequest,
-            ...toPullRequestHeadRemoteInfo(pullRequestSummary),
-          },
-          details.branch ?? pullRequest.headBranch,
+      // Branch worktree paths name the checkout root, which sits above a nested project's cwd.
+      // Comparing against cwd would let the shared checkout pass as another worktree.
+      const rootWorktreePath = yield* gitCore
+        .execute({
+          operation: "GitManager.preparePullRequestThread.worktreeRoot",
+          cwd: input.cwd,
+          args: ["rev-parse", "--show-toplevel"],
+          timeoutMs: 5_000,
+        })
+        .pipe(
+          Effect.flatMap((result) => canonicalizeExistingPath(result.stdout.replace(/\n$/, ""))),
         );
-      });
 
       const pullRequestWithRemoteInfo = {
         ...pullRequest,
@@ -3840,18 +4262,7 @@ export const make = Effect.gen(function* () {
       // Git refuses to move checked-out branches; advance reused checkouts from inside their worktree.
       const reuseExistingWorktree = Effect.fn("reuseExistingWorktree")(function* (
         worktreePath: string,
-        checkedOutBranch: string,
       ) {
-        if (checkedOutBranch !== localPullRequestBranch) {
-          // Bare-name matches may be unrelated local branches; preserve their work and tracking config.
-          return {
-            pullRequest,
-            branch: localPullRequestBranch,
-            worktreePath,
-            isOnPullRequestHead: false,
-          };
-        }
-
         // Capture upstream before its forced fetch so rewritten heads remain distinguishable from local commits.
         const upstreamCommitBeforeFetch = yield* gitCore
           .resolveCommit({ cwd: worktreePath, revision: "@{upstream}" })
@@ -3860,23 +4271,59 @@ export const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => null),
           );
 
-        yield* ensureExistingWorktreeUpstream(worktreePath);
+        // Name the branch found for this worktree; its checkout can switch to another branch meanwhile.
+        yield* configurePullRequestHeadUpstream(
+          worktreePath,
+          pullRequestWithRemoteInfo,
+          localPullRequestBranch,
+        );
 
         // The pull request's own ref, because it is the only thing that certainly names its
         // head. The branch's upstream does not: configuring it is best-effort, so a branch cut
         // from `origin/main` whose head branch has since been deleted still resolves — and
         // following it would move the checkout onto main and call that the pull request.
-        const refreshed = yield* changeRequestHeadRef(worktreePath, pullRequest.number).pipe(
-          Effect.flatMap((ref) => gitCore.fetchRefCommit({ cwd: worktreePath, ref })),
-          // A host that publishes no head ref leaves the remote-tracking branch,
-          // taken only where it is the head branch's own rather than whatever the checkout
-          // happened to be cut from.
+        const refreshed = yield* changeRequestHeadRef(worktreePath, pullRequest).pipe(
+          Effect.flatMap((head) => gitCore.fetchRefCommit({ cwd: worktreePath, ...head })),
+          // A host that publishes no head ref leaves a settled request on its recorded head,
+          // since the source branch can move on after a merge, and an open one on the
+          // remote-tracking branch, taken only where it is the head branch's own rather than
+          // whatever the checkout was cut from. Recorded heads of open requests can lag a push.
           Effect.catch(() =>
             Effect.gen(function* () {
-              const details = yield* gitCore.statusDetails(worktreePath);
+              const recordedHead = pullRequestSummary.headSha;
+              if (pullRequest.state !== "open") {
+                if (recordedHead !== undefined && isCommitSha(recordedHead)) {
+                  return yield* gitCore.resolveCommit({
+                    cwd: worktreePath,
+                    revision: recordedHead,
+                  });
+                }
+                return yield* new GitManagerError({
+                  operation: "preparePullRequestThread",
+                  cwd: worktreePath,
+                  detail: "The settled pull request has no recorded head for this checkout.",
+                });
+              }
+              const expectedBranchRef = `refs/heads/${localPullRequestBranch}`;
+              const upstreamLine = (yield* gitCore.execute({
+                operation: "GitManager.preparePullRequestThread.upstreamRef",
+                cwd: worktreePath,
+                args: [
+                  "for-each-ref",
+                  "--format=%(refname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)",
+                  expectedBranchRef,
+                ],
+                timeoutMs: 5_000,
+              })).stdout
+                .split("\n")
+                .find((line) => line.split("\u0000", 1)[0] === expectedBranchRef);
+              const [, upstream = "", upstreamRemoteName = "", upstreamRemoteRef = ""] =
+                upstreamLine?.split("\u0000") ?? [];
               if (
-                details.upstreamRef === null ||
-                !details.upstreamRef.endsWith(`/${pullRequest.headBranch}`)
+                upstream.length === 0 ||
+                publishedRemoteName(upstreamRemoteName.length > 0 ? upstreamRemoteName : null) ===
+                  null ||
+                upstreamRemoteRef !== `refs/heads/${pullRequest.headBranch}`
               ) {
                 return yield* new GitManagerError({
                   operation: "preparePullRequestThread",
@@ -3886,13 +4333,14 @@ export const make = Effect.gen(function* () {
               }
               return yield* gitCore.resolveCommit({
                 cwd: worktreePath,
-                revision: details.upstreamRef,
+                revision: upstream,
               });
             }),
           ),
           Effect.flatMap((target) =>
             gitCore.refreshCheckedOutBranch({
               cwd: worktreePath,
+              branch: localPullRequestBranch,
               targetCommit: target.commitSha,
               resetWhenHeadCommit: upstreamCommitBeforeFetch,
             }),
@@ -3923,38 +4371,31 @@ export const make = Effect.gen(function* () {
       });
 
       const findLocalHeadBranch = Effect.fn("findLocalHeadBranch")(function* (cwd: string) {
-        for (const [index, name] of [
-          ...new Set([localPullRequestBranch, pullRequest.headBranch]),
-        ].entries()) {
-          let cursor: number | undefined;
-          do {
-            const result = yield* gitCore.listRefs({
-              cwd,
-              refKind: "local",
-              query: name,
-              cursor,
-              refresh: index === 0 && cursor === undefined,
-            });
-            for (const branch of result.refs) {
-              if (branch.name !== name) {
-                continue;
-              }
-              if (name === localPullRequestBranch) {
-                return branch;
-              }
-              if (branch.worktreePath) {
-                const worktreePath = yield* canonicalizeExistingPath(branch.worktreePath);
-                if (worktreePath !== rootWorktreePath) {
-                  return branch;
-                }
-              }
-            }
-            cursor = result.nextCursor ?? undefined;
-          } while (cursor !== undefined);
-        }
+        let cursor: number | undefined;
+        do {
+          const result = yield* gitCore.listRefs({
+            cwd,
+            refKind: "local",
+            query: localPullRequestBranch,
+            cursor,
+            refresh: cursor === undefined,
+          });
+          const branch = result.refs.find((ref) => ref.name === localPullRequestBranch);
+          if (branch) {
+            return branch;
+          }
+          cursor = result.nextCursor ?? undefined;
+        } while (cursor !== undefined);
 
         return null;
       });
+
+      const settledHeadSha =
+        pullRequest.state !== "open" &&
+        pullRequestSummary.headSha !== undefined &&
+        isCommitSha(pullRequestSummary.headSha)
+          ? pullRequestSummary.headSha
+          : null;
 
       // Claim the branch before refreshing, but initialize submodules only after selecting its head.
       const refreshNewWorktree = Effect.fn("refreshNewWorktree")(function* (cwd: string) {
@@ -3969,8 +4410,8 @@ export const make = Effect.gen(function* () {
           pullRequestWithRemoteInfo,
           localPullRequestBranch,
         );
-        const target = yield* changeRequestHeadRef(cwd, pullRequest.number).pipe(
-          Effect.flatMap((ref) => gitCore.fetchRefCommit({ cwd, ref })),
+        const target = yield* changeRequestHeadRef(cwd, pullRequest).pipe(
+          Effect.flatMap((head) => gitCore.fetchRefCommit({ cwd, ...head })),
           Effect.filterOrFail(
             (resolved) =>
               pullRequestSummary.headSha === undefined ||
@@ -3994,6 +4435,21 @@ export const make = Effect.gen(function* () {
                   }),
               ),
             ),
+          ),
+          // A settled request's recorded head only confirms a checkout already there; never move to it.
+          Effect.catch((error) =>
+            settledHeadSha === null
+              ? Effect.fail(error)
+              : Effect.all([
+                  gitCore.resolveCommit({ cwd, revision: settledHeadSha }),
+                  gitCore.resolveCommit({ cwd, revision: "HEAD" }),
+                ]).pipe(
+                  Effect.filterOrFail(
+                    ([recorded, head]) => recorded.commitSha === head.commitSha,
+                    () => error,
+                  ),
+                  Effect.map(([recorded]) => recorded),
+                ),
           ),
         );
         const { commitSha: headCommit } = yield* gitCore.resolveCommit({ cwd, revision: "HEAD" });
@@ -4021,6 +4477,7 @@ export const make = Effect.gen(function* () {
         return yield* gitCore
           .refreshCheckedOutBranch({
             cwd,
+            branch: localPullRequestBranch,
             targetCommit: target.commitSha,
             resetWhenHeadCommit: publishedHead ? headCommit : upstreamCommitBeforeFetch,
           })
@@ -4055,10 +4512,7 @@ export const make = Effect.gen(function* () {
         existingBranchBeforeFetch?.worktreePath &&
         existingBranchBeforeFetchPath !== rootWorktreePath
       ) {
-        return yield* reuseExistingWorktree(
-          existingBranchBeforeFetch.worktreePath,
-          existingBranchBeforeFetch.name,
-        );
+        return yield* reuseExistingWorktree(existingBranchBeforeFetch.worktreePath);
       }
       if (existingBranchBeforeFetchPath === rootWorktreePath) {
         return yield* new GitManagerError({
@@ -4099,11 +4553,22 @@ export const make = Effect.gen(function* () {
         };
       }
 
-      yield* materializePullRequestHeadBranch(
-        input.cwd,
-        pullRequestWithRemoteInfo,
-        localPullRequestBranch,
-      );
+      const settledHeadCommit =
+        settledHeadSha === null
+          ? null
+          : yield* materializeSettledPullRequestHead(
+              input.cwd,
+              pullRequestWithRemoteInfo,
+              settledHeadSha,
+              localPullRequestBranch,
+            );
+      if (settledHeadCommit === null) {
+        yield* materializePullRequestHeadBranch(
+          input.cwd,
+          pullRequestWithRemoteInfo,
+          localPullRequestBranch,
+        );
+      }
 
       const existingBranchAfterFetch = yield* findLocalHeadBranch(input.cwd);
       const existingBranchAfterFetchPath = existingBranchAfterFetch?.worktreePath
@@ -4113,10 +4578,7 @@ export const make = Effect.gen(function* () {
         existingBranchAfterFetch?.worktreePath &&
         existingBranchAfterFetchPath !== rootWorktreePath
       ) {
-        return yield* reuseExistingWorktree(
-          existingBranchAfterFetch.worktreePath,
-          existingBranchAfterFetch.name,
-        );
+        return yield* reuseExistingWorktree(existingBranchAfterFetch.worktreePath);
       }
       if (existingBranchAfterFetchPath === rootWorktreePath) {
         return yield* new GitManagerError({
@@ -4128,14 +4590,25 @@ export const make = Effect.gen(function* () {
       }
 
       const worktree = yield* createPullRequestWorktree();
-      yield* ensureExistingWorktreeUpstream(worktree.worktree.path);
+      yield* configurePullRequestHeadUpstream(
+        worktree.worktree.path,
+        pullRequestWithRemoteInfo,
+        worktree.worktree.refName,
+      );
       yield* maybeRunSetupScript(worktree.worktree.path);
 
       return {
         pullRequest,
         branch: worktree.worktree.refName,
         worktreePath: worktree.worktree.path,
-        isOnPullRequestHead: true,
+        // A same-repository pull request's branch carries the head branch's name, which another
+        // checkout of this repository can move between creating it and checking it out.
+        isOnPullRequestHead:
+          settledHeadCommit === null ||
+          (yield* gitCore.resolveCommit({ cwd: worktree.worktree.path, revision: "HEAD" }).pipe(
+            Effect.map((resolved) => resolved.commitSha === settledHeadCommit),
+            Effect.orElseSucceed(() => false),
+          )),
       };
     }).pipe(
       Effect.tap((result) =>
@@ -4163,9 +4636,21 @@ export const make = Effect.gen(function* () {
     cwd: string,
     branch: string | null,
     recordCheckout: (branch: string) => Effect.Effect<void>,
+    beforeCheckout: Effect.Effect<void, GitManagerServiceError>,
     commitMessage?: string,
     filePaths?: readonly string[],
   ) {
+    // A detached checkout is identified by its commit; an unborn one has neither.
+    const readStartPoint = Effect.fn("GitManager.readStartPoint")(function* (
+      checkedOutBranch: string | null,
+    ) {
+      if (checkedOutBranch !== null) return `refs/heads/${checkedOutBranch}`;
+      return yield* gitCore.resolveCommit({ cwd, revision: "HEAD" }).pipe(
+        Effect.map((resolved): string | null => resolved.commitSha),
+        Effect.orElseSucceed(() => null),
+      );
+    });
+    const startPoint = yield* readStartPoint(branch);
     const suggestion = yield* resolveCommitAndBranchSuggestion({
       cwd,
       branch,
@@ -4186,7 +4671,21 @@ export const make = Effect.gen(function* () {
     const existingBranchNames = yield* gitCore.listLocalBranchNames(cwd);
     const resolvedBranch = resolveAutoFeatureBranchName(existingBranchNames, preferredBranch);
 
-    yield* gitCore.createRef({ cwd, refName: resolvedBranch });
+    yield* beforeCheckout;
+    // Another checkout can switch HEAD while the branch name is generated.
+    const checkedOutBranch = yield* gitCore.readCurrentBranch(cwd);
+    if (checkedOutBranch !== branch || (yield* readStartPoint(checkedOutBranch)) !== startPoint) {
+      return yield* new GitManagerError({
+        operation: "runFeatureBranchStep",
+        cwd,
+        detail: `${branch ?? "The starting commit"} is no longer checked out at ${cwd}. Nothing was changed.`,
+      });
+    }
+    yield* gitCore.createRef({
+      cwd,
+      refName: resolvedBranch,
+      ...(startPoint !== null ? { startPoint } : {}),
+    });
     yield* Effect.scoped(gitCore.switchRef({ cwd, refName: resolvedBranch })).pipe(
       Effect.tap(() => recordCheckout(resolvedBranch)),
       // A failing post-checkout hook can leave HEAD on the new branch.
@@ -4260,6 +4759,15 @@ export const make = Effect.gen(function* () {
             detail: "Cannot create a pull request from detached HEAD.",
           });
         }
+        if (input.expectedBranch !== undefined && initialStatus.branch !== input.expectedBranch) {
+          return yield* new GitManagerError({
+            operation: "runStackedAction",
+            cwd: input.cwd,
+            detail: `${input.expectedBranch} is no longer checked out at ${input.cwd}. Nothing was changed.`,
+          });
+        }
+        // A feature branch moves the checkout on purpose; otherwise later steps keep the same branch.
+        const stepBranch = input.featureBranch ? undefined : input.expectedBranch;
 
         let branchStep: { status: "created" | "skipped_not_requested"; name?: string };
         let commitMessageForStep = input.commitMessage;
@@ -4308,6 +4816,7 @@ export const make = Effect.gen(function* () {
             input.cwd,
             initialStatus.branch,
             (branch) => Ref.set(createdBranch, branch),
+            options?.beforeCheckout ?? Effect.void,
             input.commitMessage,
             input.filePaths,
           );
@@ -4331,7 +4840,7 @@ export const make = Effect.gen(function* () {
           );
         }
 
-        const commit = commitAction
+        const commitStep = commitAction
           ? yield* Ref.set(currentPhase, Option.some("commit")).pipe(
               Effect.flatMap(() =>
                 runCommitStep(
@@ -4344,10 +4853,12 @@ export const make = Effect.gen(function* () {
                   input.filePaths,
                   options?.progressReporter,
                   progress.actionId,
+                  stepBranch,
                 ),
               ),
             )
           : { status: "skipped_not_requested" as const };
+        const { indexSyncFailed, ...commit } = { indexSyncFailed: false, ...commitStep };
 
         const push = wantsPush
           ? yield* progress
@@ -4358,7 +4869,14 @@ export const make = Effect.gen(function* () {
               })
               .pipe(
                 Effect.tap(() => Ref.set(currentPhase, Option.some("push"))),
-                Effect.flatMap(() => pushCurrentBranch(input.cwd, currentBranch)),
+                Effect.flatMap(() =>
+                  pushCurrentBranch(
+                    input.cwd,
+                    currentBranch,
+                    // The request is opened for the pushed branch, so push it by name.
+                    stepBranch ?? (wantsPr ? (currentBranch ?? undefined) : undefined),
+                  ),
+                ),
               )
           : { status: "skipped_not_requested" as const };
 
@@ -4381,18 +4899,23 @@ export const make = Effect.gen(function* () {
                     "pushRemote" in push && push.pushRemote && push.upstreamBranch
                       ? { remoteName: push.pushRemote, upstreamRef: push.upstreamBranch }
                       : undefined,
+                    // The push sent this branch, so the request must not follow a later checkout.
+                    currentBranch ?? undefined,
                   ),
                 ),
               )
           : { status: "skipped_not_requested" as const };
 
-        const toast = yield* buildCompletionToast(input.cwd, {
+        const completionToast = yield* buildCompletionToast(input.cwd, {
           action: input.action,
           branch: branchStep,
           commit,
           push,
           pr,
         });
+        const toast = indexSyncFailed
+          ? { ...completionToast, description: COMMIT_INDEX_SYNC_FAILED_DESCRIPTION }
+          : completionToast;
 
         const result = {
           action: input.action,
@@ -4428,19 +4951,256 @@ export const make = Effect.gen(function* () {
     asUserAction,
   );
 
+  const runGuestStackedAction: GitManager["Service"]["runGuestStackedAction"] = Effect.fn(
+    "GitManager.runGuestStackedAction",
+  )(function* (workspace, input, options) {
+    const progress = yield* createProgressEmitter(input, options);
+    const reject = (detail: string) =>
+      new GitManagerError({ operation: "runGuestStackedAction", cwd: input.cwd, detail });
+    const expectedBranch = input.expectedBranch;
+    const checkExpectedBranch = (branch: string | null) =>
+      expectedBranch === undefined || branch === expectedBranch
+        ? Effect.void
+        : Effect.fail(
+            reject(
+              `${expectedBranch} is no longer checked out at ${input.cwd}. Nothing was changed.`,
+            ),
+          );
+    let phase: GitActionProgressPhase | null = null;
+    let createdBranch: string | undefined;
+    return yield* Effect.gen(function* () {
+      if (input.action === "create_pr" || input.action === "commit_push_pr")
+        return yield* reject(
+          "Pull request creation requires a separate source control integration.",
+        );
+      const wantsCommit = input.action !== "push";
+      const wantsPush = input.action === "push" || input.action === "commit_push";
+      const featureBranch = input.featureBranch === true;
+      if (featureBranch && !wantsCommit)
+        return yield* reject("Feature-branch checkout is only supported for commit actions.");
+      if (wantsPush && workspace.gitRelay?.push !== true)
+        return yield* reject("Git push is not enabled for this managed workspace.");
+      if (wantsPush && input.cwd !== workspace.workspaceRoot)
+        return yield* reject("Push from the root of the managed workspace.");
+      const initialBranch =
+        (wantsPush && !featureBranch) || expectedBranch !== undefined
+          ? yield* readGuestGitCurrentBranch(workspace)
+          : null;
+      if (wantsPush && !featureBranch && initialBranch === null)
+        return yield* reject("Cannot push from detached HEAD.");
+      yield* progress.emit({
+        kind: "action_started",
+        phases: [
+          ...(featureBranch ? (["branch"] as const) : []),
+          ...(wantsCommit ? (["commit"] as const) : []),
+          ...(wantsPush ? (["push"] as const) : []),
+        ],
+      });
+      yield* checkExpectedBranch(initialBranch);
+      phase = featureBranch ? "branch" : wantsCommit ? "commit" : "push";
+      if (featureBranch) {
+        yield* progress.emit({
+          kind: "phase_started",
+          phase,
+          label: "Preparing feature branch...",
+        });
+      }
+      const suppliedMessage = parseCustomCommitMessage(input.commitMessage ?? "");
+      const suggestion = !wantsCommit
+        ? null
+        : suppliedMessage === null || featureBranch || expectedBranch !== undefined
+          ? yield* Effect.gen(function* () {
+              if (!featureBranch && suppliedMessage === null) {
+                yield* progress.emit({
+                  kind: "phase_started",
+                  phase: "commit",
+                  label: "Generating commit message...",
+                });
+              }
+              const staged = yield* prepareGuestGitCommit(workspace, input.filePaths, {
+                includePatch: suppliedMessage === null,
+              });
+              if (staged === null) return null;
+              yield* checkExpectedBranch(staged.branch);
+              if (featureBranch && staged.snapshot.head === "unborn") {
+                return yield* reject("Make an initial commit before creating a feature branch.");
+              }
+              if (suppliedMessage !== null) {
+                return { message: suppliedMessage, snapshot: staged.snapshot, branch: undefined };
+              }
+              const serverSettings = yield* serverSettingsService.getSettings.pipe(
+                Effect.mapError(() => reject("Failed to get server settings.")),
+              );
+              let projectId: ProjectId | null = null;
+              if (hasProjectSettingsOverrides(serverSettings)) {
+                const thread =
+                  input.threadId === undefined
+                    ? null
+                    : yield* threads
+                        .getThreadShell(input.threadId)
+                        .pipe(
+                          Effect.mapError(() =>
+                            reject("Failed to read the owning thread's project settings."),
+                          ),
+                        );
+                if (thread === null) {
+                  return yield* reject(
+                    "Open the owning thread before generating a commit message.",
+                  );
+                }
+                projectId = thread.projectId;
+              }
+              const settings = resolveProjectSettings(serverSettings, projectId).settings;
+              const modelSelection =
+                settings.sourceControlWriterModelSelection ?? settings.textGenerationModelSelection;
+              const runner = yield* (
+                textGenerators?.promptRunner(modelSelection.instanceId) ?? Effect.undefined
+              );
+              if (runner === undefined) {
+                return yield* reject(
+                  "Enter a commit message or select a text generator as the source control writer model.",
+                );
+              }
+              const policy = yield* resolveStylePolicy(null, {
+                modelSelection,
+                projectId,
+                style: settings.sourceControlWritingStyle,
+              });
+              const generated = yield* TextGenerationOperations.generateCommitMessage(
+                {
+                  branch: staged.branch,
+                  stagedSummary: staged.stagedSummary,
+                  stagedPatch: staged.stagedPatch,
+                  includeBranch: featureBranch,
+                  policy,
+                  modelSelection,
+                  projectId,
+                },
+                runner,
+              );
+              const message = sanitizeCommitMessage(
+                generated,
+                policy.kind === "conventional_commits",
+              );
+              return { message, snapshot: staged.snapshot, branch: message.branch };
+            })
+          : { message: suppliedMessage, snapshot: undefined, branch: undefined };
+      let snapshot = suggestion?.snapshot;
+      let branchStep: GitRunStackedActionResult["branch"] = { status: "skipped_not_requested" };
+      if (featureBranch) {
+        if (suggestion === null || snapshot === undefined) {
+          return yield* reject(
+            "Cannot create a feature branch because there are no changes to commit.",
+          );
+        }
+        const preferredBranch =
+          suggestion.branch ?? sanitizeFeatureBranchName(suggestion.message.subject);
+        const existing = yield* listGuestGitLocalBranchNames(workspace);
+        const name = resolveAutoFeatureBranchName(existing, preferredBranch);
+        const current = yield* prepareGuestGitCommit(workspace, input.filePaths, {
+          includePatch: false,
+        });
+        if (
+          current === null ||
+          current.snapshot.head !== snapshot.head ||
+          current.snapshot.tree !== snapshot.tree ||
+          current.snapshot.branch !== snapshot.branch
+        ) {
+          return yield* reject(
+            "The guest checkout changed before the feature branch was created. Review it and retry.",
+          );
+        }
+        const ref = { cwd: workspace.workspaceRoot, refName: name };
+        yield* createGuestGitRef(workspace, ref, snapshot.head);
+        const switched = yield* switchGuestGitRef(workspace, ref).pipe(
+          Effect.tapError(() =>
+            readGuestGitCurrentBranch(workspace).pipe(
+              Effect.tap((current) =>
+                Effect.sync(() => {
+                  if (current === name) createdBranch = name;
+                }),
+              ),
+              Effect.ignore,
+            ),
+          ),
+        );
+        if (switched.refName !== name) {
+          return yield* reject(
+            "Git did not switch to the new feature branch. Inspect the guest checkout before retrying.",
+          );
+        }
+        createdBranch = name;
+        branchStep = { status: "created", name };
+        snapshot = { ...snapshot, branch: name };
+      }
+      let commit: GitRunStackedActionResult["commit"] = {
+        status: wantsCommit ? "skipped_no_changes" : "skipped_not_requested",
+      };
+      if (suggestion !== null) {
+        phase = "commit";
+        yield* progress.emit({ kind: "phase_started", phase, label: "Committing..." });
+        const { message } = suggestion;
+        const commitSha = yield* commitGuestGit(
+          workspace,
+          formatCommitMessage(message.subject, message.body),
+          input.filePaths,
+          snapshot,
+        );
+        if (commitSha !== null) commit = { status: "created", commitSha, subject: message.subject };
+      }
+      let push: GitRunStackedActionResult["push"] = { status: "skipped_not_requested" };
+      if (wantsPush) {
+        phase = "push";
+        yield* progress.emit({ kind: "phase_started", phase, label: "Pushing..." });
+        const branch = branchStep.name ?? initialBranch;
+        if (branch === null) return yield* reject("Cannot push from detached HEAD.");
+        push = yield* pushGuestGitBranch(workspace, branch);
+      }
+      const result = {
+        action: input.action,
+        branch: branchStep,
+        commit,
+        push,
+        pr: { status: "skipped_not_requested" },
+      } satisfies Pick<GitRunStackedActionResult, "action" | "branch" | "commit" | "push" | "pr">;
+      const complete = {
+        ...result,
+        toast: {
+          ...summarizeGitActionResult(result, UNKNOWN_SOURCE_CONTROL_CLIENT.changeRequest),
+          cta: { kind: "none" },
+        },
+      } satisfies GitRunStackedActionResult;
+      yield* progress.emit({ kind: "action_finished", result: complete });
+      return complete;
+    }).pipe(
+      Effect.tapError((error) =>
+        progress.emit({
+          kind: "action_failed",
+          phase,
+          message: error.message,
+          ...(createdBranch === undefined ? {} : { createdBranch }),
+        }),
+      ),
+    );
+  }, asUserAction);
+
   return GitManager.of({
     createWorktree,
+    updateWorktreeSubmodules,
     localStatus,
     remoteStatus,
     status,
     branchPullRequest,
+    commitPullRequest,
     checkedOutPullRequest,
+    pullRequestDetail,
     invalidateLocalStatus,
     invalidateRemoteStatus,
     invalidateStatus,
     resolvePullRequest,
     preparePullRequestThread,
     runStackedAction,
+    runGuestStackedAction,
     createPullRequest,
     subscribePullRequestStateChanges: PubSub.subscribe(pullRequestStateChanges).pipe(
       Effect.map((subscription) => Stream.fromSubscription(subscription)),

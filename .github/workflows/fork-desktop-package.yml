@@ -1,0 +1,119 @@
+name: Package fork desktop
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Full commit SHA to package
+        type: string
+        required: true
+      version:
+        description: Desktop CalVer (YYYY.MDD.N)
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Desktop CalVer (YYYY.MDD.N)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  # GitHub-hosted macOS can stop assigning runners for the whole organization. Naming labels without
+  # os/cpus limits RelayRunner to these free options, so no paid provider in the runner order takes it.
+  relay-package:
+    if: >-
+      github.repository == 'TrogonStack/t3code' &&
+      ((github.event_name == 'workflow_dispatch' &&
+        github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
+       (github.event_name == 'release' && github.event.action == 'published' &&
+        !github.event.release.prerelease && !github.event.release.draft &&
+        github.ref == format('refs/tags/{0}', github.event.release.tag_name)))
+    uses: relayrunner/actions/.github/workflows/relay.yml@75ca5b9bd0fefa7ef9d4dcac71d8d25841d70edf # v1.4.0
+    with:
+      github: macos-26
+      groundbox: groundbox-macos
+
+  package:
+    needs: relay-package
+    runs-on: ${{ needs.relay-package.outputs.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check out trusted release tasks
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          # Checkout's immediate credential cleanup walks orphaned vendored gitlinks.
+          persist-credentials: true
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/drop-checkout-credentials/
+            /.github/release-please-config.json
+            /.config/mise/lib/fork-desktop-calver.mjs
+            /.config/mise/tasks/github/workflows/fork-desktop-package/checkout-source
+
+      - name: Drop checkout credentials
+        uses: ./.github/actions/drop-checkout-credentials
+
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
+
+      - name: Check out the exact desktop source
+        env:
+          COMMIT_SHA: ${{ inputs.ref || github.sha }}
+          REQUESTED_REF: ${{ inputs.ref }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: mise run github:workflows:fork-desktop-package:checkout-source
+
+      - name: Set up desktop dependencies
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: |
+            args:
+              - --frozen-lockfile
+              - --filter=t3...
+              - --filter=@t3tools/web...
+              - --filter=@t3tools/desktop...
+              - --filter=@t3tools/scripts...
+
+      - name: Set up Rust for native helpers
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin
+
+      - name: Build the ad hoc Apple Silicon DMG
+        run: mise run github:workflows:fork-desktop-package:build
+
+      - name: Verify and launch the packaged app
+        run: mise run github:workflows:fork-desktop-package:verify
+
+      - name: Attest the DMG's build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/desktop-build/TrogonAi-Code-Desktop-${{ inputs.version }}-arm64.dmg
+
+      - name: Upload the verified DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fork-desktop-macos-arm64
+          path: ${{ runner.temp }}/desktop-build/TrogonAi-Code-Desktop-${{ inputs.version }}-arm64.dmg
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true

@@ -1,7 +1,7 @@
 import { AuthFilesystemReadScope } from "@t3tools/contracts";
 import { readEnvironmentScope } from "../../state/session";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
   isWorkspaceBrowserPreviewPath,
   isWorkspaceImagePreviewPath,
@@ -21,14 +21,21 @@ function preloadKey(input: {
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
   readonly relativePath: string;
+  readonly threadId?: ThreadId | null | undefined;
 }): string {
-  return JSON.stringify([input.environmentId, input.cwd, input.relativePath]);
+  return JSON.stringify([
+    input.environmentId,
+    input.threadId ?? null,
+    input.cwd,
+    input.relativePath,
+  ]);
 }
 
 export function preloadWorkspaceFileContents(input: {
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
   readonly relativePath: string;
+  readonly threadId?: ThreadId | null | undefined;
   readonly theme: HighlightScheme;
 }): void {
   if (
@@ -49,7 +56,11 @@ export function preloadWorkspaceFileContents(input: {
     appAtomRegistry,
     projectEnvironment.readFile({
       environmentId: input.environmentId,
-      input: { cwd: input.cwd, relativePath: input.relativePath },
+      input: {
+        cwd: input.cwd,
+        relativePath: input.relativePath,
+        ...(input.threadId == null ? {} : { threadId: input.threadId }),
+      },
     }),
     {
       label: "workspace file preload",

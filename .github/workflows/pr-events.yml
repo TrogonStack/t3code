@@ -1,0 +1,59 @@
+name: PR Events
+
+# Records which pull request an event is about and hands it to the workflows
+# that act on it: PR Limits, PR Size, PR Vouch, Clean up relay preview and
+# Desktop macOS Preview Publish. This is the unprivileged half. It runs the
+# PR's own copy of this file with a read-only token and no secrets, so it only
+# writes the event's identifiers to an artifact. Each receiving workflow runs
+# from the default branch, treats the artifact as untrusted data, and takes
+# everything else from the API.
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+      - converted_to_draft
+      - unlabeled
+      - closed
+
+permissions: {}
+
+jobs:
+  record:
+    name: Record the pull request event
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_ACTION: ${{ github.event.action }}
+      PR_LABEL: ${{ github.event.label.name }}
+    steps:
+      # The PR's own copy of this workflow and its task run here with a read-only token and no
+      # secrets, and write data only.
+      - name: Checkout the pull request
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .config/mise
+
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
+
+      - name: Write the event
+        env:
+          EVENT_DIR: ${{ runner.temp }}/pr-event
+        run: mise run github:workflows:pr-events:write-event
+
+      - name: Upload the event
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-event
+          path: ${{ runner.temp }}/pr-event
+          if-no-files-found: error
+          retention-days: 1

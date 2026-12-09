@@ -5,12 +5,17 @@ name: Clean up relay preview
 # PR only while its teardown is outstanding, so the scheduled retry lists
 # exactly the failures.
 #
-# This runs under pull_request_target, so the workflow and the Alchemy program
-# come from the default branch. No PR code runs here, which is why it needs no
-# reviewer approval and why a PR cannot edit its own teardown to reach secrets.
+# The pull request event arrives from PR Events, which records it with no
+# privileges. This workflow runs from the default branch, so the workflow and
+# the Alchemy program come from there. No PR code runs here, which is why it
+# needs no reviewer approval and why a PR cannot edit its own teardown to reach
+# secrets. The recorded event is checked against the pull request before use.
+# A first run by a new fork contributor waits for approval upstream, so a
+# teardown that never arrived is picked up by the scheduled retry.
 on:
-  pull_request_target:
-    types: [unlabeled, closed]
+  workflow_run:
+    workflows: [PR Events]
+    types: [completed]
   schedule:
     - cron: "17 7 * * *"
   workflow_dispatch:
@@ -21,20 +26,82 @@ permissions:
   pull-requests: read
 
 jobs:
+  resolve:
+    name: Resolve the pull request event
+    # The artifact comes from a run of the PR's own copy of PR Events, so it is
+    # data to check, never to trust. Only the number, the action and the label
+    # name are read from it, and the number must be this run's own PR head.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      action: ${{ steps.pr.outputs.action }}
+      label: ${{ steps.pr.outputs.label }}
+      labels: ${{ steps.pr.outputs.labels }}
+      base_sha: ${{ steps.pr.outputs.base_sha }}
+      head_sha: ${{ steps.pr.outputs.head_sha }}
+    steps:
+      # Only the default branch, and only its mise tasks. No PR code is checked out or run here.
+      - name: Checkout trusted tasks
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .config/mise
+
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
+
+      - name: Download the event
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pr-event
+          path: ${{ runner.temp }}/pr-event
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - id: pr
+        name: Validate the event against the pull request
+        env:
+          EVENT_DIR: ${{ runner.temp }}/pr-event
+          RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: mise run github:workflows:relay-preview-cleanup:resolve
+
   cleanup_pr:
     name: Tear down relay preview
+    needs: resolve
     if: >-
       github.ref == 'refs/heads/main' &&
-      github.event_name == 'pull_request_target' &&
+      needs.resolve.outputs.number != '' &&
       (
-        (github.event.action == 'unlabeled' && github.event.label.name == 'relay:preview') ||
-        (github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, 'relay:preview'))
+        (
+          needs.resolve.outputs.action == 'unlabeled' &&
+          needs.resolve.outputs.label == 'relay:preview' &&
+          !contains(fromJSON(needs.resolve.outputs.labels), 'relay:preview')
+        ) ||
+        (
+          needs.resolve.outputs.action == 'closed' &&
+          contains(fromJSON(needs.resolve.outputs.labels), 'relay:preview')
+        )
       )
     # Job-level so that events which skip this job, such as a closed PR without
     # the label, never take the group's pending slot. GitHub replaces a pending
     # run in a group with a newer one, which would drop a queued teardown.
     concurrency:
-      group: relay-preview-${{ github.event.pull_request.number }}
+      group: relay-preview-${{ needs.resolve.outputs.number }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -45,7 +112,7 @@ jobs:
       name: relay-preview-cleanup
     env:
       GH_TOKEN: ${{ github.token }}
-      STAGE: pr-${{ github.event.pull_request.number }}
+      STAGE: pr-${{ needs.resolve.outputs.number }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       PLANETSCALE_ORGANIZATION: ${{ vars.PLANETSCALE_ORGANIZATION }}
       AXIOM_ORG_ID: ${{ vars.AXIOM_ORG_ID }}
@@ -59,11 +126,18 @@ jobs:
       - name: Checkout default branch
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
+
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
@@ -76,7 +150,7 @@ jobs:
 
       # Destroy also runs the preview tunnel sweep, which is part of the stack.
       - name: Destroy preview stage
-        run: vp run --filter t3code-relay destroy --stage "$STAGE" --yes --no-input
+        run: mise run github:workflows:relay-preview-cleanup:destroy-preview-stage
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           PLANETSCALE_API_TOKEN_ID: ${{ secrets.PLANETSCALE_API_TOKEN_ID }}
@@ -87,38 +161,48 @@ jobs:
       # Only reached after a successful destroy. A failed one keeps the label,
       # so the scheduled retry picks the PR up again.
       - name: Clear the teardown marker
-        if: github.event.action == 'closed'
-        run: gh pr edit "${{ github.event.pull_request.number }}" --repo "$GITHUB_REPOSITORY" --remove-label relay:preview
+        if: needs.resolve.outputs.action == 'closed'
+        env:
+          PR_NUMBER: ${{ needs.resolve.outputs.number }}
+        run: mise run github:workflows:relay-preview-cleanup:clear-teardown-marker
 
       # An unlabeled event has already removed the label, so a failed teardown
       # must put it back or no retry will ever see the stage. Labels added with
       # GITHUB_TOKEN do not start new runs, so this does not redeploy.
       - name: Restore the teardown marker after a failed destroy
-        if: failure() && github.event.action == 'unlabeled'
-        run: gh pr edit "${{ github.event.pull_request.number }}" --repo "$GITHUB_REPOSITORY" --add-label relay:preview
+        if: failure() && needs.resolve.outputs.action == 'unlabeled'
+        env:
+          PR_NUMBER: ${{ needs.resolve.outputs.number }}
+        run: mise run github:workflows:relay-preview-cleanup:restore-teardown-marker
 
   list_closed_previews:
     name: List closed relay previews
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'workflow_run'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       numbers: ${{ steps.list.outputs.numbers }}
     steps:
-      # The issues endpoint is paginated by gh, so there is no listing cap. Pull
-      # requests appear there with a `pull_request` key.
+      # Only the default branch, and only its mise tasks. No PR code is checked out or run here.
+      - name: Checkout trusted tasks
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: |
+            .config/mise
+
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
+
       - name: List closed PRs labeled relay:preview
         id: list
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          numbers=$(gh api --paginate --method GET "repos/$GITHUB_REPOSITORY/issues" \
-            -f labels=relay:preview -f state=closed -f per_page=100 \
-            --jq '.[] | select(.pull_request) | .number') \
-            || { echo "Could not list closed relay:preview PRs" >&2; exit 1; }
-          json=$(printf '%s\n' "$numbers" | jq -Rsc 'split("\n") | map(select(length > 0) | tonumber)')
-          echo "Closed relay:preview PRs: $json"
-          echo "numbers=$json" >> "$GITHUB_OUTPUT"
+        run: mise run github:workflows:relay-preview-cleanup:list-closed-previews
 
   sweep_pr:
     name: Retry teardown for PR ${{ matrix.number }}
@@ -154,27 +238,30 @@ jobs:
       APNS_ENABLED: "false"
       ALCHEMY_TELEMETRY_DISABLED: "1"
     steps:
-      # The lock above is taken before this runs, so the state read here is
-      # current. An open PR, including one reopened since the listing, is left
-      # alone. GitHub reports merged PRs as MERGED, so anything not OPEN counts.
-      - name: Confirm the PR is not open
-        id: eligible
-        run: |
-          state=$(gh pr view "${{ matrix.number }}" --repo "$GITHUB_REPOSITORY" \
-            --json state --jq 'if .state == "OPEN" then "no" else "yes" end') \
-            || { echo "Could not read PR ${{ matrix.number }}" >&2; exit 1; }
-          echo "eligible=$state" >> "$GITHUB_OUTPUT"
-          [ "$state" = yes ] || echo "PR ${{ matrix.number }} is open again; leaving $STAGE alone."
-
       - name: Checkout default branch
-        if: steps.eligible.outputs.eligible == 'yes'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          persist-credentials: false
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: |
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
+
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
+
+      # The lock above is taken before this runs, so the state read here is
+      # current. An open PR, including one reopened since the listing, is left
+      # alone.
+      - name: Confirm the PR is not open
+        id: eligible
+        env:
+          PR_NUMBER: ${{ matrix.number }}
+        run: mise run github:workflows:relay-preview-cleanup:confirm-not-open
 
       - name: Setup Vite+
         if: steps.eligible.outputs.eligible == 'yes'
@@ -188,7 +275,7 @@ jobs:
 
       - name: Destroy preview stage
         if: steps.eligible.outputs.eligible == 'yes'
-        run: vp run --filter t3code-relay destroy --stage "$STAGE" --yes --no-input
+        run: mise run github:workflows:relay-preview-cleanup:destroy-preview-stage
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           PLANETSCALE_API_TOKEN_ID: ${{ secrets.PLANETSCALE_API_TOKEN_ID }}
@@ -198,4 +285,6 @@ jobs:
 
       - name: Clear the teardown marker
         if: steps.eligible.outputs.eligible == 'yes'
-        run: gh pr edit "${{ matrix.number }}" --repo "$GITHUB_REPOSITORY" --remove-label relay:preview
+        env:
+          PR_NUMBER: ${{ matrix.number }}
+        run: mise run github:workflows:relay-preview-cleanup:clear-teardown-marker

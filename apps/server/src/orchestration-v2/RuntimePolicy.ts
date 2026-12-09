@@ -17,6 +17,8 @@ import * as Schema from "effect/Schema";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
+import * as BrokerSandboxes from "../workspace/BrokerSandboxes.ts";
+import * as ManagedWorkspaceSlots from "../workspace/ManagedWorkspaceSlots.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 
@@ -140,6 +142,12 @@ export const layerFromProjectStore: Layer.Layer<
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+    const managedSlots = Option.getOrUndefined(
+      yield* Effect.serviceOption(ManagedWorkspaceSlots.ManagedWorkspaceSlots),
+    );
+    const brokerSandboxes = Option.getOrUndefined(
+      yield* Effect.serviceOption(BrokerSandboxes.BrokerSandboxes),
+    );
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
@@ -177,6 +185,50 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        const brokerSandbox =
+          brokerSandboxes === undefined
+            ? false
+            : yield* brokerSandboxes
+                .assertConversationRuntime({
+                  threadId: input.thread.id,
+                  projectId: input.thread.projectId,
+                  cwd,
+                  providerInstanceId: input.modelSelection.instanceId,
+                  runtimeMode: input.thread.runtimeMode,
+                  interactionMode: input.thread.interactionMode,
+                })
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new RuntimePolicyResolveError({
+                        projectId: input.thread.projectId,
+                        providerInstanceId: input.modelSelection.instanceId,
+                        cause,
+                      }),
+                  ),
+                );
+        const guestLaunch =
+          brokerSandbox || managedSlots === undefined
+            ? null
+            : yield* managedSlots.resolveGuestLaunch({ threadId: input.thread.id, cwd }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new RuntimePolicyResolveError({
+                      projectId: input.thread.projectId,
+                      providerInstanceId: input.modelSelection.instanceId,
+                      cause,
+                    }),
+                ),
+              );
+        if (guestLaunch !== null) {
+          return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
+            interactionMode: input.thread.interactionMode,
+            cwd,
+            guestLaunch,
+            ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+          });
+        }
         // The turn can still run in its own cwd, as a single-folder thread does.
         const workspace = yield* workspaceFolders
           .forThread({

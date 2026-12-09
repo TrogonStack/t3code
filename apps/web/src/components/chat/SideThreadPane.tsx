@@ -1,6 +1,4 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
-import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import {
   isAtomCommandInterrupted,
   settlePromise,
@@ -12,6 +10,7 @@ import { T, useGT } from "gt-react";
 import { Trash2Icon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { useClosedViewStore } from "../../closedViewStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -32,9 +31,11 @@ import {
   isThreadRouteSnapshotAuthoritative,
   resolveThreadRouteRenderState,
 } from "../../threadRoutes";
-import { useOpenThreadFamily } from "../ThreadRouteView";
+import { useOpenThreadFamily, useThreadLoadFailure } from "../ThreadRouteView";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useThreadPopout } from "../../threadPopoutStore";
 import ChatView from "../ChatView";
+import { PoppedOutThreadState } from "../ThreadPopoutHost";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { BackgroundThreadContext } from "./backgroundThread";
@@ -42,7 +43,7 @@ import { closeThreadFindIn } from "./threadFindStore";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 /**
- * A side chat or a subagent as a tab: the thread's own chat, which decides its bottom, the
+ * A thread as a tab: the thread's own chat, which decides its bottom, the
  * composer or the read-only bar, as it does on the main screen. The tab names it and closes it,
  * so only a side chat, which has actions of its own, gets a header.
  */
@@ -57,8 +58,11 @@ export default function SideThreadPane(props: {
   const { threadId } = surface;
   const gt = useGT();
   const threadRef = scopeThreadRef(parentRef.environmentId, threadId);
+  const poppedOut = useThreadPopout(threadRef) !== undefined;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the parent panel as host in the panel store, and closes this side chat's find with its pane
   useEffect(() => {
+    // A popped-out thread is not shown here, so its panel actions stay its own.
+    if (poppedOut) return;
     const ref = scopeThreadRef(parentRef.environmentId, threadId);
     const unhost = hostRightPanel(ref, parentRef);
     return () => {
@@ -68,7 +72,7 @@ export default function SideThreadPane(props: {
         if (rightPanelHostRef(ref) === ref) closeThreadFindIn(scopedThreadKey(ref));
       });
     };
-  }, [parentRef, threadId]);
+  }, [parentRef, poppedOut, threadId]);
   const shell = useQuietThreadShell(threadRef);
   const bootstrapComplete = isThreadRouteSnapshotAuthoritative(
     useEnvironmentShellStatus(parentRef.environmentId),
@@ -86,11 +90,14 @@ export default function SideThreadPane(props: {
     unlistedThreadDetail: unlistedDetail,
     draftThreadExists: false,
   });
+  const loadFailure = useThreadLoadFailure(
+    shell === null ? threadRef : null,
+    renderState,
+    unlistedDetail.error,
+  );
   const projection = useQuietThreadProjection(threadRef)?.projection;
   const thread = shell ?? projection?.thread ?? null;
-  // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
-  const kind = sideThreadKindOf(thread) ?? "subagent";
-  const isSideChat = kind === "side-chat";
+  const isSideChat = thread?.lineage.sideChat === true && thread.lineage.parentThreadId !== null;
   const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
@@ -114,8 +121,8 @@ export default function SideThreadPane(props: {
       const confirmed = await settlePromise(() =>
         api.dialogs.confirm(
           [
-            gt('Delete side chat "{title}"?', { title: shell.title }),
-            gt("This permanently clears its conversation history."),
+            gt`Delete side chat "${{ title: shell.title }}"?`,
+            gt`This permanently clears its conversation history.`,
           ].join("\n"),
           { variant: "destructive" },
         ),
@@ -132,24 +139,16 @@ export default function SideThreadPane(props: {
       releaseComposerDraftUploads(threadRef);
       useComposerDraftStore.getState().clearDraftThread(threadRef);
       useRightPanelStore.getState().closeSurface(parentRef, surface.id);
+      useClosedViewStore.getState().forget({ kind: "panel-tab", threadRef: parentRef, surface });
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not delete the side chat"),
+        title: gt`Could not delete the side chat`,
         ...(error instanceof Error ? { description: error.message } : {}),
       });
     }
   };
-
-  const title =
-    thread === null
-      ? isSideChat
-        ? gt("Side chat")
-        : gt("Subagent")
-      : isSideChat
-        ? thread.title
-        : formatSubagentDisplayTitle(thread.title);
 
   return (
     <div
@@ -159,7 +158,7 @@ export default function SideThreadPane(props: {
     >
       {isSideChat ? (
         <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border pr-1 pl-3">
-          <h2 className="min-w-0 flex-1 truncate text-xs font-medium">{title}</h2>
+          <h2 className="min-w-0 flex-1 truncate text-xs font-medium">{thread.title}</h2>
           <SharedTooltipTrigger
             render={
               <Button
@@ -173,15 +172,15 @@ export default function SideThreadPane(props: {
             }
             label={
               canAddToChat
-                ? gt("Adds this side chat to the main thread's next message.")
-                : gt("Available after the first message.")
+                ? gt`Adds this side chat to the main thread's next message.`
+                : gt`Available after the first message.`
             }
             side="bottom"
           />
           <Button
             variant="ghost"
             size="icon-xs"
-            aria-label={gt("Delete side chat")}
+            aria-label={gt`Delete side chat`}
             disabled={!canOperate || shell === null || deleting}
             onClick={() => void deleteSideChat()}
           >
@@ -190,7 +189,7 @@ export default function SideThreadPane(props: {
           <Button
             variant="ghost"
             size="icon-xs"
-            aria-label={gt("Close side chat")}
+            aria-label={gt`Close side chat`}
             onClick={props.onClose}
           >
             <XIcon />
@@ -205,7 +204,14 @@ export default function SideThreadPane(props: {
             <T>This thread is no longer available.</T>
           )}
         </p>
-      ) : renderState === "loading" && thread === null ? null : (
+      ) : loadFailure !== null && thread === null ? (
+        <p className="p-3 text-xs text-muted-foreground">
+          <T>Could not load this thread</T>
+        </p>
+      ) : (renderState === "loading" || renderState === "failed") &&
+        thread === null ? null : poppedOut ? (
+        <PoppedOutThreadState threadRef={threadRef} />
+      ) : (
         <BackgroundThreadContext value>
           <ComposerHandleContext value={null}>
             <ChatView

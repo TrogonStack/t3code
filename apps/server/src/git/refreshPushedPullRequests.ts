@@ -4,13 +4,15 @@ import * as Effect from "effect/Effect";
 import * as OrchestratorV2 from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as WorkspaceHostAccess from "../workspace/WorkspaceHostAccess.ts";
 
 export const refreshPushedPullRequests = Effect.fn("refreshPushedPullRequests")(
   function* (
     input: Pick<GitRunStackedActionInput, "cwd" | "threadId" | "projectId">,
     result: Pick<GitRunStackedActionResult, "push">,
   ) {
-    if (result.push.status !== "pushed") return;
+    if (result.push.status !== "pushed" || !(yield* WorkspaceHostAccess.isHostPath(input.cwd)))
+      return;
     const pullRequests = yield* PullRequestService.PullRequestService;
     if (input.threadId !== undefined) {
       const engine = yield* OrchestratorV2.OrchestratorV2;

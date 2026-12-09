@@ -1,3 +1,4 @@
+import type { DesktopClientStorageMode } from "@t3tools/contracts";
 import { OtlpHeadersFromString, OtlpProtocol } from "@t3tools/shared/observability";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -58,6 +59,13 @@ export const DesktopConfig = Config.all({
   ),
   desktopLauncherPath: trimmedString("T3CODE_DESKTOP_LAUNCHER_PATH"),
   appImagePath: trimmedString("APPIMAGE"),
+  privateClient: optionalBoolean("T3CODE_PRIVATE_CLIENT"),
+  // Any value other than "persistent", including modes from newer releases, keeps storage in memory.
+  clientStorageMode: trimmedString("T3CODE_DESKTOP_CLIENT_STORAGE").pipe(
+    Config.map(
+      Option.map((mode): DesktopClientStorageMode => (mode === "persistent" ? mode : "memory")),
+    ),
+  ),
   disableAutoUpdate: optionalBoolean("T3CODE_DISABLE_AUTO_UPDATE"),
   mockUpdates: optionalBoolean("T3CODE_DESKTOP_MOCK_UPDATES"),
   mockUpdateServerPort: Config.Port("T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT").pipe(

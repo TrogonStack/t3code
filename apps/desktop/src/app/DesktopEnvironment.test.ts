@@ -2,6 +2,8 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import { writePreference } from "../settings/DesktopClientStorage.ts";
 import * as Layer from "effect/Layer";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -38,6 +40,17 @@ const makeEnvironment = (
 ) => DesktopEnvironment.DesktopEnvironment.pipe(Effect.provide(layerEnvironment(overrides, env)));
 
 describe("DesktopEnvironment", () => {
+  it.effect("isolates private clients and disables their local backend", () =>
+    Effect.gen(function* () {
+      const normal = yield* makeEnvironment();
+      const privateClient = yield* makeEnvironment({}, { T3CODE_PRIVATE_CLIENT: "true" });
+      assert.isTrue(privateClient.privateClient);
+      assert.notEqual(privateClient.baseDir, normal.baseDir);
+      assert.notEqual(privateClient.stateDir, normal.stateDir);
+      assert.isFalse(privateClient.defaultDesktopSettings.localEnvironmentEnabled);
+    }),
+  );
+
   it.effect("uses the packaged Windows server sidecar as the backend root", () =>
     Effect.gen(function* () {
       const environment = yield* makeEnvironment({
@@ -92,3 +105,26 @@ describe("DesktopEnvironment", () => {
     }),
   );
 });
+
+it.effect("restores the saved storage mode and allows a managed override", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "client-mode-" });
+    const env = { T3CODE_HOME: directory };
+    yield* writePreference(`${directory}/desktop-client-storage.json`, "memory");
+    const memory = yield* makeEnvironment({}, env);
+    assert.isTrue(memory.privateClient);
+    assert.isFalse(memory.clientStorageManaged);
+    assert.isFalse(memory.defaultDesktopSettings.localEnvironmentEnabled);
+    const managed = yield* makeEnvironment(
+      {},
+      { ...env, T3CODE_DESKTOP_CLIENT_STORAGE: "persistent" },
+    );
+    assert.isFalse(managed.privateClient);
+    assert.isTrue(managed.clientStorageManaged);
+    assert.isTrue(managed.defaultDesktopSettings.localEnvironmentEnabled);
+    assert.equal(memory.clientStoragePreferencePath, managed.clientStoragePreferencePath);
+    yield* writePreference(`${directory}/desktop-client-storage.json`, "persistent");
+    assert.isFalse((yield* makeEnvironment({}, env)).privateClient);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+#MISE description="Delete the pull request's preview assets unless it is open and labeled again"
+set -euo pipefail
+
+tag="desktop-preview"
+
+# A stale cleanup must not delete a download that became valid
+# again. If the PR is open and labeled once more, the next publish
+# owns this PR's assets and replaces them itself.
+if [[ "$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+  --json state,labels \
+  --jq '.state + " " + (.labels | map(.name) | contains(["preview:mac"]) | tostring)')" == "OPEN true" ]]; then
+  echo "PR is open and labeled again. Skipping cleanup."
+  echo "removed=false" >> "$GITHUB_OUTPUT"
+  exit 0
+fi
+
+echo "removed=true" >> "$GITHUB_OUTPUT"
+
+if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+  echo "No preview release exists. Nothing to clean up."
+  exit 0
+fi
+
+gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' \
+  | { grep -F -- "-pr.${PR_NUMBER}." || true; } \
+  | while read -r asset; do
+      gh release delete-asset "$tag" "$asset" --repo "$GITHUB_REPOSITORY" --yes \
+        || echo "Asset $asset was already removed by a concurrent run."
+    done

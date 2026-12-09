@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Download the PR JS bundle as bytes and stage only the validated files"
+set -euo pipefail
+
+: "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+: "${RUNNER_TEMP:?RUNNER_TEMP is required}"
+: "${ARTIFACT_ID:?ARTIFACT_ID is required}"
+
+# Fetch the archive as bytes. Extracting it over the checkout, even with download-artifact, could
+# replace code that runs with signing secrets.
+gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ARTIFACT_ID}/zip" > "$RUNNER_TEMP/js-bundle.zip"
+python3 "$MISE_PROJECT_ROOT/.config/mise/lib/stage-preview-bundle.py" "$RUNNER_TEMP/js-bundle.zip" "$RUNNER_TEMP/js-bundle"

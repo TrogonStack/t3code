@@ -36,6 +36,7 @@ export type {
   TranscriptionPostProcessingInput,
   TranscriptionPostProcessingResult,
 } from "@t3tools/provider-core/server/textGeneration";
+import * as WorkspaceHostAccess from "../workspace/WorkspaceHostAccess.ts";
 
 export class TextGeneration extends Context.Service<TextGeneration, ProviderTextGeneration>()(
   "t3/textGeneration/TextGeneration",
@@ -79,6 +80,7 @@ export const make = Effect.gen(function* () {
   const textGenerators = yield* TextGenerators.TextGenerators;
   const generate = Effect.fn("TextGeneration.generate")(function* <A>(
     operation: TextGenerationOp,
+    hostPaths: ReadonlyArray<string>,
     selection: ModelSelection,
     projectId: ProjectId | null | undefined,
     invoke: (
@@ -86,6 +88,18 @@ export const make = Effect.gen(function* () {
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
   ) {
+    yield* Effect.forEach(hostPaths, (path) => WorkspaceHostAccess.assertPath(path), {
+      discard: true,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new TextGenerationError({
+            operation,
+            detail: "Host text generation is unavailable for this workspace.",
+            cause,
+          }),
+      ),
+    );
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     // A review guide reaches a text generator only through a fallback; it needs an agent instead.
     const textGeneratorId = selection.instanceId;
@@ -177,6 +191,7 @@ export const make = Effect.gen(function* () {
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",
+        [input.cwd],
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.generateCommitMessage({ ...input, modelSelection }),
@@ -185,6 +200,7 @@ export const make = Effect.gen(function* () {
     generatePrContent: Effect.fn("TextGeneration.generatePrContent")(function (input) {
       return generate(
         "generatePrContent",
+        [input.cwd],
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.generatePrContent({ ...input, modelSelection }),
@@ -193,6 +209,7 @@ export const make = Effect.gen(function* () {
     generateBranchName: Effect.fn("TextGeneration.generateBranchName")(function (input) {
       return generate(
         "generateBranchName",
+        [input.cwd],
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.generateBranchName({ ...input, modelSelection }),
@@ -201,6 +218,7 @@ export const make = Effect.gen(function* () {
     generateReviewGuide: Effect.fn("TextGeneration.generateReviewGuide")(function (input) {
       return generate(
         "generateReviewGuide",
+        [input.cwd, input.projectCwd],
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.generateReviewGuide({ ...input, modelSelection }),
@@ -211,6 +229,7 @@ export const make = Effect.gen(function* () {
     )(function (input) {
       return generate(
         "generateTranscriptionPostProcessing",
+        [input.cwd],
         input.modelSelection,
         null,
         (service, modelSelection) =>
@@ -220,6 +239,7 @@ export const make = Effect.gen(function* () {
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {
       return generate(
         "generateThreadTitle",
+        [input.cwd],
         input.modelSelection,
         input.projectId,
         (textGeneration, modelSelection) =>

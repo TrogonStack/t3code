@@ -1,0 +1,40 @@
+#!/usr/bin/env node
+//MISE description="Rewrite the preview comment to say the download was removed"
+// The repository is an ES module package; the shared code is CommonJS.
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+const path = require("node:path");
+const lib = (name) => require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib", name));
+const { createGithub, repoFromEnv } = lib("github-client.cjs");
+
+async function main() {
+  const github = createGithub();
+  const repo = repoFromEnv();
+  const marker = "<!-- desktop-macos-preview -->";
+  const comments = await github.paginate(github.rest.issues.listComments, {
+    ...repo,
+    issue_number: Number(process.env.PR_NUMBER),
+  });
+  const existing = comments.find(
+    (comment) => comment.user?.login === "github-actions[bot]" && comment.body?.includes(marker),
+  );
+  if (!existing) return;
+
+  await github.rest.issues.updateComment({
+    ...repo,
+    comment_id: existing.id,
+    body: [
+      marker,
+      "### macOS preview",
+      "",
+      "The preview download was removed because this PR closed or the preview label was removed.",
+    ].join("\n"),
+  });
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

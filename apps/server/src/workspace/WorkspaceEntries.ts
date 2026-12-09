@@ -26,10 +26,13 @@ import type {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isExplicitRelativePath, isNetworkPath, isWindowsAbsolutePath } from "@t3tools/shared/path";
-import { normalizeSearchQuery } from "@t3tools/shared/searchRanking";
+import { normalizeSearchQuery, PATH_QUERY_PREFIX_PATTERN } from "@t3tools/shared/searchRanking";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { guestWorkspacePath, isGuestGitMetadata } from "./GuestWorkspacePaths.ts";
+import * as ManagedGuestWorkspace from "./ManagedGuestWorkspace.ts";
+import * as WorkspaceHostAccess from "./WorkspaceHostAccess.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 
@@ -81,11 +84,13 @@ export const WorkspaceEntriesBrowseError = Schema.Union([
   WorkspaceEntriesWindowsPathUnsupportedError,
   WorkspaceEntriesCurrentProjectRequiredError,
   WorkspaceEntriesReadDirectoryError,
+  WorkspaceHostAccess.WorkspaceHostAccessError,
 ]);
 export type WorkspaceEntriesBrowseError = typeof WorkspaceEntriesBrowseError.Type;
 
 export const WorkspaceEntriesError = Schema.Union([
   WorkspaceEntriesReadDirectoryError,
+  WorkspaceHostAccess.WorkspaceHostAccessError,
   WorkspacePaths.WorkspaceRootNotExistsError,
   WorkspacePaths.WorkspaceRootCreateFailedError,
   WorkspacePaths.WorkspaceRootStatFailedError,
@@ -160,12 +165,16 @@ const SYMLINK_TARGET_STAT_TIMEOUT = Duration.seconds(1);
 // A timed-out stat cannot be cancelled and keeps a libuv worker (4 by default) busy,
 // so cap target stats in flight to leave most of the pool to other fs work.
 const MAX_PENDING_SYMLINK_TARGET_STATS = 2;
+const GUEST_LIST_MAX_ENTRIES = 512;
 
 /** @public */
 export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const workspaceSearchIndexes = yield* WorkspaceSearchIndex.WorkspaceSearchIndexMap;
+  const managedGuests = Option.getOrUndefined(
+    yield* Effect.serviceOption(ManagedGuestWorkspace.ManagedGuestWorkspace),
+  );
   let pendingSymlinkTargetStats = 0;
   const statSymlinkTarget = (candidate: { readonly name: string; readonly fullPath: string }) => {
     if (pendingSymlinkTargetStats >= MAX_PENDING_SYMLINK_TARGET_STATS) {
@@ -185,8 +194,12 @@ export const make = Effect.gen(function* () {
 
   const normalizeWorkspaceRoot = Effect.fn("WorkspaceEntries.normalizeWorkspaceRoot")(function* (
     cwd: string,
+    scope: "entry" | "subtree" = "entry",
   ): Effect.fn.Return<string, WorkspaceEntriesError> {
-    return yield* workspacePaths.normalizeWorkspaceRoot(cwd);
+    yield* WorkspaceHostAccess.assertPath(cwd, scope);
+    const normalized = yield* workspacePaths.normalizeWorkspaceRoot(cwd);
+    if (normalized !== cwd) yield* WorkspaceHostAccess.assertPath(normalized, scope);
+    return normalized;
   });
 
   // Refreshing goes through `get`, which restarts the map's idle timer, so idleness is measured
@@ -203,6 +216,7 @@ export const make = Effect.gen(function* () {
 
   const refresh: WorkspaceEntries["Service"]["refresh"] = Effect.fn("WorkspaceEntries.refresh")(
     function* (cwd, mode) {
+      if (!(yield* WorkspaceHostAccess.isHostPath(cwd, "subtree"))) return;
       const normalizedCwd = yield* normalizeWorkspaceRoot(cwd).pipe(
         Effect.orElseSucceed(() => cwd),
       );
@@ -251,6 +265,7 @@ export const make = Effect.gen(function* () {
       const endsWithSeparator = /[\\/]$/.test(input.partialPath) || input.partialPath === "~";
       const parentPath = endsWithSeparator ? resolvedInputPath : path.dirname(resolvedInputPath);
       const prefix = endsWithSeparator ? "" : path.basename(resolvedInputPath);
+      yield* WorkspaceHostAccess.assertPath(parentPath);
 
       const dirents = yield* Effect.tryPromise({
         try: () => NodeFSP.readdir(parentPath, { withFileTypes: true }),
@@ -276,9 +291,11 @@ export const make = Effect.gen(function* () {
       const entries: Array<{ readonly name: string; readonly fullPath: string }> = [];
       const symlinkCandidates: Array<{ readonly name: string; readonly fullPath: string }> = [];
       for (const dirent of dirents) {
+        // Project workspace roots are trimmed on decode, so a trailing-space folder would add a different path.
         if (
           !dirent.name.toLowerCase().startsWith(lowerPrefix) ||
-          (!showHidden && dirent.name.startsWith("."))
+          (!showHidden && dirent.name.startsWith(".")) ||
+          dirent.name.trimEnd() !== dirent.name
         ) {
           continue;
         }
@@ -293,9 +310,15 @@ export const make = Effect.gen(function* () {
         const resolvedSymlinks = yield* Effect.forEach(
           symlinkCandidates,
           (candidate) =>
-            Effect.promise(() => statSymlinkTarget(candidate)).pipe(
-              Effect.timeoutOption(SYMLINK_TARGET_STAT_TIMEOUT),
-              Effect.map(Option.getOrNull),
+            WorkspaceHostAccess.isHostPath(candidate.fullPath).pipe(
+              Effect.flatMap((allowed) =>
+                allowed
+                  ? Effect.promise(() => statSymlinkTarget(candidate)).pipe(
+                      Effect.timeoutOption(SYMLINK_TARGET_STAT_TIMEOUT),
+                      Effect.map(Option.getOrNull),
+                    )
+                  : Effect.succeed(null),
+              ),
             ),
           { concurrency: MAX_PENDING_SYMLINK_TARGET_STATS },
         );
@@ -315,9 +338,9 @@ export const make = Effect.gen(function* () {
 
   const search: WorkspaceEntries["Service"]["search"] = Effect.fn("WorkspaceEntries.search")(
     function* (input) {
-      const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
+      const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd, "subtree");
       const normalizedQuery = normalizeSearchQuery(input.query, {
-        trimLeadingPattern: /^[@./]+/,
+        trimLeadingPattern: PATH_QUERY_PREFIX_PATTERN,
       });
       const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, "paths");
       markSearched(indexKey, yield* Clock.currentTimeMillis);
@@ -347,7 +370,11 @@ export const make = Effect.gen(function* () {
     query: string,
     indexed: ReadonlyArray<ProjectEntry>,
   ) {
-    const relativePath = query.trim().replaceAll("\\", "/");
+    // Like the index query, `./src/a.ts` names `src/a.ts`.
+    const relativePath = query
+      .trim()
+      .replaceAll("\\", "/")
+      .replace(/^(?:\.\/)+/, "");
     if (
       !relativePath.includes("/") ||
       relativePath.endsWith("/") ||
@@ -395,14 +422,16 @@ export const make = Effect.gen(function* () {
         ? []
         : [relativeRoot.split(path.sep).join("/")];
     });
-    const matches = yield* Effect.promise(() =>
-      Promise.all(
-        worktreeRoots.map(async (relativeRoot) => {
-          const candidate = `${relativeRoot}/${relativePath}`;
-          const stat = await NodeFSP.stat(path.join(realCwd, candidate)).catch(() => null);
-          return stat?.isFile() ? candidate : null;
-        }),
-      ),
+    const matches = yield* Effect.forEach(
+      worktreeRoots,
+      Effect.fnUntraced(function* (relativeRoot) {
+        const candidate = `${relativeRoot}/${relativePath}`;
+        const absolute = path.join(realCwd, candidate);
+        if (!(yield* WorkspaceHostAccess.isHostPath(absolute))) return null;
+        const stat = yield* Effect.promise(() => NodeFSP.stat(absolute).catch(() => null));
+        return stat?.isFile() ? candidate : null;
+      }),
+      { concurrency: SYMLINK_RESOLVE_BATCH_SIZE },
     );
     return matches
       .filter((candidate) => candidate !== null)
@@ -412,7 +441,7 @@ export const make = Effect.gen(function* () {
   const searchContents: WorkspaceEntries["Service"]["searchContents"] = Effect.fn(
     "WorkspaceEntries.searchContents",
   )(function* (input) {
-    const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
+    const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd, "subtree");
     const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, "content");
     markSearched(indexKey, yield* Clock.currentTimeMillis);
     return yield* Effect.gen(function* () {
@@ -423,7 +452,61 @@ export const make = Effect.gen(function* () {
 
   const list: WorkspaceEntries["Service"]["list"] = Effect.fn("WorkspaceEntries.list")(
     function* (input) {
-      const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
+      if (input.threadId !== undefined && managedGuests !== undefined) {
+        const directoryPath = input.directoryPath ?? "";
+        const fail = (cause: unknown) =>
+          new WorkspaceEntriesReadDirectoryError({
+            cwd: input.cwd,
+            partialPath: directoryPath,
+            parentPath: input.cwd,
+            cause,
+          });
+        const guest = yield* managedGuests
+          .resolve({ threadId: input.threadId })
+          .pipe(Effect.mapError(fail));
+        if (guest !== null) {
+          const target = guestWorkspacePath(path, guest.workspaceRoot, input.cwd, directoryPath);
+          if (target === null || isGuestGitMetadata(target.operationPath)) {
+            return yield* fail("The directory is outside the file browser's workspace.");
+          }
+          const recursive = input.directoryPath === undefined;
+          const reply = yield* guest
+            .fileOp({
+              op: "list",
+              path: target.operationPath || ".",
+              recursive,
+              max_entries: GUEST_LIST_MAX_ENTRIES,
+            })
+            .pipe(Effect.mapError(fail));
+          if (reply.outcome !== "listing" || reply.entries.length > GUEST_LIST_MAX_ENTRIES) {
+            return yield* fail(reply);
+          }
+          const entries: Array<ProjectEntry> = [];
+          for (const entry of reply.entries) {
+            const segments = entry.path.split("/");
+            if (
+              entry.path.includes("\0") ||
+              (!recursive && segments.length !== 1) ||
+              segments.some((segment) => segment === "" || segment === "." || segment === "..")
+            )
+              return yield* fail("Invalid path in workspace directory response.");
+            if (
+              isGuestGitMetadata(entry.path) ||
+              (entry.kind !== "file" && entry.kind !== "directory")
+            )
+              continue;
+            entries.push({
+              path: target.relativePath ? `${target.relativePath}/${entry.path}` : entry.path,
+              kind: entry.kind,
+            });
+          }
+          return { entries, truncated: reply.truncated };
+        }
+      }
+      const normalizedCwd = yield* normalizeWorkspaceRoot(
+        input.cwd,
+        input.directoryPath === undefined ? "subtree" : "entry",
+      );
       if (input.directoryPath !== undefined) {
         const directoryPath = input.directoryPath;
         const toError = (cause: unknown) =>
@@ -442,99 +525,103 @@ export const make = Effect.gen(function* () {
                   relativePath: directoryPath,
                 })
                 .pipe(Effect.mapError(toError));
-        const { entries, throughSymlink, nestedGitRoots } = yield* Effect.tryPromise({
-          try: async () => {
-            const root = await NodeFSP.realpath(normalizedCwd);
-            const isSameOrInside = (parent: string, child: string) => {
-              const relativeChild = path.relative(parent, child);
-              return (
-                relativeChild !== ".." &&
-                !relativeChild.startsWith(`..${path.sep}`) &&
-                !path.isAbsolute(relativeChild)
-              );
-            };
-            // `filesystem:read` covers the whole OS account, so links may lead out of the
-            // root, but not onto a share: Windows signs in to it with the user's credentials.
-            const isListable = (resolved: string) =>
-              isSameOrInside(root, resolved)
-                ? !path.relative(root, resolved).split(path.sep).includes(".git")
-                : !isNetworkPath(resolved) && !resolved.split(path.sep).includes(".git");
-            const directory = await NodeFSP.realpath(target.absolutePath);
-            const relative = path.relative(root, directory);
-            if (!isListable(directory) || target.relativePath.split("/").includes(".git")) {
-              throw new Error("Directory must not be a network share or inside .git.");
-            }
-            const children = await NodeFSP.readdir(directory, { withFileTypes: true });
-            // Reject canonical ancestors so "Expand all folders" cannot follow a cycle.
-            let visitedFolders: Promise<ReadonlyArray<string>> | undefined;
-            const loadVisitedFolders = () =>
-              (visitedFolders ??= (async () => {
-                const folders = [root];
-                let current = normalizedCwd;
-                for (const segment of target.relativePath.split("/").filter(Boolean)) {
-                  current = path.join(current, segment);
-                  folders.push(await NodeFSP.realpath(current));
-                }
-                return folders;
-              })());
-            const resolveSymlinkKind = async (
-              name: string,
-            ): Promise<ProjectEntry["kind"] | undefined> => {
-              const resolved = await NodeFSP.realpath(path.join(directory, name)).catch(
-                () => undefined,
-              );
-              if (resolved === undefined || !isListable(resolved)) return undefined;
-              const stat = await NodeFSP.stat(resolved).catch(() => undefined);
-              if (stat?.isFile()) return "file";
-              if (!stat?.isDirectory()) return undefined;
-              const folders = await loadVisitedFolders();
-              return folders.some((folder) => isSameOrInside(resolved, folder))
-                ? undefined
-                : "directory";
-            };
-            // Bound filesystem work for directories such as pnpm node_modules.
-            const kinds: Array<ProjectEntry["kind"] | undefined> = [];
-            for (let offset = 0; offset < children.length; offset += SYMLINK_RESOLVE_BATCH_SIZE) {
-              kinds.push(
-                ...(await Promise.all(
-                  children
-                    .slice(offset, offset + SYMLINK_RESOLVE_BATCH_SIZE)
-                    .map(async (child): Promise<ProjectEntry["kind"] | undefined> => {
-                      if (child.name === ".git") return undefined;
-                      if (child.isDirectory()) return "directory";
-                      if (child.isFile()) return "file";
-                      return child.isSymbolicLink() ? resolveSymlinkKind(child.name) : undefined;
-                    }),
-                )),
-              );
-            }
-            const nestedGitRoots: Array<string> = [];
-            const segments = target.relativePath.split("/").filter(Boolean);
-            for (let index = 1; index <= segments.length; index += 1) {
-              const candidate = segments.slice(0, index).join("/");
-              const dotGit = await NodeFSP.lstat(path.join(normalizedCwd, candidate, ".git")).catch(
-                () => null,
-              );
-              if (dotGit) nestedGitRoots.push(candidate);
-            }
-            return {
-              nestedGitRoots,
-              entries: children.flatMap((child, index): ProjectEntry[] => {
-                const kind = kinds[index];
-                if (kind === undefined) return [];
-                return [
-                  {
-                    path: target.relativePath ? `${target.relativePath}/${child.name}` : child.name,
-                    kind,
-                  },
-                ];
-              }),
-              // Git refuses to classify paths beyond a symbolic link.
-              throughSymlink: relative !== target.relativePath.split("/").join(path.sep),
-            };
-          },
-          catch: toError,
-        });
+        yield* WorkspaceHostAccess.assertPath(target.absolutePath);
+        const { children, resolveSymlinkKind, throughSymlink, nestedGitRoots } =
+          yield* Effect.tryPromise({
+            try: async () => {
+              const root = await NodeFSP.realpath(normalizedCwd);
+              const isSameOrInside = (parent: string, child: string) => {
+                const relativeChild = path.relative(parent, child);
+                return (
+                  relativeChild !== ".." &&
+                  !relativeChild.startsWith(`..${path.sep}`) &&
+                  !path.isAbsolute(relativeChild)
+                );
+              };
+              // `filesystem:read` covers the whole OS account, so links may lead out of the
+              // root, but not onto a share: Windows signs in to it with the user's credentials.
+              const isListable = (resolved: string) =>
+                isSameOrInside(root, resolved)
+                  ? !path.relative(root, resolved).split(path.sep).includes(".git")
+                  : !isNetworkPath(resolved) && !resolved.split(path.sep).includes(".git");
+              const directory = await NodeFSP.realpath(target.absolutePath);
+              const relative = path.relative(root, directory);
+              if (!isListable(directory) || target.relativePath.split("/").includes(".git")) {
+                throw new Error("Directory must not be a network share or inside .git.");
+              }
+              const children = await NodeFSP.readdir(directory, { withFileTypes: true });
+              // Reject canonical ancestors so "Expand all folders" cannot follow a cycle.
+              let visitedFolders: Promise<ReadonlyArray<string>> | undefined;
+              const loadVisitedFolders = () =>
+                (visitedFolders ??= (async () => {
+                  const folders = [root];
+                  let current = normalizedCwd;
+                  for (const segment of target.relativePath.split("/").filter(Boolean)) {
+                    current = path.join(current, segment);
+                    folders.push(await NodeFSP.realpath(current));
+                  }
+                  return folders;
+                })());
+              const resolveSymlinkKind = async (
+                name: string,
+              ): Promise<ProjectEntry["kind"] | undefined> => {
+                const resolved = await NodeFSP.realpath(path.join(directory, name)).catch(
+                  () => undefined,
+                );
+                if (resolved === undefined || !isListable(resolved)) return undefined;
+                const stat = await NodeFSP.stat(resolved).catch(() => undefined);
+                if (stat?.isFile()) return "file";
+                if (!stat?.isDirectory()) return undefined;
+                const folders = await loadVisitedFolders();
+                return folders.some((folder) => isSameOrInside(resolved, folder))
+                  ? undefined
+                  : "directory";
+              };
+              const nestedGitRoots: Array<string> = [];
+              const segments = target.relativePath.split("/").filter(Boolean);
+              for (let index = 1; index <= segments.length; index += 1) {
+                const candidate = segments.slice(0, index).join("/");
+                const dotGit = await NodeFSP.lstat(
+                  path.join(normalizedCwd, candidate, ".git"),
+                ).catch(() => null);
+                if (dotGit) nestedGitRoots.push(candidate);
+              }
+              return {
+                nestedGitRoots,
+                children,
+                resolveSymlinkKind,
+                // Git refuses to classify paths beyond a symbolic link.
+                throughSymlink: relative !== target.relativePath.split("/").join(path.sep),
+              };
+            },
+            catch: toError,
+          });
+        const classified = yield* Effect.forEach(
+          children,
+          Effect.fnUntraced(function* (child): Effect.fn.Return<
+            ProjectEntry | null,
+            WorkspaceEntriesReadDirectoryError
+          > {
+            if (child.name === ".git") return null;
+            const childPath = target.relativePath
+              ? `${target.relativePath}/${child.name}`
+              : child.name;
+            if (child.isDirectory()) return { path: childPath, kind: "directory" };
+            if (child.isFile()) return { path: childPath, kind: "file" };
+            if (
+              !child.isSymbolicLink() ||
+              !(yield* WorkspaceHostAccess.isHostPath(path.join(target.absolutePath, child.name)))
+            )
+              return null;
+            const kind = yield* Effect.tryPromise({
+              try: () => resolveSymlinkKind(child.name),
+              catch: toError,
+            });
+            return kind === undefined ? null : { path: childPath, kind };
+          }),
+          { concurrency: SYMLINK_RESOLVE_BATCH_SIZE },
+        );
+        const entries = classified.filter((entry) => entry !== null);
         let gitRoot = "";
         let gitPrefix = "";
         // stdin avoids argument limits; ignore classification is optional without git/repositories.
@@ -573,14 +660,96 @@ export const make = Effect.gen(function* () {
             truncated: false,
           };
         }
+        // check-ignore reads each path as a glob pathspec when it looks for tracked files, so
+        // `[id]/page.tsx` counts as tracked when `i/page.tsx` is. status takes literal pathspecs.
+        const isGlobPath = (entryPath: string) => /[*?[\\]/.test(entryPath);
         const ignored = new Set<string>();
-        for (let offset = 0; offset < entries.length; offset += IGNORE_CHECK_CHUNK_SIZE) {
+        const plainPaths = entries.map((entry) => entry.path).filter((p) => !isGlobPath(p));
+        for (let offset = 0; offset < plainPaths.length; offset += IGNORE_CHECK_CHUNK_SIZE) {
           const result = yield* checkIgnore(
-            entries.slice(offset, offset + IGNORE_CHECK_CHUNK_SIZE).map((entry) => entry.path),
+            plainPaths.slice(offset, offset + IGNORE_CHECK_CHUNK_SIZE),
           );
           if (!result || (result.exitCode !== 0 && result.exitCode !== 1)) break;
           for (const ignoredPath of result.stdout.split("\0")) {
             ignored.add(gitPrefix + ignoredPath.replace(/^\.\//, ""));
+          }
+        }
+        // Pathspecs go in arguments, so batches stay well under Windows' command-line limit.
+        const globBatches: Array<Array<string>> = [];
+        let batchLength = Infinity;
+        for (const entry of entries) {
+          if (!isGlobPath(entry.path)) continue;
+          const gitPath = entry.path.slice(gitPrefix.length);
+          if (batchLength + gitPath.length > 16_000) {
+            globBatches.push([]);
+            batchLength = 0;
+          }
+          globBatches.at(-1)?.push(gitPath);
+          batchLength += gitPath.length + 1;
+        }
+        // status prints paths from the repository root, while pathspecs are read from cwd.
+        const statusPrefix =
+          globBatches.length === 0
+            ? undefined
+            : yield* vcsProcess
+                .run({
+                  operation: "WorkspaceEntries.list",
+                  command: "git",
+                  args: ["rev-parse", "--show-prefix"],
+                  cwd: path.join(normalizedCwd, gitRoot),
+                  allowNonZeroExit: true,
+                  timeoutMs: 10_000,
+                })
+                .pipe(
+                  Effect.map((result) =>
+                    result.exitCode === 0 ? result.stdout.replace(/\n$/, "") : undefined,
+                  ),
+                  Effect.orElseSucceed(() => undefined),
+                );
+        for (const batch of globBatches) {
+          if (statusPrefix === undefined) break;
+          // `matching` reports a folder as `name/` only when a rule matches the folder itself.
+          const result = yield* vcsProcess
+            .run({
+              operation: "WorkspaceEntries.list",
+              command: "git",
+              args: [
+                "--no-optional-locks",
+                "--literal-pathspecs",
+                "-c",
+                "core.fsmonitor=false",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--ignored=matching",
+                // status.showUntrackedFiles=no would otherwise reject --ignored.
+                "--untracked-files=normal",
+                "--",
+                ...batch,
+              ],
+              cwd: path.join(normalizedCwd, gitRoot),
+              allowNonZeroExit: true,
+              timeoutMs: 10_000,
+              maxOutputBytes: 16 * 1024 * 1024,
+            })
+            .pipe(Effect.orElseSucceed(() => undefined));
+          // A cut-off answer cannot say which paths are missing from it, so leave them unlabelled.
+          if (!result || result.exitCode !== 0 || result.stdoutTruncated) continue;
+          const ignoredPaths = new Set(
+            result.stdout
+              .split("\0")
+              .filter((record) => record.startsWith(`!! ${statusPrefix}`))
+              .map((record) => record.slice(3 + statusPrefix.length)),
+          );
+          const ignoredFolders = [...ignoredPaths].filter((p) => p.endsWith("/"));
+          for (const gitPath of batch) {
+            if (
+              ignoredPaths.has(gitPath) ||
+              ignoredFolders.some((folder) => `${gitPath}/`.startsWith(folder))
+            ) {
+              ignored.add(gitPrefix + gitPath);
+            }
           }
         }
         return {
@@ -603,6 +772,32 @@ export const make = Effect.gen(function* () {
     "WorkspaceEntries.listIgnoredFiles",
   )(function* (input) {
     const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
+    // Filter while streaming so files past any output size stay reachable by search,
+    // and keep only the first paths in sort order to bound memory.
+    const query = input.query?.toLowerCase() ?? "";
+    let paths: Array<string> = [];
+    let truncated = false;
+    let pending = Buffer.alloc(0);
+    const keepSmallest = () => {
+      paths = paths.toSorted();
+      if (paths.length > IGNORED_FILES_LIMIT) {
+        truncated = true;
+        paths = paths.slice(0, IGNORED_FILES_LIMIT);
+      }
+    };
+    const onStdoutChunk = (chunk: Uint8Array) => {
+      const buffer = pending.length === 0 ? Buffer.from(chunk) : Buffer.concat([pending, chunk]);
+      let start = 0;
+      for (let end = buffer.indexOf(0); end !== -1; end = buffer.indexOf(0, start)) {
+        const entry = buffer.toString("utf8", start, end);
+        start = end + 1;
+        if (entry.length > 0 && !entry.endsWith("/") && entry.toLowerCase().includes(query)) {
+          paths.push(entry);
+          if (paths.length > IGNORED_FILES_LIMIT * 4) keepSmallest();
+        }
+      }
+      pending = buffer.subarray(start);
+    };
     // `--directory` reports a folder holding nothing but ignored files as one
     // `name/` entry, which is how `node_modules` and build output drop out.
     const result = yield* vcsProcess
@@ -623,21 +818,16 @@ export const make = Effect.gen(function* () {
         cwd: normalizedCwd,
         allowNonZeroExit: true,
         timeoutMs: 10_000,
-        maxOutputBytes: 4 * 1024 * 1024,
+        maxOutputBytes: 1,
+        outputMode: "truncate",
+        onStdoutChunk,
       })
       .pipe(Effect.orElseSucceed(() => undefined));
     if (!result || result.exitCode !== 0) return { files: [], truncated: false };
-    // Filter before the cap so files sorting past it stay reachable by search.
-    const query = input.query?.toLowerCase() ?? "";
-    const paths = result.stdout
-      .split("\0")
-      .filter(
-        (entry) => entry.length > 0 && !entry.endsWith("/") && entry.toLowerCase().includes(query),
-      )
-      .toSorted();
+    keepSmallest();
     const files = yield* Effect.promise(() =>
       Promise.all(
-        paths.slice(0, IGNORED_FILES_LIMIT).map(async (relativePath) => {
+        paths.map(async (relativePath) => {
           // lstat: following a link could stall on a slow or remote target.
           const stat = await NodeFSP.lstat(path.join(normalizedCwd, relativePath)).catch(
             () => null,
@@ -648,7 +838,7 @@ export const make = Effect.gen(function* () {
     );
     return {
       files: files.filter((file) => file !== null),
-      truncated: paths.length > IGNORED_FILES_LIMIT,
+      truncated,
     };
   });
 

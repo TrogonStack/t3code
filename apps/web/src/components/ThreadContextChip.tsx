@@ -1,5 +1,9 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type { ThreadContextRecord, ProjectId } from "@t3tools/contracts";
+import type {
+  ThreadContextRecord,
+  OrchestrationV2ThreadLinkMetadata,
+  ScopedThreadRef,
+} from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { MessagesSquareIcon } from "lucide-react";
 import { useGT } from "gt-react";
@@ -17,7 +21,8 @@ import { Tooltip, TooltipTrigger } from "./ui/tooltip";
 
 export function ThreadContextChip(props: {
   record: Pick<ThreadContextRecord, "environmentId" | "threadId" | "title">;
-  projectId?: ProjectId | null;
+  metadata?: OrchestrationV2ThreadLinkMetadata | null;
+  from?: ScopedThreadRef | null;
   copyMarkdown?: string;
   unreadable?: boolean;
 }) {
@@ -25,15 +30,15 @@ export function ThreadContextChip(props: {
   const { environmentId, threadId } = props.record;
   const shell = useThreadShell({ environmentId, threadId });
   const lookup = useEnvironmentQuery(
-    shell === null && props.projectId === undefined
+    shell === null && props.metadata === undefined
       ? orchestrationEnvironment.threadLinkMetadata({
           environmentId,
           input: { threadIds: [threadId] },
         })
       : null,
   );
-  const metadata = lookup.data?.[threadId];
-  const projectId = shell?.projectId ?? props.projectId ?? metadata?.projectId;
+  const metadata = props.metadata ?? lookup.data?.[threadId];
+  const projectId = shell?.projectId ?? metadata?.projectId;
   const project = useProject(projectId ? scopeProjectRef(environmentId, projectId) : null);
   const title = shell?.title?.trim() || metadata?.title.trim() || props.record.title;
   const navigate = useNavigate();
@@ -49,21 +54,28 @@ export function ThreadContextChip(props: {
                 to="/$environmentId/$threadId"
                 params={{ environmentId, threadId }}
                 onClick={(event) => {
-                  if (shell?.lineage.sideChat !== true || event.button !== 0) return;
-                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                  // A side chat opens as a tab beside its parent, not as its own page.
+                  if (
+                    event.button !== 0 ||
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  )
+                    return;
+                  const ref = { environmentId, threadId };
+                  const route = resolveThreadOpenRoute(ref, shell ?? metadata ?? null, props.from);
+                  if (route === ref) return;
                   event.preventDefault();
+                  if (route === props.from) return;
                   void navigate({
                     to: "/$environmentId/$threadId",
-                    params: buildThreadRouteParams(
-                      resolveThreadOpenRoute({ environmentId, threadId }, shell),
-                    ),
+                    params: buildThreadRouteParams(route),
                   });
                 }}
                 draggable={false}
               />
             }
-            aria-label={gt("Thread, {title}", { title })}
+            aria-label={gt`Thread, ${{ title }}`}
             data-markdown-copy={props.copyMarkdown}
             className="no-underline"
           >

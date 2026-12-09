@@ -67,7 +67,10 @@ export function FileMetadataThreadProvider(props: {
     }
     for (const checkpoint of oldById.values()) add(checkpoint);
     if (paths.size > 0)
-      void invalidate({ environmentId: threadRef.environmentId, input: { paths: [...paths] } });
+      void invalidate({
+        environmentId: threadRef.environmentId,
+        input: { paths: [...paths], threadId: threadRef.threadId },
+      });
   }, [threadRef, cwd, checkpoints, checkpointScopes, invalidate]);
 
   return <FileMetadataThreadContext value={threadRef}>{children}</FileMetadataThreadContext>;

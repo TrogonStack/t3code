@@ -118,10 +118,8 @@ function EnvironmentSecretProviders({
         ) : null}
         {entries.length === 0 ? (
           <SettingsRow
-            title={gt("No secret providers configured.")}
-            description={gt(
-              "Add 1Password, OpenBao, or AWS Secrets Manager, then pick it as the source of a provider variable.",
-            )}
+            title={gt`No secret providers configured.`}
+            description={gt`Add 1Password, OpenBao, or AWS Secrets Manager, then pick it as the source of a provider variable.`}
           />
         ) : (
           entries.map(([id, config]) => {
@@ -147,16 +145,16 @@ function EnvironmentSecretProviders({
                       <span className="shrink-0">1Password ·</span>
                       <RedactedSensitiveText
                         value={classified.account}
-                        ariaLabel={gt("Toggle account visibility")}
-                        revealTooltip={gt("Click to reveal account")}
-                        hideTooltip={gt("Click to hide account")}
+                        ariaLabel={gt`Toggle account visibility`}
+                        revealTooltip={gt`Click to reveal account`}
+                        hideTooltip={gt`Click to hide account`}
                         className="max-w-full truncate"
                       />
                     </span>
                   ) : summary !== null ? (
                     <span className="break-all">{summary}</span>
                   ) : (
-                    gt("Unsupported provider ({kind})", { kind: config.kind })
+                    gt`Unsupported provider (${{ kind: config.kind }})`
                   )
                 }
                 control={

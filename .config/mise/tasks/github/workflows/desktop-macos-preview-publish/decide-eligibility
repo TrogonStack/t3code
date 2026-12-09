@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#MISE description="Decide whether the preview may be signed: label consumed and author trusted"
+set -euo pipefail
+
+: "${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}"
+
+if [[ "${PR_ELIGIBLE:-}" != "true" || "${LABEL_CONSUMED:-}" != "true" ]]; then
+  echo "eligible=false" >> "$GITHUB_OUTPUT"
+  exit 0
+fi
+case "${VOUCH_STATUS:-}" in
+  bot|collaborator|vouched)
+    echo "Author ${AUTHOR:-} is trusted ($VOUCH_STATUS)."
+    echo "eligible=true" >> "$GITHUB_OUTPUT"
+    ;;
+  *)
+    echo "Author ${AUTHOR:-} is not vouched (${VOUCH_STATUS:-}). Add them to .github/VOUCHED.td to allow signed previews."
+    echo "eligible=false" >> "$GITHUB_OUTPUT"
+    ;;
+esac

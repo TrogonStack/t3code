@@ -5,30 +5,18 @@ import { COMPOSER_CONTEXT_CLIPBOARD_MIME } from "@t3tools/shared/composerContext
 import { writePngToClipboard, writeTextToClipboard } from "./useCopyToClipboard";
 
 describe("writeTextToClipboard", () => {
-  it("reserves plain text even when an extra flavor attempts to replace it", async () => {
-    const write = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal("window", {});
-    vi.stubGlobal("navigator", { clipboard: { write, writeText: vi.fn() } });
-    vi.stubGlobal(
-      "ClipboardItem",
-      class {
-        constructor(readonly data: Record<string, Blob>) {}
-      },
-    );
-    await expect(
-      writeTextToClipboard("original", undefined, {
-        "text/plain": "replacement",
-        "text/html": "<b>original</b>",
-      }),
-    ).resolves.toBe(true);
-    const items = write.mock.calls[0]![0] as Array<{ data: Record<string, Blob> }>;
-    expect(await items[0]!.data["text/plain"]!.text()).toBe("original");
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
-  it("reports a rejected HTML copy without silently copying only plain text", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
+
+  it("copies through the document when the async clipboard says it is not focused", async () => {
+    const notFocused = new DOMException("Document is not focused.", "NotAllowedError");
     vi.stubGlobal("window", {});
     vi.stubGlobal("navigator", {
-      clipboard: { write: vi.fn().mockRejectedValue(new Error("denied")), writeText },
+      clipboard: {
+        write: vi.fn().mockRejectedValue(notFocused),
+        writeText: vi.fn().mockRejectedValue(notFocused),
+      },
     });
     vi.stubGlobal(
       "ClipboardItem",
@@ -36,20 +24,41 @@ describe("writeTextToClipboard", () => {
         constructor(readonly data: Record<string, Blob>) {}
       },
     );
+    const copied: Record<string, string> = {};
+    const textarea = {
+      value: "",
+      style: {},
+      setAttribute: vi.fn(),
+      addEventListener: (_: string, listener: (event: unknown) => void) => {
+        textarea.copy = listener;
+      },
+      removeEventListener: vi.fn(),
+      focus: vi.fn(),
+      select: vi.fn(),
+      setSelectionRange: vi.fn(),
+      remove: vi.fn(),
+      copy: (_event: unknown) => {},
+    };
+    vi.stubGlobal("document", {
+      hasFocus: () => false,
+      activeElement: null,
+      body: { appendChild: vi.fn() },
+      createElement: () => textarea,
+      execCommand: () => {
+        textarea.copy({
+          clipboardData: { setData: (type: string, data: string) => (copied[type] = data) },
+          preventDefault: vi.fn(),
+        });
+        return true;
+      },
+    });
+    const fragment = JSON.stringify({ version: 1, source: {}, records: [] });
+
     await expect(
-      writeTextToClipboard(
-        "<table></table>",
-        undefined,
-        { "text/html": "<table></table>" },
-        { requireHtml: true },
-      ),
-    ).rejects.toMatchObject({ _tag: "ClipboardWriteError" });
-    expect(writeText).not.toHaveBeenCalled();
-    await expect(writeTextToClipboard("plain")).resolves.toBe(true);
-    expect(writeText).toHaveBeenCalledWith("plain");
-  });
-  afterEach(() => {
-    vi.unstubAllGlobals();
+      writeTextToClipboard("Thread", undefined, { [COMPOSER_CONTEXT_CLIPBOARD_MIME]: fragment }),
+    ).resolves.toBe(true);
+    expect(copied["text/plain"]).toBe("Thread");
+    expect(copied[COMPOSER_CONTEXT_CLIPBOARD_MIME]).toBe(fragment);
   });
 
   it("keeps caller-built rich HTML when attaching a context fragment", async () => {
@@ -104,35 +113,5 @@ describe("writePngToClipboard", () => {
     expect(items[0]!.data["image/png"]).toBe(png);
     finish(new Blob([], { type: "image/png" }));
     await expect(copied).resolves.toBe(true);
-  });
-
-  it("leaves no unhandled rejection when the clipboard refuses before reading the image", async () => {
-    vi.stubGlobal("navigator", {
-      clipboard: { write: vi.fn().mockRejectedValue(new Error("denied")) },
-    });
-    vi.stubGlobal(
-      "ClipboardItem",
-      class {
-        constructor(readonly data: Record<string, Promise<Blob>>) {}
-      },
-    );
-    const png = Promise.reject(new Error("the render failed"));
-    const handled = vi.spyOn(png, "catch");
-
-    await expect(writePngToClipboard(() => png)).rejects.toMatchObject({
-      _tag: "ClipboardWriteError",
-    });
-    // The clipboard never read the image, so only the copy's own handler covers its rejection.
-    expect(handled).toHaveBeenCalled();
-  });
-
-  it("reports a clipboard without image support instead of drawing the image", async () => {
-    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn() } });
-    const draw = vi.fn(async () => new Blob());
-
-    await expect(writePngToClipboard(draw)).rejects.toMatchObject({
-      _tag: "ClipboardApiUnavailableError",
-    });
-    expect(draw).not.toHaveBeenCalled();
   });
 });

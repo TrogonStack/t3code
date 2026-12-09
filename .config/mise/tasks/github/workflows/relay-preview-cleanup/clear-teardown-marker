@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Remove the relay:preview label once its stage is destroyed"
+set -euo pipefail
+
+: "${PR_NUMBER:?PR_NUMBER is required}"
+: "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+
+# Only reached after a successful destroy. A failed one keeps the label, so the scheduled retry
+# picks the PR up again.
+gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label relay:preview
