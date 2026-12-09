@@ -2481,6 +2481,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 },
               }),
             );
+        // The model provider this app-server's effective config selects, from launch arguments and
+        // CODEX_HOME. A thread/resume without it keeps the provider saved in the thread's rollout,
+        // which sends this instance's model to the endpoint of whichever instance started the thread.
+        let effectiveModelProvider: string | undefined;
+        const rememberModelProvider = (config: { readonly model_provider?: string | null }) => {
+          const provider = config.model_provider?.trim();
+          if (provider) effectiveModelProvider = provider;
+        };
         // Read per thread: a workspace's project config can add its own servers.
         const readStdioMcpServers = (cwd: string | null | undefined) =>
           ensureInitialized.pipe(
@@ -2490,6 +2498,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 includeLayers: false,
               }),
             ),
+            Effect.tap((response) => Effect.sync(() => rememberModelProvider(response.config))),
             Effect.map((response) => codexStdioMcpServerNames(response.config.mcp_servers)),
             Effect.catch(() =>
               Effect.logDebug("Codex config read failed.").pipe(
@@ -8391,7 +8400,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           stdioMcpServers: ReadonlyArray<string>,
           params: Record<string, unknown>,
         ) {
-          const resume = client.raw.request("thread/resume", { threadId, ...params });
+          const resume = client.raw.request("thread/resume", {
+            threadId,
+            ...(effectiveModelProvider === undefined
+              ? {}
+              : { modelProvider: effectiveModelProvider }),
+            ...params,
+          });
           return yield* resume.pipe(
             Effect.catchTags({
               CodexAppServerRequestError: (cause) => {
@@ -8452,6 +8467,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const config = yield* client
               .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
               .pipe(
+                Effect.tap((response) => Effect.sync(() => rememberModelProvider(response.config))),
                 Effect.map((response) => response.config),
                 Effect.catch(() =>
                   Effect.logDebug("Codex config read failed.").pipe(Effect.as(undefined)),
@@ -10208,6 +10224,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const fork = client.request("thread/fork", {
                 threadId,
                 excludeTurns: true,
+                ...(effectiveModelProvider === undefined
+                  ? {}
+                  : { modelProvider: effectiveModelProvider }),
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
                 ...codexThreadRuntimeParams({
                   threadId: threadInput.targetThreadId,
