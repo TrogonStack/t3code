@@ -1,0 +1,78 @@
+#!/usr/bin/env node
+//MISE description="Resolve the pull request behind a completed preview build"
+// The repository is an ES module package; the shared code is CommonJS.
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+const path = require("node:path");
+const lib = (name) => require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib", name));
+const { createCore, createGithub, repoFromEnv } = lib("github-client.cjs");
+
+async function main() {
+  const core = createCore();
+  const github = createGithub();
+  const repo = repoFromEnv();
+  const run = {
+    id: process.env.RUN_ID,
+    head_sha: process.env.RUN_HEAD_SHA,
+    head_branch: process.env.RUN_HEAD_BRANCH,
+    head_owner: process.env.RUN_HEAD_OWNER,
+    head_full_name: process.env.RUN_HEAD_FULL_NAME,
+  };
+  const skip = (message) => {
+    core.info(message);
+    core.setOutput("eligible", "false");
+  };
+
+  // The build workflow also completes (with every job skipped) for label events that are not the
+  // preview label. Only a run that produced a bundle is worth resolving.
+  const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+    ...repo,
+    run_id: run.id,
+  });
+  const bundles = artifacts.filter((artifact) => artifact.name === "js-bundle" && !artifact.expired);
+  if (bundles.length !== 1) {
+    return skip(`Expected one js-bundle artifact; found ${bundles.length}. Skipping.`);
+  }
+
+  // workflow_run.pull_requests and the commit-to-PR lookup are both empty for fork PRs, so list
+  // open PRs by head owner and branch and require exactly one at the built commit. The build baked
+  // its PR number into the version, so two candidates would mean the asset name could belong to
+  // either.
+  const open = await github.paginate(github.rest.pulls.list, {
+    ...repo,
+    state: "open",
+    head: `${run.head_owner}:${run.head_branch}`,
+  });
+  const matching = open.filter(
+    (candidate) =>
+      candidate.state === "open" &&
+      candidate.head.sha === run.head_sha &&
+      candidate.head.ref === run.head_branch &&
+      candidate.head.repo?.full_name === run.head_full_name,
+  );
+  if (matching.length !== 1) {
+    return skip(`Expected one open PR for ${run.head_sha}; found ${matching.length}. Skipping.`);
+  }
+  const { data: pull } = await github.rest.pulls.get({ ...repo, pull_number: matching[0].number });
+
+  if (pull.state !== "open") return skip(`PR #${pull.number} is not open. Skipping.`);
+  if (pull.head.sha !== run.head_sha) {
+    return skip(`PR #${pull.number} moved to ${pull.head.sha} after ${run.head_sha} was built. Skipping.`);
+  }
+  if (!pull.labels.some((label) => label.name === "preview:mac")) {
+    return skip(`PR #${pull.number} no longer carries the preview:mac label. Skipping.`);
+  }
+
+  core.setOutput("artifact_id", String(bundles[0].id));
+  core.setOutput("eligible", "true");
+  core.setOutput("pr_number", String(pull.number));
+  core.setOutput("head_sha", pull.head.sha);
+  core.setOutput("author", pull.user.login);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

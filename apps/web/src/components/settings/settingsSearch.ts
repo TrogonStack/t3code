@@ -10,7 +10,7 @@ import {
 } from "@t3tools/client-runtime/source-control-clients";
 import { DEFAULT_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import * as Schema from "effect/Schema";
-import { decodeMsg, msg, useMessages } from "gt-react";
+import { mFallback, msg, useMessages, type Msg } from "gt-react";
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import type { MessageResolver } from "../../i18n/messages";
@@ -28,12 +28,14 @@ export type SettingsPath =
   | "/settings/keybindings"
   | "/settings/snap-shot"
   | "/settings/providers"
+  | "/settings/tools"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/devices"
   | "/settings/scheduled-tasks"
   | "/settings/source-control"
   | "/settings/worktrees"
+  | "/settings/sandboxes"
   | "/settings/connections"
   | "/settings/access"
   | "/settings/secrets"
@@ -52,7 +54,7 @@ export type SettingsSearchScope =
 
 export interface SettingsSearchItem {
   readonly id: string;
-  readonly title: string;
+  readonly title: string | Msg;
   readonly to: SettingsPath;
   readonly targetId?: string;
   readonly searchTerms?: ReadonlyArray<string>;
@@ -62,6 +64,8 @@ export interface SettingsSearchItem {
   readonly windowsOnly?: boolean;
   readonly releaseChannelOnly?: boolean;
   readonly secretProvidersOnly?: boolean;
+  /** Shown only where the Labs MCP gateway is on. */
+  readonly mcpGatewayOnly?: boolean;
   readonly cloudOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
@@ -94,6 +98,7 @@ export interface SettingsSearchAvailability {
   readonly hasTextGeneratorsEnvironment?: boolean;
   readonly hasPrimaryEnvironment?: boolean;
   readonly hasSecretProvidersEnvironment?: boolean;
+  readonly hasMcpGatewayEnvironment?: boolean;
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
@@ -110,9 +115,11 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
+  "/settings/tools": msg("Tools"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
+  "/settings/sandboxes": msg("Sandboxes"),
   "/settings/access": msg("Sharing & access"),
   "/settings/secrets": msg("Secrets"),
   "/settings/maintenance": msg("Maintenance"),
@@ -123,12 +130,10 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
 };
 
 /** Sidebar labels; an entry of its own lets a translator shorten one below its page title. */
-export const SETTINGS_NAV_LABELS: Readonly<Record<SettingsPath, string>> = {
+export const SETTINGS_NAV_LABELS: Readonly<Record<SettingsPath, string | Msg>> = {
   ...SETTINGS_SECTION_LABELS,
-  "/settings/source-control": msg("Source control & issues", {
-    $context: "settings navigation item",
-  }),
-  "/settings/access": msg("Sharing & access", { $context: "settings navigation item" }),
+  "/settings/source-control": msg({ context: "settings navigation item" })`Source control & issues`,
+  "/settings/access": msg({ context: "settings navigation item" })`Sharing & access`,
 };
 
 type SettingsNavGroup = {
@@ -156,6 +161,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     heading: msg("Agents"),
     paths: [
       "/settings/providers",
+      "/settings/tools",
       "/settings/threads",
       "/settings/browser",
       "/settings/devices",
@@ -168,7 +174,12 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
   {
     heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
+    paths: [
+      "/settings/connections",
+      "/settings/sandboxes",
+      "/settings/access",
+      "/settings/secrets",
+    ],
   },
   {
     heading: msg("More"),
@@ -177,17 +188,32 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
 ];
 
-const SETTINGS_NAV_GROUPS_WITHOUT_SECRETS = ALL_SETTINGS_NAV_GROUPS.map((group) => ({
-  ...group,
-  paths: group.paths.filter((path) => path !== "/settings/secrets"),
-}));
-
-/** Sidebar groups; Secrets shows only when some environment's server enables secret providers. */
-export function settingsNavGroups(hasSecretProvidersEnvironment: boolean) {
-  return hasSecretProvidersEnvironment
-    ? ALL_SETTINGS_NAV_GROUPS
-    : SETTINGS_NAV_GROUPS_WITHOUT_SECRETS;
+/**
+ * Sidebar groups. Secrets shows only when some environment's server enables secret providers, and
+ * Tools only when some environment has the Labs MCP gateway on.
+ */
+export function settingsNavGroups(
+  hasSecretProvidersEnvironment: boolean,
+  hasMcpGatewayEnvironment: boolean,
+) {
+  return NAV_GROUPS_BY_AVAILABILITY[
+    `${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpGatewayEnvironment ? 1 : 0}`
+  ]!;
 }
+
+const navGroupsWithout = (hidden: ReadonlySet<string>) =>
+  ALL_SETTINGS_NAV_GROUPS.map((group) => ({
+    ...group,
+    paths: group.paths.filter((path) => !hidden.has(path)),
+  }));
+
+/** Built once per combination, so the sidebar gets a stable list. */
+const NAV_GROUPS_BY_AVAILABILITY: Readonly<Record<string, ReturnType<typeof navGroupsWithout>>> = {
+  "11": navGroupsWithout(new Set()),
+  "10": navGroupsWithout(new Set(["/settings/tools"])),
+  "01": navGroupsWithout(new Set(["/settings/secrets"])),
+  "00": navGroupsWithout(new Set(["/settings/secrets", "/settings/tools"])),
+};
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
   return `keybinding-${command}` as const;
@@ -216,7 +242,7 @@ export function sourceControlHostSettingsSearchId(kind: string) {
 }
 
 /** Each host's own settings: its accounts and token, or the fields of its settings form. */
-export function sourceControlHostSearchItems(
+function sourceControlHostSearchItems(
   definitions: ReadonlyArray<SourceControlDefinition>,
 ): ReadonlyArray<
   SettingsSearchItem & { readonly id: ReturnType<typeof sourceControlHostSettingsSearchId> }
@@ -229,8 +255,8 @@ export function sourceControlHostSearchItems(
       {
         id: sourceControlHostSettingsSearchId(definition.kind),
         title: credentials
-          ? msg("{label} accounts and token", { label: definition.label })
-          : msg("{label} credentials", { label: definition.label }),
+          ? msg`${{ label: definition.label }} accounts and token`
+          : msg`${{ label: definition.label }} credentials`,
         to: "/settings/source-control" as const,
         searchTerms: [
           credentials
@@ -252,7 +278,7 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
   .flatMap((definition) => [definition.label, ...(definition.searchKeywords ?? [])])
   .join(" ");
 
-export const SETTINGS_SEARCH_ITEMS = [
+const SETTINGS_SEARCH_ITEMS = [
   {
     id: "storage-worktree-keep-when",
     targetId: "storage-worktrees",
@@ -278,6 +304,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/worktrees",
     scope: "project-defaults",
     searchTerms: [
+      msg("Delete worktrees with deleted threads"),
       msg(
         "disk storage automatic delete deleted archived threads old inactive merged settled unchanged worktrees retention days project inherit off custom",
       ),
@@ -312,7 +339,11 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "project-overview",
     title: msg("Project overview"),
     to: "/settings/projects",
-    searchTerms: [msg("name icon emoji image checkout remove delete")],
+    searchTerms: [
+      msg("Pin"),
+      msg("Pinned projects come first in project pickers."),
+      msg("name icon emoji image checkout remove delete"),
+    ],
   },
   {
     id: "default-model",
@@ -397,6 +428,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "sidebar-row-layout",
+    title: msg("Sidebar thread rows"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg(
+        "customize layout sidebar thread row card line branch worktree environment machine project pull request issues terminals agents hide move",
+      ),
+    ],
+  },
+  {
     id: "effort-display",
     title: msg("Effort display"),
     to: "/settings/appearance",
@@ -475,6 +516,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("combine matching repositories environments sidebar")],
   },
   {
+    id: "navigation-entries",
+    title: msg("Navigation entries"),
+    to: "/settings/general",
+    searchTerms: [msg("hide show sidebar tabs pull requests issues usage")],
+  },
+  {
     id: "project-order",
     title: msg("Project order"),
     to: "/settings/general",
@@ -513,12 +560,26 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta folders project tree classic sidebar")],
   },
   {
+    id: "thread-groups",
+    title: msg("Thread groups"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("beta group related threads sidebar machines")],
+  },
+  {
     id: "boring-sidebar-multiline",
     title: msg("Two-line folder rows"),
     to: "/settings/labs",
     // Shown inside the boring sidebar row only while it is on, so search lands on the parent.
     targetId: "boring-sidebar",
     searchTerms: [msg("beta boring sidebar folder rows multiline branch pull request details")],
+  },
+  {
+    id: "thread-popout-windows",
+    title: msg("Thread pop-out windows"),
+    to: "/settings/labs",
+    searchTerms: [msg("beta popout pop out detach floating standalone thread window")],
+    desktopOnly: true,
   },
 
   {
@@ -555,21 +616,21 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "guest-links",
     title: msg("Guest links"),
     to: "/settings/labs",
-    scope: "environment",
+    scope: "environment-defaults",
     searchTerms: [msg("beta share guest invite link teammate watch t3 connect tunnel")],
   },
   {
     id: "linked-environments-beta",
     title: msg("Linked environments"),
     to: "/settings/labs",
-    scope: "environment",
+    scope: "environment-defaults",
     searchTerms: [msg("beta link another machine vps peer agents work there delegate")],
   },
   {
     id: "workflows-beta",
     title: msg("Workflows"),
     to: "/settings/labs",
-    scope: "environment",
+    scope: "environment-defaults",
     searchTerms: [msg("beta workflow durable runs automation steps schedule webhook folder")],
   },
   {
@@ -578,21 +639,28 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     // Shown only while workflows are on, so search lands on the switch that turns them on.
     targetId: "workflows-beta",
-    scope: "environment",
+    scope: "environment-defaults",
     searchTerms: [msg("workflow history retention delete old skipped runs webhook")],
   },
   {
     id: "prompt-suggestions-beta",
     title: msg("Suggest next prompt"),
     to: "/settings/labs",
-    scope: "environment",
+    scope: "environment-defaults",
     searchTerms: [msg("beta tab autocomplete predict next message claude codex ghost text")],
+  },
+  {
+    id: "mcp-gateway-beta",
+    title: msg("MCP gateway"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [msg("beta mcp server gateway sign in oauth token claude codex connector proxy")],
   },
   {
     id: "simlock-hosts",
     title: msg("Simlock device hosts (alpha)"),
     to: "/settings/labs",
-    scope: "environment",
+    scope: "environment-defaults",
     searchTerms: [
       msg("beta alpha simlock callstack simulator emulator ios android pool lease gateway"),
     ],
@@ -613,6 +681,14 @@ export const SETTINGS_SEARCH_ITEMS = [
       msg(
         "send microphone audio dictation destination speech voice stt transcription environment machine consent privacy cloud OpenAI Grok OpenRouter",
       ),
+    ],
+  },
+  {
+    id: "read-aloud",
+    title: msg("Read aloud"),
+    to: "/settings/voice",
+    searchTerms: [
+      msg("tts text to speech speak read aloud Grok OpenRouter ElevenLabs voice playback"),
     ],
   },
   {
@@ -648,6 +724,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/voice",
     scope: "project-defaults",
     searchTerms: [
+      msg("Shared dictionary"),
       msg("speech voice transcription vocabulary shared dictionary team environment glossary"),
     ],
   },
@@ -680,7 +757,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "speech-post-processing",
     title: msg("Clean up transcripts"),
     to: "/settings/voice",
-    searchTerms: [msg("speech transcription polish clean provider prompt post-processing")],
+    searchTerms: [
+      msg("Cleanup"),
+      msg("speech transcription polish clean provider prompt post-processing"),
+    ],
   },
   {
     id: "speech-models",
@@ -1031,7 +1111,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "diagnostics",
     title: msg("Diagnostics"),
     to: "/settings/maintenance",
-    searchTerms: [msg("logs traces processes resource history failures spans cpu memory")],
+    searchTerms: [
+      msg("logs traces processes resource history failures spans cpu memory"),
+      msg("Live Processes"),
+      msg("Latest Failures"),
+      msg("Most Common Failures"),
+      msg("Slowest Spans"),
+      msg("Top Span Names"),
+    ],
   },
   {
     id: "agent-feedback",
@@ -1047,6 +1134,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "open-source-licenses",
     title: msg("Open source licenses"),
     to: "/settings/about",
+    searchTerms: [msg("Third-party notices")],
   },
   {
     id: "keybindings",
@@ -1099,6 +1187,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Providers"),
     to: "/settings/providers",
     searchTerms: [
+      msg("ChatGPT account"),
       msg(
         "agents cli codex claude cursor grok fx kiro opencode antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume",
       ),
@@ -1140,6 +1229,18 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "scheduled-tasks",
     title: msg("Scheduled tasks"),
     to: "/settings/scheduled-tasks",
+  },
+  {
+    id: "mcp-servers",
+    title: msg("MCP servers"),
+    to: "/settings/tools",
+    scope: "environment",
+    mcpGatewayOnly: true,
+    // One entry: Found in your agents is hidden from connections that can't add servers.
+    searchTerms: [
+      msg("tools mcp server add edit remove sign in sign out oauth gateway connector token revoke"),
+      msg("import mcp servers claude codex grok cursor kiro antigravity config"),
+    ],
   },
   {
     id: "agent-browser-access",
@@ -1288,6 +1389,8 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/source-control",
     scope: "environment-defaults",
     searchTerms: [
+      msg("Version Control"),
+      msg("Server environment"),
       `version control git ${SOURCE_CONTROL_HOST_TERMS} hosting integrations credentials scan server environment`,
     ],
   },
@@ -1321,6 +1424,7 @@ export const SETTINGS_SEARCH_ITEMS = [
       ),
     ],
     environmentOnly: true,
+    scope: "project-defaults",
   },
   {
     id: "follow-change-request-templates",
@@ -1330,6 +1434,7 @@ export const SETTINGS_SEARCH_ITEMS = [
       msg("repository pr pull request merge request change request description structure"),
     ],
     environmentOnly: true,
+    scope: "project-defaults",
   },
   {
     id: "source-control-writer-model",
@@ -1371,6 +1476,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "project-actions",
     title: msg("Actions"),
     to: "/settings/projects",
+    scope: "project-defaults",
     searchTerms: [msg("commands scripts setup run dev server checkout worktree t3.json import")],
   },
   {
@@ -1385,6 +1491,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/access",
     targetId: "connections-environment",
     searchTerms: [msg("machine glyph sidebar mac mini studio laptop desktop server cloud vm")],
+  },
+  {
+    id: "memory-only-client-storage",
+    title: msg("Memory-only client storage"),
+    to: "/settings/connections",
+    searchTerms: [
+      msg("privacy memory ephemeral temporary storage cache credentials drafts restart client"),
+    ],
+    desktopOnly: true,
   },
   {
     id: "local-environment",
@@ -1433,6 +1548,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("managed tunnel cloud other devices remote tunnels limit t3 chat")],
     desktopOnly: true,
     cloudOnly: true,
+  },
+  {
+    id: "mcp-url",
+    localEnvironmentOnly: true,
+    title: msg("MCP URL"),
+    to: "/settings/access",
+    targetId: "connections-environment",
+    searchTerms: [msg("outside agents chatgpt claude codex hosted bot oauth server address copy")],
   },
   {
     id: "connect-device-approval",
@@ -1516,6 +1639,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "sandboxes",
+    title: msg("Sandboxes"),
+    to: "/settings/sandboxes",
+    searchTerms: [
+      msg("sandbox e2b resource workspace pool guest darwin lease isolation repository command"),
+    ],
+  },
+  {
     id: "secret-providers",
     title: msg("Secret providers"),
     to: "/settings/secrets",
@@ -1561,33 +1692,35 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/source-control": "environment-defaults",
   "/settings/worktrees": "project-defaults",
   "/settings/connections": "connections",
+  "/settings/sandboxes": "connections",
   "/settings/access": "connections",
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
+  "/settings/tools": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,
   "/settings/archived": "project-defaults",
 };
 
-const RENAMED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {
-  "/settings/integrations": "/settings/browser",
-  "/settings/storage": "/settings/maintenance",
-  "/settings/beta": "/settings/labs",
-};
+const RENAMED_SETTINGS_PATHS: ReadonlyMap<string, SettingsPath> = new Map([
+  ["/settings/integrations", "/settings/browser"],
+  ["/settings/storage", "/settings/maintenance"],
+  ["/settings/beta", "/settings/labs"],
+]);
 const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/general",
   "/settings/appearance",
   "/settings/source-control",
   "/settings/connections",
-  ...Object.keys(RENAMED_SETTINGS_PATHS),
+  ...RENAMED_SETTINGS_PATHS.keys(),
 ]);
 // Section anchors that moved but are not search results themselves.
-const MOVED_SECTION_ANCHORS: Readonly<Record<string, SettingsPath>> = {
-  "authorized-clients": "/settings/access",
-  "text-generation": "/settings/threads",
-  about: "/settings/about",
-};
+const MOVED_SECTION_ANCHORS: ReadonlyMap<string, SettingsPath> = new Map([
+  ["authorized-clients", "/settings/access"],
+  ["text-generation", "/settings/threads"],
+  ["about", "/settings/about"],
+]);
 
 /** Where an old settings link now lives. Its anchor finds the page its row moved to. */
 export function movedSettingsPath(pathname: string, hash: string): SettingsPath | null {
@@ -1597,7 +1730,7 @@ export function movedSettingsPath(pathname: string, hash: string): SettingsPath 
     ? (items.find((item) => item.id === hash) ?? items.find((item) => item.targetId === hash))
     : undefined;
   const to =
-    anchored?.to ?? MOVED_SECTION_ANCHORS[hash] ?? RENAMED_SETTINGS_PATHS[pathname] ?? null;
+    anchored?.to ?? MOVED_SECTION_ANCHORS.get(hash) ?? RENAMED_SETTINGS_PATHS.get(pathname) ?? null;
   return to === pathname ? null : to;
 }
 
@@ -1671,7 +1804,7 @@ export function isSettingsSearchScopeAvailable(
 
 function searchableSetting(id: SettingsSearchItemId): {
   readonly id: string;
-  readonly title: string;
+  readonly title: string | Msg;
 } {
   const { id: anchorId, title } = SEARCH_ITEMS_BY_ID.get(id)!;
   return { id: anchorId, title };
@@ -1706,7 +1839,8 @@ export function filterAvailableSettingsSearchItems(
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
-      (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true),
+      (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
+      (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true),
   );
 }
 
@@ -1734,7 +1868,7 @@ function titleMatchRank(title: string, query: string, queryTokens: ReadonlyArray
 export function searchSettings(
   query: string,
   items: ReadonlyArray<SettingsSearchItem> = SETTINGS_SEARCH_ITEMS,
-  translate: (message: string) => string = (message) => message,
+  translate: (message: string | Msg) => string = mFallback,
 ): ReadonlyArray<SettingsSearchItem> {
   const normalizedQuery = normalizeSearchText(query);
   if (normalizedQuery.length === 0) return [];
@@ -1742,7 +1876,7 @@ export function searchSettings(
 
   return settingsForThisPlatform(items)
     .flatMap((item, index) => {
-      const title = normalizeSearchText(decodeMsg(item.title));
+      const title = normalizeSearchText(mFallback(item.title));
       // The title as displayed, so search also works in the active language.
       const displayedTitle = normalizeSearchText(translate(item.title));
       const navLabel = SETTINGS_NAV_LABELS[item.to];
@@ -1752,10 +1886,7 @@ export function searchSettings(
         normalizeSearchText(SETTINGS_SECTION_LABELS[item.to]),
         displayedTitle,
         normalizeSearchText(translate(SETTINGS_SECTION_LABELS[item.to])),
-        // Decode only the untranslated label: decodeMsg truncates a translation at its first colon.
-        normalizeSearchText(
-          displayedNavLabel === navLabel ? decodeMsg(navLabel) : displayedNavLabel,
-        ),
+        normalizeSearchText(displayedNavLabel),
         ...(item.searchTerms ?? []).map(normalizeSearchText),
         ...(item.searchTerms ?? []).map((term) => normalizeSearchText(translate(term))),
       ];

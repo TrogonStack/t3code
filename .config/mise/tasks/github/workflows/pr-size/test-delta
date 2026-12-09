@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+//MISE description="Comment on the pull request with how many test cases it adds or removes"
+// The repository is an ES module package; the shared code is CommonJS.
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+
+const { execFileSync } = require("node:child_process");
+const path = require("node:path");
+const lib = (name) => require(path.join(process.env.MISE_PROJECT_ROOT, ".config/mise/lib", name));
+const { createCore, createGithub, repoFromEnv } = lib("github-client.cjs");
+const { MARKER, countTestDelta, render } = lib("test-delta.cjs");
+
+// Reads the diff pr-size:label fetched; the PR's own commits are only diffed.
+async function main() {
+  const core = createCore();
+  const github = createGithub();
+  const repo = repoFromEnv();
+  const issueNumber = Number(process.env.PR_NUMBER);
+
+  const diff = execFileSync(
+    "git",
+    ["diff", "-U0", `${process.env.PR_BASE_SHA}...refs/remotes/pr-size/${issueNumber}`],
+    { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+  );
+  const delta = countTestDelta(diff);
+  const body = render(delta);
+  core.info(`PR #${issueNumber}: test cases ${JSON.stringify(delta.kinds)}, net ${delta.net}`);
+
+  const comments = await github.paginate(github.rest.issues.listComments, {
+    ...repo,
+    issue_number: issueNumber,
+  });
+  const existing = comments.find(
+    (comment) => comment.user?.type === "Bot" && comment.body?.startsWith(MARKER),
+  );
+  if (body && existing) {
+    if (existing.body !== body) {
+      await github.rest.issues.updateComment({ ...repo, comment_id: existing.id, body });
+    }
+  } else if (body) {
+    await github.rest.issues.createComment({ ...repo, issue_number: issueNumber, body });
+  } else if (existing) {
+    await github.rest.issues.deleteComment({ ...repo, comment_id: existing.id });
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

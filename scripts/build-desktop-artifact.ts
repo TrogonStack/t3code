@@ -15,6 +15,7 @@ import {
   type DirectoryRecord,
 } from "@electron/asar";
 
+import { resolveDesktopFork, type forkBranding } from "@t3tools/shared/desktopDistribution";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
@@ -32,6 +33,7 @@ import {
 import { applyWebBrandAssets } from "./apply-web-brand-assets.ts";
 import {
   BRAND_ASSET_PATHS,
+  FORK_BUNDLE_BANNER,
   resolveWebAssetBrandForChannel,
   type WebAssetBrand,
 } from "./lib/brand-assets.ts";
@@ -68,6 +70,14 @@ const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
 const BuildArch = Schema.Literals(["arm64", "x64", "universal"]);
+
+const configuredMacFork = (platform: typeof BuildPlatform.Type) =>
+  platform === "mac"
+    ? Config.String("T3CODE_DESKTOP_DISTRIBUTION").pipe(
+        Config.withDefault(""),
+        Effect.map(resolveDesktopFork),
+      )
+    : Effect.undefined;
 
 const WorkspaceConfig = Schema.Struct({
   catalog: Schema.optional(Schema.Record(Schema.String, Schema.String)),
@@ -973,7 +983,7 @@ interface StagePackageJson {
   readonly description: string;
   readonly license: string;
   readonly homepage: string;
-  readonly author: string;
+  readonly author?: string;
   readonly main: string;
   readonly build: Record<string, unknown>;
   readonly dependencies: Record<string, unknown>;
@@ -1121,6 +1131,12 @@ export const LINUX_CAPTURE_EXTRA_RESOURCES = [
 export const LINUX_BROWSER_SECRET_EXTRA_RESOURCES = [
   { from: "apps/desktop/prod-resources/browser-secret", to: "browser-secret" },
 ] as const;
+export const LINUX_REQUIRED_RESOURCE_EXECUTABLES = [
+  `resource-monitor/${resourceMonitorExecutableName("linux")}`,
+  "kde-capture/t3-kde-snap-shot",
+  "hyprland-capture/t3-hyprland-snap-shot",
+  "browser-secret/t3-browser-secret",
+] as const;
 export const MAC_APPLE_SPEECH_EXTRA_RESOURCES = [
   { from: "apps/desktop/prod-resources/apple-speech", to: "apple-speech" },
 ] as const;
@@ -1261,6 +1277,7 @@ function normalizePasskeyRpDomain(value: string): string {
 
 export function resolveMacPasskeySigningConfiguration(
   env: Readonly<Record<string, string | undefined>>,
+  appId = DESKTOP_APP_ID,
 ): MacPasskeySigningConfiguration {
   const teamId = env.T3CODE_APPLE_TEAM_ID?.trim().toUpperCase() ?? "";
   if (!APPLE_TEAM_ID_PATTERN.test(teamId)) {
@@ -1296,7 +1313,7 @@ export function resolveMacPasskeySigningConfiguration(
   }
 
   return {
-    appId: DESKTOP_APP_ID,
+    appId,
     teamId,
     rpDomains: uniqueRpDomains,
     provisioningProfilePath,
@@ -1429,10 +1446,9 @@ export function resolveFffNativeDependencies(
     );
   }
 
+  // Linux builds link glibc, so a musl host cannot start them and never loads fff's musl binary.
   return Object.fromEntries(
-    architectures.flatMap((architecture) =>
-      ["gnu", "musl"].map((libc) => [`@ff-labs/fff-bin-linux-${architecture}-${libc}`, version]),
-    ),
+    architectures.map((architecture) => [`@ff-labs/fff-bin-linux-${architecture}-gnu`, version]),
   );
 }
 
@@ -2113,6 +2129,10 @@ const NativeMarkerManifest = Schema.Struct({
   dependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   optionalDependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
+const decodeServerSourceMap = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ sources: Schema.Array(Schema.String) })),
+);
+
 const decodeNativeMarkerManifest = Schema.decodeUnknownOption(
   Schema.fromJsonString(NativeMarkerManifest),
 );
@@ -2677,6 +2697,44 @@ const stageWindowsIcons = Effect.fn("build-desktop-artifact.stageWindowsIcons")(
   yield* fs.copyFile(sourceIco, iconPath);
 });
 
+class DesktopBundleDistributionMismatchError extends Schema.TaggedError<DesktopBundleDistributionMismatchError>()(
+  "DesktopBundleDistributionMismatchError",
+  { component: Schema.Literals(["native app", "web client"]), expected: Schema.String },
+) {
+  override get message() {
+    return `The built ${this.component} does not match the requested ${this.expected} distribution. Rebuild without --skip-build.`;
+  }
+}
+
+const decodeWebManifest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ name: Schema.String })),
+);
+
+export const validateDesktopBundleDistribution = Effect.fn(
+  "desktopArtifact.validateDesktopBundleDistribution",
+)(function* (input: {
+  fork: typeof forkBranding | undefined;
+  mainBundle: string;
+  webManifest: string;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const header = yield* Effect.scoped(
+    fs
+      .open(input.mainBundle)
+      .pipe(Effect.flatMap((file) => file.readAlloc(FORK_BUNDLE_BANNER.length))),
+  );
+  const marked =
+    Option.isSome(header) && new TextDecoder().decode(header.value) === FORK_BUNDLE_BANNER;
+  const expected = input.fork?.id ?? "upstream";
+  if (marked !== Boolean(input.fork)) {
+    return yield* new DesktopBundleDistributionMismatchError({ component: "native app", expected });
+  }
+  const manifest = yield* decodeWebManifest(yield* fs.readFileString(input.webManifest));
+  if (manifest.name !== (input.fork?.name ?? "T3 Code")) {
+    return yield* new DesktopBundleDistributionMismatchError({ component: "web client", expected });
+  }
+});
+
 const validateBundledClientAssets = Effect.fn("build-desktop-artifact.validateBundledClientAssets")(
   function* (clientDir: string) {
     const fs = yield* FileSystem.FileSystem;
@@ -2818,12 +2876,15 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  fork?: typeof forkBranding,
 ) {
+  const productName = fork?.name ?? resolveDesktopProductName(version);
+  const artifactPrefix = fork?.name.replaceAll(/\s+/g, "-") ?? "T3-Code";
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
-    appId: DESKTOP_APP_ID,
-    productName: resolveDesktopProductName(version),
-    artifactName: "T3-Code-${version}-${arch}.${ext}",
+    appId: fork?.bundleId ?? DESKTOP_APP_ID,
+    productName,
+    artifactName: artifactPrefix + "-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
     // binary as Node, and that mode still accepts inspector flags.
@@ -2846,7 +2907,15 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     // Disable smart unpack so native packages' JS/metadata stay archived and avoid slowing NSIS with loose files.
     ...(platform === "win"
       ? { asar: { smartUnpack: false }, asarUnpack: [WINDOWS_NATIVE_ASAR_UNPACK_GLOB] }
-      : { asarUnpack: ["**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}"] }),
+      : {
+          asarUnpack: [
+            "**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}",
+            // Independent ZIP entries let the Mac updater reuse these assets across ASAR changes.
+            ...(platform === "mac"
+              ? ["apps/server/dist/client/assets/*.{otf,ttf,woff,woff2,glb}"]
+              : []),
+          ],
+        }),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
@@ -2859,7 +2928,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   const updateChannel = resolveDesktopUpdateChannel(version);
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
-  if (!isDesktopPreviewVersion(version)) {
+  if (!fork && !isDesktopPreviewVersion(version)) {
     const publishConfig = yield* resolveGitHubPublishConfig(updateChannel);
     if (publishConfig) {
       buildConfig.publish = [publishConfig];
@@ -2876,35 +2945,25 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac") {
     const path = yield* Path.Path;
     const repoRoot = yield* RepoRoot;
+    const displayName = fork?.name ?? "T3 Code";
     buildConfig.mac = {
-      target: target === "dmg" ? [target, "zip"] : [target],
+      target: target === "dmg" && !fork ? [target, "zip"] : [target],
       icon: "icon.icns",
       category: "public.app-category.developer-tools",
       extendInfo: {
         // macOS 26 offers Messages/Mail codes in every text field unless opted out.
         NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac: true,
-        NSLocalNetworkUsageDescription:
-          "T3 Code connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
-        NSCalendarsUsageDescription:
-          "Commands you run in T3 Code may need access to your calendars.",
-        NSCalendarsFullAccessUsageDescription:
-          "Commands you run in T3 Code may need to read and write your calendar events.",
-        NSCalendarsWriteOnlyAccessUsageDescription:
-          "Commands you run in T3 Code may need to add events to your calendars.",
-        NSScreenCaptureUsageDescription:
-          "T3 Code captures the active window when you use the window capture shortcut.",
-        NSCameraUsageDescription:
-          "T3 Code lets commands run by terminals and coding agents use the camera.",
-        NSMicrophoneUsageDescription:
-          "T3 Code lets commands run by terminals and coding agents use the microphone.",
-        NSAppleEventsUsageDescription:
-          "T3 Code lets commands run by terminals and coding agents control other apps.",
-        NSSpeechRecognitionUsageDescription:
-          "T3 Code transcribes your dictation on this Mac when you choose Apple Speech.",
-        NSRemovableVolumesUsageDescription:
-          "T3 Code reads project files you open from external drives.",
-        NSNetworkVolumesUsageDescription:
-          "T3 Code reads project files you open from network volumes.",
+        NSLocalNetworkUsageDescription: `${displayName} connects to devices on your local network for remote environments and commands run by terminals and coding agents.`,
+        NSCalendarsUsageDescription: `Commands you run in ${displayName} may need access to your calendars.`,
+        NSCalendarsFullAccessUsageDescription: `Commands you run in ${displayName} may need to read and write your calendar events.`,
+        NSCalendarsWriteOnlyAccessUsageDescription: `Commands you run in ${displayName} may need to add events to your calendars.`,
+        NSScreenCaptureUsageDescription: `${displayName} captures the active window when you use the window capture shortcut.`,
+        NSCameraUsageDescription: `${displayName} lets commands run by terminals and coding agents use the camera.`,
+        NSMicrophoneUsageDescription: `${displayName} lets commands run by terminals and coding agents use the microphone.`,
+        NSAppleEventsUsageDescription: `${displayName} lets commands run by terminals and coding agents control other apps.`,
+        NSSpeechRecognitionUsageDescription: `${displayName} transcribes your dictation on this Mac when you choose Apple Speech.`,
+        NSRemovableVolumesUsageDescription: `${displayName} reads project files you open from external drives.`,
+        NSNetworkVolumesUsageDescription: `${displayName} reads project files you open from network volumes.`,
         // macOS lists an app under Default web browser only when it opens web
         // pages as documents as well as http and https links (see protocols).
         CFBundleDocumentTypes: [
@@ -2940,8 +2999,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac" && target === "dmg") {
     buildConfig.dmg = {
       // Finder caches DMG backgrounds by volume name; give each installer its own.
-      title: `${resolveDesktopProductName(version)} ${version} Installer`,
-      background: `dmg/dmg-background-${updateChannel}.png`,
+      title: `${productName} ${version} Installer`,
+      ...(fork
+        ? { backgroundColor: "#ffffff" }
+        : { background: `dmg/dmg-background-${updateChannel}.png` }),
       window: {
         width: 640,
         // DMG bounds include Finder's 32px title bar; keep that artwork strip clear.
@@ -3647,22 +3708,132 @@ export class LinuxPackagedAppMissingError extends Schema.TaggedError<LinuxPackag
   }
 }
 
+export class LinuxPackagedPayloadValidationError extends Schema.TaggedError<LinuxPackagedPayloadValidationError>()(
+  "LinuxPackagedPayloadValidationError",
+  {
+    packagedAppDir: Schema.String,
+    targetArch: Schema.String,
+    missingFiles: Schema.Array(Schema.String),
+    wrongArchitectureFiles: Schema.Array(Schema.String),
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    const problems = [
+      ...this.missingFiles.map((file) => `missing ${file}`),
+      ...this.wrongArchitectureFiles.map((file) => `not built for ${this.targetArch}: ${file}`),
+    ];
+    return problems.length === 0
+      ? `Linux packaged payload at ${this.packagedAppDir} could not be validated.`
+      : `Linux packaged payload at ${this.packagedAppDir} is invalid:\n  ${problems.join("\n  ")}`;
+  }
+}
+
+const LINUX_ELF_MACHINES = { x64: 0x3e, arm64: 0xb7 } as const;
+
+/** Returns ELF e_machine, or undefined when the file is not ELF. */
+const readElfMachine = Effect.fn("desktopArtifact.readElfMachine")(function* (filePath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const header = yield* Effect.scoped(
+    fs.open(filePath).pipe(Effect.flatMap((file) => file.readAlloc(20))),
+  );
+  if (Option.isNone(header)) return undefined;
+  const bytes = header.value;
+  if (
+    bytes.length < 20 ||
+    bytes[0] !== 0x7f ||
+    bytes[1] !== 0x45 ||
+    bytes[2] !== 0x4c ||
+    bytes[3] !== 0x46
+  ) {
+    return undefined;
+  }
+  // EI_DATA 2 is big-endian.
+  return bytes[5] === 2 ? (bytes[18]! << 8) | bytes[19]! : bytes[18]! | (bytes[19]! << 8);
+});
+
 export const validateLinuxPackagedPayload = Effect.fn(
   "desktopArtifact.validateLinuxPackagedPayload",
 )(function* (input: { readonly stageDistDir: string; readonly verbose?: boolean }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const asarPaths = (yield* fs.readDirectory(input.stageDistDir))
-    .filter((entry) => entry.startsWith("linux") && entry.endsWith("-unpacked"))
-    .map((entry) => path.join(input.stageDistDir, entry, "resources/app.asar"));
-  if (asarPaths.length === 0) {
+  const hostArch = yield* HostProcess.Architecture;
+  const appDirs = (yield* fs.readDirectory(input.stageDistDir)).filter(
+    (entry) => entry.startsWith("linux") && entry.endsWith("-unpacked"),
+  );
+  if (appDirs.length === 0) {
     return yield* new LinuxPackagedAppMissingError({ stageDistDir: input.stageDistDir });
   }
-  for (const asarPath of asarPaths) {
-    yield* verifyPackagedBundleIsSelfContained({ asarPath, verbose: input.verbose ?? false });
+  for (const appDir of appDirs) {
+    const packagedAppDir = path.join(input.stageDistDir, appDir);
+    // electron-builder names the x64 output linux-unpacked and others linux-<arch>-unpacked.
+    const targetArch =
+      appDir === "linux-unpacked" ? "x64" : appDir.slice("linux-".length, -"-unpacked".length);
+    const expectedMachine =
+      targetArch === "x64" || targetArch === "arm64" ? LINUX_ELF_MACHINES[targetArch] : undefined;
+    const resourcesDir = path.join(packagedAppDir, "resources");
+    const asarPath = path.join(resourcesDir, "app.asar");
+    const invalid = (fields: {
+      readonly missingFiles?: readonly string[];
+      readonly wrongArchitectureFiles?: readonly string[];
+      readonly cause?: unknown;
+    }) =>
+      new LinuxPackagedPayloadValidationError({
+        packagedAppDir,
+        targetArch,
+        missingFiles: fields.missingFiles ?? [],
+        wrongArchitectureFiles: fields.wrongArchitectureFiles ?? [],
+        ...(fields.cause === undefined ? {} : { cause: fields.cause }),
+      });
+    if (expectedMachine === undefined) {
+      return yield* invalid({ cause: new Error(`Unsupported Linux architecture ${targetArch}`) });
+    }
+
+    const unpackedFiles = yield* Effect.try({
+      try: () => collectUnpackedAsarFiles(getRawHeader(asarPath).header),
+      catch: (cause) => invalid({ cause }),
+    });
+    const missingFiles: string[] = [];
+    const wrongArchitectureFiles: string[] = [];
+    const checkFile = Effect.fn(function* (relativePath: string, mustBeElf: boolean) {
+      const filePath = path.join(resourcesDir, ...relativePath.split("/"));
+      const stat = yield* fs.stat(filePath).pipe(Effect.orElseSucceed(() => null));
+      if (stat?.type !== "File") {
+        missingFiles.push(relativePath);
+        return;
+      }
+      const machine = yield* readElfMachine(filePath).pipe(
+        Effect.mapError((cause) => invalid({ cause })),
+      );
+      if (machine === undefined ? !mustBeElf : machine === expectedMachine) return;
+      // node-gyp-build picks prebuilds/<platform>-<arch>/ at runtime, so packages ship every arch's.
+      const machineArch = Object.entries(LINUX_ELF_MACHINES).find(([, m]) => m === machine)?.[0];
+      if (machineArch !== undefined && relativePath.includes(`/prebuilds/linux-${machineArch}/`)) {
+        return;
+      }
+      wrongArchitectureFiles.push(relativePath);
+    });
+    for (const unpackedFile of unpackedFiles) {
+      yield* checkFile(`app.asar.unpacked/${unpackedFile}`, false);
+    }
+    for (const helper of LINUX_REQUIRED_RESOURCE_EXECUTABLES) {
+      yield* checkFile(helper, true);
+    }
+    if (missingFiles.length > 0 || wrongArchitectureFiles.length > 0) {
+      return yield* invalid({ missingFiles, wrongArchitectureFiles });
+    }
+
+    // The probe runs the server on the host Node, which cannot load another arch's natives.
+    if (targetArch === hostArch) {
+      yield* verifyPackagedBundleIsSelfContained({ asarPath, verbose: input.verbose ?? false });
+    } else {
+      yield* Effect.log(
+        `[desktop-artifact] Skipped the bundle self-check for ${targetArch} on a ${hostArch} host.`,
+      );
+    }
   }
   yield* Effect.log(
-    `[desktop-artifact] Validated Linux payload (${String(asarPaths.length)} app bundle(s)).`,
+    `[desktop-artifact] Validated Linux payload (${String(appDirs.length)} app bundle(s)).`,
   );
 });
 
@@ -3744,6 +3915,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   const appVersion =
     options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
+  const fork = yield* configuredMacFork(options.platform);
   const iconAssets = resolveDesktopBuildIconAssets(appVersion);
   const commitHash = yield* resolveGitCommitHash(repoRoot);
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
@@ -3781,16 +3953,19 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   // Inlined native loaders resolve relative to the bundle and can silently fall back to slower JS; reject them.
   {
-    const chunkNames = (yield* fs.readDirectory(distDirs.serverDist)).filter((entry) =>
-      entry.endsWith(".mjs"),
+    // The bundle is minified, so its module paths survive only in the source maps.
+    const sourceMapNames = (yield* fs.readDirectory(distDirs.serverDist)).filter((entry) =>
+      entry.endsWith(".mjs.map"),
     );
-    let totalRegions = 0;
+    let totalModules = 0;
     const inlined = new Set<string>();
     const inlinedPackages = new Set<string>();
-    for (const chunkName of chunkNames) {
-      const source = yield* fs.readFileString(path.join(distDirs.serverDist, chunkName));
-      const scan = findInlinedExternalPackages(source);
-      totalRegions += scan.regionCount;
+    for (const sourceMapName of sourceMapNames) {
+      const sourceMap = yield* decodeServerSourceMap(
+        yield* fs.readFileString(path.join(distDirs.serverDist, sourceMapName)),
+      );
+      const scan = findInlinedExternalPackages(sourceMap.sources);
+      totalModules += scan.moduleCount;
       for (const name of scan.inlined) inlined.add(name);
       for (const name of scan.inlinedPackages) inlinedPackages.add(name);
     }
@@ -3799,10 +3974,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         packages: [...inlined].sort(),
       });
     }
-    // Zero regions means the marker scan failed, not that the bundle is clean.
-    if (totalRegions === 0) {
+    // Zero modules means the scan failed (no source maps), not that the bundle is clean.
+    if (totalModules === 0) {
       return yield* new InlinedExternalPackageError({
-        packages: ["<no module regions found; the bundle scan needs updating>"],
+        packages: ["<no source-mapped modules found; the bundle scan needs updating>"],
       });
     }
     const nativeInlined: string[] = [];
@@ -3831,9 +4006,18 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
-  const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
-  yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
-  yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
+  if (fork || options.skipBuild) {
+    yield* validateDesktopBundleDistribution({
+      fork,
+      mainBundle: path.join(distDirs.desktopDist, "main.cjs"),
+      webManifest: path.join(distDirs.serverDist, "client/manifest.webmanifest"),
+    });
+  }
+  if (!fork) {
+    const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
+    yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
+    yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
+  }
   yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
 
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
@@ -3843,7 +4027,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   yield* Effect.log("[desktop-artifact] Staging release app...");
   yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));
-  yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
+  if (fork) {
+    yield* fs.makeDirectory(stageResourcesDir, { recursive: true });
+  } else {
+    yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
+  }
   if (options.platform === "linux") {
     const extensionDir = path.join(stageAppDir, "apps/desktop/gnome-extension");
     yield* fs.makeDirectory(extensionDir, { recursive: true });
@@ -3854,7 +4042,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       );
     }
   }
-  if (options.platform === "mac" && options.target === "dmg") {
+  if (!fork && options.platform === "mac" && options.target === "dmg") {
     yield* stageDesktopDmgBackground(
       stageResourcesDir,
       resolveDesktopUpdateChannel(appVersion),
@@ -3900,7 +4088,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     options.platform,
     stageResourcesDir,
     {
-      macIconPng: path.join(repoRoot, iconAssets.macIconPng),
+      macIconPng: path.join(repoRoot, fork?.iconPath ?? iconAssets.macIconPng),
       linuxIconPng: path.join(repoRoot, iconAssets.linuxIconPng),
       windowsIconIco: path.join(repoRoot, iconAssets.windowsIconIco),
     },
@@ -3914,7 +4102,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const configuredMacPasskeySigning =
     options.platform === "mac" && options.signed
       ? yield* Effect.try({
-          try: () => resolveMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
+          try: () =>
+            resolveMacPasskeySigningConfiguration(
+              loadRepoEnv({ repoRoot }),
+              fork?.bundleId ?? DESKTOP_APP_ID,
+            ),
           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
         })
       : undefined;
@@ -3977,11 +4169,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
     private: true,
     packageManager: rootPackageJson.packageManager,
-    description:
-      "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+    description: fork
+      ? "An unofficial desktop app for working with coding agents."
+      : "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
     license: "MIT",
-    homepage: "https://t3.codes",
-    author: "T3 Tools",
+    ...(fork
+      ? { homepage: fork.repositoryUrl }
+      : { homepage: "https://t3.codes", author: "T3 Tools" }),
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
       options.platform,
@@ -3998,6 +4192,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
+      fork,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4169,12 +4364,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       verbose: options.verbose,
     });
   }
-  // The probe runs on the host Node, so a cross-arch build skips it.
-  if (
-    options.platform === "linux" &&
-    hostPlatform === "linux" &&
-    options.arch === (yield* HostProcess.Architecture)
-  ) {
+  if (options.platform === "linux") {
     yield* validateLinuxPackagedPayload({ stageDistDir, verbose: options.verbose });
   }
   // x64 builds on arm64 runners; the arm64 check covers the shared JS bundle.

@@ -12,6 +12,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
+import * as WorkspaceHostAccess from "../workspace/WorkspaceHostAccess.ts";
 import * as CheckpointCapture from "./CheckpointCaptureService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -80,14 +81,14 @@ const make = Effect.gen(function* () {
           (cause) => new RunFinalizationError({ ...input, operation: "capture-checkpoint", cause }),
         ),
       );
-    const projection = yield* projections
-      .getCheckpointContext(input.threadId)
+    const refresh = yield* projections
+      .getCheckpointRefresh(input.threadId, input.runId)
       .pipe(
         Effect.mapError(
           (cause) => new RunFinalizationError({ ...input, operation: "refresh-workspace", cause }),
         ),
       );
-    const cwd = projection.checkpointScopes.find((scope) => scope.id === input.scopeId)?.cwd;
+    const cwd = refresh.scopes.find((scope) => scope.id === input.scopeId)?.cwd;
     if (cwd !== undefined) {
       // The refresh only updates the display, so the thread's next turn must not wait for it.
       // Never replaced by a newer one: back-to-back turns would interrupt each before it publishes.
@@ -102,16 +103,7 @@ const make = Effect.gen(function* () {
         FiberSet.run(refreshes),
       );
     }
-    const repositoryScopeIds = new Set(
-      projection.checkpoints.flatMap((checkpoint) =>
-        checkpoint.runId === input.runId ? [checkpoint.scopeId] : [],
-      ),
-    );
-    const cwds = projection.checkpointScopes.flatMap((scope) =>
-      typeof scope.repositoryPath === "string" && repositoryScopeIds.has(scope.id)
-        ? [scope.cwd]
-        : [],
-    );
+    const cwds = refresh.scopes.flatMap((scope) => (scope.hasCheckpointForRun ? [scope.cwd] : []));
     if (cwds.length > 0) yield* observer.refreshRepositories({ threadId: input.threadId, cwds });
   });
   return RunFinalizationService.of({ finalize });
@@ -164,7 +156,10 @@ export const layerObserver = Layer.effect(
         yield* Effect.forEach(
           cwds,
           (cwd) =>
-            vcsStatus.refreshLocalStatus(cwd).pipe(
+            Effect.gen(function* () {
+              if (!(yield* WorkspaceHostAccess.isHostPath(cwd, "subtree"))) return;
+              yield* vcsStatus.refreshLocalStatus(cwd);
+            }).pipe(
               Effect.catch((error) =>
                 Effect.logWarning("failed to refresh repository status after run completion", {
                   threadId,
@@ -178,6 +173,8 @@ export const layerObserver = Layer.effect(
       }),
       refresh: Effect.fn("RunFinalizationService.refresh")(
         function* ({ cwd, threadId, runId }) {
+          // Guest status subscriptions read through their owning lease.
+          if (!(yield* WorkspaceHostAccess.isHostPath(cwd, "subtree"))) return;
           const [, local] = yield* Effect.all(
             [workspaceEntries.refresh(cwd, "passive"), vcsStatus.refreshLocalStatus(cwd)],
             { concurrency: "unbounded" },

@@ -1,0 +1,81 @@
+name: Fork desktop release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/release-please-config.json
+      - .github/release-please-manifest.json
+
+concurrency:
+  group: fork-desktop-release
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+
+jobs:
+  request:
+    if: github.repository == 'TrogonStack/t3code' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.calver.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            .github
+            .config/mise/lib
+            .config/mise/tasks/github/workflows/fork-desktop-release
+          persist-credentials: false
+      - name: Install mise
+        uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+        with:
+          install: false
+          cache: false
+      - id: calver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: mise run github:workflows:fork-desktop-release:request-version
+
+  release-please:
+    needs: request
+    if: needs.request.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: github-app-releaser
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Google Cloud auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: ${{ secrets.RELEASER_PROJECT_ID }}
+          workload_identity_provider: ${{ secrets.RELEASER_WORKLOAD_IDENTITY_PROVIDER }}
+      - name: Releaser key
+        id: releaser_key
+        uses: google-github-actions/get-secretmanager-secrets@bc9c54b29fdffb8a47776820a7d26e77b379d262 # v3.0.0
+        with:
+          secrets: |-
+            private_key:${{ secrets.RELEASER_PRIVATE_KEY_SECRET }}
+      - name: Releaser token
+        id: releaser
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASER_APP_CLIENT_ID }}
+          private-key: ${{ steps.releaser_key.outputs.private_key }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - uses: TrogonStack/github-actions/actions/release-please@ff564582a7aace69d2a6a6dea0cb91e2da158b28 # release-please@v0.5.1
+        with:
+          token: ${{ steps.releaser.outputs.token }}

@@ -39,6 +39,7 @@ With `origin` on the mirror, use `src` instead of `gh`. PRs into `main` still me
 ## Running dev servers
 
 - `vp run dev` (server + web), `vp run dev:desktop` (Electron), `vp run dev:server`, `vp run dev:web`. See [apps/mobile/README.md](../../apps/mobile/README.md) for mobile.
+- To hot reload a trusted worktree in the desktop app you already have open, run `vp run dev:web` in that worktree and paste its **Local** URL into **View → Use Custom Frontend…**. This starts only Vite. The checkout needs the desktop frontend plugin in its Vite config and a compatible desktop bridge and server API. Leave T3 Connect settings unset to inherit the desktop build’s public configuration. See [custom frontends](../user/custom-frontends.md) for LAN and Tailscale setup, verification and recovery.
 - Pass flags directly after the task name (e.g. `vp run dev --home-dir /tmp/t3code-dev`, `--browser`).
 - **State and ports:** Linked worktrees default to `<worktree>/.t3/userdata` (outranking `T3CODE_HOME`) and seed on first start from a read-only snapshot of `~/.t3/userdata/statev2.sqlite` when it is at most 500 MiB (`--no-seed` or `T3CODE_DEV_SEED=0` skips; `vp run migrate-dev-db` refreshes manually). Plain clones and the main checkout default to `~/.t3/dev`. Never point a dev server at `~/.t3/userdata`. Read actual ports from `[dev-runner]` output (`T3CODE_PORT_OFFSET` / `T3CODE_DEV_INSTANCE` override).
 - **Resource monitor:** First start builds `native/resource-monitor` via Cargo when missing; without Rust, dev starts without process telemetry.
@@ -50,6 +51,48 @@ With `origin` on the mirror, use `src` instead of `gh`. PRs into `main` still me
 ### Replay provider
 
 `vp run dev` registers `Replay (dev)` ([dev-replay-agent.ts](../../apps/server/scripts/dev-replay-agent.ts)), a local ACP agent that streams recorded transcripts without calling a paid model. Add scenarios under `SCENARIOS` pointing at a generic ACP fixture (`registry_transcript.ndjson`) or a file in `apps/server/scripts/dev-replay`.
+
+### TrogoN workspace slots (fork)
+
+To use a host workspace pool for a project, install `trogon-sandbox-workspace-slots` for the account that runs the T3 server and initialize a pool with its `init` command. Set `T3CODE_MANAGED_WORKSPACE_CONFIG` on the server to the absolute path of an operator-controlled JSON file:
+
+```json
+{
+  "projects": [
+    {
+      "projectRoot": "/Volumes/Projects/example",
+      "binary": "/usr/local/bin/trogon-sandbox-workspace-slots",
+      "poolConfig": "/Volumes/Workspaces/example-pool.json",
+      "repository": "example"
+    }
+  ]
+}
+```
+
+Use the project's canonical repository path and an alias from the pool configuration. A new worktree thread that starts from the remote can reserve a standalone checkout when it needs a full checkout of a single repository. Requests for local commits, sparse checkouts, and repositories with submodules continue through the regular Git worktree path. With the configuration above, the agent runs on the T3 server host. Deleting the checkout releases the reservation so another thread can use the slot.
+
+To run the agent in a native Darwin guest, register an ACP Registry provider instance in T3 and add a `guest` object to the project entry.
+
+```json
+{
+  "guest": {
+    "binary": "/usr/local/bin/sandbox",
+    "profile": "darwin-worker",
+    "image": "registry.example/sandbox/darwin@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "providerInstanceId": "acpRegistry-darwin",
+    "command": "/usr/local/bin/opencode",
+    "gitCommand": "/usr/local/bin/git",
+    "args": ["acp"],
+    "modelRelay": true
+  }
+}
+```
+
+Use the configured T3 provider instance for the thread. The sandbox profile points to the worker's gateway and tenant, and the pinned image supplies the provider command and its server configuration. Enable `modelRelay` when the guest uses the worker's tenant-scoped model relay. Guest pools are dedicated to guest execution. Restart the T3 server after editing the operator configuration.
+
+Set `gitCommand` to the absolute Git executable in the pinned image to enable thread-scoped Git status. Enable structured file operations on the Darwin image to browse, read, and edit workspace files from T3. These operations use the live lease owned by the thread.
+
+Guest slots support provider turns over ACP. Host-side terminals, project setup, and checkpoints are disabled for guest slots. T3 confirms deletion of the guest lease before releasing its slot when you remove the workspace.
 
 ### Reusable dev credential
 
@@ -64,7 +107,7 @@ Restart `vp run dev --share` and open its printed pairing URL once per browser p
 
 ## Checks
 
-- `vp run check:changed` — CI's fast checks for your branch (format, lint, knip, affected typechecks, nearby tests, and React Compiler coverage).
+- `vp run check:changed` — CI's fast checks for your branch (format, lint, knip, i18n catalogs, affected typechecks, nearby tests, and React Compiler coverage).
 - Focused iteration: `vp test run <files>`, `vp lint <files>`, `vp run --filter <pkg> typecheck`, `vp run knip:check`, `vp run lint:mobile`.
 - `apps/web` uses real Chromium (`*.browser.test.{ts,tsx}`) for DOM/React tests (no jsdom) and Node for `*.test.ts`.
 - Typechecking uses `effect-tsgo tsrs --noEmit` (`@effect/tsgo`), not `typescript` (except `apps/marketing` for Astro). On Windows, open the workspace through WSL for VS Code's `.vscode/tsdk/tsgo`.

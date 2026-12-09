@@ -19,7 +19,7 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
-import { projectScriptTerminalInput } from "@t3tools/shared/projectScripts";
+import { closeOnSuccessCommand, projectScriptTerminalInput } from "@t3tools/shared/projectScripts";
 import { type SetStateAction } from "react";
 import {
   isAtomCommandInterrupted,
@@ -226,13 +226,14 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     const targetCwd = options?.cwd ?? gitCwd ?? activeProject.workspaceRoot;
     const reusableTerminalId =
       script.stopOnSettle ||
+      script.closeOnSuccess ||
       options?.preferNewTerminal ||
       !canReuseTerminal ||
       !readEnvironmentScope(environmentId, AuthTerminalReadScope)
         ? null
         : findReusableProjectScriptTerminal({
-            // Server sessions cover drawer terminals this client has not opened yet, such as a
-            // worktree setup shell; the helper drops the panel-owned ones.
+            // Server sessions cover drawer terminals this client has not opened yet, such as one
+            // another window started; the helper drops panel-owned and setup-script shells.
             drawerTerminalIds: [
               ...new Set([...terminalUiState.terminalIds, ...activeServerOrderedTerminalIds]),
             ],
@@ -275,8 +276,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         const error = squashAtomCommandFailure(openResult);
         setThreadError(
           activeThreadId,
-          thrownErrorMessage(error, m) ??
-            m(msg('Failed to run script "{name}".', { name: script.name })),
+          thrownErrorMessage(error, m) ?? m(msg`Failed to run script "${{ name: script.name }}".`),
         );
       }
       return;
@@ -285,8 +285,8 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     const writeResult = await terminalActions.writeToTerminal(
       targetTerminalId,
       options?.shellHistory === "preserve"
-        ? `${script.command}\r`
-        : projectScriptTerminalInput(script.command),
+        ? `${script.closeOnSuccess ? closeOnSuccessCommand(script.command) : script.command}\r`
+        : projectScriptTerminalInput(script.command, { closeOnSuccess: script.closeOnSuccess }),
     );
     if (!writeResult) return;
     if (writeResult._tag === "Failure") {
@@ -294,8 +294,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         const error = squashAtomCommandFailure(writeResult);
         setThreadError(
           activeThreadId,
-          thrownErrorMessage(error, m) ??
-            m(msg('Failed to run script "{name}".', { name: script.name })),
+          thrownErrorMessage(error, m) ?? m(msg`Failed to run script "${{ name: script.name }}".`),
         );
       }
       return;

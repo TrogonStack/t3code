@@ -4,8 +4,8 @@ import {
   type KeybindingCommand,
   type ProjectId,
   type ProjectScript,
+  type ServerSettings,
 } from "@t3tools/contracts";
-import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Schema from "effect/Schema";
 const isScriptRunCommand = Schema.is(SCRIPT_RUN_COMMAND_PATTERN);
@@ -18,6 +18,7 @@ export interface ProjectScriptInput {
   readonly waitForSetup: boolean;
   readonly runOnSettle: boolean;
   readonly stopOnSettle?: boolean;
+  readonly closeOnSuccess?: boolean;
   readonly previewUrl: Exclude<ProjectScript["previewUrl"], undefined> | null;
   readonly autoOpenPreview: boolean;
 }
@@ -32,6 +33,7 @@ export function buildProjectScript(id: string, input: ProjectScriptInput): Proje
     ...(input.runOnWorktreeCreate && input.waitForSetup ? { async: false } : {}),
     ...(input.runOnSettle ? { runOnSettle: true } : {}),
     ...(input.stopOnSettle ? { stopOnSettle: true } : {}),
+    ...(input.closeOnSuccess ? { closeOnSuccess: true } : {}),
     ...(input.previewUrl === null
       ? {}
       : {
@@ -86,7 +88,7 @@ export function projectScriptIdFromCommand(command: string): string | null {
 
 /** Shortcuts are keyed by script id per environment, so new ids must avoid every project's. */
 export function projectScriptIdsInEnvironment(
-  settings: UnifiedSettings,
+  settings: ServerSettings,
   environmentProjects: ReadonlyArray<{ id: ProjectId; scripts: readonly ProjectScript[] }>,
 ): string[] {
   return [

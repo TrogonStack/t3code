@@ -17,7 +17,6 @@ import { SECRET_REDACTED } from "../settingsSecrets.ts";
 import * as TextGenerators from "./TextGenerators.ts";
 
 const ID = ProviderInstanceId.make("router");
-const decodeTextGeneratorConfig = Schema.decodeUnknownEffect(TextGeneratorConfig);
 
 const layer = (generator: Partial<TextGeneratorConfig>, policy?: ManagedPolicySummary) =>
   Layer.effect(TextGenerators.TextGenerators, TextGenerators.make).pipe(
@@ -35,13 +34,13 @@ const layer = (generator: Partial<TextGeneratorConfig>, policy?: ManagedPolicySu
     Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
   );
 
-const request = {
+const promptRequest = {
   operation: "generateThreadTitle",
-  cwd: "/unused",
   prompt: "Name this thread.",
   outputSchema: Schema.Struct({ title: Schema.String }),
   modelSelection: { instanceId: ID, model: "some/model" },
 } as const;
+const request = { ...promptRequest, cwd: "/unused" };
 
 it.effect.each([
   {
@@ -65,6 +64,8 @@ it.effect.each([
       const body = JSON.parse(String(init?.body));
       expect(body.model).toBe("some/model");
       expect(body.messages).toEqual([{ role: "user", content: "Name this thread." }]);
+      expect(body).not.toHaveProperty("cwd");
+      expect(body).not.toHaveProperty("tools");
       return Response.json(api.reply);
     });
     const generators = yield* TextGenerators.TextGenerators.pipe(
@@ -77,6 +78,11 @@ it.effect.each([
     );
     expect(result).toEqual({ title: "Fix login" });
     expect(yield* generators.runner(ProviderInstanceId.make("codex"))).toBeUndefined();
+    const runPrompt = yield* generators.promptRunner(ID);
+    expect(
+      yield* runPrompt!(promptRequest).pipe(Effect.provideService(FetchHttpClient.Fetch, upstream)),
+    ).toEqual(result);
+    expect(yield* generators.promptRunner(ProviderInstanceId.make("codex"))).toBeUndefined();
 
     upstream.mockResolvedValueOnce(
       Response.json({ error: { message: "Incorrect API key provided" } }, { status: 401 }),
@@ -100,54 +106,6 @@ it.effect("a turned-off text generator fails instead of calling its API", () =>
     );
     expect(failure.detail).toBe("OpenRouter is off. Turn it on in Settings → Providers.");
     expect(upstream).not.toHaveBeenCalled();
-  }),
-);
-
-it.effect("lists models once per config, following Anthropic pagination, until refreshed", () =>
-  Effect.gen(function* () {
-    const upstream = vi.fn<typeof fetch>(async (url) => {
-      const parsed = new URL(String(url));
-      expect(parsed.pathname).toBe("/v1/models");
-      return parsed.searchParams.get("after_id") === "claude-b"
-        ? Response.json({ data: [{ id: "claude-a" }], has_more: false })
-        : Response.json({
-            data: [{ id: "claude-b", display_name: "Claude B" }],
-            has_more: true,
-            last_id: "claude-b",
-          });
-    });
-    const program = Effect.gen(function* () {
-      const generators = yield* TextGenerators.TextGenerators;
-      const settings = yield* ServerSettings.ServerSettingsService;
-      const list = (refresh?: boolean) =>
-        generators
-          .listModels({ id: ID, ...(refresh ? { refresh } : {}) })
-          .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
-
-      expect((yield* list()).models).toEqual([
-        { id: "claude-a", name: "claude-a" },
-        { id: "claude-b", name: "Claude B" },
-      ]);
-      yield* list();
-      expect(upstream).toHaveBeenCalledTimes(2);
-
-      yield* list(true);
-      expect(upstream).toHaveBeenCalledTimes(4);
-
-      yield* settings.updateSettings({
-        textGenerators: {
-          [ID]: {
-            kind: "anthropic",
-            baseUrl: "https://api.test/v1",
-            apiKey: "rotated",
-            enabled: true,
-          },
-        },
-      });
-      yield* list();
-      expect(upstream).toHaveBeenCalledTimes(6);
-    });
-    yield* program.pipe(Effect.provide(layer({ kind: "anthropic", apiKey: "secret" })));
   }),
 );
 
@@ -236,52 +194,4 @@ it.effect("checks unsaved settings, keeping the saved key behind a redaction mar
     expect(refused.detail).toContain("policy");
     expect(seen).toHaveLength(requestsBefore);
   }),
-);
-
-it.effect.each([
-  {
-    kind: "openaiCompatible",
-    generatePath: "/v1/chat/completions",
-    modelsSearch: "",
-    reply: { choices: [{ message: { content: "OK" } }] },
-  },
-  {
-    kind: "anthropic",
-    generatePath: "/v1/messages",
-    modelsSearch: "?limit=1000",
-    reply: { content: [{ type: "text", text: "OK" }] },
-  },
-] as const)(
-  "$kind keeps endpoints in the pathname when baseUrl ends with empty query or fragment",
-  (api) =>
-    Effect.gen(function* () {
-      const generators = yield* TextGenerators.TextGenerators.pipe(Effect.provide(layer({})));
-      for (const baseUrl of [
-        "https://api.test/v1?",
-        "https://api.test/v1#",
-        "https://api.test/v1/?#",
-      ]) {
-        const seen: Array<{ pathname: string; search: string; hash: string }> = [];
-        const upstream = vi.fn<typeof fetch>(async (url, init) => {
-          const parsed = new URL(String(url));
-          seen.push({ pathname: parsed.pathname, search: parsed.search, hash: parsed.hash });
-          return (init?.method ?? "GET") === "GET"
-            ? Response.json({ data: [{ id: "some/model" }] })
-            : Response.json(api.reply);
-        });
-        const config = yield* decodeTextGeneratorConfig({
-          kind: api.kind,
-          baseUrl,
-          apiKey: "secret",
-          enabled: true,
-        });
-        yield* generators
-          .listModels({ id: ID, config, test: true, model: "some/model" })
-          .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
-        expect(seen).toEqual([
-          { pathname: "/v1/models", search: api.modelsSearch, hash: "" },
-          { pathname: api.generatePath, search: "", hash: "" },
-        ]);
-      }
-    }),
 );

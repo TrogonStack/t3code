@@ -1,10 +1,11 @@
+import { desktopProductName, desktopFork } from "@t3tools/shared/desktopDistribution";
+import * as DesktopClientStorage from "../settings/DesktopClientStorage.ts";
 import type {
   DesktopAppBranding,
   DesktopAppStageLabel,
   DesktopRuntimeArch,
   DesktopRuntimeInfo,
 } from "@t3tools/contracts";
-import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -58,6 +59,9 @@ export class DesktopEnvironment extends Context.Service<
     readonly backendEntryPath: string;
     readonly clientAssetsDir: string;
     readonly backendCwd: string;
+    readonly privateClient?: boolean;
+    readonly clientStorageManaged?: boolean;
+    readonly clientStoragePreferencePath?: string;
     readonly preloadPath: string;
     readonly previewPickPreloadPath: string;
     readonly compileCachePath: string;
@@ -73,6 +77,7 @@ export class DesktopEnvironment extends Context.Service<
     readonly otlpHeaders: Option.Option<Record<string, string>>;
     readonly otlpProtocol: OtlpProtocol;
     readonly branding: DesktopAppBranding;
+    readonly nativeAppName: string;
     readonly displayName: string;
     readonly appUserModelId: string;
     readonly linuxDesktopEntryName: string;
@@ -85,8 +90,6 @@ export class DesktopEnvironment extends Context.Service<
     readonly resolveResourcePathCandidates: (fileName: string) => readonly string[];
   }
 >()("@t3tools/desktop/app/DesktopEnvironment") {}
-
-const APP_BASE_NAME = "T3 Code";
 
 function resolveDesktopAppStageLabel(input: {
   readonly isDevelopment: boolean;
@@ -102,12 +105,15 @@ function resolveDesktopAppStageLabel(input: {
 export function resolveDesktopAppBranding(input: {
   readonly isDevelopment: boolean;
   readonly appVersion: string;
-}): DesktopAppBranding {
+}) {
   const stageLabel = resolveDesktopAppStageLabel(input);
+  const showStage = !desktopFork || stageLabel !== "Beta";
   return {
-    baseName: APP_BASE_NAME,
+    baseName: desktopProductName,
     stageLabel,
-    displayName: `${APP_BASE_NAME} (${stageLabel})`,
+    displayName: showStage ? `${desktopProductName} (${stageLabel})` : desktopProductName,
+    // Electron uses this name as a User-Agent token. Parentheses in the stage suffix break Turnstile.
+    nativeAppName: showStage ? `${desktopProductName} ${stageLabel}` : desktopProductName,
   };
 }
 
@@ -141,9 +147,7 @@ function resolveDesktopRuntimeInfo(input: {
   };
 }
 
-const make = Effect.fn("desktop.environment.make")(function* (
-  input: MakeDesktopEnvironmentInput,
-): Effect.fn.Return<DesktopEnvironment["Service"], Config.ConfigError, Path.Path> {
+const make = Effect.fn("desktop.environment.make")(function* (input: MakeDesktopEnvironmentInput) {
   const path = yield* Path.Path;
   const config = yield* DesktopConfig.DesktopConfig;
   const homeDirectory = input.homeDirectory;
@@ -163,27 +167,38 @@ const make = Effect.fn("desktop.environment.make")(function* (
   const appDataDirectory = isDevelopment
     ? Option.getOrElse(config.devAppDataDirectory, () => platformAppDataDirectory)
     : platformAppDataDirectory;
-  const baseDir = resolveDesktopBaseDir({
+  const normalBaseDir = resolveDesktopBaseDir({
     homeDirectory,
     joinPath: path.join,
     t3Home: config.t3Home,
   });
+  const clientStoragePreferencePath = path.join(normalBaseDir, "desktop-client-storage.json");
+  const configuredStorageMode = config.privateClient
+    ? Option.some("memory" as const)
+    : config.clientStorageMode;
+  const clientStorageMode = Option.isSome(configuredStorageMode)
+    ? configuredStorageMode.value
+    : yield* DesktopClientStorage.readPreference(clientStoragePreferencePath);
+  const privateClient = clientStorageMode === "memory";
+  const baseDir = privateClient ? `${normalBaseDir}-memory-client` : normalBaseDir;
   const rootDir = path.resolve(input.dirname, "../../..");
   const appRoot = input.isPackaged ? input.appPath : rootDir;
   const serverRoot =
     input.isPackaged && input.platform === "win32"
       ? path.join(input.resourcesPath, "server.asar")
       : appRoot;
-  const branding = resolveDesktopAppBranding({
+  const { nativeAppName, ...branding } = resolveDesktopAppBranding({
     isDevelopment,
     appVersion: input.appVersion,
   });
-  const displayName = branding.displayName;
+  const displayName = privateClient
+    ? `${branding.displayName} · Memory-only client`
+    : branding.displayName;
   const stateDir = resolveDesktopStateDir({
     baseDir,
     isDevelopment,
     joinPath: path.join,
-    t3Home: config.t3Home,
+    t3Home: privateClient ? Option.some(baseDir) : config.t3Home,
   });
   const linuxApplicationsDir = path.join(
     Option.getOrElse(config.xdgDataHome, () => path.join(homeDirectory, ".local", "share")),
@@ -217,6 +232,9 @@ const make = Effect.fn("desktop.environment.make")(function* (
     backendEntryPath: path.join(serverRoot, "apps/server/dist/bin.mjs"),
     clientAssetsDir: path.join(serverRoot, "apps/server/dist/client"),
     backendCwd: input.isPackaged ? homeDirectory : appRoot,
+    privateClient,
+    clientStorageManaged: Option.isSome(configuredStorageMode),
+    clientStoragePreferencePath,
     preloadPath: path.join(input.dirname, "preload.cjs"),
     previewPickPreloadPath: path.join(input.dirname, "preview-pick-preload.cjs"),
     compileCachePath: path.join(input.dirname, "compileCache.cjs"),
@@ -234,6 +252,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
     otlpHeaders: config.otlpHeaders,
     otlpProtocol: config.otlpProtocol,
     branding,
+    nativeAppName,
     displayName,
     appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
       isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
@@ -242,7 +261,10 @@ const make = Effect.fn("desktop.environment.make")(function* (
     linuxApplicationsDir,
     desktopLauncherPath: config.desktopLauncherPath,
     appImagePath: config.appImagePath,
-    defaultDesktopSettings: DesktopAppSettings.resolveDefaultDesktopSettings(input.appVersion),
+    defaultDesktopSettings: {
+      ...DesktopAppSettings.resolveDefaultDesktopSettings(input.appVersion),
+      ...(privateClient ? { localEnvironmentEnabled: false } : {}),
+    },
     runtimeInfo: resolveDesktopRuntimeInfo({
       platform: input.platform,
       processArch: input.processArch,

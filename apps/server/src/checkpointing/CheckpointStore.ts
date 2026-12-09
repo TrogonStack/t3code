@@ -1,14 +1,22 @@
-import { type CheckpointRef } from "@t3tools/contracts";
+import { type CheckpointRef, type ThreadId, VcsRepositoryDetectionError } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import type { CheckpointStoreError } from "./Errors.ts";
+import { makeGuestGitCheckpoints } from "./GuestGitCheckpoints.ts";
 import type { VcsCheckpointOps, VcsCheckpointRange } from "../vcs/VcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as ManagedGuestWorkspace from "../workspace/ManagedGuestWorkspace.ts";
+import * as WorkspaceHostAccess from "../workspace/WorkspaceHostAccess.ts";
 
-export interface CaptureCheckpointInput {
+interface CheckpointLocation {
   readonly cwd: string;
+  readonly threadId?: ThreadId;
+}
+
+export interface CaptureCheckpointInput extends CheckpointLocation {
   readonly checkpointRef: CheckpointRef;
   /** The checkpoint this one follows, so a turn that switched branches starts where it landed. */
   readonly previousCheckpointRef?: CheckpointRef;
@@ -18,8 +26,7 @@ export interface CaptureCheckpointInput {
 
 export type CheckpointRange = VcsCheckpointRange;
 
-export interface CaptureHeadCheckpointInput {
-  readonly cwd: string;
+export interface CaptureHeadCheckpointInput extends CheckpointLocation {
   readonly checkpointRef: CheckpointRef;
   /** A commit `resolveCleanHead` returned for this folder. */
   readonly head: string;
@@ -30,16 +37,14 @@ export interface CaptureHeadCheckpointInput {
   readonly seenAt?: number;
 }
 
-export interface RestoreCheckpointInput {
-  readonly cwd: string;
+export interface RestoreCheckpointInput extends CheckpointLocation {
   readonly checkpointRef: CheckpointRef;
   readonly fallbackToHead?: boolean;
   /** Folders below `cwd` the restore leaves as they are, as in a capture. */
   readonly excludePaths?: ReadonlyArray<string>;
 }
 
-export interface DiffCheckpointsInput {
-  readonly cwd: string;
+export interface DiffCheckpointsInput extends CheckpointLocation {
   readonly fromCheckpointRef: CheckpointRef;
   readonly toCheckpointRef: CheckpointRef;
   readonly fallbackFromToHead?: boolean;
@@ -55,23 +60,24 @@ export interface DiffCheckpointsInput {
   readonly range?: VcsCheckpointRange;
 }
 
-export interface ListAuthoredPathsInput {
-  readonly cwd: string;
+export interface ListAuthoredPathsInput extends CheckpointLocation {
   readonly fromCheckpointRef: CheckpointRef;
   readonly toCheckpointRef: CheckpointRef;
   /** The refs' range as their capture returned it; the refs are then not read. */
   readonly range?: VcsCheckpointRange;
 }
 
-export interface DeleteCheckpointRefsInput {
-  readonly cwd: string;
+export interface DeleteCheckpointRefsInput extends CheckpointLocation {
   readonly checkpointRefs: ReadonlyArray<CheckpointRef>;
 }
 
 export class CheckpointStore extends Context.Service<
   CheckpointStore,
   {
-    readonly isGitRepository: (cwd: string) => Effect.Effect<boolean, CheckpointStoreError>;
+    readonly isGitRepository: (
+      cwd: string,
+      threadId?: ThreadId,
+    ) => Effect.Effect<boolean, CheckpointStoreError>;
 
     /** The range from `previousCheckpointRef`, or null when there is none to compare with. */
     readonly captureCheckpoint: (
@@ -82,7 +88,10 @@ export class CheckpointStore extends Context.Service<
      * HEAD's commit when the folder matches it exactly: nothing staged, modified or untracked.
      * Null otherwise. One status, where a capture stages the whole worktree.
      */
-    readonly resolveCleanHead: (cwd: string) => Effect.Effect<string | null, CheckpointStoreError>;
+    readonly resolveCleanHead: (
+      cwd: string,
+      threadId?: ThreadId,
+    ) => Effect.Effect<string | null, CheckpointStoreError>;
 
     /** Snapshots a folder that was clean at `head` from that commit, without reading its files. */
     readonly captureHeadCheckpoint: (
@@ -93,7 +102,15 @@ export class CheckpointStore extends Context.Service<
       input: Omit<RestoreCheckpointInput, "fallbackToHead">,
     ) => Effect.Effect<boolean, CheckpointStoreError>;
 
-    readonly copyCheckpointRef: VcsCheckpointOps["copyCheckpointRef"];
+    readonly copyCheckpointRef: (
+      input: Omit<ListAuthoredPathsInput, "range">,
+    ) => Effect.Effect<boolean, CheckpointStoreError>;
+
+    readonly copyCheckpointRefIfUnchanged: (
+      input: Omit<ListAuthoredPathsInput, "range"> & {
+        readonly excludePaths?: ReadonlyArray<string>;
+      },
+    ) => Effect.Effect<boolean, CheckpointStoreError>;
 
     readonly restoreCheckpoint: (
       input: RestoreCheckpointInput,
@@ -117,10 +134,49 @@ export class CheckpointStore extends Context.Service<
 /** @public */
 export const make = Effect.gen(function* () {
   const vcsRegistry = yield* VcsDriverRegistry.VcsDriverRegistry;
+  const isGuestWorkspace = yield* WorkspaceHostAccess.WorkspaceHostAccess;
+
+  const guests = Option.getOrUndefined(
+    yield* Effect.serviceOption(ManagedGuestWorkspace.ManagedGuestWorkspace),
+  );
+
+  const resolveTarget = Effect.fn("CheckpointStore.resolveTarget")(function* (
+    cwd: string,
+    threadId: ThreadId | undefined,
+  ) {
+    const unavailable = (cause: unknown) =>
+      new VcsRepositoryDetectionError({
+        operation: "CheckpointStore.resolveTarget",
+        cwd,
+        detail: "Could not authorize checkpoints for this workspace.",
+        cause,
+      });
+    const restricted = yield* isGuestWorkspace(cwd, "subtree").pipe(Effect.mapError(unavailable));
+    if (!restricted) return null;
+    if (threadId === undefined || guests === undefined) {
+      return yield* unavailable(
+        new WorkspaceHostAccess.WorkspaceHostAccessError({
+          reason: "guest-workspace",
+        }),
+      );
+    }
+    const workspace = yield* guests.resolve({ threadId, cwd }).pipe(Effect.mapError(unavailable));
+    if (workspace === null) {
+      return yield* unavailable(
+        new ManagedGuestWorkspace.ManagedGuestWorkspaceError({
+          stage: "custody",
+        }),
+      );
+    }
+    return makeGuestGitCheckpoints(workspace, cwd);
+  });
 
   const resolveCheckpoints = Effect.fn("CheckpointStore.resolveCheckpoints")(function* (
     cwd: string,
+    threadId: ThreadId | undefined,
   ) {
+    const guest = yield* resolveTarget(cwd, threadId);
+    if (guest !== null) return guest.checkpoints;
     const handle = yield* vcsRegistry.resolve({ cwd });
     return handle.driver.checkpoints satisfies VcsCheckpointOps;
   });
@@ -128,7 +184,15 @@ export const make = Effect.gen(function* () {
   // The registry reads an unreadable repository as none; ask Git again so that fails here.
   const isGitRepository: CheckpointStore["Service"]["isGitRepository"] = Effect.fn(
     "CheckpointStore.isGitRepository",
-  )(function* (cwd) {
+  )(function* (cwd, threadId) {
+    if (
+      threadId === undefined &&
+      (yield* isGuestWorkspace(cwd, "subtree").pipe(Effect.orElseSucceed(() => true)))
+    ) {
+      return false;
+    }
+    const guest = yield* resolveTarget(cwd, threadId);
+    if (guest !== null) return yield* guest.isGitRepository();
     if ((yield* vcsRegistry.detect({ cwd, requestedKind: "git" })) !== null) return true;
     const git = yield* vcsRegistry.get("git");
     return (yield* git.detectRepository(cwd)) !== null;
@@ -137,63 +201,69 @@ export const make = Effect.gen(function* () {
   const captureCheckpoint: CheckpointStore["Service"]["captureCheckpoint"] = Effect.fn(
     "captureCheckpoint",
   )(function* (input) {
-    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    const checkpoints = yield* resolveCheckpoints(input.cwd, input.threadId);
     return yield* checkpoints.captureCheckpoint(input);
   });
 
   const resolveCleanHead: CheckpointStore["Service"]["resolveCleanHead"] = Effect.fn(
     "CheckpointStore.resolveCleanHead",
-  )(function* (cwd) {
-    const checkpoints = yield* resolveCheckpoints(cwd);
+  )(function* (cwd, threadId) {
+    const checkpoints = yield* resolveCheckpoints(cwd, threadId);
     return yield* checkpoints.resolveCleanHead(cwd);
   });
 
   const captureHeadCheckpoint: CheckpointStore["Service"]["captureHeadCheckpoint"] = Effect.fn(
     "CheckpointStore.captureHeadCheckpoint",
   )(function* (input) {
-    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    const checkpoints = yield* resolveCheckpoints(input.cwd, input.threadId);
     return yield* checkpoints.captureHeadCheckpoint(input);
   });
 
   const hasCheckpointRef: CheckpointStore["Service"]["hasCheckpointRef"] = Effect.fn(
     "hasCheckpointRef",
   )(function* (input) {
-    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    const checkpoints = yield* resolveCheckpoints(input.cwd, input.threadId);
     return yield* checkpoints.hasCheckpointRef(input);
   });
 
   const copyCheckpointRef: CheckpointStore["Service"]["copyCheckpointRef"] = Effect.fn(
     "CheckpointStore.copyCheckpointRef",
   )(function* (input) {
-    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    const checkpoints = yield* resolveCheckpoints(input.cwd, input.threadId);
     return yield* checkpoints.copyCheckpointRef(input);
   });
+
+  const copyCheckpointRefIfUnchanged: CheckpointStore["Service"]["copyCheckpointRefIfUnchanged"] =
+    Effect.fn("CheckpointStore.copyCheckpointRefIfUnchanged")(function* (input) {
+      const checkpoints = yield* resolveCheckpoints(input.cwd, input.threadId);
+      return yield* checkpoints.copyCheckpointRefIfUnchanged(input);
+    });
 
   const restoreCheckpoint: CheckpointStore["Service"]["restoreCheckpoint"] = Effect.fn(
     "restoreCheckpoint",
   )(function* (input) {
-    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    const checkpoints = yield* resolveCheckpoints(input.cwd, input.threadId);
     return yield* checkpoints.restoreCheckpoint(input);
   });
 
   const diffCheckpoints: CheckpointStore["Service"]["diffCheckpoints"] = Effect.fn(
     "diffCheckpoints",
   )(function* (input) {
-    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    const checkpoints = yield* resolveCheckpoints(input.cwd, input.threadId);
     return yield* checkpoints.diffCheckpoints(input);
   });
 
   const listAuthoredPaths: CheckpointStore["Service"]["listAuthoredPaths"] = Effect.fn(
     "listAuthoredPaths",
   )(function* (input) {
-    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    const checkpoints = yield* resolveCheckpoints(input.cwd, input.threadId);
     return yield* checkpoints.listAuthoredPaths(input);
   });
 
   const deleteCheckpointRefs: CheckpointStore["Service"]["deleteCheckpointRefs"] = Effect.fn(
     "deleteCheckpointRefs",
   )(function* (input) {
-    const checkpoints = yield* resolveCheckpoints(input.cwd);
+    const checkpoints = yield* resolveCheckpoints(input.cwd, input.threadId);
     return yield* checkpoints.deleteCheckpointRefs(input);
   });
 
@@ -204,6 +274,7 @@ export const make = Effect.gen(function* () {
     captureHeadCheckpoint,
     hasCheckpointRef,
     copyCheckpointRef,
+    copyCheckpointRefIfUnchanged,
     restoreCheckpoint,
     diffCheckpoints,
     listAuthoredPaths,

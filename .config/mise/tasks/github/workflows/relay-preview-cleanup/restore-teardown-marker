@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Put the relay:preview label back after a failed teardown"
+set -euo pipefail
+
+: "${PR_NUMBER:?PR_NUMBER is required}"
+: "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+
+# An unlabeled event has already removed the label, so a failed teardown must put it back or no
+# retry will ever see the stage. Labels added with GITHUB_TOKEN do not start new runs, so this does
+# not redeploy.
+gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label relay:preview
