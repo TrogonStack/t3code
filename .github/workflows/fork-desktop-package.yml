@@ -35,8 +35,7 @@ jobs:
     uses: relayrunner/actions/.github/workflows/relay.yml@75ca5b9bd0fefa7ef9d4dcac71d8d25841d70edf # v1.4.0
     with:
       os: macos
-      arch: arm64
-      github: macos-15
+      github: macos-26
 
   package:
     needs: relay-package
