@@ -162,3 +162,6 @@ export const RESTART_AUDIO_SERVICE_CHANNEL = "desktop:restart-audio-service";
 export const START_FILE_DRAG_CHANNEL = "desktop:start-file-drag";
 export const IS_CUSTOM_FRONTEND_CHANNEL = "desktop:is-custom-frontend";
 export const RESTORE_BUNDLED_FRONTEND_CHANNEL = "desktop:restore-bundled-frontend";
+
+export const GET_CLIENT_STORAGE_CHANNEL = "desktop:get-client-storage";
+export const SET_CLIENT_STORAGE_CHANNEL = "desktop:set-client-storage";

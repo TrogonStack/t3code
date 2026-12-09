@@ -514,6 +514,9 @@ export const make = Effect.gen(function* () {
       ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),
       webPreferences: {
         preload: environment.preloadPath,
+        ...(environment.privateClient
+          ? { partition: "t3-private-client", additionalArguments: ["--t3-private-client"] }
+          : {}),
         // Hidden-renderer throttling stalls first paint; re-enable it after the first reveal.
         backgroundThrottling: false,
         contextIsolation: true,

@@ -24,6 +24,7 @@ export function LocalEnvironmentSetting() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const setEnabled = window.desktopBridge?.setLocalEnvironmentEnabled;
+  const memoryOnly = window.desktopBridge?.privateClient === true;
   const [enabled] = useState(() => !isLocalEnvironmentDisabled());
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
@@ -50,14 +51,16 @@ export function LocalEnvironmentSetting() {
       <SettingsRow
         {...searchableSetting("local-environment")}
         description={
-          enabled
-            ? gt`Run agents on this computer. Turn off to use T3 Code only with remote environments.`
-            : gt`Turned off. Agents only run in remote environments.`
+          memoryOnly
+            ? gt`Memory-only client storage uses remote environments. Change client storage to enable a local server.`
+            : enabled
+              ? gt`Run agents on this computer. Turn off to use T3 Code only with remote environments.`
+              : gt`Turned off. Agents only run in remote environments.`
         }
         control={
           <Switch
             checked={enabled}
-            disabled={isUpdating}
+            disabled={isUpdating || memoryOnly}
             onCheckedChange={() => setConfirmOpen(true)}
             aria-label={gt`Local environment`}
           />

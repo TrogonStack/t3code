@@ -1123,6 +1123,14 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export const DesktopClientStorageModeSchema = Schema.Literals(["persistent", "memory"]);
+export type DesktopClientStorageMode = typeof DesktopClientStorageModeSchema.Type;
+export const DesktopClientStorageSettingsSchema = Schema.Struct({
+  mode: DesktopClientStorageModeSchema,
+  managed: Schema.Boolean,
+});
+export type DesktopClientStorageSettings = typeof DesktopClientStorageSettingsSchema.Type;
+
 export interface DesktopBridge {
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
@@ -1131,6 +1139,9 @@ export interface DesktopBridge {
     readonly clerkJwtTemplate: string;
     readonly relayUrl: string;
   } | null;
+  privateClient?: boolean;
+  getClientStorage?: () => DesktopClientStorageSettings;
+  setClientStorage?: (mode: DesktopClientStorageMode) => Promise<void>;
   getAppBranding: () => DesktopAppBranding | null;
   getDatabaseMigrationProgress?: () => Promise<DatabaseMigrationProgress | null>;
   /** `null` until the desktop host has read the login shell's environment; ask again later. */

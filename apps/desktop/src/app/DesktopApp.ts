@@ -214,6 +214,7 @@ const startLocalBackend = Effect.gen(function* () {
   yield* electronProtocol.registerDesktopProtocol({
     custom: frontend.current,
     scheme: ElectronProtocol.getDesktopScheme(environment.isDevelopment),
+    ...(environment.privateClient ? { partition: "t3-private-client" } : {}),
     ...(environment.isDevelopment
       ? { targetOrigin: Option.getOrThrow(environment.devServerUrl) }
       : { assetDirectory: environment.clientAssetsDir }),
@@ -222,9 +223,11 @@ const startLocalBackend = Effect.gen(function* () {
   yield* installDesktopIpcHandlers();
   yield* logBootstrapInfo("bootstrap ipc handlers registered");
   // Before any window: the preload merges these items before the app reads storage.
-  yield* (yield* DesktopLegacyLocalStorage.DesktopLegacyLocalStorage).load(
-    yield* (yield* DesktopAppIdentity.DesktopAppIdentity).resolveUserDataPath,
-  );
+  if (!environment.privateClient) {
+    yield* (yield* DesktopLegacyLocalStorage.DesktopLegacyLocalStorage).load(
+      yield* (yield* DesktopAppIdentity.DesktopAppIdentity).resolveUserDataPath,
+    );
+  }
 
   if (!settings.localEnvironmentEnabled) {
     yield* logBootstrapInfo("bootstrap skipping local environment (disabled in settings)");
@@ -322,9 +325,12 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
   }
 
   // Register capture shortcuts concurrently so window creation does not wait on OS shortcut APIs.
-  const snapShotInitFiber = yield* Effect.forkScoped(snapShot.initialize, {
-    startImmediately: true,
-  });
+  const snapShotInitFiber = yield* Effect.forkScoped(
+    environment.privateClient ? Effect.void : snapShot.initialize,
+    {
+      startImmediately: true,
+    },
+  );
   const startAppActivation = Fiber.join(snapShotInitFiber).pipe(
     Effect.andThen(appActivation.start),
     Effect.tap(() => logBootstrapInfo("desktop app control socket ready")),

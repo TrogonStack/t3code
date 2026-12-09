@@ -543,7 +543,11 @@ export const make = Effect.gen(function* () {
     });
 
   return DesktopAppSettings.of({
-    get: SynchronizedRef.get(settingsRef),
+    get: SynchronizedRef.get(settingsRef).pipe(
+      Effect.map((settings) =>
+        environment.privateClient ? { ...settings, localEnvironmentEnabled: false } : settings,
+      ),
+    ),
     load: Effect.gen(function* () {
       const settings = yield* readSettings(
         fileSystem,
