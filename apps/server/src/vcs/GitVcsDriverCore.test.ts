@@ -303,6 +303,54 @@ describe("Git output collection", () => {
     ),
   );
 
+  it.effect("records only the git subcommand and output sizes on runGitCommand", () =>
+    Effect.gen(function* () {
+      const stdout = "a\\b\0雪\nlast ";
+      const stderr = "Receiving é\r\nUpdating 雪\rdone";
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options);
+          if (options.name === "runGitCommand") spans.push(span);
+          return span;
+        },
+      });
+      const driver = yield* makeDriver({ stdout, stderr });
+
+      yield* driver
+        .execute({
+          operation: "test.spanAttributes",
+          cwd: "/repo",
+          args: ["status", "https://token@example.com/repo.git"],
+        })
+        .pipe(Effect.withTracer(tracer));
+
+      assert.equal(spans.length, 1);
+      const attributes = spans[0]!.attributes;
+      assert.deepEqual(
+        {
+          subcommand: attributes.get("git.subcommand"),
+          exitCode: attributes.get("git.exit_code"),
+          stdoutBytes: attributes.get("git.stdout_bytes"),
+          stderrBytes: attributes.get("git.stderr_bytes"),
+        },
+        {
+          subcommand: "status",
+          exitCode: 0,
+          stdoutBytes: Buffer.byteLength(stdout),
+          stderrBytes: Buffer.byteLength(stderr),
+        },
+      );
+      assert.notInclude(JSON.stringify([...attributes.values()]), "token@example.com");
+    }).pipe(
+      Effect.provide(
+        layerServerConfig.pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+  );
+
   it.effect("guesses the legacy encoding of each NUL-separated path on its own", () =>
     Effect.gen(function* () {
       // GBK `简体中文说明.txt` and CP949 `한국어 설명.txt`, as `git ... -z` lists them.

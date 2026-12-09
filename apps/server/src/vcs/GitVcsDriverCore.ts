@@ -1404,11 +1404,15 @@ const collectOutput = Effect.fnUntraced(function* (
   appendTruncationMarker: boolean,
   onLine: ((line: string) => Effect.Effect<void, never>) | undefined,
   keepLineCallbacksAfterTruncation = false,
-): Effect.fn.Return<{ readonly text: string; readonly truncated: boolean }, GitCommandError> {
+): Effect.fn.Return<
+  { readonly text: string; readonly truncated: boolean; readonly bytes: number },
+  GitCommandError
+> {
   const lineDecoder = keepLineCallbacksAfterTruncation && onLine ? new TextDecoder() : null;
   const lineStreamDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
   const chunks: Array<Uint8Array> = [];
   let bytes = 0;
+  let totalBytes = 0;
   let lineBuffer = "";
   let truncated = false;
   // Bound newline-free output; oversized lines are not useful to callbacks.
@@ -1436,6 +1440,7 @@ const collectOutput = Effect.fnUntraced(function* (
   });
 
   const processChunk = Effect.fnUntraced(function* (chunk: Uint8Array) {
+    totalBytes += chunk.byteLength;
     if (appendTruncationMarker && truncated) {
       if (lineDecoder) {
         lineBuffer += lineDecoder.decode(chunk, { stream: true });
@@ -1488,6 +1493,7 @@ const collectOutput = Effect.fnUntraced(function* (
   return {
     text: decodeGitText(Buffer.concat(chunks), truncated),
     truncated,
+    bytes: totalBytes,
   };
 });
 
@@ -1867,6 +1873,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const appendTruncationMarker = input.appendTruncationMarker ?? false;
 
       const runGitCommand = Effect.fn("runGitCommand")(function* () {
+        const subcommand = commandInput.args[0];
+        if (subcommand !== undefined) {
+          yield* Effect.annotateCurrentSpan({ "git.subcommand": subcommand });
+        }
         const trace2Monitor = yield* createTrace2Monitor(commandInput, input.progress).pipe(
           Effect.provideService(Path.Path, path),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -1978,6 +1988,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { concurrency: "unbounded" },
         ).pipe(Effect.map(([stdout, stderr, exitCode]) => [stdout, stderr, exitCode] as const));
         yield* trace2Monitor.flush;
+        yield* Effect.annotateCurrentSpan({
+          "git.exit_code": exitCode,
+          "git.stdout_bytes": stdout.bytes,
+          "git.stderr_bytes": stderr.bytes,
+        });
 
         if (!input.allowNonZeroExit && exitCode !== 0) {
           const reason = classifyGitFailure(stderr.text);
