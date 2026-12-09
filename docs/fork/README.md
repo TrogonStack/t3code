@@ -75,3 +75,7 @@ Each entry uses these sections:
   active, [#276](https://github.com/TrogonStack/t3code/pull/276)
 - **0051** [Coordinate work across workspace projects](./0051-coordination-projects.md)
   active, [#289](https://github.com/TrogonStack/t3code/pull/289)
+- **0052** [A hung DNS lookup cannot stall outbound calls](./0052-a-hung-dns-lookup-cannot-stall-outbound-calls.md)
+  active, [#241](https://github.com/TrogonStack/t3code/pull/241)
+- **0053** [Repositories in git-ignored folders stay out of a thread's workspace](./0053-ignored-folders-stay-out-of-task-folders.md)
+  active, [#250](https://github.com/TrogonStack/t3code/pull/250)
