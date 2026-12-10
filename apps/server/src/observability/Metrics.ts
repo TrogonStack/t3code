@@ -315,3 +315,12 @@ export const serverGcTimeTotal = Metric.counter("t3_server_gc_time_total", {
   attributes: { unit: "s" },
   incremental: true,
 });
+
+export const retainedEntries = Metric.gauge("t3_server_retained_entries", {
+  description: "Entries retained by a long-lived in-memory structure.",
+});
+
+export const retainedBytes = Metric.gauge("t3_server_retained_bytes", {
+  description: "Approximate bytes retained by a long-lived in-memory structure.",
+  attributes: { unit: "By" },
+});

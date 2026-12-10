@@ -47,6 +47,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { normalizeModelMetricLabel } from "../observability/Attributes.ts";
+import * as Retained from "../observability/Retained.ts";
 import {
   providerSessionsTotal,
   providerTurnDuration,
@@ -667,6 +668,9 @@ export const layerWithOptions = (
           }),
       );
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
+      yield* Retained.register("provider_sessions", {
+        entries: () => Ref.getUnsafe(sessions).size,
+      });
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
       const nextSubscriberId = yield* Ref.make(0);
