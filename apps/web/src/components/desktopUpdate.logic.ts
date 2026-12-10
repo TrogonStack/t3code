@@ -6,6 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { isSourceBuildVersion } from "@t3tools/shared/sourceUpdate";
+import { desktopFork } from "@t3tools/shared/desktopDistribution";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../i18n/messages";
@@ -64,16 +65,24 @@ export function getDesktopUpdateDownloadedVersion(state: DesktopUpdateState): st
 export function getDesktopUpdateReleaseUrl(
   version: string | null,
   repository: string | undefined = import.meta.env.T3CODE_DESKTOP_UPDATE_REPOSITORY,
+  fork:
+    | { readonly releaseTagPrefix: string; readonly repositoryUrl: string }
+    | undefined = desktopFork,
 ): string | null {
   const normalizedVersion = version?.trim();
   if (!normalizedVersion) return null;
+  // The fork tags releases with its own prefix and publishes to its own repository.
+  if (fork) {
+    return `${fork.repositoryUrl}/releases/tag/${encodeURIComponent(`${fork.releaseTagPrefix}${normalizedVersion}`)}`;
+  }
   return `${desktopReleaseRepositoryUrl(repository)}/tag/v${encodeURIComponent(normalizedVersion)}`;
 }
 
 export function getDesktopUpdateReleaseHistoryUrl(
   repository: string | undefined = import.meta.env.T3CODE_DESKTOP_UPDATE_REPOSITORY,
+  fork: { readonly repositoryUrl: string } | undefined = desktopFork,
 ): string {
-  return desktopReleaseRepositoryUrl(repository);
+  return fork ? `${fork.repositoryUrl}/releases` : desktopReleaseRepositoryUrl(repository);
 }
 
 export function resolveDesktopUpdateButtonAction(

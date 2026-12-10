@@ -7,6 +7,8 @@ import {
   getDesktopUpdateSourceLabel,
   getReleaseNoteCommitSha,
   getSourceBuildLabel,
+  getDesktopUpdateReleaseHistoryUrl,
+  getDesktopUpdateReleaseUrl,
   installDesktopUpdate,
   resolveDesktopUpdateButtonAction,
 } from "./desktopUpdate.logic";
@@ -117,5 +119,24 @@ describe("getDesktopUpdateSourceLabel", () => {
     expect(getSourceBuildLabel("0.1.13-source.20261205.4822", "Trogon fork")).toBe("Trogon fork");
     expect(getSourceBuildLabel("0.1.14", "Trogon fork")).toBeNull();
     expect(getSourceBuildLabel(null, "Trogon fork")).toBeNull();
+  });
+});
+
+describe("desktop update release links", () => {
+  const fork = {
+    releaseTagPrefix: "trogonai-code-desktop@v",
+    repositoryUrl: "https://github.com/TrogonStack/t3code",
+  };
+
+  it("links the upstream tag, or the fork's own tag in the fork's repository", () => {
+    expect(getDesktopUpdateReleaseUrl("1.2.3", "owner/repo", undefined)).toBe(
+      "https://github.com/owner/repo/releases/tag/v1.2.3",
+    );
+    expect(getDesktopUpdateReleaseUrl("2026.1207.10", "owner/repo", fork)).toBe(
+      "https://github.com/TrogonStack/t3code/releases/tag/trogonai-code-desktop%40v2026.1207.10",
+    );
+    expect(getDesktopUpdateReleaseHistoryUrl("owner/repo", fork)).toBe(
+      "https://github.com/TrogonStack/t3code/releases",
+    );
   });
 });

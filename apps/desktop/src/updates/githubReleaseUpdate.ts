@@ -1,6 +1,7 @@
 import { forkBranding } from "@t3tools/shared/desktopDistribution";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
@@ -8,46 +9,104 @@ const Release = Schema.Struct({
   tag_name: Schema.String,
   prerelease: Schema.Boolean,
   draft: Schema.Boolean,
+  body: Schema.optional(Schema.NullOr(Schema.String)),
+  published_at: Schema.optional(Schema.NullOr(Schema.String)),
   assets: Schema.Array(
-    Schema.Struct({ name: Schema.String, state: Schema.String, size: Schema.Number }),
+    Schema.Struct({
+      name: Schema.String,
+      state: Schema.String,
+      size: Schema.Number,
+      digest: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
   ),
 });
 
-const decodeReleaseTag = Schema.decodeUnknownEffect(
-  Schema.TemplateLiteralParser([
-    forkBranding.releaseTagPrefix,
-    Schema.String.check(
-      Schema.isPattern(/^[1-9]\d{3}\.(?:1[0-2]|[1-9])(?:0[1-9]|[12]\d|3[01])\.(?:0|[1-9]\d*)$/),
-    ),
-  ]),
-);
+const decodeRelease = Schema.decodeUnknownOption(Release);
+const decodeReleaseList = Schema.decodeUnknownEffect(Schema.Array(Schema.Unknown));
 
-export const checkGitHubReleaseUpdate = Effect.fn("desktop.updates.checkGitHubReleaseUpdate")(
+const CALVER = /^[1-9]\d{3}\.(?:1[0-2]|[1-9])(?:0[1-9]|[12]\d|3[01])\.(?:0|[1-9]\d*)$/;
+const SHA256_DIGEST = /^sha256:([0-9a-f]{64})$/i;
+
+export interface GitHubReleaseOffer {
+  readonly version: string;
+  readonly tag: string;
+  readonly downloadUrl: string;
+  readonly sha256: string;
+  readonly size: number;
+  readonly notes: string | undefined;
+  readonly releaseDate: string | undefined;
+}
+
+/** Whether a build updates from GitHub release DMGs instead of an electron-updater feed. */
+export const usesGitHubReleaseFeed = (build: {
+  readonly isFork: boolean;
+  readonly platform: string;
+  readonly arch: string;
+  readonly isPackaged: boolean;
+  readonly hasAppUpdateYml: boolean;
+}) =>
+  build.isFork &&
+  build.platform === "darwin" &&
+  build.arch === "arm64" &&
+  build.isPackaged &&
+  !build.hasAppUpdateYml;
+
+/** Drops the fork's disclaimer paragraph so the notes start at the release's own heading. */
+const releaseNotesOf = (body: string | null | undefined): string | undefined => {
+  const text = body?.trim();
+  if (!text) return undefined;
+  const heading = /^## /m.exec(text);
+  return heading ? text.slice(heading.index) : text;
+};
+
+const dmgFileName = (version: string) =>
+  `${forkBranding.name.replaceAll(/\s+/g, "-")}-${version}-arm64.dmg`;
+
+/**
+ * The newest stable fork release newer than `currentVersion` whose DMG is fully uploaded and
+ * carries a sha256 digest. Releases that miss any of that, or that GitHub returns in an
+ * unexpected shape, are skipped rather than failing the check.
+ */
+export const findGitHubReleaseUpdate = Effect.fn("desktop.updates.findGitHubReleaseUpdate")(
   function* (currentVersion: string, client: HttpClient.HttpClient) {
     const { pathname } = new URL(forkBranding.repositoryUrl);
-    const response = yield* client.get(`https://api.github.com/repos${pathname}/releases/latest`, {
-      headers: { accept: "application/vnd.github+json", "user-agent": forkBranding.name },
-    });
-    if (response.status === 404) return { _tag: "NoRelease" } as const;
+    const response = yield* client.get(
+      `https://api.github.com/repos${pathname}/releases?per_page=30`,
+      { headers: { accept: "application/vnd.github+json", "user-agent": forkBranding.name } },
+    );
+    if (response.status === 404) return Option.none<GitHubReleaseOffer>();
     yield* HttpClientResponse.filterStatusOk(response);
-    const release = yield* HttpClientResponse.schemaBodyJson(Release)(response);
-    if (release.prerelease || release.draft) return { _tag: "NoRelease" } as const;
+    const releases = yield* decodeReleaseList(yield* response.json);
 
-    const [, version] = yield* decodeReleaseTag(release.tag_name);
-    if (compareSemverVersions(version, currentVersion) <= 0) return { _tag: "Current" } as const;
-    const file = `${forkBranding.name.replaceAll(/\s+/g, "-")}-${version}-arm64.dmg`;
-    if (
-      !release.assets.some(
-        (asset) => asset.name === file && asset.state === "uploaded" && asset.size > 0,
-      )
-    ) {
-      return { _tag: "Publishing", version } as const;
+    let newest = Option.none<GitHubReleaseOffer>();
+    for (const raw of releases) {
+      const release = Option.getOrUndefined(decodeRelease(raw));
+      if (release === undefined || release.draft || release.prerelease) continue;
+      if (!release.tag_name.startsWith(forkBranding.releaseTagPrefix)) continue;
+      const version = release.tag_name.slice(forkBranding.releaseTagPrefix.length);
+      if (!CALVER.test(version) || compareSemverVersions(version, currentVersion) <= 0) continue;
+      if (Option.isSome(newest) && compareSemverVersions(version, newest.value.version) <= 0) {
+        continue;
+      }
+      const file = dmgFileName(version);
+      const asset = release.assets.find(
+        (candidate) =>
+          candidate.name === file && candidate.state === "uploaded" && candidate.size > 0,
+      );
+      const sha256 = asset?.digest ? SHA256_DIGEST.exec(asset.digest)?.[1] : undefined;
+      if (asset === undefined || sha256 === undefined) continue;
+      newest = Option.some({
+        version,
+        tag: release.tag_name,
+        // Pinned to the repository, whatever URL the API supplies.
+        downloadUrl: `${forkBranding.repositoryUrl}/releases/download/${release.tag_name}/${file}`,
+        sha256: sha256.toLowerCase(),
+        size: asset.size,
+        notes: releaseNotesOf(release.body),
+        releaseDate: release.published_at ?? undefined,
+      });
     }
-    return {
-      _tag: "Available",
-      version,
-      downloadUrl: `${forkBranding.repositoryUrl}/releases/download/${release.tag_name}/${file}`,
-    } as const;
+    return newest;
   },
   Effect.timeout("15 seconds"),
 );

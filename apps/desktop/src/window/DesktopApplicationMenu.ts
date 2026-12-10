@@ -22,7 +22,6 @@ import { applyLanguage, m, onLocaleChange } from "../i18n/messages.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
-import { checkGitHubReleaseUpdate } from "../updates/githubReleaseUpdate.ts";
 import { pickCustomFrontend } from "./DesktopFrontendPicker.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 
@@ -183,65 +182,9 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
   }
 }).pipe(Effect.withSpan("desktop.menu.checkForUpdates"));
 
-const checkForReleaseDownload = Effect.fn("desktop.menu.checkForReleaseDownload")(function* (
-  appName: string,
-  currentVersion: string,
-) {
-  const dialog = yield* ElectronDialog.ElectronDialog;
-  const client = yield* HttpClient.HttpClient;
-  const release = yield* checkGitHubReleaseUpdate(currentVersion, client).pipe(Effect.option);
-  if (Option.isNone(release)) {
-    yield* dialog.showMessageBox({
-      type: "warning",
-      title: m(msg("Update check failed")),
-      message: m(msg("Could not check for updates.")),
-    });
-    return;
-  }
-  const installed = m(msg`Installed version: ${{ version: currentVersion }}`);
-  const result = release.value;
-  if (result._tag === "Available") {
-    const { response } = yield* dialog.showMessageBox({
-      type: "info",
-      title: m(msg("Update available")),
-      message: m(msg`${{ appName }} ${{ version: result.version }} is available.`),
-      detail: m(
-        msg(
-          "Open the downloaded disk image, quit the app, and drag the new copy into Applications.",
-        ),
-      ),
-      buttons: [m(msg({ context: "button, downloads an app update" })`Download`), m(msg("Later"))],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    if (response === 0) {
-      const shell = yield* ElectronShell.ElectronShell;
-      if (!(yield* shell.openExternal(result.downloadUrl))) {
-        yield* dialog.showMessageBox({
-          type: "warning",
-          message: m(msg("Could not open the download in your browser.")),
-        });
-      }
-    }
-    return;
-  }
-  const message =
-    result._tag === "Current"
-      ? m(msg("You're up to date!"))
-      : result._tag === "Publishing"
-        ? m(msg`Version ${{ version: result.version }} is being published. Check again shortly.`)
-        : m(msg("No releases have been published yet."));
-  yield* dialog.showMessageBox({ type: "info", message, detail: installed });
-});
-
 const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
-  if (yield* updates.canCheckReleaseDownload) {
-    const environment = yield* DesktopEnvironment.DesktopEnvironment;
-    yield* checkForReleaseDownload(environment.branding.baseName, environment.appVersion);
-    return;
-  }
   const disabledReason = yield* updates.disabledReason;
   if (Option.isSome(disabledReason)) {
     yield* logUpdaterInfo("manual update check requested, but updates are disabled", {

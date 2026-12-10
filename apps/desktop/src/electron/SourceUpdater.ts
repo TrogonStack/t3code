@@ -12,7 +12,6 @@ import {
 } from "@t3tools/shared/sourceUpdate";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Electron from "electron";
@@ -385,14 +384,10 @@ export const readSourceUpdateLabel = (): Option.Option<string> =>
     Option.flatMap((config) => Option.fromNullishOr(config.label?.trim() || undefined)),
   );
 
-/** electron-updater for feed builds; the checkout's update script for a build that carries source-update.json. */
-export const layer = Layer.sync(ElectronUpdater.ElectronUpdater, () =>
-  Option.match(resourcesConfigPath(), {
-    onNone: () => ElectronUpdater.make,
-    onSome: (configPath) =>
-      Option.match(readConfig(configPath), {
-        onNone: () => ElectronUpdater.make,
-        onSome: (config) => make(makeNodeHost(config, configPath)),
-      }),
-  }),
-);
+/** The checkout's update script, for a build that carries source-update.json. */
+export const makeForSourceBuild = (): Option.Option<ElectronUpdater.ElectronUpdater["Service"]> =>
+  resourcesConfigPath().pipe(
+    Option.flatMap((configPath) =>
+      readConfig(configPath).pipe(Option.map((config) => make(makeNodeHost(config, configPath)))),
+    ),
+  );
