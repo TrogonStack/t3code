@@ -1,0 +1,71 @@
+#[path = "../../desktop-gpui/src/auth.rs"]
+#[allow(dead_code)]
+mod auth;
+#[path = "../../desktop-gpui/src/auth_dpop.rs"]
+#[allow(dead_code)]
+mod auth_dpop;
+#[path = "../../desktop-gpui/src/config.rs"]
+#[allow(dead_code)]
+mod config;
+#[path = "../../desktop-gpui/src/credentials.rs"]
+#[allow(dead_code)]
+mod credentials;
+#[path = "../../desktop-gpui/src/dpop.rs"]
+#[allow(dead_code)]
+mod dpop;
+#[path = "../../desktop-gpui/src/rpc.rs"]
+#[allow(dead_code)]
+mod rpc;
+#[path = "../../desktop-gpui/src/secret_store.rs"]
+#[allow(dead_code)]
+mod secret_store;
+#[path = "../../desktop-gpui/src/slow_request_tracker.rs"]
+#[allow(dead_code)]
+mod slow_request_tracker;
+#[path = "../../desktop-gpui/src/thread.rs"]
+#[allow(dead_code)]
+mod thread;
+#[path = "../../desktop-gpui/src/wire/mod.rs"]
+#[allow(dead_code)]
+mod wire;
+
+mod app;
+mod input;
+mod net;
+mod shell_model;
+
+use gpui::{WindowOptions, prelude::*};
+
+pub fn run() {
+    // gpui's iOS run returns once launch finishes and drops the closure, so the runtime must outlive it.
+    let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("tokio runtime"),
+    ));
+    let (command_tx, command_rx) = async_channel::unbounded();
+    let (update_tx, update_rx) = async_channel::unbounded();
+    runtime.spawn(net::run(command_rx, update_tx));
+
+    gpui_platform::application().run(move |cx| {
+        #[cfg(target_os = "ios")]
+        gpui_ios::ios::set_status_bar_style(gpui_ios::StatusBarContentStyle::Light);
+        let window = cx
+            .open_window(WindowOptions::default(), |window, cx| {
+                cx.new(|cx| app::App::new(command_tx, window, cx))
+            })
+            .unwrap();
+        let view = window.entity(cx).unwrap().downgrade();
+        cx.spawn(async move |cx| {
+            while let Ok(update) = update_rx.recv().await {
+                if view.update(cx, |app, cx| app.apply(update, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}

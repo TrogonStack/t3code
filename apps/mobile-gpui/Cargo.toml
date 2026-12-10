@@ -1,0 +1,40 @@
+[package]
+name = "t3-mobile-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "t3_mobile_gpui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "t3-mobile-gpui"
+path = "src/main.rs"
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit"] }
+async-channel = "2.5.0"
+base64 = "0.23"
+futures-util = "0.3.34"
+hex = "0.4.3"
+hmac = "0.13.0"
+p256 = { version = "0.14.0", features = ["ecdsa"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+tokio-tungstenite = "0.30.0"
+url = "2"
+getrandom = "0.4.3"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[target.'cfg(target_os = "ios")'.dependencies]
+gpui_ios = { package = "gpui-pre-ios", version = "=0.3.14" }

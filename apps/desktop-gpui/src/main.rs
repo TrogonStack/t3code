@@ -62,6 +62,7 @@ mod settings_typography;
 mod settings_voice;
 mod settings_worktrees;
 mod shell;
+mod slow_request_tracker;
 mod slow_requests;
 mod status;
 mod strip;
