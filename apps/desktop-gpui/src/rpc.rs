@@ -1,7 +1,7 @@
 //! Effect RPC over the WebSocket in its JSON serialization: request, ack, and response frames.
 //! Shapes follow effect's `RpcMessage` (`FromClientEncoded`, `FromServerEncoded`).
 
-use crate::slow_requests::{SlowRequest, Tracker};
+use crate::slow_request_tracker::{SlowRequest, Tracker};
 use crate::wire;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
