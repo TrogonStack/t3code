@@ -144,25 +144,33 @@ function changedPaths(
   checkout: string,
   range: CommitRange,
   pathspecs: ReadonlyArray<string>,
+  options: { readonly firstOnly?: boolean } = {},
 ): ReadonlyArray<string> {
   if (pathspecs.length === 0) return [];
   // Only what the incoming commits change counts, not the local branch's own commits. Each
-  // commit is inspected on its own, so a change that a later commit reverts still counts.
+  // commit is inspected on its own, so a change that a later commit reverts still counts, and
+  // one commit at a time keeps the output bounded on long histories.
   const base = git(checkout, "merge-base", range.from, range.target);
-  const paths = git(
-    checkout,
-    "log",
-    "--full-history",
-    "-m",
-    "--name-only",
-    "--format=",
-    `${base}..${range.target}`,
-    "--",
-    ...pathspecs,
-  )
+  const commits = git(checkout, "rev-list", `${base}..${range.target}`)
     .split("\n")
     .filter((line) => line.length > 0);
-  return [...new Set(paths)];
+  const paths = new Set<string>();
+  for (const commit of commits) {
+    const changed = git(
+      checkout,
+      "diff-tree",
+      "--no-commit-id",
+      "--name-only",
+      "-r",
+      "-m",
+      commit,
+      "--",
+      ...pathspecs,
+    );
+    for (const line of changed.split("\n")) if (line.length > 0) paths.add(line);
+    if (options.firstOnly && paths.size > 0) break;
+  }
+  return [...paths];
 }
 
 /** Each value lands as one shell-quoted word, so paths with spaces or parentheses survive. */
@@ -210,13 +218,18 @@ function stageBuiltApp(config: ResolvedSourceUpdateConfig, version: string, arch
   // earlier run reported and the app has yet to install.
   NodeFS.mkdirSync(config.outputDir, { recursive: true });
   const stageDir = NodeFS.mkdtempSync(NodePath.join(config.outputDir, "app-"));
-  // ditto keeps the bundle's resource forks and signature, which unzip does not.
-  NodeChildProcess.execFileSync("/usr/bin/ditto", ["-x", "-k", archive, stageDir], {
-    stdio: "pipe",
-  });
-  const app = NodeFS.readdirSync(stageDir).find((entry) => entry.endsWith(".app"));
-  if (!app) throw new SourceUpdateError(`${archive} holds no .app bundle`);
-  return NodePath.join(stageDir, app);
+  try {
+    // ditto keeps the bundle's resource forks and signature, which unzip does not.
+    NodeChildProcess.execFileSync("/usr/bin/ditto", ["-x", "-k", archive, stageDir], {
+      stdio: "pipe",
+    });
+    const app = NodeFS.readdirSync(stageDir).find((entry) => entry.endsWith(".app"));
+    if (!app) throw new SourceUpdateError(`${archive} holds no .app bundle`);
+    return NodePath.join(stageDir, app);
+  } catch (error) {
+    NodeFS.rmSync(stageDir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 async function buildAndStage(
@@ -248,8 +261,13 @@ async function buildAndStage(
   progress(90, "staging");
   const app = stageBuiltApp(config, version, arch);
   progress(95, "verifying");
-  for (const command of config.verify ?? []) {
-    await runShell(config, fill(command, { app, version }), { label: "verify" });
+  try {
+    for (const command of config.verify ?? []) {
+      await runShell(config, fill(command, { app, version }), { label: "verify" });
+    }
+  } catch (error) {
+    NodeFS.rmSync(NodePath.dirname(app), { recursive: true, force: true });
+    throw error;
   }
   return app;
 }
@@ -315,7 +333,7 @@ async function update(
     }
     throw error;
   }
-  if (changedPaths(checkout, range, MANIFEST_PATHSPECS).length > 0) {
+  if (changedPaths(checkout, range, MANIFEST_PATHSPECS, { firstOnly: true }).length > 0) {
     progress(15, "installing dependencies");
     await runShell(config, config.install, { label: "install" });
   }
