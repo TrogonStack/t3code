@@ -24,6 +24,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as Retained from "../observability/Retained.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -112,6 +113,10 @@ export const make = Effect.gen(function* () {
   const tails = new Map<string, TerminalOutputScreenState>();
   const finished = new Map<string, TerminalOutputScreenState>();
   const subscribers = new Map<string, Set<Subscriber>>();
+
+  yield* Retained.register("command_output_hub", {
+    entries: () => tails.size + finished.size,
+  });
 
   const wakeAll = (key: string, chunk: string) =>
     Effect.forEach(
