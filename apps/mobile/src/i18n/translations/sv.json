@@ -13959,5 +13959,9 @@
   "e2a458af12953e8b": "Väntar på en deluppgift",
   "dcc52fd542c65ee2": "Väntar på en fråga",
   "f62ccedee202502c": "Väntar på ett godkännande",
-  "015a430ed10d65e5": "Väntar"
+  "015a430ed10d65e5": "Väntar",
+  "a3a91d4ca0a67ab7": "Varning för tyst uppgift",
+  "e72e2cad1f1016dc": "Hur länge en delegerad uppgift kan sakna framsteg innan den räknas som tyst. Den överordnade tråden meddelas en gång och uppgiften visas som tyst. Av stänger av båda.",
+  "dd2e3342d392f01b": "Av",
+  "8b063a1aaa4d9386": [["minutes"], " min"]
 }

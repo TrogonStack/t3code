@@ -14097,5 +14097,9 @@
   "e2a458af12953e8b": "Aguardando uma subtarefa",
   "dcc52fd542c65ee2": "Aguardando uma pergunta",
   "f62ccedee202502c": "Aguardando uma aprovação",
-  "015a430ed10d65e5": "Aguardando"
+  "015a430ed10d65e5": "Aguardando",
+  "a3a91d4ca0a67ab7": "Alerta de tarefa inativa",
+  "e72e2cad1f1016dc": "Quanto tempo uma tarefa delegada pode ficar sem progresso antes de ser considerada inativa. A thread pai é avisada uma vez e a tarefa aparece como inativa. Desativado desliga os dois.",
+  "dd2e3342d392f01b": "Desativado",
+  "8b063a1aaa4d9386": [["minutes"], " min"]
 }

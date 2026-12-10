@@ -1997,6 +1997,14 @@ export const layerQueryRunner: Layer.Layer<
       const spawnClaudeCodeProcess = (spawnOptions: ClaudeSpawnOptions) => {
         const child = spawnProcess(spawnOptions);
         spawnedProcess = child;
+        // The built-in spawn registers its own pid; a custom one only has one if the object shows it.
+        const customPid =
+          options.spawnClaudeCodeProcess === undefined ? undefined : Reflect.get(child, "pid");
+        if (typeof customPid === "number") {
+          const releaseRoot = processRoots.register(input.threadId, customPid);
+          child.once("exit", releaseRoot);
+          child.once("error", releaseRoot);
+        }
         // A spawn that fails emits only "error".
         const releaseAgent = portDiscovery.trackAgent();
         child.once("exit", releaseAgent);

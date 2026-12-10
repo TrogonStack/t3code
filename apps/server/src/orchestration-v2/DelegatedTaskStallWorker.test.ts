@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2Subagent,
   type OrchestrationV2ConversationMessage,
@@ -9,8 +10,10 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -38,6 +41,8 @@ const task = {
 const makeHarness = (initial: OrchestrationV2Subagent) =>
   Effect.gen(function* () {
     const commands: Array<OrchestrationV2ServerCommand> = [];
+    const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+    const cancelled = yield* Deferred.make<void>();
     const messages = new Map<MessageId, OrchestrationV2ConversationMessage>();
     let row = initial;
     let evaluation: DelegatedTaskActivity.DelegatedTaskEvaluation = {
@@ -72,10 +77,11 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
           } as never),
       }),
       Layer.mock(Orchestrator.OrchestratorV2)({
-        streamDomainEvents: Stream.never,
+        streamDomainEvents: Stream.fromQueue(events),
         dispatch: (command) =>
           Effect.gen(function* () {
             commands.push(command);
+            if (command.type === "queued-run.cancel") yield* Deferred.succeed(cancelled, undefined);
             if (command.type === "message.dispatch") {
               const now = yield* DateTime.now;
               messages.set(command.messageId, { createdAt: now } as never);
@@ -100,6 +106,9 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
       commands,
       wakes,
       sweep,
+      layer,
+      events,
+      cancelled,
       at: (minutes: number) => TestClock.setTime(T0 + minutes * MIN),
       setEvaluation: (next: Partial<typeof evaluation>) => {
         evaluation = { ...evaluation, ...next };
@@ -167,5 +176,25 @@ it.effect("wakes once per episode with backoff, caps at three, and cancels on re
         ["task.cancel", "thread.interrupt", "run.stop"].includes(command.type),
       ),
     );
+  }),
+);
+
+it.effect("cancels a queued wake when the task settles", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(task);
+    yield* h.at(15);
+    yield* h.sweep;
+    assert.equal(h.wakes().length, 1);
+
+    yield* Effect.gen(function* () {
+      yield* DelegatedTaskStallWorker.makeSweep;
+      yield* Queue.offer(h.events, {
+        type: "subagent.updated",
+        payload: { ...task, status: "cancelled" },
+      } as OrchestrationV2DomainEvent);
+      yield* Deferred.await(h.cancelled);
+    }).pipe(Effect.scoped, Effect.provide(h.layer));
+
+    assert.equal(h.commands.filter((command) => command.type === "queued-run.cancel").length, 1);
   }),
 );

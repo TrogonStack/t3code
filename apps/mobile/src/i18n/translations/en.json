@@ -13894,5 +13894,9 @@
   "e2a458af12953e8b": "Waiting on a subtask",
   "dcc52fd542c65ee2": "Waiting on a question",
   "f62ccedee202502c": "Waiting on an approval",
-  "015a430ed10d65e5": "Waiting"
+  "015a430ed10d65e5": "Waiting",
+  "a3a91d4ca0a67ab7": "Quiet task alert",
+  "e72e2cad1f1016dc": "How long a delegated task can show no progress before it counts as quiet. The parent thread is told once and the task shows as quiet. Off disables both.",
+  "dd2e3342d392f01b": "Off",
+  "8b063a1aaa4d9386": [["minutes"], " minutes"]
 }

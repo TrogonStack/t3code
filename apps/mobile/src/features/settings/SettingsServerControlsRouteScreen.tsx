@@ -45,6 +45,12 @@ import {
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { AutoSettleSettingsRows } from "./ThreadSettingsSections";
 import { supportsSharedSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
+import {
+  delegatedTaskStallMinutes,
+  delegatedTaskStallOptionLabel,
+  delegatedTaskStallOptions,
+} from "@t3tools/client-runtime/state/delegated-task-evidence";
+import * as Duration from "effect/Duration";
 
 type SettingsPage = "threads" | "source-control" | "worktrees" | "maintenance";
 
@@ -219,6 +225,12 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const isMixed = (key: keyof ServerSettings) =>
     reference === null ||
     displayTargets.some((entry) => entry.settings[key] !== reference.settings[key]);
+  const stallMinutes = displayTargets.map((target) =>
+    delegatedTaskStallMinutes(target.settings.delegatedTaskStallThreshold),
+  );
+  const uniformStallMinutes = stallMinutes.every((minutes) => minutes === stallMinutes[0])
+    ? (stallMinutes[0] ?? null)
+    : null;
   const writeSettings = useSettingsWriter();
   const write = (patch: ServerSettingsPatch) => {
     if (writeInFlight.current) {
@@ -407,6 +419,33 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     onValueChange={(value) => write({ enableAgentBrowserAccess: value })}
                   />
                 </SettingsSection>
+                {projectSelected ? null : (
+                  <SettingsSection
+                    title={gt`Quiet task alert`}
+                    footer={
+                      managed("delegatedTaskStallThreshold") ??
+                      gt`How long a delegated task can show no progress before it counts as quiet. The parent thread is told once and the task shows as quiet. Off disables both.`
+                    }
+                    trailing={
+                      pendingWrites === 0 && uniformStallMinutes === null ? (
+                        <MixedValuesLabel projectSelected={projectSelected} />
+                      ) : null
+                    }
+                  >
+                    {delegatedTaskStallOptions(uniformStallMinutes).map((minutes, index) => (
+                      <SettingsChoiceRow
+                        key={minutes}
+                        label={delegatedTaskStallOptionLabel(minutes, m)}
+                        selected={uniformStallMinutes === minutes}
+                        separated={index > 0}
+                        disabled={disabledFor("delegatedTaskStallThreshold")}
+                        onPress={() =>
+                          write({ delegatedTaskStallThreshold: Duration.minutes(minutes) })
+                        }
+                      />
+                    ))}
+                  </SettingsSection>
+                )}
                 <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
               </>
             ) : null}

@@ -125,21 +125,34 @@ export function ThreadBackgroundWorkScreen() {
     environmentId: params.environmentId,
     threadId: params.threadId,
   }));
-  const { presentation } = usePendingBackgroundWork(threadRef, m);
+  const { tasks, presentation } = usePendingBackgroundWork(threadRef, m);
   const subagents = useAtomValue(
     environmentThreadDetails.threadAtom(threadRef),
     (detail) => detail?.projection.subagents,
   );
+  const turnItems = useAtomValue(
+    environmentThreadDetails.threadAtom(threadRef),
+    (detail) => detail?.projection.turnItems,
+  );
   const evidenceByTask = new Map(
-    (presentation?.items ?? []).map((item) => [
-      item.taskId,
-      delegatedTaskEvidence(
-        findDelegatedTaskRow(subagents ?? [], {
-          subagentId: item.taskId,
-          childThreadId: item.childThreadId,
-        }),
-      ),
-    ]),
+    (presentation?.items ?? []).map((item) => {
+      const pending = tasks.find((candidate) => candidate.taskId === item.taskId);
+      const itemKey = pending?.nativeItemId ?? item.taskId;
+      const turnItem = (turnItems ?? []).findLast((candidate) =>
+        pending?.itemId === undefined
+          ? (candidate.nativeItemRef?.nativeId || candidate.id) === itemKey
+          : candidate.id === pending.itemId,
+      );
+      return [
+        item.taskId,
+        delegatedTaskEvidence(
+          findDelegatedTaskRow(subagents ?? [], {
+            subagentId: turnItem?.type === "subagent" ? turnItem.subagentId : undefined,
+            childThreadId: item.childThreadId,
+          }),
+        ),
+      ] as const;
+    }),
   );
   const nowMs = useSecondClock([...evidenceByTask.values()].some((evidence) => evidence !== null));
   return (

@@ -1,9 +1,13 @@
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   delegatedTaskEvidence,
   delegatedTaskRecencyText,
+  delegatedTaskStallMinutes,
+  delegatedTaskStallOptionLabel,
+  delegatedTaskStallOptions,
   pickDelegatedTaskEvidence,
 } from "./delegatedTaskEvidence.ts";
 
@@ -37,5 +41,14 @@ describe("delegatedTaskEvidence", () => {
     const fresh = delegatedTaskEvidence(row("running", "active", "2026-01-01T00:10:00Z"))!;
     const quiet = delegatedTaskEvidence(row("running", "quiet", "2026-01-01T00:01:00Z"))!;
     expect(pickDelegatedTaskEvidence([fresh, quiet])).toBe(quiet);
+  });
+
+  it("offers the presets plus an unusual saved threshold", () => {
+    expect(delegatedTaskStallOptions(15)).toEqual([0, 5, 15, 30, 60]);
+    expect(delegatedTaskStallOptions(null)).toEqual([0, 5, 15, 30, 60]);
+    expect(delegatedTaskStallOptions(20)).toEqual([0, 5, 15, 20, 30, 60]);
+    expect(delegatedTaskStallMinutes(Duration.minutes(30))).toBe(30);
+    expect(delegatedTaskStallOptionLabel(0)).toBe("Off");
+    expect(delegatedTaskStallOptionLabel(5)).toBe("5 minutes");
   });
 });

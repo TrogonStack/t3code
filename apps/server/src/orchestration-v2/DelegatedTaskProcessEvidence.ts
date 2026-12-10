@@ -1,5 +1,6 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ProviderProcessRoots } from "@t3tools/shared/ProviderProcessRoots";
+import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -9,9 +10,13 @@ import * as Semaphore from "effect/Semaphore";
 import * as ProcessRunner from "../processRunner.ts";
 
 const PS_TIMEOUT = Duration.seconds(5);
+// PowerShell starts slowly on a cold host.
+const WINDOWS_QUERY_TIMEOUT = Duration.seconds(15);
 const PS_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
-// Sweeps visit every open task within milliseconds; one `ps` serves them all.
+// Sweeps visit every open task within milliseconds; one query serves them all. Stall
+// thresholds are minutes, and a PowerShell CIM query is too heavy to repeat every tick.
 const SNAPSHOT_TTL_MS = 5_000;
+const WINDOWS_SNAPSHOT_TTL_MS = 60_000;
 const SAMPLE_RETENTION_MS = 30 * 60_000;
 const LABEL_CHARS = 160;
 // An idle provider's heartbeat burns a little CPU; only sustained use counts as work.
@@ -59,6 +64,26 @@ export function parseProcessTable(text: string): ReadonlyArray<ProcessRow> {
     const cpuMs = parseCpuTimeMs(match[3]!);
     if (cpuMs === undefined) continue;
     rows.push({ pid: Number(match[1]), ppid: Number(match[2]), cpuMs, command: match[4]!.trim() });
+  }
+  return rows;
+}
+
+// Lines of `pid ppid cpuMs commandLine`; a null command line prints as empty.
+const WINDOWS_PROCESS_QUERY =
+  "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, [int64][math]::Round(([decimal]$_.UserModeTime + [decimal]$_.KernelModeTime) / 10000), $_.CommandLine }";
+
+/** Parses the output of WINDOWS_PROCESS_QUERY; unreadable lines are skipped. */
+export function parseWindowsProcessTable(text: string): ReadonlyArray<ProcessRow> {
+  const rows: Array<ProcessRow> = [];
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\s*(\d+) (\d+) (\d+)\s?(.*)$/.exec(line);
+    if (match === null) continue;
+    rows.push({
+      pid: Number(match[1]),
+      ppid: Number(match[2]),
+      cpuMs: Number(match[3]),
+      command: match[4]!.trim(),
+    });
   }
   return rows;
 }
@@ -160,16 +185,28 @@ const make = Effect.gen(function* () {
   let snapshot: Snapshot | undefined;
   const samples = new Map<string, ProcessSample & { readonly seq: number }>();
 
+  const hostEnvironment = yield* HostProcess.Environment;
+  const snapshotTtlMs = platform === "win32" ? WINDOWS_SNAPSHOT_TTL_MS : SNAPSHOT_TTL_MS;
+  const parseTable = platform === "win32" ? parseWindowsProcessTable : parseProcessTable;
   const readTable = runner
-    .run({
-      command: "ps",
-      args: ["-A", "-ww", "-o", "pid=,ppid=,time=,command="],
-      timeout: PS_TIMEOUT,
-      maxOutputBytes: PS_MAX_OUTPUT_BYTES,
-    })
+    .run(
+      platform === "win32"
+        ? {
+            command: windowsPowerShellPath(hostEnvironment),
+            args: ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROCESS_QUERY],
+            timeout: WINDOWS_QUERY_TIMEOUT,
+            maxOutputBytes: PS_MAX_OUTPUT_BYTES,
+          }
+        : {
+            command: "ps",
+            args: ["-A", "-ww", "-o", "pid=,ppid=,time=,command="],
+            timeout: PS_TIMEOUT,
+            maxOutputBytes: PS_MAX_OUTPUT_BYTES,
+          },
+    )
     .pipe(
       Effect.map((result) =>
-        result.code !== null && result.code !== 0 ? undefined : parseProcessTable(result.stdout),
+        result.code !== null && result.code !== 0 ? undefined : parseTable(result.stdout),
       ),
       Effect.catchCause(() => Effect.undefined),
     );
@@ -177,7 +214,7 @@ const make = Effect.gen(function* () {
   const currentSnapshot = (nowMs: number) =>
     refreshLock.withPermits(1)(
       Effect.gen(function* () {
-        if (snapshot !== undefined && nowMs - snapshot.atMs < SNAPSHOT_TTL_MS) return snapshot;
+        if (snapshot !== undefined && nowMs - snapshot.atMs < snapshotTtlMs) return snapshot;
         const rows = yield* readTable;
         snapshot = { seq: (snapshot?.seq ?? 0) + 1, atMs: nowMs, rows };
         for (const [threadId, sample] of samples) {
@@ -191,7 +228,7 @@ const make = Effect.gen(function* () {
     "DelegatedTaskProcessEvidence.observe",
   )(function* (threadId, nowMs) {
     const rootPids = roots.rootsOf(threadId);
-    if (platform === "win32" || rootPids.length === 0) {
+    if (rootPids.length === 0) {
       samples.delete(threadId);
       return undefined;
     }

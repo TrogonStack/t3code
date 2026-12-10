@@ -1,3 +1,8 @@
+import {
+  delegatedTaskStallMinutes,
+  delegatedTaskStallOptionLabel,
+  delegatedTaskStallOptions,
+} from "@t3tools/client-runtime/state/delegated-task-evidence";
 import { supportsSharedSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -16,6 +21,7 @@ import {
   type ThreadEnvMode,
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
+import * as Duration from "effect/Duration";
 import { msg, part, plural, type Msg } from "gt-i18n";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
@@ -607,6 +613,13 @@ export function ServerSettingsScreen() {
           })),
         );
 
+  const stallMinutes = displayTargets.map((target) =>
+    delegatedTaskStallMinutes(target.settings.delegatedTaskStallThreshold),
+  );
+  const uniformStallMinutes = stallMinutes.every((minutes) => minutes === stallMinutes[0])
+    ? (stallMinutes[0] ?? null)
+    : null;
+
   const choices = <K extends keyof ServerSettings>(
     key: K,
     title: string,
@@ -715,6 +728,35 @@ export function ServerSettingsScreen() {
                 m(msg("Allow agents to use the in-app preview browser.")),
               )}
             </GroupedSection>
+            {projectSelected ? null : (
+              <GroupedSection
+                title={
+                  !pending && uniformStallMinutes === null
+                    ? `${m(msg("Quiet task alert"))} · ${m(msg("Mixed"))}`
+                    : m(msg("Quiet task alert"))
+                }
+                {...footerOf(
+                  managed("delegatedTaskStallThreshold") ??
+                    m(
+                      msg(
+                        "How long a delegated task can show no progress before it counts as quiet. The parent thread is told once and the task shows as quiet. Off disables both.",
+                      ),
+                    ),
+                )}
+              >
+                {delegatedTaskStallOptions(uniformStallMinutes).map((minutes) => (
+                  <ChoiceRow
+                    key={minutes}
+                    title={delegatedTaskStallOptionLabel(minutes, m)}
+                    selected={uniformStallMinutes === minutes}
+                    disabled={disabledFor("delegatedTaskStallThreshold")}
+                    onPress={() =>
+                      write({ delegatedTaskStallThreshold: Duration.minutes(minutes) })
+                    }
+                  />
+                ))}
+              </GroupedSection>
+            )}
             {!projectSelected && autoSettleRef !== null ? (
               <GroupedSection title={m(msg("Usage limits"))}>
                 {toggle(

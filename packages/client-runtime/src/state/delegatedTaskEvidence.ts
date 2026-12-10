@@ -1,4 +1,5 @@
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import type {
   OrchestrationV2DelegatedTaskActivityReason,
   OrchestrationV2DelegatedTaskActivityState,
@@ -97,4 +98,23 @@ export function delegatedTaskStateText(
     case undefined:
       return resolve(msg({ context: "task activity" })`Waiting`);
   }
+}
+
+const STALL_THRESHOLD_PRESET_MINUTES: ReadonlyArray<number> = [0, 5, 15, 30, 60];
+
+export function delegatedTaskStallMinutes(threshold: Duration.Duration): number {
+  return Math.round(Duration.toMillis(threshold) / 60_000);
+}
+
+/** The preset minutes, plus the current value when it is not one of them. */
+export function delegatedTaskStallOptions(currentMinutes: number | null): ReadonlyArray<number> {
+  return currentMinutes === null || STALL_THRESHOLD_PRESET_MINUTES.includes(currentMinutes)
+    ? STALL_THRESHOLD_PRESET_MINUTES
+    : [...STALL_THRESHOLD_PRESET_MINUTES, currentMinutes].sort((a, b) => a - b);
+}
+
+export function delegatedTaskStallOptionLabel(minutes: number, resolve: M = mFallback): string {
+  return minutes === 0
+    ? resolve(msg({ context: "delegated task alert threshold" })`Off`)
+    : resolve(msg`${{ minutes }} minutes`);
 }

@@ -3134,6 +3134,13 @@ export const OrchestrationV2SubagentJson = OrchestrationV2Subagent.mapFields((fi
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   updatedAt: Schema.DateTimeUtcFromString,
+  lastProgressAt: Schema.optional(Schema.DateTimeUtcFromString),
+  activity: Schema.optional(
+    Schema.Struct({
+      ...OrchestrationV2DelegatedTaskActivity.fields,
+      since: Schema.DateTimeUtcFromString,
+    }),
+  ),
 }));
 export type OrchestrationV2SubagentJson = typeof OrchestrationV2SubagentJson.Type;
 

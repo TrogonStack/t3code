@@ -1856,21 +1856,6 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
       isOrchestrationV2WorkActive(task.status),
   );
 
-// Writers spread the previous row, so a settled task would keep the activity it had while live.
-const clearSettledTaskActivity = <Event extends { readonly type: string }>(event: Event): Event => {
-  if (event.type !== "subagent.updated") return event;
-  const { payload } = event as unknown as { readonly payload: OrchestrationV2Subagent };
-  if (
-    payload.activity === undefined ||
-    isOrchestrationV2WorkActive(payload.status) ||
-    payload.status === "idle"
-  ) {
-    return event;
-  }
-  const { activity: _activity, ...settled } = payload;
-  return { ...event, payload: settled } as Event;
-};
-
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const checkpointService = yield* CheckpointServiceV2;
   const commandPolicy = yield* CommandPolicyV2;
@@ -2031,7 +2016,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     (events: Ref.Ref<Array<OrchestrationV2DomainEvent>>, command: OrchestrationV2ServerCommand) =>
     <Event extends OrchestrationV2DomainEvent>(event: Omit<Event, "id">) =>
       Effect.gen(function* () {
-        const withId = yield* makeEvent(command, clearSettledTaskActivity(event));
+        const withId = yield* makeEvent(command, event);
         yield* Ref.update(events, (existing) => [...existing, withId]);
         return withId;
       });

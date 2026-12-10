@@ -5,6 +5,7 @@ import {
   advanceProcessSample,
   parseCpuTimeMs,
   parseProcessTable,
+  parseWindowsProcessTable,
   processTree,
 } from "./DelegatedTaskProcessEvidence.ts";
 
@@ -31,6 +32,18 @@ describe("parseCpuTimeMs", () => {
     assert.strictEqual(parseCpuTimeMs("00:01:30"), 90_000);
     assert.strictEqual(parseCpuTimeMs("2-01:00:00"), 176_400_000);
     assert.strictEqual(parseCpuTimeMs("garbage"), undefined);
+  });
+});
+
+describe("parseWindowsProcessTable", () => {
+  it("reads pid, parent, CPU milliseconds and the command line", () => {
+    const rows = parseWindowsProcessTable(
+      ["0 0 1200 ", "4120 800 15000 C:\\tools\\cargo.exe build --release", "junk"].join("\r\n"),
+    );
+    assert.deepStrictEqual(rows, [
+      { pid: 0, ppid: 0, cpuMs: 1200, command: "" },
+      { pid: 4120, ppid: 800, cpuMs: 15000, command: "C:\\tools\\cargo.exe build --release" },
+    ]);
   });
 });
 
