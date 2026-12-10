@@ -2,6 +2,7 @@ import {
   AuthStandardClientScopes,
   CommandId,
   EnvironmentHttpCommonError,
+  EnvironmentRequestInvalidError,
   PROJECT_TRACKED_FOLDERS_MAX,
   type ProjectMutation,
   type ProjectSnapshot,
@@ -53,6 +54,8 @@ type ProjectMutationTarget = {
 type ProjectCliDispatchCommand = ProjectMutation;
 
 const isEnvironmentHttpCommonError = Schema.is(EnvironmentHttpCommonError);
+const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
+const isProjectServiceNotEmptyError = Schema.is(ProjectService.ProjectNotEmptyError);
 
 export class ProjectCommandIdGenerationError extends Schema.TaggedError<ProjectCommandIdGenerationError>()(
   "ProjectCommandIdGenerationError",
@@ -180,6 +183,20 @@ export class ProjectTrackedFolderEmptyError extends Schema.TaggedError<ProjectTr
   }
 }
 
+export class ProjectNotEmptyError extends Schema.TaggedError<ProjectNotEmptyError>()(
+  "ProjectNotEmptyError",
+  {
+    operation: Schema.Literal("removeProject"),
+    projectId: ProjectId,
+    title: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Project ${this.projectId} (${this.title}) is not empty. Pass --force to remove it and its threads.`;
+  }
+}
+
 export class ProjectPathEmptyError extends Schema.TaggedError<ProjectPathEmptyError>()(
   "ProjectPathEmptyError",
   { operation: Schema.Literal("addProject") },
@@ -200,6 +217,7 @@ export const ProjectCommandError = Schema.Union([
   ProjectAlreadyExistsError,
   ProjectTooManyTrackedFoldersError,
   ProjectTrackedFolderEmptyError,
+  ProjectNotEmptyError,
   ProjectPathEmptyError,
 ]);
 export type ProjectCommandError = typeof ProjectCommandError.Type;
@@ -599,7 +617,22 @@ const projectRemoveCommand = Command.make("remove", {
           commandId: CommandId.make(yield* projectCommandUuid),
           projectId: project.id,
           force: flags.force,
-        });
+        }).pipe(
+          Effect.catchIf(
+            (cause) =>
+              isProjectServiceNotEmptyError(cause) ||
+              (isEnvironmentRequestInvalidError(cause) && cause.reason === "project_not_empty"),
+            (cause) =>
+              Effect.fail(
+                new ProjectNotEmptyError({
+                  operation: "removeProject",
+                  projectId: project.id,
+                  title: project.title,
+                  cause,
+                }),
+              ),
+          ),
+        );
         return `Removed project ${project.id} (${project.title}).`;
       }),
     ),
