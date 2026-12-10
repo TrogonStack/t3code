@@ -1,0 +1,218 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { ProviderProcessRoots } from "@t3tools/shared/ProviderProcessRoots";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Semaphore from "effect/Semaphore";
+
+import * as ProcessRunner from "../processRunner.ts";
+
+const PS_TIMEOUT = Duration.seconds(5);
+const PS_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+// Sweeps visit every open task within milliseconds; one `ps` serves them all.
+const SNAPSHOT_TTL_MS = 5_000;
+const SAMPLE_RETENTION_MS = 30 * 60_000;
+const LABEL_CHARS = 160;
+// An idle provider's heartbeat burns a little CPU; only sustained use counts as work.
+const MIN_CPU_SHARE = 0.01;
+
+export interface ProcessRow {
+  readonly pid: number;
+  readonly ppid: number;
+  readonly cpuMs: number;
+  readonly command: string;
+}
+
+export interface ProcessEvidence {
+  /** The last time the process tree used meaningful CPU, when it has been seen to. */
+  readonly progressAtMs: number | undefined;
+  /** The newest leaf descendant that started after the first sample, likely the running command. */
+  readonly command: { readonly label: string; readonly sinceMs: number } | undefined;
+}
+
+export interface ProcessSample extends ProcessEvidence {
+  readonly atMs: number;
+  readonly cpuByPid: ReadonlyMap<number, number>;
+  readonly firstSeenByPid: ReadonlyMap<number, number>;
+  /** Processes in the first sample: the provider's own helpers, such as MCP servers. */
+  readonly baselinePids: ReadonlySet<number>;
+}
+
+/** Parses `ps` cumulative CPU time: `[DD-][[HH:]MM:]SS[.cc]`. */
+export function parseCpuTimeMs(text: string): number | undefined {
+  const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$/.exec(text);
+  if (match === null) return undefined;
+  const [, days, hours, minutes, seconds] = match;
+  return Math.round(
+    (Number(days ?? 0) * 86_400 + Number(hours ?? 0) * 3_600 + Number(minutes) * 60) * 1000 +
+      Number(seconds) * 1000,
+  );
+}
+
+/** Parses `ps -A -o pid=,ppid=,time=,command=`; unreadable lines are skipped. */
+export function parseProcessTable(text: string): ReadonlyArray<ProcessRow> {
+  const rows: Array<ProcessRow> = [];
+  for (const line of text.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/.exec(line);
+    if (match === null) continue;
+    const cpuMs = parseCpuTimeMs(match[3]!);
+    if (cpuMs === undefined) continue;
+    rows.push({ pid: Number(match[1]), ppid: Number(match[2]), cpuMs, command: match[4]!.trim() });
+  }
+  return rows;
+}
+
+/** The roots that are still running and everything beneath them. */
+export function processTree(
+  rows: ReadonlyArray<ProcessRow>,
+  rootPids: ReadonlyArray<number>,
+): ReadonlyArray<ProcessRow> {
+  const children = new Map<number, Array<ProcessRow>>();
+  const byPid = new Map<number, ProcessRow>();
+  for (const row of rows) {
+    byPid.set(row.pid, row);
+    children.set(row.ppid, [...(children.get(row.ppid) ?? []), row]);
+  }
+  const tree = new Map<number, ProcessRow>();
+  const pending = rootPids.flatMap((pid) => byPid.get(pid) ?? []);
+  for (let row = pending.pop(); row !== undefined; row = pending.pop()) {
+    if (tree.has(row.pid)) continue;
+    tree.set(row.pid, row);
+    pending.push(...(children.get(row.pid) ?? []));
+  }
+  return [...tree.values()];
+}
+
+const truncate = (text: string) =>
+  text.length > LABEL_CHARS ? `${text.slice(0, LABEL_CHARS - 1)}…` : text;
+
+/**
+ * Compares a tree with the previous sample. New CPU time spent by any process, including one
+ * that appeared since, counts as progress when it reaches MIN_CPU_SHARE of a core.
+ */
+export function advanceProcessSample(
+  previous: ProcessSample | undefined,
+  tree: ReadonlyArray<ProcessRow>,
+  rootPids: ReadonlyArray<number>,
+  nowMs: number,
+): ProcessSample {
+  const cpuByPid = new Map(tree.map((row) => [row.pid, row.cpuMs]));
+  const firstSeenByPid = new Map(
+    tree.map((row) => [row.pid, previous?.firstSeenByPid.get(row.pid) ?? nowMs]),
+  );
+  const baselinePids = previous?.baselinePids ?? new Set(cpuByPid.keys());
+  let progressAtMs = previous?.progressAtMs;
+  if (previous !== undefined) {
+    let usedMs = 0;
+    for (const [pid, cpuMs] of cpuByPid) {
+      usedMs += Math.max(0, cpuMs - (previous.cpuByPid.get(pid) ?? 0));
+    }
+    if (usedMs > 0 && usedMs >= MIN_CPU_SHARE * (nowMs - previous.atMs)) progressAtMs = nowMs;
+  }
+  const parents = new Set(tree.map((row) => row.ppid));
+  const roots = new Set(rootPids);
+  let newest: ProcessRow | undefined;
+  for (const row of tree) {
+    if (roots.has(row.pid) || baselinePids.has(row.pid) || parents.has(row.pid)) continue;
+    if (row.command === "") continue;
+    const seen = firstSeenByPid.get(row.pid)!;
+    const best = newest === undefined ? undefined : firstSeenByPid.get(newest.pid)!;
+    if (newest === undefined || seen > best! || (seen === best && row.pid > newest.pid)) {
+      newest = row;
+    }
+  }
+  return {
+    atMs: nowMs,
+    cpuByPid,
+    firstSeenByPid,
+    baselinePids,
+    progressAtMs,
+    command:
+      newest === undefined
+        ? undefined
+        : { label: truncate(newest.command), sinceMs: firstSeenByPid.get(newest.pid)! },
+  };
+}
+
+export class DelegatedTaskProcessEvidence extends Context.Service<
+  DelegatedTaskProcessEvidence,
+  {
+    /** OS-level evidence for a thread's provider process tree, or undefined when there is none. */
+    readonly observe: (
+      threadId: string,
+      nowMs: number,
+    ) => Effect.Effect<ProcessEvidence | undefined>;
+  }
+>()("t3/orchestration-v2/DelegatedTaskProcessEvidence") {}
+
+interface Snapshot {
+  readonly seq: number;
+  readonly atMs: number;
+  readonly rows: ReadonlyArray<ProcessRow> | undefined;
+}
+
+const make = Effect.gen(function* () {
+  const platform = yield* HostProcess.Platform;
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const roots = yield* ProviderProcessRoots;
+  const refreshLock = yield* Semaphore.make(1);
+  let snapshot: Snapshot | undefined;
+  const samples = new Map<string, ProcessSample & { readonly seq: number }>();
+
+  const readTable = runner
+    .run({
+      command: "ps",
+      args: ["-A", "-ww", "-o", "pid=,ppid=,time=,command="],
+      timeout: PS_TIMEOUT,
+      maxOutputBytes: PS_MAX_OUTPUT_BYTES,
+    })
+    .pipe(
+      Effect.map((result) =>
+        result.code !== null && result.code !== 0 ? undefined : parseProcessTable(result.stdout),
+      ),
+      Effect.catchCause(() => Effect.undefined),
+    );
+
+  const currentSnapshot = (nowMs: number) =>
+    refreshLock.withPermits(1)(
+      Effect.gen(function* () {
+        if (snapshot !== undefined && nowMs - snapshot.atMs < SNAPSHOT_TTL_MS) return snapshot;
+        const rows = yield* readTable;
+        snapshot = { seq: (snapshot?.seq ?? 0) + 1, atMs: nowMs, rows };
+        for (const [threadId, sample] of samples) {
+          if (nowMs - sample.atMs > SAMPLE_RETENTION_MS) samples.delete(threadId);
+        }
+        return snapshot;
+      }),
+    );
+
+  const observe: DelegatedTaskProcessEvidence["Service"]["observe"] = Effect.fn(
+    "DelegatedTaskProcessEvidence.observe",
+  )(function* (threadId, nowMs) {
+    const rootPids = roots.rootsOf(threadId);
+    if (platform === "win32" || rootPids.length === 0) {
+      samples.delete(threadId);
+      return undefined;
+    }
+    const current = yield* currentSnapshot(nowMs);
+    if (current.rows === undefined) return undefined;
+    const previous = samples.get(threadId);
+    if (previous?.seq === current.seq) return previous;
+    const next = {
+      ...advanceProcessSample(
+        previous,
+        processTree(current.rows, rootPids),
+        rootPids,
+        current.atMs,
+      ),
+      seq: current.seq,
+    };
+    samples.set(threadId, next);
+    return next;
+  });
+
+  return DelegatedTaskProcessEvidence.of({ observe });
+});
+
+export const layer = Layer.effect(DelegatedTaskProcessEvidence, make);

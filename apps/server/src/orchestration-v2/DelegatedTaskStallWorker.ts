@@ -17,6 +17,7 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DelegatedTaskActivity from "./DelegatedTaskActivity.ts";
+import * as DelegatedTaskProcessEvidence from "./DelegatedTaskProcessEvidence.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -237,4 +238,8 @@ export const layer = Layer.effectDiscard(
     const scheduler = yield* Scheduler.Scheduler;
     yield* scheduler.register("delegated-task-stall", sweep());
   }),
-).pipe(Layer.provide(DelegatedTaskActivity.layer));
+).pipe(
+  Layer.provide(
+    DelegatedTaskActivity.layer.pipe(Layer.provide(DelegatedTaskProcessEvidence.layer)),
+  ),
+);

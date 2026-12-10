@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 
 import * as ServerSettings from "../serverSettings.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
+import * as DelegatedTaskProcessEvidence from "./DelegatedTaskProcessEvidence.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 const OUTPUT_TAIL_CHARS = 400;
@@ -34,6 +35,13 @@ export interface DelegatedTaskActivityInput {
   readonly work: ReadonlyArray<DelegatedTaskWork>;
   /** Latest progress of work nested under the child, such as a grandchild's output. */
   readonly nestedProgressAtMs: ReadonlyArray<number>;
+  /** OS-level evidence from the provider's process tree. */
+  readonly process?: {
+    /** When the tree last used CPU. */
+    readonly progressAtMs?: number | undefined;
+    /** A running descendant, used only when no richer work is known. */
+    readonly command?: DelegatedTaskWork | undefined;
+  };
 }
 
 export interface DelegatedTaskActivityResult {
@@ -51,7 +59,11 @@ export interface DelegatedTaskActivityResult {
 export function deriveDelegatedTaskActivity(
   input: DelegatedTaskActivityInput,
 ): DelegatedTaskActivityResult {
-  const lastProgressAtMs = Math.max(input.lastProgressAtMs, ...input.nestedProgressAtMs);
+  const lastProgressAtMs = Math.max(
+    input.lastProgressAtMs,
+    ...input.nestedProgressAtMs,
+    input.process?.progressAtMs ?? 0,
+  );
   if (input.blocked !== null) {
     return {
       state: "waiting",
@@ -60,7 +72,7 @@ export function deriveDelegatedTaskActivity(
       lastProgressAtMs,
     };
   }
-  const primary = input.work[0];
+  const primary = input.work[0] ?? input.process?.command;
   const stale = input.thresholdMs !== null && input.nowMs - lastProgressAtMs >= input.thresholdMs;
   if (stale) {
     return {
@@ -113,6 +125,7 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const outputs = yield* CommandOutputHub.CommandOutputHub;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const processes = yield* DelegatedTaskProcessEvidence.DelegatedTaskProcessEvidence;
 
   const read = Effect.fnUntraced(function* (task: OrchestrationV2Subagent, floorMs?: number) {
     if (task.childThreadId === null) return undefined;
@@ -208,6 +221,8 @@ const make = Effect.gen(function* () {
           ? { reason: "question" as const, sinceMs: nowMs }
           : null;
 
+    const processEvidence = yield* processes.observe(child.id, nowMs);
+
     const derived = deriveDelegatedTaskActivity({
       nowMs,
       thresholdMs,
@@ -215,6 +230,17 @@ const make = Effect.gen(function* () {
       blocked,
       work,
       nestedProgressAtMs: nested,
+      ...(processEvidence === undefined
+        ? {}
+        : {
+            process: {
+              progressAtMs: processEvidence.progressAtMs,
+              command:
+                processEvidence.command === undefined
+                  ? undefined
+                  : { reason: "command" as const, ...processEvidence.command },
+            },
+          }),
     });
     return {
       ...derived,
