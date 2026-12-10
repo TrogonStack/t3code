@@ -161,19 +161,15 @@ describe("source-update", () => {
       ]);
       assert.equal(built.status, 0, built.stderr);
       assert.isTrue(built.messages.some((message) => message.type === "progress"));
-      assert.deepEqual(built.last, {
-        type: "built",
-        app: NodePath.join(fixture.outputDir, "app", "T3 Code.app"),
-        version: described.last.version,
-      });
+      const app = built.last?.type === "built" ? built.last.app : "";
+      assert.deepEqual(built.last, { type: "built", app, version: described.last.version });
+      assert.equal(NodePath.basename(app), "T3 Code.app");
+      assert.equal(NodePath.dirname(NodePath.dirname(app)), fixture.outputDir);
       assert.equal(
-        NodeFS.readFileSync(
-          NodePath.join(fixture.outputDir, "app", "T3 Code.app", "Contents", "version"),
-          "utf8",
-        ),
+        NodeFS.readFileSync(NodePath.join(app, "Contents", "version"), "utf8"),
         described.last.version,
       );
-      assert.isTrue(NodeFS.existsSync(NodePath.join(fixture.outputDir, "app", "verified")));
+      assert.isTrue(NodeFS.existsSync(NodePath.join(NodePath.dirname(app), "verified")));
       assert.equal(git(fixture.checkout, "log", "-1", "--format=%s"), "feat(local): version");
       assert.equal(git(fixture.checkout, "rev-parse", "HEAD~2"), target);
       assert.equal(git(fixture.checkout, "symbolic-ref", "--short", "HEAD"), "local");
@@ -183,7 +179,11 @@ describe("source-update", () => {
   it("stops before building when the incoming commits touch a path that needs review", () => {
     const fixture = makeFixture("review");
     const before = git(fixture.checkout, "rev-parse", "HEAD");
-    const target = commit(fixture.upstream, "needs-review/x.txt", "x\n", "chore: tracking");
+    commit(fixture.upstream, "needs-review/x.txt", "x\n", "chore: tracking");
+    // The aggregate diff is empty once a later commit reverts the change; each commit still counts.
+    git(fixture.upstream, "rm", "--quiet", "needs-review/x.txt");
+    git(fixture.upstream, "commit", "--quiet", "-m", "revert: tracking");
+    const target = git(fixture.upstream, "rev-parse", "HEAD");
     git(fixture.upstream, "push", "--quiet", "origin", "main");
     const described = run([
       "describe",
@@ -212,6 +212,35 @@ describe("source-update", () => {
     assert.equal(refused.last?.type, "error");
     if (refused.last?.type !== "error") return;
     assert.include(refused.last.message, "needs-review/x.txt");
+    assert.equal(git(fixture.checkout, "rev-parse", "HEAD"), before);
+  });
+
+  it("refuses a local branch with merge commits, which a rebase would flatten", () => {
+    const fixture = makeFixture("merges");
+    git(fixture.checkout, "checkout", "--quiet", "-b", "side");
+    commit(fixture.checkout, "side.txt", "side\n", "feat(local): side");
+    git(fixture.checkout, "checkout", "--quiet", "local");
+    git(fixture.checkout, "merge", "--quiet", "--no-ff", "-m", "merge side", "side");
+    const before = git(fixture.checkout, "rev-parse", "HEAD");
+    const target = commit(fixture.upstream, "new.txt", "new\n", "feat: new thing");
+    git(fixture.upstream, "push", "--quiet", "origin", "main");
+    const refused = run([
+      "update",
+      "--config",
+      fixture.configPath,
+      "--from",
+      fixture.buildCommit,
+      "--target",
+      target,
+      "--version",
+      "0.1.13-source.20261204.2",
+      "--arch",
+      "arm64",
+    ]);
+    assert.equal(refused.status, 1);
+    assert.equal(refused.last?.type, "error");
+    if (refused.last?.type !== "error") return;
+    assert.include(refused.last.message, "merge commit");
     assert.equal(git(fixture.checkout, "rev-parse", "HEAD"), before);
   });
 

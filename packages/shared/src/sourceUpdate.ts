@@ -19,7 +19,7 @@ export const SourceUpdateConfig = Schema.Struct({
   /** Remote and branch whose new commits count as an update. */
   remote: Schema.optionalKey(Schema.String),
   branch: Schema.optionalKey(Schema.String),
-  /** Where the build writes its artifacts; the rebuilt app is staged in `<outputDir>/app`. */
+  /** Where the build writes its artifacts; each rebuilt app is staged in its own `<outputDir>/app-<id>` directory. */
   outputDir: Schema.String,
   /**
    * Builds the artifacts in the checkout. `{arch}`, `{outputDir}` and `{version}` are filled in,

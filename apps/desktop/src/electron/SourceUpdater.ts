@@ -344,16 +344,22 @@ const makeNodeHost = (config: SourceUpdateConfig, configPath: string): SourceUpd
         });
       }),
     spawnDetached: (args) =>
-      Effect.try({
-        try: () => {
-          const child = NodeChildProcess.spawn(shell, shellArgs(args), {
-            cwd: config.checkout,
-            env: process.env,
-            detached: true,
-            stdio: "ignore",
-          });
-          child.unref();
-        },
+      Effect.tryPromise({
+        try: () =>
+          new Promise<void>((resolve, reject) => {
+            const child = NodeChildProcess.spawn(shell, shellArgs(args), {
+              cwd: config.checkout,
+              env: process.env,
+              detached: true,
+              stdio: "ignore",
+            });
+            // Spawn failures arrive asynchronously; quitting before they do loses the update.
+            child.once("error", reject);
+            child.once("spawn", () => {
+              child.unref();
+              resolve();
+            });
+          }),
         catch: (error) => scriptError(args, error),
       }),
     quit: Effect.sync(() => {

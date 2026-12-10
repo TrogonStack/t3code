@@ -83,6 +83,27 @@ describe("GitHub desktop release updates", () => {
     }),
   );
 
+  it.effect("follows the pagination links to a stable release on a later page", () =>
+    Effect.gen(function* () {
+      const first = "https://api.github.com/repos/TrogonStack/t3code/releases?per_page=30";
+      const second = "https://api.github.com/repos/TrogonStack/t3code/releases?per_page=30&page=2";
+      const client = HttpClient.make((request) =>
+        Effect.succeed(
+          request.url === first
+            ? HttpClientResponse.fromWeb(
+                request,
+                Response.json([release("2026.1207.11", { prerelease: true })], {
+                  headers: { link: `<${second}>; rel="next", <${second}>; rel="last"` },
+                }),
+              )
+            : HttpClientResponse.fromWeb(request, Response.json([release("2026.1207.10")])),
+        ),
+      );
+      const found = yield* findGitHubReleaseUpdate("2026.1207.9", client);
+      assert.equal(Option.getOrUndefined(found)?.version, "2026.1207.10");
+    }),
+  );
+
   it.effect("tells a missing repository apart from a failed check", () =>
     Effect.gen(function* () {
       assert.isTrue(Option.isNone(yield* find("2026.1207.0", {}, 404)));
@@ -98,6 +119,7 @@ describe("GitHub desktop release updates", () => {
       arch: "arm64",
       isPackaged: true,
       hasAppUpdateYml: false,
+      hasManagedFeed: false,
     };
     assert.isTrue(usesGitHubReleaseFeed(build));
     for (const change of [
@@ -106,6 +128,7 @@ describe("GitHub desktop release updates", () => {
       { arch: "x64" },
       { isPackaged: false },
       { hasAppUpdateYml: true },
+      { hasManagedFeed: true },
     ]) {
       assert.isFalse(usesGitHubReleaseFeed({ ...build, ...change }));
     }

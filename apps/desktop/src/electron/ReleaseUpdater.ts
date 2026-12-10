@@ -19,6 +19,7 @@ import {
   type GitHubReleaseOffer,
   usesGitHubReleaseFeed,
 } from "../updates/githubReleaseUpdate.ts";
+import * as DesktopUpdatePolicy from "../updates/DesktopUpdatePolicy.ts";
 import * as ElectronUpdater from "./ElectronUpdater.ts";
 import * as SourceUpdater from "./SourceUpdater.ts";
 
@@ -328,8 +329,12 @@ const downloadFile = async (
   url: string,
   file: string,
   onProgress: (percent: number) => void,
+  cancel: AbortSignal,
 ): Promise<string> => {
   const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (cancel.aborted) abort();
+  cancel.addEventListener("abort", abort, { once: true });
   let stall: ReturnType<typeof setTimeout> | undefined;
   const arm = () => {
     clearTimeout(stall);
@@ -367,7 +372,7 @@ const downloadFile = async (
           ]);
         }
         const percent = total > 0 ? Math.min(99, Math.floor((received / total) * 100)) : 0;
-        if (percent !== lastPercent) {
+        if (percent !== lastPercent && !cancel.aborted) {
           lastPercent = percent;
           onProgress(percent);
         }
@@ -378,10 +383,12 @@ const downloadFile = async (
       output.destroy();
       throw error;
     }
+    if (cancel.aborted) throw new Error("the download was cancelled");
     onProgress(100);
     return hash.digest("hex");
   } finally {
     clearTimeout(stall);
+    cancel.removeEventListener("abort", abort);
   }
 };
 
@@ -422,7 +429,7 @@ const makeNodeHost = (client: HttpClient.HttpClient): ReleaseUpdateHost => {
       }),
     download: (url, file, onProgress) =>
       Effect.tryPromise({
-        try: () => downloadFile(url, file, onProgress),
+        try: (signal) => downloadFile(url, file, onProgress, signal),
         catch: (error) => new ReleaseUpdateError({ step: "download", detail: detail(error) }),
       }),
     attach: (image) =>
@@ -475,13 +482,21 @@ const makeNodeHost = (client: HttpClient.HttpClient): ReleaseUpdateHost => {
         NodePath.join(bundle, "Contents", "Info.plist"),
       ]).pipe(Effect.map((output) => output.trim())),
     spawnInstaller: (args) =>
-      tryStep("install", () => {
-        const child = NodeChildProcess.spawn("/bin/sh", ["-c", INSTALL_SCRIPT, "sh", ...args], {
-          detached: true,
-          stdio: "ignore",
-        });
-        child.once("error", () => undefined);
-        child.unref();
+      Effect.tryPromise({
+        try: () =>
+          new Promise<void>((resolve, reject) => {
+            const child = NodeChildProcess.spawn("/bin/sh", ["-c", INSTALL_SCRIPT, "sh", ...args], {
+              detached: true,
+              stdio: "ignore",
+            });
+            // Spawn failures arrive asynchronously; quitting before they do loses the update.
+            child.once("error", reject);
+            child.once("spawn", () => {
+              child.unref();
+              resolve();
+            });
+          }),
+        catch: (error) => new ReleaseUpdateError({ step: "install", detail: detail(error) }),
       }),
     quit: Effect.sync(() => {
       Electron.app.quit();
@@ -503,12 +518,14 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const source = SourceUpdater.makeForSourceBuild();
     if (Option.isSome(source)) return source.value;
+    const policy = yield* DesktopUpdatePolicy.DesktopUpdatePolicy;
     const usesReleaseFeed = usesGitHubReleaseFeed({
       isFork: desktopFork !== undefined,
       platform: yield* HostProcess.Platform,
       arch: yield* HostProcess.Architecture,
       isPackaged: Electron.app.isPackaged,
       hasAppUpdateYml: hasAppUpdateYml(),
+      hasManagedFeed: policy.feedUrl !== undefined,
     });
     if (!usesReleaseFeed) return ElectronUpdater.make;
     return make(makeNodeHost(yield* HttpClient.HttpClient));

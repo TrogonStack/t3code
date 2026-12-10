@@ -24,6 +24,20 @@ const Release = Schema.Struct({
 const decodeRelease = Schema.decodeUnknownOption(Release);
 const decodeReleaseList = Schema.decodeUnknownEffect(Schema.Array(Schema.Unknown));
 
+const MAX_RELEASE_PAGES = 10;
+
+/** The `rel="next"` link of a GitHub list response, only when it stays on the API host. */
+const nextPageUrl = (link: string | undefined): string | undefined => {
+  const match = link === undefined ? null : /<([^>]+)>\s*;\s*rel="next"/.exec(link);
+  if (match === null) return undefined;
+  try {
+    const url = new URL(match[1]!);
+    return url.protocol === "https:" && url.hostname === "api.github.com" ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 const CALVER = /^[1-9]\d{3}\.(?:1[0-2]|[1-9])(?:0[1-9]|[12]\d|3[01])\.(?:0|[1-9]\d*)$/;
 const SHA256_DIGEST = /^sha256:([0-9a-f]{64})$/i;
 
@@ -37,14 +51,19 @@ export interface GitHubReleaseOffer {
   readonly releaseDate: string | undefined;
 }
 
-/** Whether a build updates from GitHub release DMGs instead of an electron-updater feed. */
+/**
+ * Whether a build updates from GitHub release DMGs instead of an electron-updater feed. A feed
+ * the managed policy names replaces GitHub, so it wins.
+ */
 export const usesGitHubReleaseFeed = (build: {
   readonly isFork: boolean;
   readonly platform: string;
   readonly arch: string;
   readonly isPackaged: boolean;
   readonly hasAppUpdateYml: boolean;
+  readonly hasManagedFeed: boolean;
 }) =>
+  !build.hasManagedFeed &&
   build.isFork &&
   build.platform === "darwin" &&
   build.arch === "arm64" &&
@@ -70,13 +89,20 @@ const dmgFileName = (version: string) =>
 export const findGitHubReleaseUpdate = Effect.fn("desktop.updates.findGitHubReleaseUpdate")(
   function* (currentVersion: string, client: HttpClient.HttpClient) {
     const { pathname } = new URL(forkBranding.repositoryUrl);
-    const response = yield* client.get(
-      `https://api.github.com/repos${pathname}/releases?per_page=30`,
-      { headers: { accept: "application/vnd.github+json", "user-agent": forkBranding.name } },
-    );
-    if (response.status === 404) return Option.none<GitHubReleaseOffer>();
-    yield* HttpClientResponse.filterStatusOk(response);
-    const releases = yield* decodeReleaseList(yield* response.json);
+    const releases: Array<unknown> = [];
+    let next: string | undefined = `https://api.github.com/repos${pathname}/releases?per_page=30`;
+    for (let page = 0; next !== undefined && page < MAX_RELEASE_PAGES; page++) {
+      const response = yield* client.get(next, {
+        headers: { accept: "application/vnd.github+json", "user-agent": forkBranding.name },
+      });
+      if (response.status === 404) {
+        if (page === 0) return Option.none<GitHubReleaseOffer>();
+        break;
+      }
+      yield* HttpClientResponse.filterStatusOk(response);
+      releases.push(...(yield* decodeReleaseList(yield* response.json)));
+      next = nextPageUrl(response.headers.link);
+    }
 
     let newest = Option.none<GitHubReleaseOffer>();
     for (const raw of releases) {

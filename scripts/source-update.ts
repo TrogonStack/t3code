@@ -55,8 +55,12 @@ interface ResolvedSourceUpdateConfig extends SourceUpdateConfig {
 
 function readConfig(configPath: string): ResolvedSourceUpdateConfig {
   const config = decodeConfig(NodeFS.readFileSync(configPath, "utf8"));
+  const configDir = NodePath.dirname(configPath);
   return {
     ...config,
+    // Relative paths resolve against the file, as they do when a build packages it.
+    checkout: NodePath.resolve(configDir, config.checkout),
+    outputDir: NodePath.resolve(configDir, config.outputDir),
     remote: config.remote ?? DEFAULT_SOURCE_UPDATE_REMOTE,
     branch: config.branch ?? DEFAULT_SOURCE_UPDATE_BRANCH,
     build: config.build ?? DEFAULT_SOURCE_UPDATE_BUILD,
@@ -142,11 +146,23 @@ function changedPaths(
   pathspecs: ReadonlyArray<string>,
 ): ReadonlyArray<string> {
   if (pathspecs.length === 0) return [];
-  // Only what the incoming commits change counts, not the local branch's own commits.
+  // Only what the incoming commits change counts, not the local branch's own commits. Each
+  // commit is inspected on its own, so a change that a later commit reverts still counts.
   const base = git(checkout, "merge-base", range.from, range.target);
-  return git(checkout, "diff", "--name-only", base, range.target, "--", ...pathspecs)
+  const paths = git(
+    checkout,
+    "log",
+    "--full-history",
+    "-m",
+    "--name-only",
+    "--format=",
+    `${base}..${range.target}`,
+    "--",
+    ...pathspecs,
+  )
     .split("\n")
     .filter((line) => line.length > 0);
+  return [...new Set(paths)];
 }
 
 /** Each value lands as one shell-quoted word, so paths with spaces or parentheses survive. */
@@ -190,9 +206,10 @@ function stageBuiltApp(config: ResolvedSourceUpdateConfig, version: string, arch
   if (!NodeFS.existsSync(archive)) {
     throw new SourceUpdateError(`the build left no archive at ${archive}`);
   }
-  const stageDir = NodePath.join(config.outputDir, "app");
-  NodeFS.rmSync(stageDir, { recursive: true, force: true });
-  NodeFS.mkdirSync(stageDir, { recursive: true });
+  // Each run stages into its own directory, so a later run cannot replace a bundle that an
+  // earlier run reported and the app has yet to install.
+  NodeFS.mkdirSync(config.outputDir, { recursive: true });
+  const stageDir = NodeFS.mkdtempSync(NodePath.join(config.outputDir, "app-"));
   // ditto keeps the bundle's resource forks and signature, which unzip does not.
   NodeChildProcess.execFileSync("/usr/bin/ditto", ["-x", "-k", archive, stageDir], {
     stdio: "pipe",
@@ -264,6 +281,15 @@ async function update(
   progress(5, "fetching");
   git(checkout, "fetch", "--quiet", remote, branch);
   git(checkout, "merge-base", "--is-ancestor", input.target, `${remote}/${branch}`);
+  const localMerges = Number(
+    git(checkout, "rev-list", "--merges", "--count", `${input.target}..HEAD`),
+  );
+  if (localMerges > 0) {
+    // A rebase flattens merges and drops what only they record.
+    throw new SourceUpdateError(
+      `${localBranch} holds ${localMerges} local merge commit(s) that a rebase would flatten; rebase or squash them first`,
+    );
+  }
   const expected = describeTarget(checkout, input.target);
   if (expected.version !== input.version) {
     throw new SourceUpdateError(

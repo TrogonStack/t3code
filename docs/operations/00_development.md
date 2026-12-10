@@ -180,7 +180,7 @@ runs your checks and swaps the installed bundle on restart. The feature is macOS
 
    The build gets a version such as `0.1.13-source.20261204.4821`: the manifest version, the UTC
    day of the branch commit it was built from, and the number of commits in that commit's history.
-   The staged bundle lands in `<outputDir>/app`. Move it to `/Applications` yourself the first
+   The staged bundle lands in its own `<outputDir>/app-<id>` directory, so a later run never replaces one the app has yet to install. Move it to `/Applications` yourself the first
    time.
 
 3. From then on, the app's update pill does the rest. The checkout must be on a branch with no

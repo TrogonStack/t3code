@@ -4,9 +4,6 @@ import type { DesktopUpdateState } from "@t3tools/contracts";
 import {
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateActionError,
-  getDesktopUpdateSourceLabel,
-  getReleaseNoteCommitSha,
-  getSourceBuildLabel,
   getDesktopUpdateReleaseHistoryUrl,
   getDesktopUpdateReleaseUrl,
   installDesktopUpdate,
@@ -96,32 +93,6 @@ describe("desktop update button state", () => {
   });
 });
 
-describe("getDesktopUpdateSourceLabel", () => {
-  it("names the source only for a build that rebuilds from its checkout", () => {
-    const sourceState = { ...baseState, currentVersion: "0.1.13-source.20261204.4821" };
-    expect(getDesktopUpdateSourceLabel(sourceState, "Trogon fork")).toBe("Trogon fork");
-    expect(getDesktopUpdateSourceLabel(sourceState, "")).toBe("source");
-    expect(getDesktopUpdateSourceLabel(baseState, "Trogon fork")).toBeNull();
-    expect(getDesktopUpdateSourceLabel(null, "Trogon fork")).toBeNull();
-  });
-
-  it("reads the short sha out of a commit link", () => {
-    expect(
-      getReleaseNoteCommitSha("https://github.com/TrogonStack/t3code/commit/dc69adc3091234"),
-    ).toBe("dc69adc");
-    expect(
-      getReleaseNoteCommitSha("https://github.com/pingdotgg/t3code/releases/tag/v1"),
-    ).toBeNull();
-    expect(getReleaseNoteCommitSha(undefined)).toBeNull();
-  });
-
-  it("names the source of an offered version the same way", () => {
-    expect(getSourceBuildLabel("0.1.13-source.20261205.4822", "Trogon fork")).toBe("Trogon fork");
-    expect(getSourceBuildLabel("0.1.14", "Trogon fork")).toBeNull();
-    expect(getSourceBuildLabel(null, "Trogon fork")).toBeNull();
-  });
-});
-
 describe("desktop update release links", () => {
   const fork = {
     releaseTagPrefix: "trogonai-code-desktop@v",
@@ -129,7 +100,7 @@ describe("desktop update release links", () => {
   };
 
   it("links the upstream tag, or the fork's own tag in the fork's repository", () => {
-    expect(getDesktopUpdateReleaseUrl("1.2.3", "owner/repo", undefined)).toBe(
+    expect(getDesktopUpdateReleaseUrl("1.2.3", "owner/repo", null)).toBe(
       "https://github.com/owner/repo/releases/tag/v1.2.3",
     );
     expect(getDesktopUpdateReleaseUrl("2026.1207.10", "owner/repo", fork)).toBe(

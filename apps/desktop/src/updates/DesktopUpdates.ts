@@ -495,6 +495,7 @@ export const make = Effect.gen(function* () {
     hasAppUpdateYml: yield* fileSystem
       .exists(environment.appUpdateYmlPath)
       .pipe(Effect.orElseSucceed(() => false)),
+    hasManagedFeed: policy.feedUrl !== undefined,
   });
 
   const hasUpdateFeedConfig = Ref.get(appUpdateYmlConfigRef).pipe(
