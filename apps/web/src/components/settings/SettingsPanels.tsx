@@ -1,3 +1,4 @@
+import { useDesktopForkNotice } from "../desktop/useDesktopForkNotice";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
@@ -864,7 +865,11 @@ function AutoSettleDaysInput({
       onChange={(event) => setField(editAutoSettleDaysField(field, event.target.value))}
       onBlur={commit}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229) {
+          // Base UI's Escape dismiss skips isComposing, not a bare keyCode 229 from an IME.
+          if (event.key === "Escape") event.stopPropagation();
+          return;
+        }
         if (event.key === "Enter") commit();
         if (event.key === "Escape" && field.dirty) {
           // An unhandled Escape closes the settings page, and the blur that follows would save.
@@ -2533,6 +2538,7 @@ export function MaintenanceSettingsPanel() {
 }
 
 export function AboutSettingsPanel() {
+  const forkNotice = useDesktopForkNotice();
   const setting = useSearchableSetting();
   const gt = useGT();
   const messages = useMessages();
@@ -2542,7 +2548,8 @@ export function AboutSettingsPanel() {
   const telemetryOff = managedTelemetryOffMessage(primaryPolicy, messages);
   return (
     <SettingsPageContainer>
-      <SettingsSection id="about" title={gt`App`}>
+      <SettingsSection id="about" title={forkNotice?.name ?? gt`App`}>
+        {forkNotice ? <SettingsRow title={forkNotice.disclosure} /> : null}
         {primaryPolicy ? (
           <SettingsRow
             title={gt`Organization`}

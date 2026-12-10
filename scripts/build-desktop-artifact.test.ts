@@ -13,6 +13,8 @@ import * as Exit from "effect/Exit";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { forkBranding } from "@t3tools/shared/desktopDistribution";
+import { FORK_BUNDLE_BANNER } from "./lib/brand-assets.ts";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 
 import {
@@ -29,6 +31,7 @@ import {
   resolveMacPasskeySigningConfiguration,
   resolveMergedStageDependencies,
   stageWslRuntimeArchive,
+  validateDesktopBundleDistribution,
   validateLinuxPackagedPayload,
   validateMacPackagedPayload,
   validateWindowsPackagedPayload,
@@ -361,6 +364,61 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         ),
       ),
     ),
+  );
+
+  it.effect("checks the native and rendered distribution before reusing bundles", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const mainBundle = path.join(dir, "main.cjs");
+        const webManifest = path.join(dir, "manifest.webmanifest");
+
+        const verify = (fork?: typeof forkBranding) =>
+          validateDesktopBundleDistribution({ fork, mainBundle, webManifest });
+
+        yield* fs.writeFileString(mainBundle, 'require("electron");');
+        yield* fs.writeFileString(webManifest, JSON.stringify({ name: "T3 Code" }));
+        yield* verify();
+        assert.include(yield* Effect.flip(verify(forkBranding)), { component: "native app" });
+
+        yield* fs.writeFileString(mainBundle, FORK_BUNDLE_BANNER);
+        assert.include(yield* Effect.flip(verify()), { component: "native app" });
+        assert.include(yield* Effect.flip(verify(forkBranding)), { component: "web client" });
+
+        yield* fs.writeFileString(webManifest, JSON.stringify({ name: forkBranding.name }));
+        yield* verify(forkBranding);
+      }),
+    ),
+  );
+
+  it.effect("packages a macOS fork with its descriptor identity and manual updates", () =>
+    Effect.gen(function* () {
+      const config = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "2026.1206.0",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        "arm64",
+        forkBranding,
+      );
+      assert.equal(config.productName, forkBranding.name);
+      assert.equal(config.appId, forkBranding.bundleId);
+      assert.equal(config.artifactName, "TrogonAi-Code-Desktop-${version}-${arch}.${ext}");
+      assert.isNull(config.publish);
+      assert.deepInclude(config.dmg, { title: "TrogonAi Code Desktop 2026.1206.0 Installer" });
+      assert.notProperty(config.dmg, "background");
+      assert.nestedInclude(config.mac, {
+        "protocols[0].name": "T3 Code",
+        "protocols[0].schemes[0]": "t3code",
+        "protocols[0].schemes[1]": "t3code-dev",
+      });
+    }),
   );
 
   it.effect("packages every platform with Node inspector flags off and run-as-Node left on", () =>

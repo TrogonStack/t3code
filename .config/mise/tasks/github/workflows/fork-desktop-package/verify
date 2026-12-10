@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+#MISE description="Verify and launch the packaged Apple Silicon app"
+set -euo pipefail
+
+cd "$MISE_PROJECT_ROOT"
+dmg="TrogonAi-Code-Desktop-$VERSION-arm64.dmg"
+mount="$RUNNER_TEMP/desktop-mount"
+hdiutil verify "$RUNNER_TEMP/desktop-build/$dmg"
+hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$RUNNER_TEMP/desktop-build/$dmg"
+trap 'hdiutil detach "$mount" -force >/dev/null' EXIT
+contents="$mount/TrogonAi Code Desktop.app/Contents"
+codesign --verify --deep --strict "$mount/TrogonAi Code Desktop.app"
+codesign -dvv "$mount/TrogonAi Code Desktop.app" 2> "$RUNNER_TEMP/desktop-signature.txt"
+grep -Fxq 'Signature=adhoc' "$RUNNER_TEMP/desktop-signature.txt"
+plist="$contents/Info.plist"
+test "$(plutil -extract CFBundleName raw "$plist")" = 'TrogonAi Code Desktop'
+test "$(plutil -extract CFBundleIdentifier raw "$plist")" = 'com.trogonai.code.desktop'
+test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$VERSION"
+plutil -extract CFBundleURLTypes json -o - "$plist" | jq -e '
+  [.[].CFBundleURLSchemes[]] | sort == ["http", "https", "t3code", "t3code-dev"]
+' >/dev/null
+icon=$(plutil -extract CFBundleIconFile raw "$plist")
+iconutil -c iconset "$contents/Resources/${icon%.icns}.icns" -o "$RUNNER_TEMP/app.iconset"
+sips -s format bmp "$RUNNER_TEMP/app.iconset/icon_512x512@2x.png" --out "$RUNNER_TEMP/actual.bmp"
+sips -s format bmp assets/trogonai-desktop/icon.png --out "$RUNNER_TEMP/expected.bmp"
+cmp "$RUNNER_TEMP/expected.bmp" "$RUNNER_TEMP/actual.bmp"
+executable="$contents/MacOS/$(plutil -extract CFBundleExecutable raw "$plist")"
+test "$(lipo -archs "$executable")" = arm64
+test ! -e "$contents/Resources/app-update.yml"
+node scripts/smoke-desktop-app.ts --executable "$executable" --artifacts-dir "$RUNNER_TEMP/desktop-launch-check"

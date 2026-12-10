@@ -193,9 +193,10 @@ export function deadlineAfter(delayMs: number): number {
  */
 export function deadlineStore(deadlineMs: number | null): DeadlineStore {
   if (deadlineMs === null || !Number.isFinite(deadlineMs)) return neverPassed;
-  if (deadlineMs <= Date.now()) return alreadyPassed;
+  // A live entry outranks the clock: a late timer leaves it unpassed until `refresh` catches it up.
   const existing = deadlines.get(deadlineMs);
   if (existing !== undefined) return existing.store;
+  if (deadlineMs <= Date.now()) return alreadyPassed;
 
   const store: DeadlineStore = {
     subscribe: (listener) => {

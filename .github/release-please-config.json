@@ -1,0 +1,21 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "c7196749d446c50b9df1ee5dcfca700560dd2793",
+  "release-type": "simple",
+  "bump-minor-pre-major": true,
+  "bump-patch-for-minor-pre-major": false,
+  "include-component-in-tag": true,
+  "tag-separator": "@",
+  "include-v-in-tag": true,
+  "draft": false,
+  "draft-pull-request": false,
+  "prerelease": false,
+  "packages": {
+    ".": {
+      "component": "trogonai-code-desktop",
+      "release-as": "2026.1207.0",
+      "initial-version": "2026.1206.0",
+      "changelog-path": "docs/fork/desktop-changelog.md"
+    }
+  }
+}

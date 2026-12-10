@@ -38,7 +38,7 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { projectEnvironment } from "~/state/projects";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { useEnvironmentScope } from "~/state/session";
-import { requestCustomSnooze } from "../CustomSnoozeDialog";
+import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { pickSnoozePreset, resolveSnoozePresets } from "../Sidebar.snooze";
 import { useSnoozeWakeClock } from "../Sidebar.logic";
 

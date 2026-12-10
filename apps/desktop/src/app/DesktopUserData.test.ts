@@ -90,3 +90,33 @@ it.effect.each([{ profile: "written by Electron 44.10.0", marker: "44.10.0" }])(
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect("isolates memory-only profiles without importing existing credential keys", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "memory-client-profile-" });
+    yield* fs.makeDirectory(`${directory}/t3code-v2`, { recursive: true });
+    yield* fs.writeFileString(`${directory}/t3code-v2/Local State`, "existing-credentials");
+    const first = yield* resolveUserDataPath({
+      appDataDirectory: directory,
+      isDevelopment: false,
+      platform: "win32",
+      privateClient: true,
+      appUserModelId: "test.first",
+    });
+    const second = yield* resolveUserDataPath({
+      appDataDirectory: directory,
+      isDevelopment: false,
+      platform: "win32",
+      privateClient: true,
+      appUserModelId: "test.second",
+    });
+    assert.notEqual(first, second);
+    assert.include(first, "t3code-memory-client");
+    assert.isFalse(yield* fs.exists(first));
+    assert.equal(
+      yield* fs.readFileString(`${directory}/t3code-v2/Local State`),
+      "existing-credentials",
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

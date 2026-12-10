@@ -85,9 +85,24 @@ export const desktopClerkFrontendApiHostname = resolveDesktopClerkFrontendApiHos
     : __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__,
 );
 
-function createDesktopClerkBridge(tokenDirectory: string, isDevelopment: boolean) {
+function createDesktopClerkBridge(
+  tokenDirectory: string,
+  isDevelopment: boolean,
+  memoryOnly = false,
+) {
+  const tokens = new Map<string, string>();
   return createClerkBridge({
-    storage: storage({ path: tokenDirectory }),
+    storage: memoryOnly
+      ? {
+          getItem: (key: string) => tokens.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            tokens.set(key, value);
+          },
+          removeItem: (key: string) => {
+            tokens.delete(key);
+          },
+        }
+      : storage({ path: tokenDirectory }),
     manageSingleInstanceLock: false,
     passkeys: true,
     renderer: {
@@ -142,6 +157,7 @@ export const make = Effect.gen(function* () {
         createDesktopClerkBridge(
           path.resolve(environment.stateDir, "clerk"),
           environment.isDevelopment,
+          environment.privateClient,
         ),
       catch: (cause) =>
         new DesktopClerkBridgeInitializationError({

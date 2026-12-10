@@ -17,6 +17,7 @@ import * as Tracer from "effect/Tracer";
 import { OtlpResource, OtlpTracer, OtlpSerialization } from "effect/observability";
 
 import { makeAsyncRotatingFileSink } from "./logging.ts";
+import { keepRoutineSample, ROUTINE_ATTRIBUTE, SLOW_ROUTINE_SPAN_NANOS } from "./routineSpan.ts";
 
 export const OtlpProtocol = Schema.Literals(["http/json", "http/protobuf"]);
 export type OtlpProtocol = typeof OtlpProtocol.Type;
@@ -172,6 +173,18 @@ export interface TraceSinkFlushStats {
   readonly durationMs: number;
 }
 
+/**
+ * Cumulative trace-pipeline counters. `spansDropped` counts records refused because the
+ * in-memory buffer reached its byte cap, not records lost to disk failures.
+ */
+export interface TraceSinkStats {
+  readonly spansWritten: number;
+  readonly spansSampledOut: number;
+  readonly spansDropped: number;
+  readonly bytesWritten: number;
+  readonly bufferHighWaterBytes: number;
+}
+
 export interface TraceSink {
   readonly filePath: string;
   push: (record: TraceRecord) => void;
@@ -179,6 +192,10 @@ export interface TraceSink {
   /** Appends buffered records synchronously, for process exit where async writes never land. */
   flushSync: () => void;
   close: () => Effect.Effect<void>;
+  /** Live cumulative counters. Custom sinks may omit them. */
+  readonly stats?: TraceSinkStats;
+  /** Records one routine span skipped by local sampling. */
+  readonly recordSampledOut?: () => void;
 }
 
 export interface LocalFileTracerOptions extends TraceSinkOptions {
@@ -431,11 +448,19 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
   let buffer: Array<{ readonly text: string; readonly bytes: number }> = [];
   let bufferBytes = 0;
   const maxBufferBytes = Math.max(options.maxBytes, 4 * 1024 * 1024);
+  const wakeRequests = yield* Queue.sliding<void>(1);
   const flushRequests = yield* Queue.sliding<void>(1);
   const flushSemaphore = yield* Semaphore.make(1);
   let writeFailing = false;
   let droppedCount = 0;
   let failureReported = false;
+  const sinkStats = {
+    spansWritten: 0,
+    spansSampledOut: 0,
+    spansDropped: 0,
+    bytesWritten: 0,
+    bufferHighWaterBytes: 0,
+  };
   let pendingFlushStats: TraceSinkFlushStats = {
     logicalWriteBytes: 0,
     count: 0,
@@ -476,9 +501,12 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
         return;
       }
       writeFailing = false;
+      const writtenCount = nextIndex - persistedCount;
+      sinkStats.spansWritten += writtenCount;
+      sinkStats.bytesWritten += chunkBytes;
       pendingFlushStats = {
         logicalWriteBytes: pendingFlushStats.logicalWriteBytes + chunkBytes,
-        count: pendingFlushStats.count + nextIndex - persistedCount,
+        count: pendingFlushStats.count + writtenCount,
         durationMs: pendingFlushStats.durationMs + Math.max(0, performance.now() - startedAt),
       };
       persistedCount = nextIndex;
@@ -526,12 +554,20 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
     );
 
   yield* Effect.addFinalizer(() => flush.pipe(Effect.ignore));
+  const waitForBatchWindow = Effect.gen(function* () {
+    while (buffer.length < FLUSH_BUFFER_THRESHOLD) {
+      yield* Queue.take(flushRequests);
+    }
+  }).pipe(Effect.timeoutOption(`${options.batchWindowMs} millis`));
   yield* Effect.forkScoped(
-    Queue.take(flushRequests).pipe(
-      Effect.timeoutOption(`${options.batchWindowMs} millis`),
-      Effect.andThen(flush),
-      Effect.forever,
-    ),
+    Effect.gen(function* () {
+      // Sleep while empty unless a non-disk-error backlog warning is waiting to report recovery.
+      while (buffer.length === 0 && (!failureReported || writeFailing)) {
+        yield* Queue.take(wakeRequests);
+      }
+      if (buffer.length < FLUSH_BUFFER_THRESHOLD) yield* waitForBatchWindow;
+      yield* flush;
+    }).pipe(Effect.forever),
   );
 
   return {
@@ -543,10 +579,17 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
         if (bytes > options.maxBytes) return;
         if (bufferBytes + bytes > maxBufferBytes) {
           droppedCount++;
+          sinkStats.spansDropped++;
           return;
         }
         buffer.push({ text, bytes });
         bufferBytes += bytes;
+        if (bufferBytes > sinkStats.bufferHighWaterBytes) {
+          sinkStats.bufferHighWaterBytes = bufferBytes;
+        }
+        if (buffer.length === 1) {
+          Queue.offerUnsafe(wakeRequests, undefined);
+        }
         if (buffer.length >= FLUSH_BUFFER_THRESHOLD) {
           Queue.offerUnsafe(flushRequests, undefined);
         }
@@ -557,7 +600,9 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
     flush,
     flushSync() {
       if (buffer.length === 0) return;
-      const text = buffer.map((record) => record.text).join("");
+      const records = buffer;
+      const text = records.map((record) => record.text).join("");
+      const bytes = records.reduce((total, record) => total + record.bytes, 0);
       buffer = [];
       bufferBytes = 0;
       try {
@@ -565,8 +610,14 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
       } catch {
         return;
       }
+      sinkStats.spansWritten += records.length;
+      sinkStats.bytesWritten += bytes;
     },
     close: () => flush,
+    stats: sinkStats,
+    recordSampledOut: () => {
+      sinkStats.spansSampledOut++;
+    },
   } satisfies TraceSink;
 });
 
@@ -588,9 +639,7 @@ function redactExitCredentials(exit: Exit.Exit<unknown, unknown>): Exit.Exit<unk
   return cause === exit.cause ? exit : ExitRuntime.failCause(cause);
 }
 
-const ROUTINE_ATTRIBUTE = "t3.trace.routine";
-/** Marks high-volume bookkeeping spans the local trace file may sample. SQLite spans count without it. */
-export const routineSpan = { [ROUTINE_ATTRIBUTE]: true } as const;
+export { routineSpan } from "./routineSpan.ts";
 
 /** Runs real work that a routine context (such as the workflow engine) calls without the routine marker. */
 export const withoutRoutineSpans = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -599,7 +648,18 @@ export const withoutRoutineSpans = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     return rest;
   });
 
-const SLOW_ROUTINE_SPAN_NANOS = 10_000_000n;
+/** The local file tracer's routine sampling, for client spans that reach the trace file over OTLP. */
+export function isDroppableRoutineOtlpRecord(record: OtlpTraceRecord): boolean {
+  return (
+    record.attributes[ROUTINE_ATTRIBUTE] === true &&
+    // Effect's OTLP exporter sends success and interruption as Unset; interruption also sets this.
+    record.status?.code === "0" &&
+    record.attributes["effect.fiber.interrupted"] !== true &&
+    record.events.length === 0 &&
+    record.durationMs < Number(SLOW_ROUTINE_SPAN_NANOS) / 1_000_000 &&
+    !keepRoutineSample(record.spanId)
+  );
+}
 
 class LocalFileSpan implements Tracer.Span {
   readonly _tag = "Span";
@@ -618,16 +678,19 @@ class LocalFileSpan implements Tracer.Span {
   private readonly delegate: Tracer.Span;
   private readonly sampleRoutineSpans: boolean;
   private readonly push: (record: EffectTraceRecord) => void;
+  private readonly recordSampledOut: (() => void) | undefined;
 
   constructor(
     options: Parameters<Tracer.Tracer["span"]>[0],
     delegate: Tracer.Span,
     push: (record: EffectTraceRecord) => void,
     sampleRoutineSpans: boolean,
+    recordSampledOut: (() => void) | undefined,
   ) {
     this.delegate = delegate;
     this.sampleRoutineSpans = sampleRoutineSpans;
     this.push = push;
+    this.recordSampledOut = recordSampledOut;
     this.name = delegate.name;
     this.spanId = delegate.spanId;
     this.traceId = delegate.traceId;
@@ -655,9 +718,12 @@ class LocalFileSpan implements Tracer.Span {
     };
     this.delegate.end(endTime, redactExitCredentials(traceExit));
 
-    if (this.sampled && !(this.sampleRoutineSpans && this.isDroppableRoutine(endTime, traceExit))) {
-      this.push(spanToTraceRecord(this));
+    if (!this.sampled) return;
+    if (this.sampleRoutineSpans && this.isDroppableRoutine(endTime, traceExit)) {
+      this.recordSampledOut?.();
+      return;
     }
+    this.push(spanToTraceRecord(this));
   }
 
   // Keyed per span: background fibers share the boot trace, and recurring ticks reuse one parent span.
@@ -668,7 +734,7 @@ class LocalFileSpan implements Tracer.Span {
       ExitRuntime.isSuccess(exit) &&
       this.events.length === 0 &&
       endTime - this.status.startTime < SLOW_ROUTINE_SPAN_NANOS &&
-      !this.spanId.endsWith("00")
+      !keepRoutineSample(this.spanId)
     );
   }
 
@@ -715,6 +781,7 @@ export const makeLocalFileTracer = Effect.fn("makeLocalFileTracer")(function* (
     Tracer.make({
       span: (spanOptions) => new Tracer.NativeSpan(spanOptions),
     });
+  const recordSampledOut = sink.recordSampledOut?.bind(sink);
 
   return Tracer.make({
     span(spanOptions) {
@@ -723,6 +790,7 @@ export const makeLocalFileTracer = Effect.fn("makeLocalFileTracer")(function* (
         delegate.span(spanOptions),
         sink.push,
         options.sampleRoutineSpans === true,
+        recordSampledOut,
       );
     },
     ...(delegate.context ? { context: delegate.context } : {}),

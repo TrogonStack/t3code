@@ -47,6 +47,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.sandboxesCreate]: "server",
   [WS_METHODS.sandboxesDelete]: "server",
   [WS_METHODS.sandboxesExec]: "server",
+  [WS_METHODS.serverGetComposerDrafts]: "server",
+  [WS_METHODS.serverSaveComposerDrafts]: "server",
   [WS_METHODS.serverGetNpmRelease]: "server",
   [WS_METHODS.serverRefreshProviders]: "server",
   [WS_METHODS.toolsList]: "server",

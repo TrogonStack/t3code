@@ -62,12 +62,15 @@ const layerDesktopClerk = (
     openExternal: () => Effect.succeed(true),
     openSystemSettings: () => Effect.succeed(false),
     copyText: () => Effect.void,
+    showItemInFolder: () => Effect.void,
   },
   listeners = new Map<string, (...args: unknown[]) => void>(),
   stateDir = clerkStateDir,
+  privateClient = false,
 ) => {
   const environment = DesktopEnvironment.DesktopEnvironment.of({
     stateDir,
+    privateClient,
     isDevelopment,
     appDataDirectory: "/tmp/app-data",
     platform,
@@ -384,6 +387,7 @@ it.effect.each(["startup", "open-url", "early-second-instance"] as const)(
           }),
         openSystemSettings: () => Effect.succeed(false),
         copyText: () => Effect.void,
+        showItemInFolder: () => Effect.void,
       });
       const listeners = new Map<string, (...args: unknown[]) => void>();
       const electronApp = {
@@ -476,5 +480,34 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
         }),
       ),
     );
+  }),
+);
+
+it.effect("keeps desktop sign-in tokens in memory without opening disk storage", () =>
+  Effect.gen(function* () {
+    createClerkBridgeMock.mockReset();
+    storageMock.mockReset();
+    requestSingleInstanceLockMock.mockReturnValue(true);
+    createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
+    const make = layerDesktopClerk(
+      false,
+      [],
+      "darwin",
+      undefined,
+      undefined,
+      undefined,
+      clerkStateDir,
+      true,
+    );
+    yield* Effect.scoped(Layer.build(make));
+    const adapter = createClerkBridgeMock.mock.calls.at(-1)?.[0]?.storage;
+    assert.isDefined(adapter);
+    assert.equal(storageMock.mock.calls.length, 0);
+    adapter.setItem("session", "synthetic-token");
+    assert.equal(adapter.getItem("session"), "synthetic-token");
+    adapter.removeItem("session");
+    assert.equal(adapter.getItem("session"), null);
+    yield* Effect.scoped(Layer.build(Layer.fresh(make)));
+    assert.equal(createClerkBridgeMock.mock.calls.at(-1)?.[0]?.storage.getItem("session"), null);
   }),
 );
