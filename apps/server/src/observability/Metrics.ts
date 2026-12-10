@@ -247,3 +247,29 @@ export const withCommandMetrics = <A, E, R>(
     timer: orchestrationCommandDuration,
     attributes: { commandType: command.type },
   });
+
+export const traceSpansWrittenTotal = Metric.counter("t3_trace_spans_written_total", {
+  description: "Spans written to the local trace file.",
+  incremental: true,
+});
+
+export const traceSpansSampledOutTotal = Metric.counter("t3_trace_spans_sampled_out_total", {
+  description: "Routine spans skipped by local trace sampling.",
+  incremental: true,
+});
+
+export const traceSpansDroppedTotal = Metric.counter("t3_trace_spans_dropped_total", {
+  description: "Spans dropped because the in-memory trace buffer reached its byte cap.",
+  incremental: true,
+});
+
+export const traceBytesWrittenTotal = Metric.counter("t3_trace_bytes_written_total", {
+  description: "Bytes written to the local trace file.",
+  attributes: { unit: "By" },
+  incremental: true,
+});
+
+export const traceBufferHighWaterBytes = Metric.gauge("t3_trace_buffer_high_water_bytes", {
+  description: "Largest in-memory trace buffer size observed.",
+  attributes: { unit: "By" },
+});
