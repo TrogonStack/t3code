@@ -303,3 +303,15 @@ export const serverHeapSpaceSizeBytes = Metric.gauge("t3_server_heap_space_size_
   description: "Allocated bytes in one V8 heap space.",
   attributes: { unit: "By" },
 });
+
+export const v8jsGcDuration = Metric.histogram("v8js.gc.duration", {
+  description: "Garbage collection duration by kind.",
+  attributes: { unit: "s" },
+  boundaries: [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10],
+});
+
+export const serverGcTimeTotal = Metric.counter("t3_server_gc_time_total", {
+  description: "Cumulative time the server spent in garbage collection.",
+  attributes: { unit: "s" },
+  incremental: true,
+});
