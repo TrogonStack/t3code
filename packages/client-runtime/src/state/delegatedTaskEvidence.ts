@@ -1,0 +1,100 @@
+import * as DateTime from "effect/DateTime";
+import type {
+  OrchestrationV2DelegatedTaskActivityReason,
+  OrchestrationV2DelegatedTaskActivityState,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { mFallback, msg } from "gt-i18n";
+import type { M } from "gt-i18n";
+
+import { isTerminalSubagentStatus } from "./subagentRuntime.ts";
+
+type EvidenceRow = Pick<OrchestrationV2Subagent, "status" | "activity" | "lastProgressAt"> & {
+  readonly id: string;
+  readonly childThreadId: string | null;
+};
+
+export interface DelegatedTaskEvidence {
+  readonly state: OrchestrationV2DelegatedTaskActivityState;
+  readonly reason: OrchestrationV2DelegatedTaskActivityReason | undefined;
+  readonly label: string | undefined;
+  readonly sinceMs: number;
+  /** Null until the server has seen the child make progress. */
+  readonly lastProgressAtMs: number | null;
+}
+
+/** The task row behind a pending background task, by its subagent id or its child thread. */
+export function findDelegatedTaskRow<Row extends EvidenceRow>(
+  rows: ReadonlyArray<Row>,
+  key: { readonly subagentId?: string | undefined; readonly childThreadId?: string | undefined },
+): Row | undefined {
+  return rows.findLast(
+    (row) =>
+      (key.subagentId !== undefined && row.id === key.subagentId) ||
+      (key.childThreadId !== undefined && row.childThreadId === key.childThreadId),
+  );
+}
+
+/** Null for a settled task, whose last activity no longer describes anything. */
+export function delegatedTaskEvidence(row: EvidenceRow | undefined): DelegatedTaskEvidence | null {
+  if (row?.activity === undefined || isTerminalSubagentStatus(row.status)) return null;
+  const { activity } = row;
+  return {
+    state: activity.state,
+    reason: activity.reason,
+    label: activity.label?.replace(/\s+/gu, " ").trim() || undefined,
+    sinceMs: DateTime.toEpochMillis(activity.since),
+    lastProgressAtMs:
+      row.lastProgressAt === undefined ? null : DateTime.toEpochMillis(row.lastProgressAt),
+  };
+}
+
+/** The evidence a summary line should show: a quiet task first, else the most recent progress. */
+export function pickDelegatedTaskEvidence(
+  evidence: ReadonlyArray<DelegatedTaskEvidence>,
+): DelegatedTaskEvidence | null {
+  const recency = (item: DelegatedTaskEvidence) => item.lastProgressAtMs ?? item.sinceMs;
+  const quiet = evidence.filter((item) => item.state === "quiet");
+  if (quiet.length > 0) return quiet.reduce((a, b) => (recency(b) < recency(a) ? b : a));
+  return evidence.length === 0
+    ? null
+    : evidence.reduce((a, b) => (recency(b) > recency(a) ? b : a));
+}
+
+/** Ticks with the clock: pass the current time rather than caching the result. */
+export function delegatedTaskRecencyText(
+  evidence: DelegatedTaskEvidence,
+  nowMs: number,
+  resolve: M = mFallback,
+): string {
+  const ago = formatDuration(
+    Math.max(1_000, nowMs - (evidence.lastProgressAtMs ?? evidence.sinceMs)),
+    resolve,
+  );
+  return evidence.state === "quiet"
+    ? resolve(msg`No activity for ${{ ago }}`)
+    : resolve(msg`Last activity ${{ ago }} ago`);
+}
+
+export function delegatedTaskStateText(
+  evidence: DelegatedTaskEvidence,
+  resolve: M = mFallback,
+): string {
+  if (evidence.state === "active") return resolve(msg({ context: "task activity" })`Active`);
+  if (evidence.state === "quiet") return resolve(msg({ context: "task activity" })`Quiet`);
+  switch (evidence.reason) {
+    case "command":
+      return resolve(msg`Waiting on a command`);
+    case "background_task":
+      return resolve(msg`Waiting on a background task`);
+    case "child_task":
+      return resolve(msg`Waiting on a subtask`);
+    case "question":
+      return resolve(msg`Waiting on a question`);
+    case "approval":
+      return resolve(msg`Waiting on an approval`);
+    case undefined:
+      return resolve(msg({ context: "task activity" })`Waiting`);
+  }
+}

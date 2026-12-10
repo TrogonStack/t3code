@@ -23514,5 +23514,20 @@
   "8a7fde7c3ead39fc": "Guía de revisión lista",
   "6d7f7e9d1c304fbf": "Falló la guía de revisión",
   "3c0251c48f1b09b1": "Abrir guía",
-  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión"
+  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión",
+  "9c207ae914d96cd1": ["Sin actividad desde hace ", ["ago"]],
+  "3d9895104ee369d2": ["Última actividad hace ", ["ago"]],
+  "814ff2594744d96f": "Activa",
+  "4d1ffb8ec3890e1b": "Inactiva",
+  "e2a458af12953e8b": "Esperando una subtarea",
+  "dcc52fd542c65ee2": "Esperando una pregunta",
+  "f62ccedee202502c": "Esperando una aprobación",
+  "015a430ed10d65e5": "En espera",
+  "a3a91d4ca0a67ab7": "Alerta de tarea inactiva",
+  "dd2e3342d392f01b": "Desactivada",
+  "8b063a1aaa4d9386": [["minutes"], " min"],
+  "e72e2cad1f1016dc": "Cuánto tiempo puede una tarea delegada no mostrar progreso antes de considerarse inactiva. Se avisa una vez al hilo principal y la tarea se muestra como inactiva. Desactivada anula ambas cosas.",
+  "6d28c4eafa9358a3": "Restablecer la alerta de tarea inactiva al valor predeterminado",
+  "8b71558b559c1c69": "Tareas delegadas",
+  "cdbd199fe157b539": "delegada subagente tarea atascada bloqueada silenciosa sin progreso tiempo de espera despertar"
 }

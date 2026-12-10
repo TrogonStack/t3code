@@ -6,6 +6,13 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  delegatedTaskEvidence,
+  delegatedTaskRecencyText,
+  delegatedTaskStateText,
+  findDelegatedTaskRow,
+  type DelegatedTaskEvidence,
+} from "@t3tools/client-runtime/state/delegated-task-evidence";
+import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
   type PendingBackgroundWorkItem,
   presentPendingBackgroundWork,
@@ -19,7 +26,12 @@ import { Text, View } from "nitro-ui-renderer";
 import { m as mNow, type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { environmentThreadShells, threadEnvironment } from "../../state/threads.ts";
+import {
+  environmentThreadDetails,
+  environmentThreadShells,
+  threadEnvironment,
+} from "../../state/threads.ts";
+import { useSecondClock } from "../../lib/useSecondClock.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
@@ -50,6 +62,8 @@ function usePendingBackgroundWork(threadRef: ScopedThreadRef, resolve: MessageRe
 
 function BackgroundWorkRow(props: {
   readonly item: PendingBackgroundWorkItem;
+  readonly evidence: DelegatedTaskEvidence | null;
+  readonly nowMs: number;
   readonly onOpen: (item: PendingBackgroundWorkItem) => void;
 }) {
   const theme = useTheme();
@@ -73,6 +87,16 @@ function BackgroundWorkRow(props: {
         <Text fontSize={12} color={theme.muted}>
           {m(KIND_LABELS[item.kind])}
         </Text>
+        {props.evidence === null ? null : (
+          <Text
+            fontSize={12}
+            color={props.evidence.state === "quiet" ? theme.warningForeground : theme.muted}
+          >
+            {`${delegatedTaskStateText(props.evidence, m)}${
+              props.evidence.label ? `: ${props.evidence.label}` : ""
+            } · ${delegatedTaskRecencyText(props.evidence, props.nowMs, m)}`}
+          </Text>
+        )}
       </View>
       {item.childThreadId === undefined ? null : (
         <Icon name="chevron.right" size={12} color={theme.iconSubtle} />
@@ -102,6 +126,22 @@ export function ThreadBackgroundWorkScreen() {
     threadId: params.threadId,
   }));
   const { presentation } = usePendingBackgroundWork(threadRef, m);
+  const subagents = useAtomValue(
+    environmentThreadDetails.threadAtom(threadRef),
+    (detail) => detail?.projection.subagents,
+  );
+  const evidenceByTask = new Map(
+    (presentation?.items ?? []).map((item) => [
+      item.taskId,
+      delegatedTaskEvidence(
+        findDelegatedTaskRow(subagents ?? [], {
+          subagentId: item.taskId,
+          childThreadId: item.childThreadId,
+        }),
+      ),
+    ]),
+  );
+  const nowMs = useSecondClock([...evidenceByTask.values()].some((evidence) => evidence !== null));
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
       <ScrollPage paddingHorizontal={20} paddingBottom={24}>
@@ -120,6 +160,8 @@ export function ThreadBackgroundWorkScreen() {
             <BackgroundWorkRow
               key={item.taskId}
               item={item}
+              evidence={evidenceByTask.get(item.taskId) ?? null}
+              nowMs={nowMs}
               onOpen={(opened) => {
                 if (opened.childThreadId === undefined) return;
                 navigation.replace("Thread", {

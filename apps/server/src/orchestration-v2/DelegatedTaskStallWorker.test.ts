@@ -1,0 +1,171 @@
+import { assert, it } from "@effect/vitest";
+import {
+  type OrchestrationV2ServerCommand,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ConversationMessage,
+  MessageId,
+  NodeId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as ServerSettings from "../serverSettings.ts";
+import * as DelegatedTaskActivity from "./DelegatedTaskActivity.ts";
+import * as DelegatedTaskStallWorker from "./DelegatedTaskStallWorker.ts";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+
+const MIN = 60_000;
+const T0 = Date.parse("2026-12-10T12:00:00.000Z");
+const threshold = 15 * MIN;
+const parentId = ThreadId.make("thread:parent");
+const childRunId = RunId.make("run:child");
+const task = {
+  id: NodeId.make("node:task"),
+  threadId: parentId,
+  childThreadId: ThreadId.make("thread:child"),
+  origin: "app_owned",
+  status: "running",
+  title: "Build it",
+  prompt: "Build it",
+} as unknown as OrchestrationV2Subagent;
+
+const makeHarness = (initial: OrchestrationV2Subagent) =>
+  Effect.gen(function* () {
+    const commands: Array<OrchestrationV2ServerCommand> = [];
+    const messages = new Map<MessageId, OrchestrationV2ConversationMessage>();
+    let row = initial;
+    let evaluation: DelegatedTaskActivity.DelegatedTaskEvaluation = {
+      state: "quiet",
+      sinceMs: T0,
+      lastProgressAtMs: T0,
+      thresholdMs: threshold,
+      open: true,
+      childRunId,
+      lastWork: "pnpm test",
+      lastWorkStartedAtMs: T0,
+      outputTail: "still compiling",
+    };
+    const wakes = () => commands.filter((command) => command.type === "message.dispatch");
+    const layer = Layer.mergeAll(
+      Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        listOpenDelegatedTasks: () => Effect.succeed([{ task: row, childUpdatedAtMs: T0 }]),
+        findThread: () => Effect.succeed({ archivedAt: null, deletedAt: null } as never),
+        getMessagesById: (_thread, ids) =>
+          Effect.succeed(
+            new Map(ids.flatMap((id) => (messages.has(id) ? [[id, messages.get(id)!]] : []))),
+          ),
+        getThreadRecords: () =>
+          Effect.succeed({
+            runs: [
+              {
+                id: RunId.make("run:queued"),
+                status: "queued",
+                userMessageId: [...messages.keys()].at(-1),
+              },
+            ],
+          } as never),
+      }),
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        streamDomainEvents: Stream.never,
+        dispatch: (command) =>
+          Effect.gen(function* () {
+            commands.push(command);
+            if (command.type === "message.dispatch") {
+              const now = yield* DateTime.now;
+              messages.set(command.messageId, { createdAt: now } as never);
+            }
+            return { sequence: 0 } as never;
+          }),
+      }),
+      Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.succeed({} as never),
+        streamChanges: Stream.never,
+      }),
+      Layer.mock(DelegatedTaskActivity.DelegatedTaskActivity)({
+        evaluate: () => Effect.sync(() => evaluation),
+      }),
+    );
+    // A fresh sweep per step, since an idle hint would hide the time that passed.
+    const sweep = Effect.gen(function* () {
+      const run = yield* DelegatedTaskStallWorker.makeSweep;
+      yield* run();
+    }).pipe(Effect.scoped, Effect.provide(layer));
+    return {
+      commands,
+      wakes,
+      sweep,
+      at: (minutes: number) => TestClock.setTime(T0 + minutes * MIN),
+      setEvaluation: (next: Partial<typeof evaluation>) => {
+        evaluation = { ...evaluation, ...next };
+      },
+      setRow: (next: OrchestrationV2Subagent) => {
+        row = next;
+      },
+    };
+  });
+
+it.effect("wakes once per episode with backoff, caps at three, and cancels on resume", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(task);
+    const id = (n: number) => `server:delegated-task-stall:${task.id}:${childRunId}:${n}`;
+
+    yield* h.at(10);
+    h.setEvaluation({ state: "active" });
+    yield* h.sweep;
+    assert.equal(h.wakes().length, 0);
+
+    // Quiet at the threshold wakes once, and a repeat sweep does not wake again.
+    h.setEvaluation({ state: "quiet" });
+    yield* h.at(15);
+    yield* h.sweep;
+    yield* h.sweep;
+    assert.deepEqual(
+      h.wakes().map((command) => command.commandId),
+      [id(1)],
+    );
+    const first = h.wakes()[0];
+    assert.equal(
+      first?.type === "message.dispatch" && first.dispatchMode.type,
+      "queue_after_active",
+    );
+    assert.include(first?.type === "message.dispatch" ? first.text : "", "still compiling");
+
+    // The second wake waits 2x the threshold after the first, the third 4x.
+    yield* h.at(44);
+    yield* h.sweep;
+    assert.equal(h.wakes().length, 1);
+    yield* h.at(45);
+    yield* h.sweep;
+    assert.equal(h.wakes().length, 2);
+    yield* h.at(104);
+    yield* h.sweep;
+    assert.equal(h.wakes().length, 2);
+    yield* h.at(105);
+    yield* h.sweep;
+    assert.equal(h.wakes().length, 3);
+    yield* h.at(600);
+    yield* h.sweep;
+    assert.equal(h.wakes().length, 3);
+
+    // A child that resumes cancels the wake still queued, and never the task itself.
+    h.setRow({
+      ...task,
+      activity: { state: "quiet", since: DateTime.makeUnsafe(T0) },
+    } as OrchestrationV2Subagent);
+    h.setEvaluation({ state: "active", lastProgressAtMs: T0 + 600 * MIN });
+    yield* h.sweep;
+    const cancels = h.commands.filter((command) => command.type === "queued-run.cancel");
+    assert.equal(cancels.length, 1);
+    assert.isFalse(
+      h.commands.some((command) =>
+        ["task.cancel", "thread.interrupt", "run.stop"].includes(command.type),
+      ),
+    );
+  }),
+);

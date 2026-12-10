@@ -472,6 +472,10 @@
       "types": "./src/state/threadActivityAnnouncement.ts",
       "default": "./src/state/threadActivityAnnouncement.ts"
     },
+    "./state/delegated-task-evidence": {
+      "types": "./src/state/delegatedTaskEvidence.ts",
+      "default": "./src/state/delegatedTaskEvidence.ts"
+    },
     "./state/subagent-display": {
       "types": "./src/state/subagentDisplay.ts",
       "default": "./src/state/subagentDisplay.ts"

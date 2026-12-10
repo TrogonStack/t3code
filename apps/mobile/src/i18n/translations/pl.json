@@ -15192,5 +15192,13 @@
       "v": "v"
     },
     "% wykorzystano do tej pory"
-  ]
+  ],
+  "9c207ae914d96cd1": ["Brak aktywności od ", ["ago"]],
+  "3d9895104ee369d2": ["Ostatnia aktywność ", ["ago"], " temu"],
+  "814ff2594744d96f": "Aktywne",
+  "4d1ffb8ec3890e1b": "Bezczynne",
+  "e2a458af12953e8b": "Oczekuje na podzadanie",
+  "dcc52fd542c65ee2": "Oczekuje na pytanie",
+  "f62ccedee202502c": "Oczekuje na zatwierdzenie",
+  "015a430ed10d65e5": "Oczekuje"
 }

@@ -756,6 +756,14 @@ export interface ProjectionStoreV2Shape {
   readonly getShellSnapshot: (
     options?: ShellSnapshotOptions,
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, ProjectionStoreV2Error>;
+  /** App-owned tasks still running, each with its child thread's durable last update. */
+  readonly listOpenDelegatedTasks: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly task: OrchestrationV2Subagent;
+      readonly childUpdatedAtMs: number;
+    }>,
+    ProjectionStoreV2Error
+  >;
   readonly listActiveSubagentThreadIds: () => Effect.Effect<
     ReadonlyArray<ThreadId>,
     ProjectionStoreV2Error
@@ -1102,6 +1110,7 @@ const pendingBackgroundTasksNeedStamps = (
   tasks.some(
     (task) =>
       task.runId === undefined ||
+      task.startedAt === undefined ||
       (task.needsUserAction === true && task.needsUserActionAt === undefined),
   );
 
@@ -1133,6 +1142,7 @@ function attributePendingBackgroundTasks(
       return {
         ...task,
         ...(owner === undefined ? {} : { runId: owner }),
+        startedAt: task.startedAt ?? prior?.startedAt ?? DateTime.formatIso(event.occurredAt),
         ...(markedAt === undefined ? {} : { needsUserActionAt: markedAt }),
       };
     }),
@@ -11884,6 +11894,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.mapError(shellSnapshotReadError),
     );
 
+    const listOpenDelegatedTasks = Effect.fn("ProjectionStore.listOpenDelegatedTasks")(
+      function* () {
+        const rows = yield* sql<{
+          readonly payload_json: string;
+          readonly child_updated_at: string;
+        }>`
+          SELECT task.payload_json, child.updated_at AS child_updated_at
+          FROM orchestration_v2_projection_subagents AS task
+          INNER JOIN orchestration_v2_projection_threads AS child
+            ON child.thread_id = task.child_thread_id
+          WHERE task.origin = 'app_owned'
+            AND task.status IN ('pending', 'running', 'waiting')
+            AND child.deleted_at IS NULL
+        `;
+        return yield* Effect.forEach(rows, (row) =>
+          decodeSubagentPayload(row.payload_json).pipe(
+            Effect.map((task) => ({
+              task,
+              childUpdatedAtMs: Date.parse(row.child_updated_at),
+            })),
+          ),
+        );
+      },
+      Effect.mapError(shellSnapshotReadError),
+    );
+
     const findAppOwnedTaskThreadId: ProjectionStoreV2Shape["findAppOwnedTaskThreadId"] = (taskId) =>
       sql<{ readonly thread_id: string }>`SELECT thread_id
         FROM orchestration_v2_projection_subagents
@@ -12253,6 +12289,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getShellSnapshot: readOnReader(getShellSnapshot),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
+      listOpenDelegatedTasks: readOnReader(listOpenDelegatedTasks),
       countThreads: readOnReader(countThreads),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listActiveThreads: readOnReader(listActiveThreads),

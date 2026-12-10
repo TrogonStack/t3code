@@ -23585,5 +23585,20 @@
   "8a7fde7c3ead39fc": "Review-Leitfaden bereit",
   "6d7f7e9d1c304fbf": "Review-Leitfaden fehlgeschlagen",
   "3c0251c48f1b09b1": "Leitfaden öffnen",
-  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden"
+  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden",
+  "9c207ae914d96cd1": ["Keine Aktivität seit ", ["ago"]],
+  "3d9895104ee369d2": ["Letzte Aktivität vor ", ["ago"]],
+  "814ff2594744d96f": "Aktiv",
+  "4d1ffb8ec3890e1b": "Ruhig",
+  "e2a458af12953e8b": "Wartet auf eine Teilaufgabe",
+  "dcc52fd542c65ee2": "Wartet auf eine Frage",
+  "f62ccedee202502c": "Wartet auf eine Freigabe",
+  "015a430ed10d65e5": "Wartet",
+  "a3a91d4ca0a67ab7": "Warnung bei ruhigen Aufgaben",
+  "dd2e3342d392f01b": "Aus",
+  "8b063a1aaa4d9386": [["minutes"], " Min."],
+  "e72e2cad1f1016dc": "Wie lange eine delegierte Aufgabe ohne Fortschritt bleiben darf, bevor sie als ruhig gilt. Der übergeordnete Thread wird einmal benachrichtigt und die Aufgabe als ruhig markiert. Aus deaktiviert beides.",
+  "6d28c4eafa9358a3": "Warnung bei ruhigen Aufgaben auf Standard zurücksetzen",
+  "8b71558b559c1c69": "Delegierte Aufgaben",
+  "cdbd199fe157b539": "delegiert Subagent Aufgabe hängt festgefahren still kein Fortschritt Zeitüberschreitung wecken"
 }

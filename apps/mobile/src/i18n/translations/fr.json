@@ -14150,5 +14150,13 @@
       "v": "v"
     },
     " % utilisé à ce stade"
-  ]
+  ],
+  "9c207ae914d96cd1": ["Aucune activité depuis ", ["ago"]],
+  "3d9895104ee369d2": ["Dernière activité il y a ", ["ago"]],
+  "814ff2594744d96f": "Active",
+  "4d1ffb8ec3890e1b": "Inactive",
+  "e2a458af12953e8b": "En attente d'une sous-tâche",
+  "dcc52fd542c65ee2": "En attente d'une question",
+  "f62ccedee202502c": "En attente d'une approbation",
+  "015a430ed10d65e5": "En attente"
 }

@@ -1160,6 +1160,33 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+export const OrchestrationV2DelegatedTaskActivityState = Schema.Literals([
+  "active",
+  "waiting",
+  "quiet",
+]);
+export type OrchestrationV2DelegatedTaskActivityState =
+  typeof OrchestrationV2DelegatedTaskActivityState.Type;
+
+export const OrchestrationV2DelegatedTaskActivityReason = Schema.Literals([
+  "command",
+  "background_task",
+  "child_task",
+  "question",
+  "approval",
+]);
+export type OrchestrationV2DelegatedTaskActivityReason =
+  typeof OrchestrationV2DelegatedTaskActivityReason.Type;
+
+/** What a delegated child is doing now. Clients tick "quiet for N" locally from `since`. */
+export const OrchestrationV2DelegatedTaskActivity = Schema.Struct({
+  state: OrchestrationV2DelegatedTaskActivityState,
+  reason: Schema.optional(OrchestrationV2DelegatedTaskActivityReason),
+  label: Schema.optional(Schema.String),
+  since: Schema.DateTimeUtc,
+});
+export type OrchestrationV2DelegatedTaskActivity = typeof OrchestrationV2DelegatedTaskActivity.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1193,6 +1220,9 @@ export const OrchestrationV2Subagent = Schema.Struct({
     "interrupted",
   ]),
   progress: Schema.optional(Schema.String),
+  /** Most recent evidence the child made progress. Written on activity transitions, not per event. */
+  lastProgressAt: Schema.optional(Schema.DateTimeUtc),
+  activity: Schema.optional(OrchestrationV2DelegatedTaskActivity),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -1331,6 +1361,8 @@ const PendingBackgroundTaskFields = {
   needsUserAction: Schema.optional(Schema.Literal(true)),
   /** When `needsUserAction` was last turned on, stamped by the projection. */
   needsUserActionAt: Schema.optional(IsoDateTime),
+  /** When the work first appeared, stamped by the projection. */
+  startedAt: Schema.optional(IsoDateTime),
 };
 
 export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(
@@ -4497,6 +4529,18 @@ const OrchestrationV2InternalCommand = Schema.Union([
         }),
       }),
     ),
+  }),
+  /**
+   * Records a delegated task's derived activity on its parent's row. Internal so only the
+   * server's sweep writes it.
+   */
+  Schema.Struct({
+    type: Schema.Literal("subagent.activity.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    subagentId: NodeId,
+    lastProgressAt: Schema.DateTimeUtc,
+    activity: OrchestrationV2DelegatedTaskActivity,
   }),
   /**
    * Internal so no client can mark a request saved without the value being

@@ -37,6 +37,7 @@ import {
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolvePastedPath } from "@t3tools/shared/path";
+import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
@@ -575,6 +576,12 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
       ? [gt`Snooze until limits reset`]
       : []),
+    ...(!Duration.equals(
+      settings.delegatedTaskStallThreshold,
+      DEFAULT_UNIFIED_SETTINGS.delegatedTaskStallThreshold,
+    )
+      ? [gt`Quiet task alert`]
+      : []),
     ...(!sameSnoozePresets(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
       ? [gt`Snooze options`]
       : []),
@@ -767,6 +774,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
       autoResumeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads,
       snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
+      delegatedTaskStallThreshold: DEFAULT_UNIFIED_SETTINGS.delegatedTaskStallThreshold,
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
       enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
@@ -1980,6 +1988,71 @@ function ScopedCompactIdleThreadsRow() {
   );
 }
 
+const STALL_THRESHOLD_PRESET_MINUTES = [0, 5, 15, 30, 60];
+
+function DelegatedTaskStallThresholdRow() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["delegatedTaskStallThreshold"]);
+  const minutes = Math.round(Duration.toMillis(settings.delegatedTaskStallThreshold) / 60_000);
+  const options = STALL_THRESHOLD_PRESET_MINUTES.includes(minutes)
+    ? STALL_THRESHOLD_PRESET_MINUTES
+    : [...STALL_THRESHOLD_PRESET_MINUTES, minutes].toSorted((a, b) => a - b);
+  const label = (value: number) =>
+    value === 0
+      ? gt({ context: "delegated task alert threshold" })`Off`
+      : gt`${{ minutes: value }} minutes`;
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["delegatedTaskStallThreshold"]}
+      mixed={mixed}
+      {...setting("delegated-task-stall-threshold")}
+      description={gt`How long a delegated task can show no progress before it counts as quiet. The parent thread is told once and the task shows as quiet. Off disables both.`}
+      resetAction={
+        !Duration.equals(
+          settings.delegatedTaskStallThreshold,
+          DEFAULT_UNIFIED_SETTINGS.delegatedTaskStallThreshold,
+        ) ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset quiet task alert to default`}
+            onClick={() =>
+              updateSettings({
+                delegatedTaskStallThreshold: DEFAULT_UNIFIED_SETTINGS.delegatedTaskStallThreshold,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Select
+          value={mixed ? null : String(minutes)}
+          onValueChange={(value) => {
+            if (value !== null) {
+              updateSettings({ delegatedTaskStallThreshold: Duration.minutes(Number(value)) });
+            }
+          }}
+        >
+          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`Quiet task alert`}>
+            <SelectValue>
+              {(value: string | null) => (value === null ? gt`Mixed` : label(Number(value)))}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {options.map((value) => (
+              <SelectItem hideIndicator key={value} value={String(value)}>
+                {label(value)}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
 export function ThreadsSettingsPanel() {
   const setting = useSearchableSetting();
   const messages = useMessages();
@@ -2145,6 +2218,10 @@ export function ThreadsSettingsPanel() {
             />
           }
         />
+      </SettingsSection>
+
+      <SettingsSection id="delegated-tasks" title={gt`Delegated tasks`}>
+        <DelegatedTaskStallThresholdRow />
       </SettingsSection>
 
       {hasServerTargets ? (

@@ -2224,6 +2224,20 @@ const make = Effect.gen(function* () {
           ? null
           : pendingTaskApproval(childControls, task.id, childRun),
       waitTimedOut,
+      // The stall worker keeps these current on the task row; a settled task has no activity.
+      ...(isTerminalTaskStatus(status) || task.lastProgressAt === undefined
+        ? {}
+        : { lastProgressAt: DateTime.formatIso(task.lastProgressAt) }),
+      ...(isTerminalTaskStatus(status) || task.activity === undefined
+        ? {}
+        : {
+            activity: {
+              state: task.activity.state,
+              ...(task.activity.reason === undefined ? {} : { reason: task.activity.reason }),
+              ...(task.activity.label === undefined ? {} : { label: task.activity.label }),
+              since: DateTime.formatIso(task.activity.since),
+            },
+          }),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"

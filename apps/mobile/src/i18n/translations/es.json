@@ -14109,5 +14109,13 @@
       "v": "v"
     },
     "% a estas alturas"
-  ]
+  ],
+  "9c207ae914d96cd1": ["Sin actividad desde hace ", ["ago"]],
+  "3d9895104ee369d2": ["Última actividad hace ", ["ago"]],
+  "814ff2594744d96f": "Activa",
+  "4d1ffb8ec3890e1b": "Inactiva",
+  "e2a458af12953e8b": "Esperando una subtarea",
+  "dcc52fd542c65ee2": "Esperando una pregunta",
+  "f62ccedee202502c": "Esperando una aprobación",
+  "015a430ed10d65e5": "En espera"
 }

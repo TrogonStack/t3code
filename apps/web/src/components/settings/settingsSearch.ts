@@ -542,6 +542,13 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("usage quota rate limit reset wake recover continue")],
   },
   {
+    id: "delegated-task-stall-threshold",
+    title: msg("Quiet task alert"),
+    to: "/settings/threads",
+    searchTerms: [msg("delegated subagent task stalled stuck silent no progress timeout wake")],
+    environmentOnly: true,
+  },
+  {
     id: "auto-resume-limited-threads",
     title: msg("Resume after usage limits"),
     to: "/settings/threads",

@@ -14089,5 +14089,13 @@
       "v": "v"
     },
     "% usado até agora"
-  ]
+  ],
+  "9c207ae914d96cd1": ["Sem atividade há ", ["ago"]],
+  "3d9895104ee369d2": ["Última atividade há ", ["ago"]],
+  "814ff2594744d96f": "Ativa",
+  "4d1ffb8ec3890e1b": "Inativa",
+  "e2a458af12953e8b": "Aguardando uma subtarefa",
+  "dcc52fd542c65ee2": "Aguardando uma pergunta",
+  "f62ccedee202502c": "Aguardando uma aprovação",
+  "015a430ed10d65e5": "Aguardando"
 }

@@ -14143,5 +14143,13 @@
       "v": "v"
     },
     " % sollten jetzt verbraucht sein"
-  ]
+  ],
+  "9c207ae914d96cd1": ["Keine Aktivität seit ", ["ago"]],
+  "3d9895104ee369d2": ["Letzte Aktivität vor ", ["ago"]],
+  "814ff2594744d96f": "Aktiv",
+  "4d1ffb8ec3890e1b": "Ruhig",
+  "e2a458af12953e8b": "Wartet auf eine Teilaufgabe",
+  "dcc52fd542c65ee2": "Wartet auf eine Frage",
+  "f62ccedee202502c": "Wartet auf eine Freigabe",
+  "015a430ed10d65e5": "Wartet"
 }

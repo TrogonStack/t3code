@@ -25161,5 +25161,20 @@
   "8a7fde7c3ead39fc": "Przewodnik przeglądu gotowy",
   "6d7f7e9d1c304fbf": "Przewodnik przeglądu nie powiódł się",
   "3c0251c48f1b09b1": "Otwórz przewodnik",
-  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu"
+  "f105ebba00bd4f07": "Nie udało się rozpocząć przewodnika przeglądu",
+  "9c207ae914d96cd1": ["Brak aktywności od ", ["ago"]],
+  "3d9895104ee369d2": ["Ostatnia aktywność ", ["ago"], " temu"],
+  "814ff2594744d96f": "Aktywne",
+  "4d1ffb8ec3890e1b": "Bezczynne",
+  "e2a458af12953e8b": "Oczekuje na podzadanie",
+  "dcc52fd542c65ee2": "Oczekuje na pytanie",
+  "f62ccedee202502c": "Oczekuje na zatwierdzenie",
+  "015a430ed10d65e5": "Oczekuje",
+  "a3a91d4ca0a67ab7": "Alert o bezczynnym zadaniu",
+  "dd2e3342d392f01b": "Wyłączone",
+  "8b063a1aaa4d9386": [["minutes"], " min"],
+  "e72e2cad1f1016dc": "Jak długo delegowane zadanie może nie wykazywać postępu, zanim zostanie uznane za bezczynne. Wątek nadrzędny dostaje jedno powiadomienie, a zadanie jest oznaczone jako bezczynne. Wyłączenie wyłącza oba.",
+  "6d28c4eafa9358a3": "Przywróć domyślny alert o bezczynnym zadaniu",
+  "8b71558b559c1c69": "Zadania delegowane",
+  "cdbd199fe157b539": "delegowane subagent zadanie zawieszone utknęło ciche brak postępu limit czasu obudzić"
 }

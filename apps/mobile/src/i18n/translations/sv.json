@@ -13951,5 +13951,13 @@
       "v": "v"
     },
     " % använt vid det här laget"
-  ]
+  ],
+  "9c207ae914d96cd1": ["Ingen aktivitet på ", ["ago"]],
+  "3d9895104ee369d2": ["Senaste aktivitet för ", ["ago"], " sedan"],
+  "814ff2594744d96f": "Aktiv",
+  "4d1ffb8ec3890e1b": "Tyst",
+  "e2a458af12953e8b": "Väntar på en deluppgift",
+  "dcc52fd542c65ee2": "Väntar på en fråga",
+  "f62ccedee202502c": "Väntar på ett godkännande",
+  "015a430ed10d65e5": "Väntar"
 }
