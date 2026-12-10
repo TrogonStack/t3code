@@ -273,3 +273,33 @@ export const traceBufferHighWaterBytes = Metric.gauge("t3_trace_buffer_high_wate
   description: "Largest in-memory trace buffer size observed.",
   attributes: { unit: "By" },
 });
+
+export const serverHeapTotalBytes = Metric.gauge("t3_server_heap_total_bytes", {
+  description: "JavaScript heap allocated by the server process, including free space.",
+  attributes: { unit: "By" },
+});
+
+export const serverExternalBytes = Metric.gauge("t3_server_external_bytes", {
+  description: "Memory outside the JavaScript heap held by V8 objects, including array buffers.",
+  attributes: { unit: "By" },
+});
+
+export const serverArrayBuffersBytes = Metric.gauge("t3_server_array_buffers_bytes", {
+  description: "ArrayBuffer and SharedArrayBuffer memory; already included in external memory.",
+  attributes: { unit: "By" },
+});
+
+export const serverHeapLimitBytes = Metric.gauge("t3_server_heap_limit_bytes", {
+  description: "V8 heap size limit for the server process.",
+  attributes: { unit: "By" },
+});
+
+export const serverHeapSpaceUsedBytes = Metric.gauge("t3_server_heap_space_used_bytes", {
+  description: "Used bytes in one V8 heap space.",
+  attributes: { unit: "By" },
+});
+
+export const serverHeapSpaceSizeBytes = Metric.gauge("t3_server_heap_space_size_bytes", {
+  description: "Allocated bytes in one V8 heap space.",
+  attributes: { unit: "By" },
+});
