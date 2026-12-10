@@ -547,6 +547,7 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/threads",
     searchTerms: [msg("delegated subagent task stalled stuck silent no progress timeout wake")],
     environmentOnly: true,
+    scope: "environment-defaults",
   },
   {
     id: "auto-resume-limited-threads",

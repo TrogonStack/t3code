@@ -30,10 +30,14 @@ export function findDelegatedTaskRow<Row extends EvidenceRow>(
   rows: ReadonlyArray<Row>,
   key: { readonly subagentId?: string | undefined; readonly childThreadId?: string | undefined },
 ): Row | undefined {
-  return rows.findLast(
-    (row) =>
-      (key.subagentId !== undefined && row.id === key.subagentId) ||
-      (key.childThreadId !== undefined && row.childThreadId === key.childThreadId),
+  // Follow-up tasks share a child thread, so the exact task wins over the thread match.
+  return (
+    (key.subagentId === undefined
+      ? undefined
+      : rows.findLast((row) => row.id === key.subagentId)) ??
+    (key.childThreadId === undefined
+      ? undefined
+      : rows.findLast((row) => row.childThreadId === key.childThreadId))
   );
 }
 

@@ -3,6 +3,9 @@ import { assert, describe, it } from "@effect/vitest";
 import { deriveDelegatedTaskActivity } from "./DelegatedTaskActivity.ts";
 import {
   advanceProcessSample,
+  markedTree,
+  parseProcEnvironment,
+  parsePsEnvironment,
   parseCpuTimeMs,
   parseProcessTable,
   parseWindowsProcessTable,
@@ -154,5 +157,36 @@ describe("deriveDelegatedTaskActivity with process evidence", () => {
       },
     });
     assert.strictEqual(result.label, "pnpm test");
+  });
+});
+
+describe("shared server attribution", () => {
+  const names = new Set(["CURSOR_CONVERSATION_ID"]);
+  const rows = table({ shell: "0:01.00", build: "0:02.00" });
+  const mine = [{ pid: 100, variable: "CURSOR_CONVERSATION_ID", value: "a" }];
+
+  it("reads markers from /proc and ps environments", () => {
+    const proc = parseProcEnvironment("PATH=/bin\0CURSOR_CONVERSATION_ID=a\0", names);
+    assert.strictEqual(proc.get("CURSOR_CONVERSATION_ID"), "a");
+    const ps = parsePsEnvironment("  102 /bin/zsh -c x CURSOR_CONVERSATION_ID=b HOME=/h", names);
+    assert.strictEqual(ps.get(102)?.get("CURSOR_CONVERSATION_ID"), "b");
+  });
+
+  it("attributes only marked descendants, never the root", () => {
+    const variables = new Map([
+      [100, new Map([["CURSOR_CONVERSATION_ID", "a"]])],
+      [102, new Map([["CURSOR_CONVERSATION_ID", "a"]])],
+      [103, new Map([["CURSOR_CONVERSATION_ID", "other"]])],
+    ]);
+    assert.deepStrictEqual(
+      markedTree(rows, mine, variables, [], "t1").map((row) => row.pid),
+      [102],
+    );
+  });
+
+  it("gives no evidence when another thread claims the same marker", () => {
+    const variables = new Map([[102, new Map([["CURSOR_CONVERSATION_ID", "a"]])]]);
+    const claims = [{ ...mine[0]!, threadId: "t2" }];
+    assert.deepStrictEqual(markedTree(rows, mine, variables, claims, "t1"), []);
   });
 });

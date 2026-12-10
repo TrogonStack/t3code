@@ -1,9 +1,10 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { ProviderProcessRoots } from "@t3tools/shared/ProviderProcessRoots";
+import { ProviderProcessRoots, type SharedProcessRoot } from "@t3tools/shared/ProviderProcessRoots";
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
 
@@ -109,24 +110,97 @@ export function processTree(
   return [...tree.values()];
 }
 
+export type ProcessVariables = ReadonlyMap<string, string>;
+
+/** Reads `/proc/<pid>/environ`, whose entries are NUL-separated. */
+export function parseProcEnvironment(raw: string, names: ReadonlySet<string>): ProcessVariables {
+  const variables = new Map<string, string>();
+  for (const entry of raw.split("\0")) {
+    const at = entry.indexOf("=");
+    const name = entry.slice(0, at);
+    if (at > 0 && names.has(name) && !variables.has(name)) variables.set(name, entry.slice(at + 1));
+  }
+  return variables;
+}
+
+/** Reads `ps -E -o pid=,command=`, which appends each process's environment to its arguments. */
+export function parsePsEnvironment(
+  text: string,
+  names: ReadonlySet<string>,
+): ReadonlyMap<number, ProcessVariables> {
+  const processes = new Map<number, ProcessVariables>();
+  for (const line of text.split("\n")) {
+    const match = /^\s*(\d+)\s(.*)$/.exec(line);
+    if (match === null) continue;
+    const variables = new Map<string, string>();
+    for (const token of match[2]!.split(/\s+/)) {
+      const at = token.indexOf("=");
+      const name = token.slice(0, at);
+      if (at > 0 && names.has(name) && !variables.has(name))
+        variables.set(name, token.slice(at + 1));
+    }
+    processes.set(Number(match[1]), variables);
+  }
+  return processes;
+}
+
+/** Strict descendants of the roots, which a shared server's roots must not be counted as. */
+function descendantsOf(
+  rows: ReadonlyArray<ProcessRow>,
+  rootPids: ReadonlyArray<number>,
+): ReadonlyArray<ProcessRow> {
+  const roots = new Set(rootPids);
+  return processTree(rows, rootPids).filter((row) => !roots.has(row.pid));
+}
+
+/**
+ * The processes under a shared server that carry this thread's marker. A marker claimed by
+ * another thread, or missing from a process, leaves that process unattributed.
+ */
+export function markedTree(
+  rows: ReadonlyArray<ProcessRow>,
+  mine: ReadonlyArray<SharedProcessRoot>,
+  variablesByPid: ReadonlyMap<number, ProcessVariables>,
+  claims: ReadonlyArray<SharedProcessRoot & { readonly threadId: string }>,
+  threadId: string,
+): ReadonlyArray<ProcessRow> {
+  const marked = new Map<number, ProcessRow>();
+  for (const root of mine) {
+    const contested = claims.some(
+      (claim) =>
+        claim.threadId !== threadId &&
+        claim.variable === root.variable &&
+        claim.value === root.value,
+    );
+    if (contested) continue;
+    for (const row of descendantsOf(rows, [root.pid])) {
+      if (variablesByPid.get(row.pid)?.get(root.variable) === root.value) marked.set(row.pid, row);
+    }
+  }
+  return [...marked.values()];
+}
+
 const truncate = (text: string) =>
   text.length > LABEL_CHARS ? `${text.slice(0, LABEL_CHARS - 1)}…` : text;
 
 /**
  * Compares a tree with the previous sample. New CPU time spent by any process, including one
- * that appeared since, counts as progress when it reaches MIN_CPU_SHARE of a core.
+ * that appeared since, counts as progress when it reaches MIN_CPU_SHARE of a core. `baseline`
+ * names the first sample's own helper processes, which never label a command; by default that
+ * is the whole first tree.
  */
 export function advanceProcessSample(
   previous: ProcessSample | undefined,
   tree: ReadonlyArray<ProcessRow>,
   rootPids: ReadonlyArray<number>,
   nowMs: number,
+  baseline?: ReadonlySet<number>,
 ): ProcessSample {
   const cpuByPid = new Map(tree.map((row) => [row.pid, row.cpuMs]));
   const firstSeenByPid = new Map(
     tree.map((row) => [row.pid, previous?.firstSeenByPid.get(row.pid) ?? nowMs]),
   );
-  const baselinePids = previous?.baselinePids ?? new Set(cpuByPid.keys());
+  const baselinePids = previous?.baselinePids ?? baseline ?? new Set(cpuByPid.keys());
   let progressAtMs = previous?.progressAtMs;
   if (previous !== undefined) {
     let usedMs = 0;
@@ -175,12 +249,18 @@ interface Snapshot {
   readonly seq: number;
   readonly atMs: number;
   readonly rows: ReadonlyArray<ProcessRow> | undefined;
+  /** Markers of the processes under shared servers; undefined where they cannot be read. */
+  readonly variables: ReadonlyMap<number, ProcessVariables> | undefined;
 }
+
+// A shared server's tool shells are few; a runaway tree is not worth reading.
+const MAX_VARIABLE_READS = 512;
 
 const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   const runner = yield* ProcessRunner.ProcessRunner;
   const roots = yield* ProviderProcessRoots;
+  const fileSystem = yield* FileSystem.FileSystem;
   const refreshLock = yield* Semaphore.make(1);
   let snapshot: Snapshot | undefined;
   const samples = new Map<string, ProcessSample & { readonly seq: number }>();
@@ -211,12 +291,81 @@ const make = Effect.gen(function* () {
       Effect.catchCause(() => Effect.undefined),
     );
 
+  // A process keeps its launch environment, so it is read once while its pid stays put.
+  const variableCache = new Map<
+    number,
+    { readonly ppid: number; readonly names: string; readonly variables: ProcessVariables }
+  >();
+
+  const readVariables = Effect.fn("DelegatedTaskProcessEvidence.readVariables")(function* (
+    rows: ReadonlyArray<ProcessRow>,
+  ) {
+    const shared = roots.allShared();
+    if (platform === "win32") return undefined;
+    if (shared.length === 0) {
+      variableCache.clear();
+      return new Map<number, ProcessVariables>();
+    }
+    const nameSet = new Set(shared.map((root) => root.variable));
+    const names = [...nameSet].toSorted().join(",");
+    const candidates = descendantsOf(
+      rows,
+      shared.map((root) => root.pid),
+    ).slice(0, MAX_VARIABLE_READS);
+    const live = new Set(candidates.map((row) => row.pid));
+    for (const pid of variableCache.keys()) if (!live.has(pid)) variableCache.delete(pid);
+    const unread = candidates.filter((row) => {
+      const cached = variableCache.get(row.pid);
+      return cached === undefined || cached.ppid !== row.ppid || cached.names !== names;
+    });
+    const parentOf = new Map(unread.map((row) => [row.pid, row.ppid]));
+    const remember = (pid: number, variables: ProcessVariables) => {
+      const ppid = parentOf.get(pid);
+      if (ppid !== undefined) variableCache.set(pid, { ppid, names, variables });
+    };
+    if (unread.length > 0 && platform === "linux") {
+      yield* Effect.forEach(
+        unread,
+        (row) =>
+          fileSystem.readFileString(`/proc/${row.pid}/environ`).pipe(
+            Effect.map((raw) => remember(row.pid, parseProcEnvironment(raw, nameSet))),
+            Effect.ignore,
+          ),
+        { concurrency: 16, discard: true },
+      );
+    } else if (unread.length > 0) {
+      const read = yield* runner
+        .run({
+          command: "ps",
+          args: ["-E", "-ww", "-o", "pid=,command=", "-p", unread.map((row) => row.pid).join(",")],
+          timeout: PS_TIMEOUT,
+          maxOutputBytes: PS_MAX_OUTPUT_BYTES,
+        })
+        .pipe(
+          Effect.map((result) =>
+            result.code !== null && result.code !== 0
+              ? undefined
+              : parsePsEnvironment(result.stdout, nameSet),
+          ),
+          Effect.catchCause(() => Effect.undefined),
+        );
+      for (const [pid, variables] of read ?? []) remember(pid, variables);
+    }
+    return new Map(
+      candidates.flatMap((row) => {
+        const cached = variableCache.get(row.pid);
+        return cached === undefined ? [] : [[row.pid, cached.variables] as const];
+      }),
+    );
+  });
+
   const currentSnapshot = (nowMs: number) =>
     refreshLock.withPermits(1)(
       Effect.gen(function* () {
         if (snapshot !== undefined && nowMs - snapshot.atMs < snapshotTtlMs) return snapshot;
         const rows = yield* readTable;
-        snapshot = { seq: (snapshot?.seq ?? 0) + 1, atMs: nowMs, rows };
+        const variables = rows === undefined ? undefined : yield* readVariables(rows);
+        snapshot = { seq: (snapshot?.seq ?? 0) + 1, atMs: nowMs, rows, variables };
         for (const [threadId, sample] of samples) {
           if (nowMs - sample.atMs > SAMPLE_RETENTION_MS) samples.delete(threadId);
         }
@@ -228,20 +377,35 @@ const make = Effect.gen(function* () {
     "DelegatedTaskProcessEvidence.observe",
   )(function* (threadId, nowMs) {
     const rootPids = roots.rootsOf(threadId);
-    if (rootPids.length === 0) {
+    const commandPids = roots.commandsOf(threadId);
+    const sharedRoots = roots.sharedRootsOf(threadId);
+    if (rootPids.length === 0 && commandPids.length === 0 && sharedRoots.length === 0) {
       samples.delete(threadId);
       return undefined;
     }
     const current = yield* currentSnapshot(nowMs);
     if (current.rows === undefined) return undefined;
+    const attributable = current.variables !== undefined;
+    if (rootPids.length === 0 && commandPids.length === 0 && !attributable) return undefined;
     const previous = samples.get(threadId);
     if (previous?.seq === current.seq) return previous;
+    const providerTree = processTree(current.rows, rootPids);
+    const tree = new Map(
+      [
+        ...providerTree,
+        ...processTree(current.rows, commandPids),
+        ...(current.variables === undefined
+          ? []
+          : markedTree(current.rows, sharedRoots, current.variables, roots.allShared(), threadId)),
+      ].map((row) => [row.pid, row]),
+    );
     const next = {
       ...advanceProcessSample(
         previous,
-        processTree(current.rows, rootPids),
+        [...tree.values()],
         rootPids,
         current.atMs,
+        new Set(providerTree.map((row) => row.pid)),
       ),
       seq: current.seq,
     };

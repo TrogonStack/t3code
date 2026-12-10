@@ -23526,7 +23526,7 @@
   "a3a91d4ca0a67ab7": "Alerta de tarea inactiva",
   "dd2e3342d392f01b": "Desactivada",
   "8b063a1aaa4d9386": [["minutes"], " min"],
-  "e72e2cad1f1016dc": "Cuánto tiempo puede una tarea delegada no mostrar progreso antes de considerarse inactiva. Se avisa una vez al hilo principal y la tarea se muestra como inactiva. Desactivada anula ambas cosas.",
+  "96932e02fb4ce6e2": "Cuánto tiempo puede una tarea delegada no mostrar progreso antes de considerarse inactiva. Se avisa al hilo principal cuando queda inactiva, luego se le recuerda hasta dos veces más, y la tarea se muestra como inactiva. Desactivado lo desactiva todo.",
   "6d28c4eafa9358a3": "Restablecer la alerta de tarea inactiva al valor predeterminado",
   "8b71558b559c1c69": "Tareas delegadas",
   "cdbd199fe157b539": "delegada subagente tarea atascada bloqueada silenciosa sin progreso tiempo de espera despertar"

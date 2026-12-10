@@ -1736,6 +1736,11 @@ export interface CodexAppServerClientFactoryShape {
     ProviderAdapter.ProviderAdapterOpenSessionError,
     Scope.Scope
   >;
+  /** Attributes the client's app-server processes marked for this thread; call the result to stop. */
+  readonly attach?: (
+    client: CodexClient.CodexAppServerClient["Service"],
+    threadId: ThreadId,
+  ) => () => void;
 }
 
 export class CodexAppServerClientFactory extends Context.Service<
@@ -2133,8 +2138,19 @@ export const layerAppServerClientFactory: Layer.Layer<
     const agentScope = yield* AgentScope;
     const processRoots = yield* ProviderProcessRoots;
     const portDiscovery = yield* PortScanner.PortDiscovery;
+    const pidByClient = new WeakMap<object, number>();
 
     return CodexAppServerClientFactory.of({
+      attach: (client, threadId) => {
+        const pid = pidByClient.get(client);
+        return pid === undefined
+          ? () => undefined
+          : processRoots.registerShared(threadId, {
+              pid,
+              variable: PortScanner.AGENT_THREAD_ENV,
+              value: threadId,
+            });
+      },
       open: Effect.fn("CodexAdapterV2.open")(function* (input) {
         const scope = yield* Scope.Scope;
         const environment = {
@@ -2167,10 +2183,6 @@ export const layerAppServerClientFactory: Layer.Layer<
               }),
           ),
         );
-        yield* Effect.acquireRelease(
-          Effect.sync(() => processRoots.register(input.threadId, Number(handle.pid))),
-          (release) => Effect.sync(release),
-        );
         // Its shells carry each thread's T3CODE_THREAD_ID, so port discovery reads listeners' threads.
         yield* Effect.acquireRelease(Effect.sync(portDiscovery.trackAgent), (release) =>
           Effect.sync(release),
@@ -2188,9 +2200,11 @@ export const layerAppServerClientFactory: Layer.Layer<
                 logger: protocolLogger,
               };
         const context = yield* Layer.build(CodexClient.layerChildProcess(handle, clientOptions));
-        return yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
+        const client = yield* Effect.service(CodexClient.CodexAppServerClient).pipe(
           Effect.provide(context),
         );
+        pidByClient.set(client, Number(handle.pid));
+        return client;
       }),
     });
   }),
@@ -2348,6 +2362,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           settings: resolvedRuntime?.config ?? adapterOptions.settings,
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
+        const attachedThreads = new Map<string, () => void>();
+        const attachThread = (threadId: ThreadId | null | undefined) => {
+          if (threadId == null || attachedThreads.has(threadId)) return;
+          const release = clientFactory.attach?.(client, threadId);
+          if (release !== undefined) attachedThreads.set(threadId, release);
+        };
+        yield* Scope.addFinalizer(
+          scope,
+          Effect.sync(() => {
+            for (const release of attachedThreads.values()) release();
+            attachedThreads.clear();
+          }),
+        );
+        attachThread(input.threadId);
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
           new Map<string, NonNullable<CodexTurnStartParams["additionalContext"]>>(),
@@ -9025,6 +9053,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }),
           ensureThread: (threadInput) =>
             rejectIfRetired.pipe(
+              Effect.tap(() => Effect.sync(() => attachThread(threadInput.threadId))),
               Effect.andThen(ensureInitialized),
               Effect.andThen(
                 Effect.all([
@@ -9084,6 +9113,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
+              attachThread(appThreadId);
               const threadConfig = yield* readThreadConfig(threadInput.runtimePolicy?.cwd);
               const { stdioMcpServers } = threadConfig;
               const resume = resumeNativeThread(nativeThreadId, threadConfig, {
@@ -10317,6 +10347,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           forkThread: Effect.fn("CodexAdapterV2.forkThread")(
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
+              attachThread(threadInput.targetThreadId);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               const { stdioMcpServers, modelProvider } = yield* readThreadConfig(
                 threadInput.runtimePolicy?.cwd,

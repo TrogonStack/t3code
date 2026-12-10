@@ -7,6 +7,7 @@ import type {
   ThreadId,
   OrchestrationV2Subagent,
 } from "@t3tools/contracts";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import {
   delegatedTaskEvidence,
   delegatedTaskRecencyText,
@@ -348,7 +349,11 @@ export function backgroundWorkNowItem(
         )}
         {evidence === null ? null : (
           <span
-            ref={tickTextContent((nowMs) => delegatedTaskRecencyText(evidence, nowMs, m), true)}
+            ref={tickTextContent(
+              (nowMs) =>
+                delegatedTaskRecencyText(evidence, toServerClock(input.environmentId, nowMs), m),
+              true,
+            )}
             className={
               evidence.state === "quiet" ? "tabular-nums text-warning-foreground" : "tabular-nums"
             }

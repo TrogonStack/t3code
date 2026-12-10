@@ -88,6 +88,7 @@ function workerExitError(method: string, exitCode: number | undefined, stderr: s
 
 interface SpawnedCursorWorker {
   readonly scope: Scope.Scope;
+  readonly pid: number;
   /** Routes worker-side protocol logs to the session that produced them. */
   readonly protocolLoggers: Map<string, CursorAgentSdk.CursorAgentSdkProtocolLogger>;
   readonly sessionProtocolLoggers: Map<number, CursorAgentSdk.CursorAgentSdkProtocolLogger>;
@@ -648,6 +649,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
 
         return {
           scope: workerScope,
+          pid: handle.pid,
           protocolLoggers,
           sessionProtocolLoggers,
           nextId,
@@ -1126,6 +1128,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                 ),
                 Effect.asVoid,
               ),
+            workerPid: worker.pid,
             isAlive: () => !sessionClosed && worker.isAlive(),
             ended: Effect.raceFirst(Deferred.await(sessionClosedDone), worker.ended),
             close: closeSession,

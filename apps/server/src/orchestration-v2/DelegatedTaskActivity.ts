@@ -149,6 +149,8 @@ const make = Effect.gen(function* () {
     if (child.activeRunId !== null) {
       const { turnItems } = yield* projections.getThreadRecords(child.id, ["turnItems"], {
         turnItemRunId: child.activeRunId,
+        turnItemTypes: ["command_execution"],
+        turnItemStatuses: ["pending", "running", "waiting"],
       });
       for (const item of turnItems) {
         if (item.type !== "command_execution" || item.monitor === true) continue;
@@ -165,9 +167,18 @@ const make = Effect.gen(function* () {
     }
 
     let holdsWork = child.activeRunId !== null;
-    let needsUserAction = false;
+    let needsUserActionSinceMs: number | undefined;
     for (const background of child.pendingBackgroundTasks ?? []) {
-      if (background.needsUserAction === true) needsUserAction = true;
+      if (background.needsUserAction === true) {
+        const askedMs =
+          background.needsUserActionAt === undefined
+            ? undefined
+            : Date.parse(background.needsUserActionAt);
+        needsUserActionSinceMs = Math.min(
+          needsUserActionSinceMs ?? nowMs,
+          askedMs !== undefined && Number.isFinite(askedMs) ? askedMs : nowMs,
+        );
+      }
       if (!backgroundWorkHoldsCompletion([background])) continue;
       holdsWork = true;
       const startedMs =
@@ -217,8 +228,8 @@ const make = Effect.gen(function* () {
             reason: pending.kind === "user_input" ? ("question" as const) : ("approval" as const),
             sinceMs: DateTime.toEpochMillis(pending.createdAt),
           }
-        : needsUserAction
-          ? { reason: "question" as const, sinceMs: nowMs }
+        : needsUserActionSinceMs !== undefined
+          ? { reason: "question" as const, sinceMs: needsUserActionSinceMs }
           : null;
 
     const processEvidence = yield* processes.observe(child.id, nowMs);

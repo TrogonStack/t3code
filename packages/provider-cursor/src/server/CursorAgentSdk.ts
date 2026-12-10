@@ -173,6 +173,8 @@ const decodeCursorCheckpoint = Schema.decodeUnknownOption(CursorCheckpoint);
 
 export interface CursorAgentSdkSession {
   readonly agentId: string;
+  /** The out-of-process worker that runs this agent's tools, shared with other sessions. */
+  readonly workerPid?: number;
   readonly send: <Error>(
     input: CursorAgentSdkSendInput<Error>,
   ) => Effect.Effect<CursorAgentSdkRun, CursorAgentSdkRunnerError>;

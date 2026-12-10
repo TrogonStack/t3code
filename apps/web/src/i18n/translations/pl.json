@@ -25173,7 +25173,7 @@
   "a3a91d4ca0a67ab7": "Alert o bezczynnym zadaniu",
   "dd2e3342d392f01b": "Wyłączone",
   "8b063a1aaa4d9386": [["minutes"], " min"],
-  "e72e2cad1f1016dc": "Jak długo delegowane zadanie może nie wykazywać postępu, zanim zostanie uznane za bezczynne. Wątek nadrzędny dostaje jedno powiadomienie, a zadanie jest oznaczone jako bezczynne. Wyłączenie wyłącza oba.",
+  "96932e02fb4ce6e2": "Jak długo zadanie delegowane może nie wykazywać postępu, zanim zostanie uznane za nieaktywne. Wątek nadrzędny dostaje powiadomienie, gdy zadanie ucichnie, a potem jeszcze do dwóch przypomnień, a zadanie jest pokazywane jako nieaktywne. Wyłączenie wyłącza to wszystko.",
   "6d28c4eafa9358a3": "Przywróć domyślny alert o bezczynnym zadaniu",
   "8b71558b559c1c69": "Zadania delegowane",
   "cdbd199fe157b539": "delegowane subagent zadanie zawieszone utknęło ciche brak postępu limit czasu obudzić"

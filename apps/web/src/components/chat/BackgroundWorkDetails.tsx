@@ -7,6 +7,7 @@ import {
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -223,7 +224,12 @@ export function BackgroundWorkDetails(props: {
                       </div>
                       <div
                         ref={tickTextContent(
-                          (nowMs) => delegatedTaskRecencyText(evidence, nowMs, m),
+                          (nowMs) =>
+                            delegatedTaskRecencyText(
+                              evidence,
+                              toServerClock(props.environmentId, nowMs),
+                              m,
+                            ),
                           true,
                         )}
                         className="tabular-nums"

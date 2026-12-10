@@ -173,7 +173,7 @@ it.effect("wakes once per episode with backoff, caps at three, and cancels on re
     assert.equal(cancels.length, 1);
     assert.isFalse(
       h.commands.some((command) =>
-        ["task.cancel", "thread.interrupt", "run.stop"].includes(command.type),
+        ["subagent.stop", "run.interrupt", "thread.stop"].includes(command.type),
       ),
     );
   }),

@@ -23633,7 +23633,7 @@
   "a3a91d4ca0a67ab7": "Alerte de tâche inactive",
   "dd2e3342d392f01b": "Désactivée",
   "8b063a1aaa4d9386": [["minutes"], " min"],
-  "e72e2cad1f1016dc": "Durée pendant laquelle une tâche déléguée peut ne montrer aucun progrès avant d'être considérée comme inactive. Le fil parent est prévenu une fois et la tâche s'affiche comme inactive. Désactivée supprime les deux.",
+  "96932e02fb4ce6e2": "Durée pendant laquelle une tâche déléguée peut ne montrer aucun progrès avant d'être considérée comme inactive. Le fil parent est prévenu quand elle devient inactive, puis relancé jusqu'à deux fois, et la tâche s'affiche comme inactive. Désactivé désactive tout.",
   "6d28c4eafa9358a3": "Rétablir l'alerte de tâche inactive par défaut",
   "8b71558b559c1c69": "Tâches déléguées",
   "cdbd199fe157b539": "déléguée sous-agent tâche bloquée coincée silencieuse aucun progrès délai réveil"

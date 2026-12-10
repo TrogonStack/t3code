@@ -23225,7 +23225,7 @@
   "a3a91d4ca0a67ab7": "Quiet task alert",
   "dd2e3342d392f01b": "Off",
   "8b063a1aaa4d9386": [["minutes"], " minutes"],
-  "e72e2cad1f1016dc": "How long a delegated task can show no progress before it counts as quiet. The parent thread is told once and the task shows as quiet. Off disables both.",
+  "96932e02fb4ce6e2": "How long a delegated task can show no progress before it counts as quiet. The parent thread is told when it goes quiet, then reminded up to two more times, and the task shows as quiet. Off disables all of it.",
   "6d28c4eafa9358a3": "Reset quiet task alert to default",
   "8b71558b559c1c69": "Delegated tasks",
   "cdbd199fe157b539": "delegated subagent task stalled stuck silent no progress timeout wake"

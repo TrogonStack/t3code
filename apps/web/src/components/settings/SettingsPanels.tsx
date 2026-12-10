@@ -1996,7 +1996,7 @@ function DelegatedTaskStallThresholdRow() {
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const mixed = useScopedSettingsMixed(["delegatedTaskStallThreshold"]);
-  const minutes = Math.round(Duration.toMillis(settings.delegatedTaskStallThreshold) / 60_000);
+  const minutes = Math.ceil(Duration.toMillis(settings.delegatedTaskStallThreshold) / 60_000);
   const options = STALL_THRESHOLD_PRESET_MINUTES.includes(minutes)
     ? STALL_THRESHOLD_PRESET_MINUTES
     : [...STALL_THRESHOLD_PRESET_MINUTES, minutes].toSorted((a, b) => a - b);
@@ -2010,7 +2010,7 @@ function DelegatedTaskStallThresholdRow() {
       settingKeys={["delegatedTaskStallThreshold"]}
       mixed={mixed}
       {...setting("delegated-task-stall-threshold")}
-      description={gt`How long a delegated task can show no progress before it counts as quiet. The parent thread is told once and the task shows as quiet. Off disables both.`}
+      description={gt`How long a delegated task can show no progress before it counts as quiet. The parent thread is told when it goes quiet, then reminded up to two more times, and the task shows as quiet. Off disables all of it.`}
       resetAction={
         !Duration.equals(
           settings.delegatedTaskStallThreshold,

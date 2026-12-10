@@ -81,6 +81,7 @@ import {
   SEND_TO_USER_TOOL_NAME,
   sentMessageFromToolItem,
 } from "@t3tools/shared/toolOutput";
+import { ProviderProcessRoots } from "@t3tools/shared/ProviderProcessRoots";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { modelSelectionsEqual, trimMessageText } from "@t3tools/shared/model";
@@ -870,6 +871,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   const server = yield* OpenCode2Server.OpenCode2Server;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
+  const processRoots = yield* ProviderProcessRoots;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const fileSystem = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
@@ -1054,6 +1056,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     };
 
     const shellInfo = new Map<string, Shell.Info>();
+    // One server serves every thread, so only a shell's own pid says whose process it is.
+    const shellRoots = new Map<string, () => void>();
+    const releaseShellRoot = (id: string) => {
+      shellRoots.get(id)?.();
+      shellRoots.delete(id);
+    };
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => [...shellRoots.keys()].forEach(releaseShellRoot)),
+    );
     const shells = new Map<
       string,
       {
@@ -3456,10 +3467,26 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (sessionId !== undefined && ownerOf(sessionId) !== undefined) {
           shellInfo.set(event.data.info.id, event.data.info);
           if (shellInfo.size > 128) shellInfo.delete(shellInfo.keys().next().value!);
+          const { pid, status, id } = event.data.info;
+          if (
+            pid !== undefined &&
+            status === "running" &&
+            (!connection.external || OpenCodeRuntime.isLocalOpenCodeServerUrl(connection.url))
+          ) {
+            releaseShellRoot(id);
+            shellRoots.set(
+              id,
+              processRoots.registerCommand(
+                rootOf(ownerOf(sessionId)!).providerThread.appThreadId ?? input.threadId,
+                pid,
+              ),
+            );
+          }
         }
         return;
       }
       if (event.type === "shell.exited" || event.type === "shell.deleted") {
+        releaseShellRoot(event.data.id);
         const known = shellInfo.get(event.data.id);
         if (known !== undefined)
           shellInfo.set(event.data.id, {

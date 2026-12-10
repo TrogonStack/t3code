@@ -153,7 +153,7 @@ export const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  const append: CommandOutputHubShape["append"] = Effect.fn("CommandOutputHub.append")(function* ({
+  const append: CommandOutputHubShape["append"] = Effect.fnUntraced(function* ({
     chunk,
     ...target
   }) {
@@ -336,7 +336,8 @@ export const make = Effect.gen(function* () {
     Effect.sync(() => {
       const latest = latestByThread.get(threadId);
       if (latest === undefined) return undefined;
-      const screen = tails.get(commandKey({ threadId, itemId: latest.itemId }));
+      const key = commandKey({ threadId, itemId: latest.itemId });
+      const screen = tails.get(key) ?? finished.get(key);
       const text = screen === undefined ? "" : formatTerminalOutput(screen).text;
       return { ...latest, tail: text.slice(-tailChars).trim() };
     });
