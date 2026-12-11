@@ -13,6 +13,7 @@ import * as Ref from "effect/Ref";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 
+const ClientSettingsJson = fromJsonStringPretty(ClientSettingsSchema);
 const decodeClientSettingsDocument = Schema.decodeEffect(
   fromLenientJson(Schema.Record(Schema.String, Schema.Unknown)),
 );
@@ -24,7 +25,7 @@ const decodeClientSettingsJson = Effect.fnUntraced(function* (raw: string) {
     Object.hasOwn(document, "settings") ? document.settings : document,
   );
 });
-const encodeClientSettingsJson = Schema.encodeEffect(fromJsonStringPretty(ClientSettingsSchema));
+const encodeClientSettingsJson = Schema.encodeEffect(ClientSettingsJson);
 
 export class DesktopClientSettingsReadError extends Schema.TaggedError<DesktopClientSettingsReadError>()(
   "DesktopClientSettingsReadError",
