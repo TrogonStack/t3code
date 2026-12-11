@@ -411,6 +411,8 @@ export function applyServerSettingsPatch(
     providerModelPreferences,
     automaticGitFetchInterval,
     providerHealthRefreshInterval,
+    // A Duration is not a plain object, so deepMerge would not carry it over.
+    delegatedTaskStallThreshold,
     backgroundActivityProfile,
     backgroundActivity,
     worktreeCleanup: worktreeCleanupPatch,
@@ -673,6 +675,7 @@ export function applyServerSettingsPatch(
       : {}),
     ...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
     ...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),
+    ...(delegatedTaskStallThreshold !== undefined ? { delegatedTaskStallThreshold } : {}),
   };
   const normalizedBackgroundActivity = normalizeBackgroundActivitySettings(
     nextWithReplacementsBase.backgroundActivity,

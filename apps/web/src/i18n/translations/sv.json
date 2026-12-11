@@ -23355,5 +23355,20 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
+  "9c207ae914d96cd1": ["Ingen aktivitet på ", ["ago"]],
+  "3d9895104ee369d2": ["Senaste aktivitet för ", ["ago"], " sedan"],
+  "814ff2594744d96f": "Aktiv",
+  "4d1ffb8ec3890e1b": "Tyst",
+  "e2a458af12953e8b": "Väntar på en deluppgift",
+  "dcc52fd542c65ee2": "Väntar på en fråga",
+  "f62ccedee202502c": "Väntar på ett godkännande",
+  "015a430ed10d65e5": "Väntar",
+  "a3a91d4ca0a67ab7": "Varning för tyst uppgift",
+  "dd2e3342d392f01b": "Av",
+  "8b063a1aaa4d9386": [["minutes"], " min"],
+  "96932e02fb4ce6e2": "Hur länge en delegerad uppgift kan sakna framsteg innan den räknas som tyst. Den överordnade tråden meddelas när uppgiften blir tyst och påminns sedan upp till två gånger till, och uppgiften visas som tyst. Av stänger av allt detta.",
+  "6d28c4eafa9358a3": "Återställ varning för tyst uppgift till standard",
+  "8b71558b559c1c69": "Delegerade uppgifter",
+  "cdbd199fe157b539": "delegerad subagent uppgift fastnat hängd tyst inga framsteg timeout väcka"
 }

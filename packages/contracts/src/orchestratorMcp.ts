@@ -43,6 +43,8 @@ import {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
+  OrchestrationV2DelegatedTaskActivityReason,
+  OrchestrationV2DelegatedTaskActivityState,
 } from "./orchestrationV2.ts";
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
@@ -224,6 +226,17 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
 });
 
+/** Optional: linked environments on older versions omit it. */
+const OrchestratorMcpDelegatedTaskActivity = Schema.Struct({
+  state: OrchestrationV2DelegatedTaskActivityState,
+  reason: Schema.optional(OrchestrationV2DelegatedTaskActivityReason),
+  label: Schema.optional(Schema.String),
+  since: IsoDateTime,
+}).annotate({
+  description:
+    "active: recent progress. waiting: blocked on `reason` (`label` names it). quiet: no progress since `since` for longer than the stall threshold; inspect before acting.",
+});
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
@@ -263,6 +276,10 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   waitTimedOut: Schema.Boolean.annotate({
     description: "True only on the timed-out wait call. The child keeps running.",
   }),
+  lastProgressAt: Schema.optional(IsoDateTime).annotate({
+    description: "Latest evidence the child made progress: an event or command output.",
+  }),
+  activity: Schema.optional(OrchestratorMcpDelegatedTaskActivity),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;

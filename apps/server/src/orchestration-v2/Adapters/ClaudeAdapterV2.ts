@@ -90,6 +90,7 @@ import {
   mcpAppToolResourceUri,
 } from "@t3tools/shared/mcpApp";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import { ProviderProcessRoots } from "@t3tools/shared/ProviderProcessRoots";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
@@ -1729,6 +1730,7 @@ export const layerQueryRunner: Layer.Layer<
     const path = yield* Path.Path;
     const { native: nativeEventLogger } = yield* ProviderEventLoggers.ProviderEventLoggers;
     const agentScope = yield* AgentScope;
+    const processRoots = yield* ProviderProcessRoots;
     const providerProcesses = yield* ProviderProcesses.ProviderProcesses;
     const platform = yield* HostProcess.Platform;
     const runFork = Effect.runForkWith(yield* Effect.context<never>());
@@ -1962,6 +1964,13 @@ export const layerQueryRunner: Layer.Layer<
               providerProcesses.register,
               launchChild,
             );
+            const registerRoot = (pid: number) => {
+              const releaseRoot = processRoots.register(input.threadId, pid);
+              child.once("exit", releaseRoot);
+              child.once("error", releaseRoot);
+            };
+            if (child.pid !== undefined) registerRoot(child.pid);
+            else child.once("spawn", () => child.pid !== undefined && registerRoot(child.pid));
             if (unit === undefined) {
               const track = (pid: number) => {
                 const tracker = trackDescendants(pid, `${CLAUDE_CLI_MARKER_ENV}=${cliId}`);
@@ -1980,6 +1989,14 @@ export const layerQueryRunner: Layer.Layer<
             windowsHide: true,
           });
           child.stderr.setEncoding("utf8").on("data", (chunk: string) => options.stderr?.(chunk));
+          // The pid arrives with the "spawn" event on Windows.
+          const registerRoot = (pid: number) => {
+            const releaseRoot = processRoots.register(input.threadId, pid);
+            child.once("exit", releaseRoot);
+            child.once("error", releaseRoot);
+          };
+          if (child.pid !== undefined) registerRoot(child.pid);
+          else child.once("spawn", () => child.pid !== undefined && registerRoot(child.pid));
           return child;
         });
       let spawnedProcess: ClaudeSpawnedProcess | undefined;
@@ -1988,6 +2005,14 @@ export const layerQueryRunner: Layer.Layer<
       const spawnClaudeCodeProcess = (spawnOptions: ClaudeSpawnOptions) => {
         const child = spawnProcess(spawnOptions);
         spawnedProcess = child;
+        // The built-in spawn registers its own pid; a custom one only has one if the object shows it.
+        const customPid =
+          options.spawnClaudeCodeProcess === undefined ? undefined : Reflect.get(child, "pid");
+        if (typeof customPid === "number") {
+          const releaseRoot = processRoots.register(input.threadId, customPid);
+          child.once("exit", releaseRoot);
+          child.once("error", releaseRoot);
+        }
         // A spawn that fails emits only "error".
         const releaseAgent = portDiscovery.trackAgent();
         child.once("exit", releaseAgent);

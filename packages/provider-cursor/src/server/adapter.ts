@@ -45,10 +45,12 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { ProviderProcessRoots } from "@t3tools/shared/ProviderProcessRoots";
 import { backgroundWorkNotification } from "@t3tools/provider-core/server/notification";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -1111,6 +1113,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
   const runner = yield* CursorAgentSdk.CursorAgentSdkRunner;
   const platform = yield* HostProcess.Platform;
   const host = yield* ProviderHost.ProviderHost;
+  const processRoots = yield* ProviderProcessRoots;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const adapterOptions = options;
@@ -2932,6 +2935,21 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             session: sdkSession,
           } satisfies CursorLiveAgent;
           yield* Ref.set(liveAgent, next);
+          if (sdkSession.workerPid !== undefined) {
+            // Cursor sets this per command to the agent id, which tells threads apart in one worker.
+            const release = processRoots.registerShared(openInput.threadId, {
+              pid: sdkSession.workerPid,
+              variable: "CURSOR_CONVERSATION_ID",
+              value: sdkSession.agentId,
+            });
+            yield* Scope.addFinalizer(sessionScope, Effect.sync(release));
+            if (sdkSession.ended !== undefined) {
+              yield* sdkSession.ended.pipe(
+                Effect.andThen(Effect.sync(release)),
+                Effect.forkIn(sessionScope),
+              );
+            }
+          }
           if (sdkSession.ended !== undefined) {
             yield* sdkSession.ended.pipe(
               Effect.andThen(reportAgentGone),

@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isOrchestrationV2WorkActive,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -85,6 +86,23 @@ const CurrentProviderBatch = Context.Reference<ProviderBatchPublication | undefi
   { defaultValue: () => undefined },
 );
 // Projecting `provider-thread.updated` also rewrites its app thread's row.
+// Writers spread the previous row, so a settled task would keep the activity it had while live.
+const clearSettledTaskActivity = (
+  event: OrchestrationV2DomainEvent,
+): OrchestrationV2DomainEvent => {
+  if (event.type !== "subagent.updated") return event;
+  const { payload } = event;
+  if (
+    payload.activity === undefined ||
+    isOrchestrationV2WorkActive(payload.status) ||
+    payload.status === "idle"
+  ) {
+    return event;
+  }
+  const { activity: _activity, ...settled } = payload;
+  return { ...event, payload: settled };
+};
+
 const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
   events.flatMap((event) =>
     event.type === "provider-thread.updated" && event.payload.appThreadId !== null
@@ -432,7 +450,7 @@ const layerBase: Layer.Layer<
                   event.payload.id === moveTurnItemToEnd,
                 )
                 .pipe(Effect.map((payload) => ({ ...event, payload })))
-            : Effect.succeed(event),
+            : Effect.succeed(clearSettledTaskActivity(event)),
         { concurrency: 1 },
       );
     };

@@ -793,6 +793,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "checkpoint.rollback.fail":
     case "thread.background-work.settle":
     case "thread.interrupt.unresponsive":
+    case "subagent.activity.record":
     case "thread.stop":
     case "thread.handoff.update":
     case "thread.link-origin.adopt":
@@ -2692,6 +2693,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ) {
     if (notification?.source.kind !== "delegated_task" || notification.outcome !== "updated")
       return false;
+    const isQuestionWake = messageId.startsWith("message:delegated-task-question:");
+    if (!isQuestionWake && !messageId.startsWith("message:delegated-task-stall:")) return false;
     const source = notification.source;
     const threadId = projection.thread.id;
     const task =
@@ -2709,6 +2712,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ["completed", "failed", "cancelled", "interrupted"].includes(task.status)
     )
       return true;
+    // The child moved again after the wake was queued.
+    if (!isQuestionWake) return task.activity?.state !== "quiet";
     const child = yield* projectionStore
       .getThreadRecords(childThreadId, ["runtimeRequests"])
       .pipe(
@@ -15033,6 +15038,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     yield* closePendingLinkRequests({ ...input, threadId: thread.id });
   });
 
+  const dispatchSubagentActivityRecord = Effect.fn("Orchestrator.dispatchSubagentActivityRecord")(
+    function* (
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "subagent.activity.record" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const { subagents } = yield* projectionStore
+        .getThreadRecords(command.threadId, ["subagents"], { subagentIds: [command.subagentId] })
+        .pipe(mapDispatchError(command));
+      const task = subagents.find((candidate) => candidate.id === command.subagentId);
+      // A task that ended after the sweep read it keeps the row its settlement wrote.
+      if (task === undefined || !isOrchestrationV2WorkActive(task.status)) return;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "subagent.updated",
+        threadId: command.threadId,
+        nodeId: task.id,
+        occurredAt: yield* DateTime.now,
+        payload: { ...task, lastProgressAt: command.lastProgressAt, activity: command.activity },
+      });
+    },
+  );
+
   const dispatchInterruptUnresponsive = Effect.fn("Orchestrator.dispatchInterruptUnresponsive")(
     function* (
       command: Extract<
@@ -18140,6 +18172,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.interrupt.unresponsive":
         yield* dispatchInterruptUnresponsive(command, events);
         break;
+      case "subagent.activity.record":
+        yield* dispatchSubagentActivityRecord(command, events);
+        break;
       case "thread.fork":
         yield* dispatchThreadFork(command, events);
         break;
@@ -18340,6 +18375,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
           command.type === "thread.interrupt.unresponsive" ||
+          command.type === "subagent.activity.record" ||
           command.type === "thread.stop" ||
           (command.type === "run.interrupt" && command.allowAlreadySettled === true) ||
           command.type === "subagent.stop" ||

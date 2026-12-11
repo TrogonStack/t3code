@@ -2,16 +2,26 @@ import {
   type EnvironmentId,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2RemoteTaskChild,
+  type OrchestrationV2Subagent,
   type ScopedThreadRef,
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  delegatedTaskEvidence,
+  delegatedTaskRecencyText,
+  delegatedTaskStateText,
+  findDelegatedTaskRow,
+} from "@t3tools/client-runtime/state/delegated-task-evidence";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
+
+import { tickTextContent } from "~/lib/tickTextContent";
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
 
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
@@ -61,6 +71,7 @@ export function BackgroundWorkDetails(props: {
   readonly threadId: ThreadId;
   readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
   readonly turnItems: ThreadStructure["turnItems"];
+  readonly subagents?: ReadonlyArray<OrchestrationV2Subagent> | undefined;
   readonly onOpenThread: (
     threadId: ThreadId,
     environmentId?: EnvironmentId,
@@ -70,6 +81,7 @@ export function BackgroundWorkDetails(props: {
   readonly lineLabel: string | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const trigger = useSideThreadTrigger();
   const kindLabel = (kind: string) => {
     switch (kind) {
@@ -107,7 +119,14 @@ export function BackgroundWorkDetails(props: {
     const childThreadId = task.kind === "subagent" ? task.childThreadId : undefined;
     const remoteChild =
       task.kind === "subagent" && item?.type === "subagent" ? item.remoteChild : undefined;
+    const evidence = delegatedTaskEvidence(
+      findDelegatedTaskRow(props.subagents ?? [], {
+        subagentId: item?.type === "subagent" ? item.subagentId : undefined,
+        childThreadId: task.kind === "subagent" ? task.childThreadId : undefined,
+      }),
+    );
     const addsToLine =
+      evidence !== null ||
       (describedApart && description !== props.lineLabel) ||
       (!!command && command.trim() !== props.lineLabel) ||
       !!childThreadId ||
@@ -120,6 +139,7 @@ export function BackgroundWorkDetails(props: {
       outputItemId,
       childThreadId,
       remoteChild,
+      evidence,
       addsToLine,
     };
   });
@@ -166,7 +186,16 @@ export function BackgroundWorkDetails(props: {
         <DialogPanel>
           <div className="space-y-5">
             {sections.map(
-              ({ task, item, command, title, outputItemId, childThreadId, remoteChild }) => (
+              ({
+                task,
+                item,
+                command,
+                title,
+                outputItemId,
+                childThreadId,
+                remoteChild,
+                evidence,
+              }) => (
                 <section key={task.taskId} className="space-y-2 text-sm">
                   <div className="flex items-baseline justify-between gap-3">
                     <h3 className="font-medium">{title}</h3>
@@ -176,6 +205,37 @@ export function BackgroundWorkDetails(props: {
                         : gt({ context: "status of background work" })`Running`}
                     </span>
                   </div>
+                  {evidence ? (
+                    <div
+                      className={
+                        evidence.state === "quiet"
+                          ? "space-y-0.5 text-xs text-warning-foreground"
+                          : "space-y-0.5 text-xs text-muted-foreground"
+                      }
+                    >
+                      <div>
+                        {delegatedTaskStateText(evidence, m)}
+                        {evidence.label ? (
+                          <>
+                            {": "}
+                            <span className="font-mono">{evidence.label}</span>
+                          </>
+                        ) : null}
+                      </div>
+                      <div
+                        ref={tickTextContent(
+                          (nowMs) =>
+                            delegatedTaskRecencyText(
+                              evidence,
+                              toServerClock(props.environmentId, nowMs),
+                              m,
+                            ),
+                          true,
+                        )}
+                        className="tabular-nums"
+                      />
+                    </div>
+                  ) : null}
                   {command ? (
                     <div className="rounded-md border border-border bg-muted/20 p-3 font-mono text-xs whitespace-pre-wrap break-words">
                       <ShellCommandBlock command={command} />

@@ -5,7 +5,15 @@ import type {
   OrchestrationV2ProviderSession,
   ProviderDriverKind,
   ThreadId,
+  OrchestrationV2Subagent,
 } from "@t3tools/contracts";
+import { toServerClock } from "@t3tools/client-runtime/clock";
+import {
+  delegatedTaskEvidence,
+  delegatedTaskRecencyText,
+  findDelegatedTaskRow,
+  pickDelegatedTaskEvidence,
+} from "@t3tools/client-runtime/state/delegated-task-evidence";
 import type { EnvironmentThreadShell, ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import {
   sideThreadOpenIntentOf,
@@ -236,6 +244,8 @@ export function backgroundWorkNowItem(
     readonly threadId: ThreadId;
     readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
     readonly turnItems: ThreadStructure["turnItems"];
+    /** The thread's task rows, which carry what each delegated task is doing now. */
+    readonly subagents?: ReadonlyArray<OrchestrationV2Subagent> | undefined;
     readonly stopDisabled: boolean;
     readonly stopping: boolean;
     readonly onStop: () => Promise<void>;
@@ -258,8 +268,15 @@ export function backgroundWorkNowItem(
       (candidate) => (candidate.nativeItemRef?.nativeId || candidate.id) === itemKey,
     );
     const subagent = item?.type === "subagent" ? item : undefined;
+    const evidence = delegatedTaskEvidence(
+      findDelegatedTaskRow(input.subagents ?? [], {
+        subagentId: subagent?.subagentId,
+        childThreadId: task.childThreadId,
+      }),
+    );
     return {
       task,
+      evidence,
       taskId: task.taskId,
       kind: task.kind,
       label:
@@ -283,6 +300,9 @@ export function backgroundWorkNowItem(
     .toSorted((left, right) => right.updatedAtMs - left.updatedAtMs)[0];
   const isCommand = (row: (typeof rows)[number]) => row.task.kind !== "subagent";
   const startedAtMs = only?.startedAtMs ?? null;
+  const evidence = pickDelegatedTaskEvidence(
+    rows.flatMap((row) => (row.evidence ? [row.evidence] : [])),
+  );
   return {
     id: `background-work:${input.threadId}`,
     icon: rows.every(isCommand) ? <TerminalIcon /> : <CircleDashedIcon />,
@@ -327,11 +347,24 @@ export function backgroundWorkNowItem(
             className="tabular-nums"
           />
         )}
+        {evidence === null ? null : (
+          <span
+            ref={tickTextContent(
+              (nowMs) =>
+                delegatedTaskRecencyText(evidence, toServerClock(input.environmentId, nowMs), m),
+              true,
+            )}
+            className={
+              evidence.state === "quiet" ? "tabular-nums text-warning-foreground" : "tabular-nums"
+            }
+          />
+        )}
         <BackgroundWorkDetails
           environmentId={input.environmentId}
           threadId={input.threadId}
           tasks={input.tasks}
           turnItems={input.turnItems}
+          subagents={input.subagents}
           onOpenThread={onOpenThread}
           lineLabel={only?.task.label}
         />
