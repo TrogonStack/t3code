@@ -2693,7 +2693,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   ) {
     if (notification?.source.kind !== "delegated_task" || notification.outcome !== "updated")
       return false;
-    if (!messageId.startsWith("message:delegated-task-question:")) return false;
+    const isQuestionWake = messageId.startsWith("message:delegated-task-question:");
+    if (!isQuestionWake && !messageId.startsWith("message:delegated-task-stall:")) return false;
     const source = notification.source;
     const threadId = projection.thread.id;
     const task =
@@ -2711,6 +2712,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ["completed", "failed", "cancelled", "interrupted"].includes(task.status)
     )
       return true;
+    if (!isQuestionWake) return false;
     const child = yield* projectionStore
       .getThreadRecords(childThreadId, ["runtimeRequests"])
       .pipe(

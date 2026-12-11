@@ -424,7 +424,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     title={gt`Quiet task alert`}
                     footer={
                       managed("delegatedTaskStallThreshold") ??
-                      gt`How long a delegated task can show no progress before it counts as quiet. The parent thread is told once and the task shows as quiet. Off disables both.`
+                      gt`How long a delegated task can show no progress before it counts as quiet. The parent thread is told when it goes quiet, then reminded up to two more times, and the task shows as quiet. Off disables all of it.`
                     }
                     trailing={
                       pendingWrites === 0 && uniformStallMinutes === null ? (

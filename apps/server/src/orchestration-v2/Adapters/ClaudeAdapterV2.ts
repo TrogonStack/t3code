@@ -1989,6 +1989,14 @@ export const layerQueryRunner: Layer.Layer<
             windowsHide: true,
           });
           child.stderr.setEncoding("utf8").on("data", (chunk: string) => options.stderr?.(chunk));
+          // The pid arrives with the "spawn" event on Windows.
+          const registerRoot = (pid: number) => {
+            const releaseRoot = processRoots.register(input.threadId, pid);
+            child.once("exit", releaseRoot);
+            child.once("error", releaseRoot);
+          };
+          if (child.pid !== undefined) registerRoot(child.pid);
+          else child.once("spawn", () => child.pid !== undefined && registerRoot(child.pid));
           return child;
         });
       let spawnedProcess: ClaudeSpawnedProcess | undefined;

@@ -1062,6 +1062,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       shellRoots.get(id)?.();
       shellRoots.delete(id);
     };
+    const registerShellRoot = (info: Shell.Info, owner: ThreadState) => {
+      if (
+        info.pid === undefined ||
+        info.status !== "running" ||
+        (connection.external && !OpenCodeRuntime.isLocalOpenCodeServerUrl(connection.url))
+      )
+        return;
+      releaseShellRoot(info.id);
+      shellRoots.set(
+        info.id,
+        processRoots.registerCommand(
+          rootOf(owner).providerThread.appThreadId ?? input.threadId,
+          info.pid,
+        ),
+      );
+    };
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => [...shellRoots.keys()].forEach(releaseShellRoot)),
     );
@@ -2163,10 +2179,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             if (found === undefined) {
               shell.running = false;
               yield* emitShell(id, "interrupted");
+              releaseShellRoot(id);
               shells.delete(id);
               return;
             }
             const info = found.data;
+            registerShellRoot(info, shell.state);
             shell.startedAt = DateTime.makeUnsafe(info.time.started);
             yield* readShellOutput(id, info.status !== "running").pipe(
               Effect.ignore({ log: true }),
@@ -2183,7 +2201,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                     : "failed",
               info.exit,
             );
-            if (!shell.running) shells.delete(id);
+            if (!shell.running) {
+              releaseShellRoot(id);
+              shells.delete(id);
+            }
           }).pipe(
             Effect.catch((cause) =>
               Effect.logWarning("Could not recover an OpenCode shell.", cause).pipe(
@@ -3467,21 +3488,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (sessionId !== undefined && ownerOf(sessionId) !== undefined) {
           shellInfo.set(event.data.info.id, event.data.info);
           if (shellInfo.size > 128) shellInfo.delete(shellInfo.keys().next().value!);
-          const { pid, status, id } = event.data.info;
-          if (
-            pid !== undefined &&
-            status === "running" &&
-            (!connection.external || OpenCodeRuntime.isLocalOpenCodeServerUrl(connection.url))
-          ) {
-            releaseShellRoot(id);
-            shellRoots.set(
-              id,
-              processRoots.registerCommand(
-                rootOf(ownerOf(sessionId)!).providerThread.appThreadId ?? input.threadId,
-                pid,
-              ),
-            );
-          }
+          registerShellRoot(event.data.info, ownerOf(sessionId)!);
         }
         return;
       }

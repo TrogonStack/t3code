@@ -14119,7 +14119,7 @@
   "f62ccedee202502c": "Esperando una aprobación",
   "015a430ed10d65e5": "En espera",
   "a3a91d4ca0a67ab7": "Alerta de tarea inactiva",
-  "e72e2cad1f1016dc": "Cuánto tiempo puede una tarea delegada no mostrar progreso antes de considerarse inactiva. Se avisa una vez al hilo principal y la tarea se muestra como inactiva. Desactivada anula ambas cosas.",
+  "96932e02fb4ce6e2": "Cuánto tiempo puede una tarea delegada no mostrar progreso antes de considerarse inactiva. Se avisa al hilo principal cuando queda inactiva, luego se le recuerda hasta dos veces más, y la tarea se muestra como inactiva. Desactivado lo desactiva todo.",
   "dd2e3342d392f01b": "Desactivada",
   "8b063a1aaa4d9386": [["minutes"], " min"]
 }

@@ -107,7 +107,7 @@ export function delegatedTaskStateText(
 const STALL_THRESHOLD_PRESET_MINUTES: ReadonlyArray<number> = [0, 5, 15, 30, 60];
 
 export function delegatedTaskStallMinutes(threshold: Duration.Duration): number {
-  return Math.round(Duration.toMillis(threshold) / 60_000);
+  return Math.ceil(Duration.toMillis(threshold) / 60_000);
 }
 
 /** The preset minutes, plus the current value when it is not one of them. */
