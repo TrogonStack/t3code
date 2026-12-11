@@ -2712,7 +2712,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ["completed", "failed", "cancelled", "interrupted"].includes(task.status)
     )
       return true;
-    if (!isQuestionWake) return false;
+    // The child moved again after the wake was queued.
+    if (!isQuestionWake) return task.activity?.state !== "quiet";
     const child = yield* projectionStore
       .getThreadRecords(childThreadId, ["runtimeRequests"])
       .pipe(

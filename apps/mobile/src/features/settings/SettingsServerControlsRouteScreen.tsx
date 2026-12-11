@@ -46,7 +46,7 @@ import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { AutoSettleSettingsRows } from "./ThreadSettingsSections";
 import { supportsSharedSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
 import {
-  delegatedTaskStallMinutes,
+  delegatedTaskUniformStallMinutes,
   delegatedTaskStallOptionLabel,
   delegatedTaskStallOptions,
 } from "@t3tools/client-runtime/state/delegated-task-evidence";
@@ -225,12 +225,9 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const isMixed = (key: keyof ServerSettings) =>
     reference === null ||
     displayTargets.some((entry) => entry.settings[key] !== reference.settings[key]);
-  const stallMinutes = displayTargets.map((target) =>
-    delegatedTaskStallMinutes(target.settings.delegatedTaskStallThreshold),
+  const uniformStallMinutes = delegatedTaskUniformStallMinutes(
+    displayTargets.map((target) => target.settings.delegatedTaskStallThreshold),
   );
-  const uniformStallMinutes = stallMinutes.every((minutes) => minutes === stallMinutes[0])
-    ? (stallMinutes[0] ?? null)
-    : null;
   const writeSettings = useSettingsWriter();
   const write = (patch: ServerSettingsPatch) => {
     if (writeInFlight.current) {

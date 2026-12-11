@@ -1,5 +1,5 @@
 import {
-  delegatedTaskStallMinutes,
+  delegatedTaskUniformStallMinutes,
   delegatedTaskStallOptionLabel,
   delegatedTaskStallOptions,
 } from "@t3tools/client-runtime/state/delegated-task-evidence";
@@ -613,12 +613,9 @@ export function ServerSettingsScreen() {
           })),
         );
 
-  const stallMinutes = displayTargets.map((target) =>
-    delegatedTaskStallMinutes(target.settings.delegatedTaskStallThreshold),
+  const uniformStallMinutes = delegatedTaskUniformStallMinutes(
+    displayTargets.map((target) => target.settings.delegatedTaskStallThreshold),
   );
-  const uniformStallMinutes = stallMinutes.every((minutes) => minutes === stallMinutes[0])
-    ? (stallMinutes[0] ?? null)
-    : null;
 
   const choices = <K extends keyof ServerSettings>(
     key: K,

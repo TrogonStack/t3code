@@ -106,8 +106,13 @@ export function delegatedTaskStateText(
 
 const STALL_THRESHOLD_PRESET_MINUTES: ReadonlyArray<number> = [0, 5, 15, 30, 60];
 
-export function delegatedTaskStallMinutes(threshold: Duration.Duration): number {
-  return Math.ceil(Duration.toMillis(threshold) / 60_000);
+/** The shared threshold in minutes, or null when the environments enforce different thresholds. */
+export function delegatedTaskUniformStallMinutes(
+  thresholds: ReadonlyArray<Duration.Duration>,
+): number | null {
+  const [first, ...rest] = thresholds.map(Duration.toMillis);
+  if (first === undefined || rest.some((millis) => millis !== first)) return null;
+  return Math.ceil(first / 60_000);
 }
 
 /** The preset minutes, plus the current value when it is not one of them. */
