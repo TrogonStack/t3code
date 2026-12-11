@@ -69,6 +69,7 @@ import {
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   resolveProjectProviderInstanceEnabled,
+  liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
@@ -1131,13 +1132,17 @@ function detailActiveRunId(
 
 function threadDetail(
   scope: McpInvocationScope,
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "runtimeRequests">,
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "runtimeRequests" | "providerTurns"
+  >,
   runCount: number,
   itemCount: number,
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
   firstPage: boolean,
 ): OrchestratorMcpThreadDetail {
+  const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   return {
     threadId: projection.thread.id,
     projectId: projection.thread.projectId,
@@ -1181,6 +1186,7 @@ function threadDetail(
     pendingRequestCount: projection.runtimeRequests.filter(
       (request) => request.status === "pending",
     ).length,
+    ...(pendingQuestionRequestIds.length === 0 ? {} : { pendingQuestionRequestIds }),
     archived: projection.thread.archivedAt !== null,
     ...threadSettlement(projection.thread),
     ...threadSnooze(shell, nowMs),
@@ -2218,6 +2224,20 @@ const make = Effect.gen(function* () {
           ? null
           : pendingTaskApproval(childControls, task.id, childRun),
       waitTimedOut,
+      // The stall worker keeps these current on the task row; a settled task has no activity.
+      ...(isTerminalTaskStatus(status) || task.lastProgressAt === undefined
+        ? {}
+        : { lastProgressAt: DateTime.formatIso(task.lastProgressAt) }),
+      ...(isTerminalTaskStatus(status) || task.activity === undefined
+        ? {}
+        : {
+            activity: {
+              state: task.activity.state,
+              ...(task.activity.reason === undefined ? {} : { reason: task.activity.reason }),
+              ...(task.activity.label === undefined ? {} : { label: task.activity.label }),
+              since: DateTime.formatIso(task.activity.since),
+            },
+          }),
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
@@ -4037,10 +4057,12 @@ const make = Effect.gen(function* () {
           Effect.mapError((error) =>
             isThreadManagementError(error)
               ? threadManagementFailure(error)
-              : failure(
-                  "orchestration_error",
-                  `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                ),
+              : error._tag === "OrchestratorSteerBlockedByQuestionError"
+                ? failure("thread_not_sendable", error.message)
+                : failure(
+                    "orchestration_error",
+                    `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                  ),
           ),
         );
       return {

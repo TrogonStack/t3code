@@ -5,8 +5,20 @@ import type {
   OrchestrationV2ProviderSession,
   ProviderDriverKind,
   ThreadId,
+  OrchestrationV2Subagent,
 } from "@t3tools/contracts";
+import { toServerClock } from "@t3tools/client-runtime/clock";
+import {
+  delegatedTaskEvidence,
+  delegatedTaskRecencyText,
+  findDelegatedTaskRow,
+  pickDelegatedTaskEvidence,
+} from "@t3tools/client-runtime/state/delegated-task-evidence";
 import type { EnvironmentThreadShell, ThreadStructure } from "@t3tools/client-runtime/state/shell";
+import {
+  sideThreadOpenIntentOf,
+  type SideThreadOpenIntent,
+} from "@t3tools/client-runtime/side-thread";
 import {
   compactBackgroundWorkLabels,
   presentPendingBackgroundWork,
@@ -32,6 +44,7 @@ import {
 import { Fragment } from "react";
 import { m, type MessageResolver } from "~/i18n/messages";
 import { tickTextContent } from "~/lib/tickTextContent";
+import { isMacPlatform } from "~/lib/utils";
 import { BackgroundWorkDetails } from "./BackgroundWorkDetails";
 import { Button, InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -57,7 +70,11 @@ export function childInputNowItem(
     readonly childThreadInputs: ReadonlyArray<EnvironmentThreadShell>;
     readonly parentAwaitingUser: boolean;
     // A task delegated to a linked environment lives there, not where the parent runs.
-    readonly onOpenThread: (threadId: ThreadId, environmentId: EnvironmentId) => void;
+    readonly onOpenThread: (
+      threadId: ThreadId,
+      environmentId: EnvironmentId,
+      intent?: SideThreadOpenIntent,
+    ) => void;
   },
   resolve: MessageResolver = m,
 ): (ThreadNowItem & { readonly waitingLabel: string }) | null {
@@ -80,7 +97,16 @@ export function childInputNowItem(
       <Fragment key={child.id}>
         {index > 0 ? " " : null}
         <span className="whitespace-nowrap">
-          <InlineButton tone="muted" onClick={() => onOpenThread(child.id, child.environmentId)}>
+          <InlineButton
+            tone="muted"
+            onClick={(event) =>
+              onOpenThread(
+                child.id,
+                child.environmentId,
+                sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
+              )
+            }
+          >
             {child.title}
           </InlineButton>
           {index < childThreadInputs.length - 1 ? "," : null}
@@ -88,7 +114,15 @@ export function childInputNowItem(
       </Fragment>
     )),
     actions: (
-      <InlineButton onClick={() => onOpenThread(first.id, first.environmentId)}>
+      <InlineButton
+        onClick={(event) =>
+          onOpenThread(
+            first.id,
+            first.environmentId,
+            sideThreadOpenIntentOf(event, isMacPlatform(navigator.platform)),
+          )
+        }
+      >
         {first.hasPendingApprovals ? <T>Open approval</T> : <T>Open question</T>}
       </InlineButton>
     ),
@@ -210,10 +244,16 @@ export function backgroundWorkNowItem(
     readonly threadId: ThreadId;
     readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
     readonly turnItems: ThreadStructure["turnItems"];
+    /** The thread's task rows, which carry what each delegated task is doing now. */
+    readonly subagents?: ReadonlyArray<OrchestrationV2Subagent> | undefined;
     readonly stopDisabled: boolean;
     readonly stopping: boolean;
     readonly onStop: () => Promise<void>;
-    readonly onOpenThread: (threadId: ThreadId) => void;
+    readonly onOpenThread: (
+      threadId: ThreadId,
+      environmentId?: EnvironmentId,
+      intent?: SideThreadOpenIntent,
+    ) => void;
   },
   resolve: MessageResolver = m,
 ): ThreadNowItem | null {
@@ -228,8 +268,15 @@ export function backgroundWorkNowItem(
       (candidate) => (candidate.nativeItemRef?.nativeId || candidate.id) === itemKey,
     );
     const subagent = item?.type === "subagent" ? item : undefined;
+    const evidence = delegatedTaskEvidence(
+      findDelegatedTaskRow(input.subagents ?? [], {
+        subagentId: subagent?.subagentId,
+        childThreadId: task.childThreadId,
+      }),
+    );
     return {
       task,
+      evidence,
       taskId: task.taskId,
       kind: task.kind,
       label:
@@ -253,6 +300,9 @@ export function backgroundWorkNowItem(
     .toSorted((left, right) => right.updatedAtMs - left.updatedAtMs)[0];
   const isCommand = (row: (typeof rows)[number]) => row.task.kind !== "subagent";
   const startedAtMs = only?.startedAtMs ?? null;
+  const evidence = pickDelegatedTaskEvidence(
+    rows.flatMap((row) => (row.evidence ? [row.evidence] : [])),
+  );
   return {
     id: `background-work:${input.threadId}`,
     icon: rows.every(isCommand) ? <TerminalIcon /> : <CircleDashedIcon />,
@@ -297,11 +347,24 @@ export function backgroundWorkNowItem(
             className="tabular-nums"
           />
         )}
+        {evidence === null ? null : (
+          <span
+            ref={tickTextContent(
+              (nowMs) =>
+                delegatedTaskRecencyText(evidence, toServerClock(input.environmentId, nowMs), m),
+              true,
+            )}
+            className={
+              evidence.state === "quiet" ? "tabular-nums text-warning-foreground" : "tabular-nums"
+            }
+          />
+        )}
         <BackgroundWorkDetails
           environmentId={input.environmentId}
           threadId={input.threadId}
           tasks={input.tasks}
           turnItems={input.turnItems}
+          subagents={input.subagents}
           onOpenThread={onOpenThread}
           lineLabel={only?.task.label}
         />

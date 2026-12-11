@@ -542,6 +542,14 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("usage quota rate limit reset wake recover continue")],
   },
   {
+    id: "delegated-task-stall-threshold",
+    title: msg("Quiet task alert"),
+    to: "/settings/threads",
+    searchTerms: [msg("delegated subagent task stalled stuck silent no progress timeout wake")],
+    environmentOnly: true,
+    scope: "environment-defaults",
+  },
+  {
     id: "auto-resume-limited-threads",
     title: msg("Resume after usage limits"),
     to: "/settings/threads",
@@ -862,6 +870,12 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "usage-limits-show-used",
+    title: msg("Show usage consumed"),
+    to: "/settings/general",
+    searchTerms: [msg("usage limits bars direction used remaining quota percent")],
+  },
+  {
     id: "time-format",
     title: msg("Time format"),
     to: "/settings/general",
@@ -902,10 +916,12 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "proactive-panels",
-    title: msg("Open pull requests and changes panels proactively"),
+    title: msg("Open subagents, pull requests, and changes panels proactively"),
     to: "/settings/diffs",
     searchTerms: [
-      msg("proactive automatically open diff pull request pr right panel agent completion"),
+      msg(
+        "proactive automatically open subagents agents diff pull request pr right panel agent completion",
+      ),
     ],
   },
   {

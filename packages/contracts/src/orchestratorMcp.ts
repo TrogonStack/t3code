@@ -43,6 +43,8 @@ import {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItemStatus,
+  OrchestrationV2DelegatedTaskActivityReason,
+  OrchestrationV2DelegatedTaskActivityState,
 } from "./orchestrationV2.ts";
 import { ProviderOptionSelection, ProviderOptionSelectionValue } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
@@ -205,6 +207,13 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 
+/** Why `t3_thread_send` refused a thread whose turn waits on these live questions. */
+export const orchestratorMcpQuestionBlocksSend = (
+  threadId: string,
+  requestIds: ReadonlyArray<string>,
+): string =>
+  `Nothing was sent: thread ${threadId} is waiting on a question, and a message cannot reach it. Read the question with t3_pending_request action read, threadId ${threadId}, and requestId ${requestIds.join(" or ")}. Answer it with action respond only when the answer follows from the user's instructions; otherwise ask the user. Never guess an answer.`;
+
 // Set only on results for still-running tasks whose completion will wake the parent.
 export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
   "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";
@@ -215,6 +224,17 @@ const OrchestratorMcpRunningTaskNext = Schema.String;
 const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
   description:
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
+});
+
+/** Optional: linked environments on older versions omit it. */
+const OrchestratorMcpDelegatedTaskActivity = Schema.Struct({
+  state: OrchestrationV2DelegatedTaskActivityState,
+  reason: Schema.optional(OrchestrationV2DelegatedTaskActivityReason),
+  label: Schema.optional(Schema.String),
+  since: IsoDateTime,
+}).annotate({
+  description:
+    "active: recent progress. waiting: blocked on `reason` (`label` names it). quiet: no progress since `since` for longer than the stall threshold; inspect before acting.",
 });
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
@@ -256,6 +276,10 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   waitTimedOut: Schema.Boolean.annotate({
     description: "True only on the timed-out wait call. The child keeps running.",
   }),
+  lastProgressAt: Schema.optional(IsoDateTime).annotate({
+    description: "Latest evidence the child made progress: an event or command output.",
+  }),
+  activity: Schema.optional(OrchestratorMcpDelegatedTaskActivity),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
@@ -493,6 +517,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   runCount: NonNegativeInt,
   itemCount: NonNegativeInt,
   pendingRequestCount: NonNegativeInt,
+  /** Live questions the active turn waits on; answer them with `t3_pending_request`. Absent when none. */
+  pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   archived: Schema.Boolean,
   settled: Schema.Boolean,
   settledAt: Schema.NullOr(IsoDateTime),

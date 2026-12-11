@@ -1160,6 +1160,33 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+export const OrchestrationV2DelegatedTaskActivityState = Schema.Literals([
+  "active",
+  "waiting",
+  "quiet",
+]);
+export type OrchestrationV2DelegatedTaskActivityState =
+  typeof OrchestrationV2DelegatedTaskActivityState.Type;
+
+export const OrchestrationV2DelegatedTaskActivityReason = Schema.Literals([
+  "command",
+  "background_task",
+  "child_task",
+  "question",
+  "approval",
+]);
+export type OrchestrationV2DelegatedTaskActivityReason =
+  typeof OrchestrationV2DelegatedTaskActivityReason.Type;
+
+/** What a delegated child is doing now. Clients tick "quiet for N" locally from `since`. */
+export const OrchestrationV2DelegatedTaskActivity = Schema.Struct({
+  state: OrchestrationV2DelegatedTaskActivityState,
+  reason: Schema.optional(OrchestrationV2DelegatedTaskActivityReason),
+  label: Schema.optional(Schema.String),
+  since: Schema.DateTimeUtc,
+});
+export type OrchestrationV2DelegatedTaskActivity = typeof OrchestrationV2DelegatedTaskActivity.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1193,6 +1220,9 @@ export const OrchestrationV2Subagent = Schema.Struct({
     "interrupted",
   ]),
   progress: Schema.optional(Schema.String),
+  /** Most recent evidence the child made progress. Written on activity transitions, not per event. */
+  lastProgressAt: Schema.optional(Schema.DateTimeUtc),
+  activity: Schema.optional(OrchestrationV2DelegatedTaskActivity),
   workflow: Schema.optional(OrchestrationV2SubagentWorkflow),
   result: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -1331,6 +1361,8 @@ const PendingBackgroundTaskFields = {
   needsUserAction: Schema.optional(Schema.Literal(true)),
   /** When `needsUserAction` was last turned on, stamped by the projection. */
   needsUserActionAt: Schema.optional(IsoDateTime),
+  /** When the work first appeared, stamped by the projection. */
+  startedAt: Schema.optional(IsoDateTime),
 };
 
 export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(
@@ -1579,6 +1611,25 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   answers: Schema.optional(ProviderUserInputAnswers),
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
+
+/** Live questions a running provider turn waits on. A message steered into that turn never reaches them. */
+export function liveQuestionRequestIds(projection: {
+  readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
+  readonly providerTurns: ReadonlyArray<Pick<OrchestrationV2ProviderTurn, "id" | "status">>;
+}): Array<RuntimeRequestId> {
+  const running = new Set(
+    projection.providerTurns.flatMap((turn) => (turn.status === "running" ? [turn.id] : [])),
+  );
+  return projection.runtimeRequests.flatMap((request) =>
+    request.status === "pending" &&
+    request.kind === "user_input" &&
+    request.responseCapability.type === "live" &&
+    request.providerTurnId !== null &&
+    running.has(request.providerTurnId)
+      ? [request.id]
+      : [],
+  );
+}
 
 const SubagentNotificationSource = Schema.Struct({
   kind: Schema.Literal("subagent"),
@@ -3083,6 +3134,13 @@ export const OrchestrationV2SubagentJson = OrchestrationV2Subagent.mapFields((fi
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   updatedAt: Schema.DateTimeUtcFromString,
+  lastProgressAt: Schema.optional(Schema.DateTimeUtcFromString),
+  activity: Schema.optional(
+    Schema.Struct({
+      ...OrchestrationV2DelegatedTaskActivity.fields,
+      since: Schema.DateTimeUtcFromString,
+    }),
+  ),
 }));
 export type OrchestrationV2SubagentJson = typeof OrchestrationV2SubagentJson.Type;
 
@@ -4480,6 +4538,18 @@ const OrchestrationV2InternalCommand = Schema.Union([
     ),
   }),
   /**
+   * Records a delegated task's derived activity on its parent's row. Internal so only the
+   * server's sweep writes it.
+   */
+  Schema.Struct({
+    type: Schema.Literal("subagent.activity.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    subagentId: NodeId,
+    lastProgressAt: Schema.DateTimeUtc,
+    activity: OrchestrationV2DelegatedTaskActivity,
+  }),
+  /**
    * Internal so no client can mark a request saved without the value being
    * stored.
    */
@@ -4871,7 +4941,7 @@ export const OrchestrationV2OlderSettledThreadsPage = withCompactShellWire(
 export type OrchestrationV2OlderSettledThreadsPage =
   typeof OrchestrationV2OlderSettledThreadsPage.Type;
 
-/** Active and archived threads on a worktree path, including subagent children a shell may leave out. */
+/** Active and archived threads on a worktree path or in a folder inside it, including subagent children a shell may leave out. */
 export const OrchestrationV2WorktreeThreadIds = Schema.Struct({
   threadIds: Schema.Array(ThreadId),
 });
@@ -5326,7 +5396,21 @@ export const OrchestrationV2SearchThreadInput = Schema.Struct({
   index: Schema.optionalKey(NonNegativeInt),
   offset: Schema.optionalKey(Schema.Int),
   start: Schema.optionalKey(
-    Schema.Struct({ entryId: TrimmedNonEmptyString, occurrence: NonNegativeInt }),
+    Schema.Struct({
+      entryId: TrimmedNonEmptyString,
+      occurrence: NonNegativeInt,
+      /**
+       * The text around the hit to start at, as a message search snippet shows
+       * it. Find starts at the entry's hit that reads most like it instead of
+       * at `occurrence`, which older servers still use.
+       */
+      near: Schema.optionalKey(
+        Schema.Struct({
+          before: Schema.String.check(Schema.isMaxLength(256)),
+          after: Schema.String.check(Schema.isMaxLength(256)),
+        }),
+      ),
+    }),
   ),
 });
 export type OrchestrationV2SearchThreadInput = typeof OrchestrationV2SearchThreadInput.Type;

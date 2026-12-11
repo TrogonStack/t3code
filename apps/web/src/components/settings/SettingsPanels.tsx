@@ -37,6 +37,7 @@ import {
 import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolvePastedPath } from "@t3tools/shared/path";
+import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
@@ -540,6 +541,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`Environment identification`]
       : []),
     ...(settings.language !== DEFAULT_UNIFIED_SETTINGS.language ? [gt`Language`] : []),
+    ...(settings.usageLimitsShowUsed ? [gt`Show usage consumed`] : []),
     ...(settings.timestampFormat !== DEFAULT_UNIFIED_SETTINGS.timestampFormat
       ? [gt`Time format`]
       : []),
@@ -574,6 +576,12 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.snoozeLimitedThreads !== DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads
       ? [gt`Snooze until limits reset`]
       : []),
+    ...(!Duration.equals(
+      settings.delegatedTaskStallThreshold,
+      DEFAULT_UNIFIED_SETTINGS.delegatedTaskStallThreshold,
+    )
+      ? [gt`Quiet task alert`]
+      : []),
     ...(!sameSnoozePresets(settings.snoozePresets, DEFAULT_UNIFIED_SETTINGS.snoozePresets)
       ? [gt`Snooze options`]
       : []),
@@ -602,7 +610,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.diffLayout !== DEFAULT_UNIFIED_SETTINGS.diffLayout ? [gt`Diff layout`] : []),
     ...(settings.proactivePanelsEnabled !== DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled
-      ? [gt`Open pull requests and changes panels proactively`]
+      ? [gt`Open subagents, pull requests, and changes panels proactively`]
       : []),
     ...(settings.showSkillsInSlashMenu !== DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu
       ? [gt`Show skills in slash menu`]
@@ -736,6 +744,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
       mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
       language: DEFAULT_UNIFIED_SETTINGS.language,
+      usageLimitsShowUsed: DEFAULT_UNIFIED_SETTINGS.usageLimitsShowUsed,
       timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
       notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
       inAppNotificationsEnabled: DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled,
@@ -765,6 +774,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       sidebarAutoSettleOnMerge: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleOnMerge,
       autoResumeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.autoResumeLimitedThreads,
       snoozeLimitedThreads: DEFAULT_UNIFIED_SETTINGS.snoozeLimitedThreads,
+      delegatedTaskStallThreshold: DEFAULT_UNIFIED_SETTINGS.delegatedTaskStallThreshold,
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
       enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
@@ -1166,6 +1176,36 @@ export function GeneralSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="display" title={gt`Display`}>
+        <SettingsRow
+          {...setting("usage-limits-show-used")}
+          description={
+            <T>
+              Fill usage limit bars from 0% to 100% used instead of draining the remaining
+              allowance.
+            </T>
+          }
+          resetAction={
+            settings.usageLimitsShowUsed !== DEFAULT_UNIFIED_SETTINGS.usageLimitsShowUsed ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset usage limit bar direction to default`}
+                onClick={() =>
+                  updateSettings({
+                    usageLimitsShowUsed: DEFAULT_UNIFIED_SETTINGS.usageLimitsShowUsed,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.usageLimitsShowUsed}
+              onCheckedChange={(checked) =>
+                updateSettings({ usageLimitsShowUsed: Boolean(checked) })
+              }
+              aria-label={gt`Show usage consumed`}
+            />
+          }
+        />
         <SettingsRow
           {...setting("language")}
           description={<T>System default follows your browser or OS language.</T>}
@@ -1844,7 +1884,7 @@ export function DiffsSettingsPanel() {
       <SettingsSection id="pull-requests" title={gt`Pull requests`}>
         <SettingsRow
           {...setting("proactive-panels")}
-          description={gt`Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.`}
+          description={gt`Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.`}
           resetAction={
             settings.proactivePanelsEnabled !== DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled ? (
               <SettingResetButton
@@ -1863,7 +1903,7 @@ export function DiffsSettingsPanel() {
               onCheckedChange={(checked) =>
                 updateSettings({ proactivePanelsEnabled: Boolean(checked) })
               }
-              aria-label={gt`Open pull requests and changes panels proactively`}
+              aria-label={gt`Open subagents, pull requests, and changes panels proactively`}
             />
           }
         />
@@ -1939,6 +1979,71 @@ function ScopedCompactIdleThreadsRow() {
                 disabled={mode.value === "off" && !idleCompaction.neverAvailable}
               >
                 {messages(IDLE_COMPACTION_MODE_LABELS[mode.value])}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
+const STALL_THRESHOLD_PRESET_MINUTES = [0, 5, 15, 30, 60];
+
+function DelegatedTaskStallThresholdRow() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["delegatedTaskStallThreshold"]);
+  const minutes = Math.ceil(Duration.toMillis(settings.delegatedTaskStallThreshold) / 60_000);
+  const options = STALL_THRESHOLD_PRESET_MINUTES.includes(minutes)
+    ? STALL_THRESHOLD_PRESET_MINUTES
+    : [...STALL_THRESHOLD_PRESET_MINUTES, minutes].toSorted((a, b) => a - b);
+  const label = (value: number) =>
+    value === 0
+      ? gt({ context: "delegated task alert threshold" })`Off`
+      : gt`${{ minutes: value }} minutes`;
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["delegatedTaskStallThreshold"]}
+      mixed={mixed}
+      {...setting("delegated-task-stall-threshold")}
+      description={gt`How long a delegated task can show no progress before it counts as quiet. The parent thread is told when it goes quiet, then reminded up to two more times, and the task shows as quiet. Off disables all of it.`}
+      resetAction={
+        !Duration.equals(
+          settings.delegatedTaskStallThreshold,
+          DEFAULT_UNIFIED_SETTINGS.delegatedTaskStallThreshold,
+        ) ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset quiet task alert to default`}
+            onClick={() =>
+              updateSettings({
+                delegatedTaskStallThreshold: DEFAULT_UNIFIED_SETTINGS.delegatedTaskStallThreshold,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Select
+          value={mixed ? null : String(minutes)}
+          onValueChange={(value) => {
+            if (value !== null) {
+              updateSettings({ delegatedTaskStallThreshold: Duration.minutes(Number(value)) });
+            }
+          }}
+        >
+          <SelectTrigger size="sm" className="w-full sm:w-56" aria-label={gt`Quiet task alert`}>
+            <SelectValue>
+              {(value: string | null) => (value === null ? gt`Mixed` : label(Number(value)))}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {options.map((value) => (
+              <SelectItem hideIndicator key={value} value={String(value)}>
+                {label(value)}
               </SelectItem>
             ))}
           </SelectPopup>
@@ -2113,6 +2218,10 @@ export function ThreadsSettingsPanel() {
             />
           }
         />
+      </SettingsSection>
+
+      <SettingsSection id="delegated-tasks" title={gt`Delegated tasks`}>
+        <DelegatedTaskStallThresholdRow />
       </SettingsSection>
 
       {hasServerTargets ? (
