@@ -1,5 +1,5 @@
 import { ClientSettingsSchema, type ClientSettings } from "@t3tools/contracts";
-import { fromLenientJson } from "@t3tools/shared/schemaJson";
+import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -13,7 +13,6 @@ import * as Ref from "effect/Ref";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 
-const ClientSettingsJson = fromLenientJson(ClientSettingsSchema);
 const decodeClientSettingsDocument = Schema.decodeEffect(
   fromLenientJson(Schema.Record(Schema.String, Schema.Unknown)),
 );
@@ -25,7 +24,7 @@ const decodeClientSettingsJson = Effect.fnUntraced(function* (raw: string) {
     Object.hasOwn(document, "settings") ? document.settings : document,
   );
 });
-const encodeClientSettingsJson = Schema.encodeEffect(ClientSettingsJson);
+const encodeClientSettingsJson = Schema.encodeEffect(fromJsonStringPretty(ClientSettingsSchema));
 
 export class DesktopClientSettingsReadError extends Schema.TaggedError<DesktopClientSettingsReadError>()(
   "DesktopClientSettingsReadError",
