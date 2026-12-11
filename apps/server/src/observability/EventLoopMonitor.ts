@@ -1,6 +1,7 @@
-// @effect-diagnostics nodeBuiltinImport:off - only node:perf_hooks exposes the event loop delay histogram, and node:os the load average.
+// @effect-diagnostics nodeBuiltinImport:off - only node:perf_hooks exposes the event loop delay histogram, node:os the load average, and node:v8 the heap statistics.
 import * as NodeOS from "node:os";
 import * as NodePerfHooks from "node:perf_hooks";
+import * as NodeV8 from "node:v8";
 
 import type { ServerEventLoopStall } from "@t3tools/contracts";
 import { RotatingFileSink, RotatingFileSinkError } from "@t3tools/shared/logging";
@@ -53,6 +54,15 @@ export interface EventLoopReadings {
   >;
   readonly rssBytes: number;
   readonly heapUsedBytes: number;
+  readonly heapTotalBytes: number;
+  readonly externalBytes: number;
+  readonly arrayBuffersBytes: number;
+  readonly heapLimitBytes: number;
+  readonly heapSpaces: ReadonlyArray<{
+    readonly name: string;
+    readonly usedBytes: number;
+    readonly sizeBytes: number;
+  }>;
   /** Wall time the readings cover. */
   readonly elapsedMs: number;
   /** One-minute load average, undefined on Windows. */
@@ -79,6 +89,8 @@ const makeNodeSampler = Effect.gen(function* () {
     const nextUsage = process.resourceUsage();
     const nextSampledAt = NodePerfHooks.performance.now();
     const memory = process.memoryUsage();
+    const heapStatistics = NodeV8.getHeapStatistics();
+    const heapSpaceStatistics = NodeV8.getHeapSpaceStatistics();
     const loop = NodePerfHooks.performance.eventLoopUtilization(nextElu, elu);
     const readings: EventLoopReadings = {
       delayMaxNs: histogram.max,
@@ -94,6 +106,15 @@ const makeNodeSampler = Effect.gen(function* () {
       },
       rssBytes: memory.rss,
       heapUsedBytes: memory.heapUsed,
+      heapTotalBytes: memory.heapTotal,
+      externalBytes: memory.external,
+      arrayBuffersBytes: memory.arrayBuffers,
+      heapLimitBytes: heapStatistics.heap_size_limit,
+      heapSpaces: heapSpaceStatistics.map((space) => ({
+        name: space.space_name,
+        usedBytes: space.space_used_size,
+        sizeBytes: space.space_size,
+      })),
       elapsedMs: nextSampledAt - sampledAt,
       // Windows has no load average and reports 0, which a running process never sees elsewhere.
       loadAverage: NodeOS.loadavg()[0] || undefined,
@@ -114,11 +135,35 @@ const stallMs = ({ delayMaxNs, activeMs }: EventLoopReadings) => {
   return delayMs;
 };
 
+const heapSpaceGauges = (space: string) => ({
+  used: Metric.withAttributes(Metrics.serverHeapSpaceUsedBytes, {
+    "v8js.heap.space.name": space,
+  }),
+  size: Metric.withAttributes(Metrics.serverHeapSpaceSizeBytes, {
+    "v8js.heap.space.name": space,
+  }),
+});
+// V8 reports a fixed set of spaces, so attributed metrics can be built once per space.
+const heapSpaceGaugesByName = new Map<string, ReturnType<typeof heapSpaceGauges>>();
+
 // Untraced: it runs inside every 30-second tick, which already has the monitor's own span.
 const recordGauges = Effect.fnUntraced(function* (readings: EventLoopReadings) {
   const cpuMs = (readings.usage.userCPUTime + readings.usage.systemCPUTime) / 1000;
   yield* Metric.update(Metrics.serverResidentBytes, readings.rssBytes);
   yield* Metric.update(Metrics.serverHeapUsedBytes, readings.heapUsedBytes);
+  yield* Metric.update(Metrics.serverHeapTotalBytes, readings.heapTotalBytes);
+  yield* Metric.update(Metrics.serverExternalBytes, readings.externalBytes);
+  yield* Metric.update(Metrics.serverArrayBuffersBytes, readings.arrayBuffersBytes);
+  yield* Metric.update(Metrics.serverHeapLimitBytes, readings.heapLimitBytes);
+  for (const space of readings.heapSpaces) {
+    let gauges = heapSpaceGaugesByName.get(space.name);
+    if (gauges === undefined) {
+      gauges = heapSpaceGauges(space.name);
+      heapSpaceGaugesByName.set(space.name, gauges);
+    }
+    yield* Metric.update(gauges.used, space.usedBytes);
+    yield* Metric.update(gauges.size, space.sizeBytes);
+  }
   yield* Metric.update(Metrics.serverEventLoopUtilization, readings.utilization);
   yield* Metric.update(
     Metrics.serverEventLoopDelayMax,

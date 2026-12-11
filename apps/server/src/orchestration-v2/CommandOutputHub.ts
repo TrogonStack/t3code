@@ -4,6 +4,8 @@ import {
   type OrchestrationV2CommandOutputFrame,
   type OrchestrationV2SubscribeCommandOutputInput,
   type OrchestrationV2TurnItem,
+  type ThreadId,
+  type TurnItemId,
 } from "@t3tools/contracts";
 import {
   appendTerminalOutputScreen,
@@ -24,6 +26,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as Retained from "../observability/Retained.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -39,6 +42,8 @@ const COMMAND_OUTPUT_MAX_APPEND_CHARS = 16 * 1024;
 const MAX_LIVE_COMMANDS = 64;
 /** Retain finished tails for settlements that omit output. */
 const MAX_FINISHED_COMMANDS = 16;
+/** Threads whose latest output time is kept; an evicted thread falls back to its durable update time. */
+const MAX_OUTPUT_THREADS = 512;
 const MAX_FINAL_SOURCE_CHARS = TERMINAL_OUTPUT_TAIL_CHARS * 4;
 
 interface Subscriber {
@@ -58,6 +63,16 @@ export interface CommandOutputHubShape {
   readonly subscribe: (
     input: CommandOutputTarget,
   ) => Stream.Stream<OrchestrationV2CommandOutputFrame, OrchestrationV2CommandOutputError>;
+  /**
+   * The thread's most recent command output, in memory only: nothing survives a restart. `tail`
+   * is the end of the command's screen, so a quiet-task report can show where it stopped.
+   */
+  readonly latestOutput: (
+    threadId: ThreadId,
+    tailChars: number,
+  ) => Effect.Effect<
+    { readonly atMs: number; readonly itemId: TurnItemId; readonly tail: string } | undefined
+  >;
 }
 
 export class CommandOutputHub extends Context.Service<CommandOutputHub, CommandOutputHubShape>()(
@@ -91,12 +106,12 @@ function persistedCommandOutput(output: string | undefined): {
   };
 }
 
-function setBounded<V>(
-  map: Map<string, V>,
-  key: string,
+function setBounded<K, V>(
+  map: Map<K, V>,
+  key: K,
   value: V,
   max: number,
-  onEvict?: (key: string) => void,
+  onEvict?: (key: K) => void,
 ): void {
   map.delete(key);
   map.set(key, value);
@@ -112,6 +127,14 @@ export const make = Effect.gen(function* () {
   const tails = new Map<string, TerminalOutputScreenState>();
   const finished = new Map<string, TerminalOutputScreenState>();
   const subscribers = new Map<string, Set<Subscriber>>();
+  const latestByThread = new Map<
+    ThreadId,
+    { readonly atMs: number; readonly itemId: TurnItemId }
+  >();
+
+  yield* Retained.register("command_output_hub", {
+    entries: () => tails.size + finished.size + latestByThread.size,
+  });
 
   const wakeAll = (key: string, chunk: string) =>
     Effect.forEach(
@@ -130,23 +153,28 @@ export const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  const append: CommandOutputHubShape["append"] = ({ chunk, ...target }) =>
-    Effect.suspend(() => {
-      if (chunk.length === 0) return Effect.void;
-      const key = commandKey(target);
-      const tail = appendTerminalOutputScreen(
-        tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN,
-        chunk,
-      );
-      setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
-        // Eviction invalidates viewers' state; resync on their next frame.
-        for (const subscriber of subscribers.get(oldest) ?? []) {
-          subscriber.needsReplace = true;
-          subscriber.pendingAppend = "";
-        }
-      });
-      return wakeAll(key, chunk);
+  const append: CommandOutputHubShape["append"] = Effect.fnUntraced(function* ({
+    chunk,
+    ...target
+  }) {
+    if (chunk.length === 0) return;
+    const key = commandKey(target);
+    setBounded(
+      latestByThread,
+      target.threadId,
+      { atMs: yield* Clock.currentTimeMillis, itemId: target.itemId },
+      MAX_OUTPUT_THREADS,
+    );
+    const tail = appendTerminalOutputScreen(tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN, chunk);
+    setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
+      // Eviction invalidates viewers' state; resync on their next frame.
+      for (const subscriber of subscribers.get(oldest) ?? []) {
+        subscriber.needsReplace = true;
+        subscriber.pendingAppend = "";
+      }
     });
+    yield* wakeAll(key, chunk);
+  });
 
   const finish: CommandOutputHubShape["finish"] = (target) =>
     Effect.sync(() => {
@@ -304,7 +332,17 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  return CommandOutputHub.of({ append, finish, subscribe });
+  const latestOutput: CommandOutputHubShape["latestOutput"] = (threadId, tailChars) =>
+    Effect.sync(() => {
+      const latest = latestByThread.get(threadId);
+      if (latest === undefined) return undefined;
+      const key = commandKey({ threadId, itemId: latest.itemId });
+      const screen = tails.get(key) ?? finished.get(key);
+      const text = screen === undefined ? "" : formatTerminalOutput(screen).text;
+      return { ...latest, tail: text.slice(-tailChars).trim() };
+    });
+
+  return CommandOutputHub.of({ append, finish, subscribe, latestOutput });
 });
 
 export const layer: Layer.Layer<

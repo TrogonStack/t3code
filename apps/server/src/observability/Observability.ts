@@ -5,6 +5,7 @@ import * as SharedObservability from "@t3tools/shared/observability";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Metric from "effect/Metric";
 import * as References from "effect/References";
 import * as Tracer from "effect/Tracer";
 import * as OtlpExporter from "effect/observability/OtlpExporter";
@@ -17,7 +18,38 @@ import * as ResourceAttribution from "../resourceTelemetry/ResourceAttribution.t
 import * as ServerLogger from "../serverLogger.ts";
 import * as BrowserTraceCollector from "./BrowserTraceCollector.ts";
 import * as HeapAttribution from "./HeapAttribution.ts";
+import * as Metrics from "./Metrics.ts";
 import * as OtlpExportFailures from "./OtlpExportFailures.ts";
+
+// Pull-based registration: the exporter reads the sink's counters at snapshot time, so
+// tracing never pays an Effect metric update.
+const registerTraceMetrics = Effect.fnUntraced(function* (
+  stats: SharedObservability.TraceSinkStats,
+) {
+  const context = yield* Effect.context<never>();
+  const counter = (metric: Metric.Counter<number>, read: () => number) =>
+    Metric.registerUnsafe(metric, context, {
+      get: () => ({ count: read(), incremental: true }),
+      update: () => {},
+      modify: () => {},
+    });
+  const registrations = [
+    counter(Metrics.traceSpansWrittenTotal, () => stats.spansWritten),
+    counter(Metrics.traceSpansSampledOutTotal, () => stats.spansSampledOut),
+    counter(Metrics.traceSpansDroppedTotal, () => stats.spansDropped),
+    counter(Metrics.traceBytesWrittenTotal, () => stats.bytesWritten),
+    Metric.registerUnsafe(Metrics.traceBufferHighWaterBytes, context, {
+      get: () => ({ value: stats.bufferHighWaterBytes }),
+      update: () => {},
+      modify: () => {},
+    }),
+  ];
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      for (const registration of registrations) registration.remove();
+    }),
+  );
+});
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
@@ -54,6 +86,7 @@ export const layer = Layer.unwrap(
               durationMs: stats.durationMs,
             }),
         });
+        yield* registerTraceMetrics(sink.stats);
         const delegate =
           config.otlpTracesUrl === undefined
             ? undefined

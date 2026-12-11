@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isOrchestrationV2WorkActive,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -24,10 +25,12 @@ import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Semaphore from "effect/Semaphore";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
+import * as Retained from "../observability/Retained.ts";
 import { replayAndBufferProjectedLiveEvents } from "./LiveStreamBudget.ts";
 import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventStore.ts";
 import { projectStoredEventForWire } from "./WireProjection.ts";
@@ -83,6 +86,23 @@ const CurrentProviderBatch = Context.Reference<ProviderBatchPublication | undefi
   { defaultValue: () => undefined },
 );
 // Projecting `provider-thread.updated` also rewrites its app thread's row.
+// Writers spread the previous row, so a settled task would keep the activity it had while live.
+const clearSettledTaskActivity = (
+  event: OrchestrationV2DomainEvent,
+): OrchestrationV2DomainEvent => {
+  if (event.type !== "subagent.updated") return event;
+  const { payload } = event;
+  if (
+    payload.activity === undefined ||
+    isOrchestrationV2WorkActive(payload.status) ||
+    payload.status === "idle"
+  ) {
+    return event;
+  }
+  const { activity: _activity, ...settled } = payload;
+  return { ...event, payload: settled };
+};
+
 const projectedThreadIds = (events: ReadonlyArray<OrchestrationV2DomainEvent>) =>
   events.flatMap((event) =>
     event.type === "provider-thread.updated" && event.payload.appThreadId !== null
@@ -296,11 +316,14 @@ const layerBase: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const serviceScope = yield* Effect.scope;
     const liveEvents = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
+    yield* Retained.registerPubSub("event_sink_live_events", liveEvents);
     const liveEventsByType = new Map<
       OrchestrationV2DomainEvent["type"],
       PubSub.PubSub<OrchestrationV2StoredEvent>
     >();
+    const gaugedLiveEventTypes = new Set<OrchestrationV2DomainEvent["type"]>();
     const publishLiveEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2StoredEvent>) {
@@ -427,7 +450,7 @@ const layerBase: Layer.Layer<
                   event.payload.id === moveTurnItemToEnd,
                 )
                 .pipe(Effect.map((payload) => ({ ...event, payload })))
-            : Effect.succeed(event),
+            : Effect.succeed(clearSettledTaskActivity(event)),
         { concurrency: 1 },
       );
     };
@@ -1083,6 +1106,20 @@ const layerBase: Layer.Layer<
             } else {
               const created = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
               pubsub = liveEventsByType.get(input.eventType) ?? created;
+              const eventType = input.eventType;
+              if (!gaugedLiveEventTypes.has(eventType)) {
+                gaugedLiveEventTypes.add(eventType);
+                yield* Retained.register(
+                  "event_sink_live_events",
+                  {
+                    entries: () => {
+                      const current = liveEventsByType.get(eventType);
+                      return current === undefined ? 0 : PubSub.sizeUnsafe(current);
+                    },
+                  },
+                  { event_type: eventType },
+                ).pipe(Scope.provide(serviceScope));
+              }
               liveEventsByType.set(input.eventType, pubsub);
             }
           }

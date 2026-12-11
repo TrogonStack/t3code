@@ -2,6 +2,13 @@ import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  delegatedTaskEvidence,
+  delegatedTaskRecencyText,
+  delegatedTaskStateText,
+  findDelegatedTaskRow,
+  type DelegatedTaskEvidence,
+} from "@t3tools/client-runtime/state/delegated-task-evidence";
+import {
   presentPendingBackgroundWork,
   type PendingBackgroundWorkItem,
 } from "@t3tools/client-runtime/state/thread-execution";
@@ -24,6 +31,7 @@ import { useLinkedThreadReach } from "../../state/linkedThread";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
+import { useVisibleSecondClock } from "./use-visible-second-clock";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
 const KIND_LABELS = {
@@ -47,6 +55,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
   const detail = useAtomValue(environmentThreadDetails.threadAtom(threadRef));
   const pendingTasks = thread?.pendingBackgroundTasks ?? [];
   const turnItems = detail?.projection.turnItems ?? [];
+  const subagents = detail?.projection.subagents ?? [];
   const presentation = presentPendingBackgroundWork(pendingTasks, m);
   const rows = (presentation?.items ?? []).map((item) => {
     const pending = pendingTasks.find((candidate) => candidate.taskId === item.taskId);
@@ -60,8 +69,15 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
       item.kind === "subagent" && turnItem?.type === "subagent" ? turnItem.remoteChild : undefined;
     const execution = turnItem?.type === "command_execution" ? turnItem : undefined;
     const outputItemId = pending?.itemId ?? execution?.id;
+    const evidence = delegatedTaskEvidence(
+      findDelegatedTaskRow(subagents, {
+        subagentId: turnItem?.type === "subagent" ? turnItem.subagentId : undefined,
+        childThreadId: item.childThreadId,
+      }),
+    );
     return {
       item,
+      evidence,
       childThreadId: item.childThreadId ?? null,
       remoteChild,
       command: pending?.command ?? execution?.input ?? null,
@@ -74,6 +90,7 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
           : null,
     };
   });
+  const nowMs = useVisibleSecondClock(rows.some((row) => row.evidence !== null));
   const reach = useLinkedThreadReach(target.environmentId, rows);
   const openThread = (child: SubagentThreadTarget, title: string) => {
     void Haptics.selectionAsync();
@@ -113,6 +130,8 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
               key={item.taskId}
               item={item}
               command={row.command}
+              evidence={row.evidence}
+              nowMs={nowMs}
               output={row.output}
               environmentId={target.environmentId}
               openTarget={openTarget}
@@ -134,12 +153,14 @@ export function ThreadBackgroundWorkSheet({ route }: StaticScreenProps<Backgroun
 function BackgroundWorkRow(props: {
   readonly item: PendingBackgroundWorkItem;
   readonly command: string | null;
+  readonly evidence: DelegatedTaskEvidence | null;
+  readonly nowMs: number;
   readonly output: { readonly itemId: TurnItemId; readonly threadId: ThreadId } | null;
   readonly environmentId: EnvironmentId;
   readonly openTarget: SubagentThreadTarget | null;
   readonly onOpen: (child: SubagentThreadTarget, title: string) => void;
 }) {
-  const { item, openTarget, command, output } = props;
+  const { item, openTarget, command, output, evidence, nowMs } = props;
   const gt = useGT();
   const m = useMessages();
   const [expanded, setExpanded] = useState(false);
@@ -164,6 +185,20 @@ function BackgroundWorkRow(props: {
           </Text>
         ) : null}
         <Text className="text-xs text-foreground-muted">{m(KIND_LABELS[item.kind])}</Text>
+        {evidence === null ? null : (
+          <Text
+            className={
+              evidence.state === "quiet"
+                ? "text-xs text-warning-foreground"
+                : "text-xs text-foreground-muted"
+            }
+          >
+            {delegatedTaskStateText(evidence, m)}
+            {evidence.label ? `: ${evidence.label}` : ""}
+            {" · "}
+            {delegatedTaskRecencyText(evidence, nowMs, m)}
+          </Text>
+        )}
       </View>
       {openTarget !== null || expandableOutput !== null ? (
         <SymbolView

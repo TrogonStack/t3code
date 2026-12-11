@@ -1404,11 +1404,15 @@ const collectOutput = Effect.fnUntraced(function* (
   appendTruncationMarker: boolean,
   onLine: ((line: string) => Effect.Effect<void, never>) | undefined,
   keepLineCallbacksAfterTruncation = false,
-): Effect.fn.Return<{ readonly text: string; readonly truncated: boolean }, GitCommandError> {
+): Effect.fn.Return<
+  { readonly text: string; readonly truncated: boolean; readonly bytes: number },
+  GitCommandError
+> {
   const lineDecoder = keepLineCallbacksAfterTruncation && onLine ? new TextDecoder() : null;
   const lineStreamDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
   const chunks: Array<Uint8Array> = [];
   let bytes = 0;
+  let totalBytes = 0;
   let lineBuffer = "";
   let truncated = false;
   // Bound newline-free output; oversized lines are not useful to callbacks.
@@ -1436,6 +1440,7 @@ const collectOutput = Effect.fnUntraced(function* (
   });
 
   const processChunk = Effect.fnUntraced(function* (chunk: Uint8Array) {
+    totalBytes += chunk.byteLength;
     if (appendTruncationMarker && truncated) {
       if (lineDecoder) {
         lineBuffer += lineDecoder.decode(chunk, { stream: true });
@@ -1488,6 +1493,7 @@ const collectOutput = Effect.fnUntraced(function* (
   return {
     text: decodeGitText(Buffer.concat(chunks), truncated),
     truncated,
+    bytes: totalBytes,
   };
 });
 
@@ -1867,6 +1873,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const appendTruncationMarker = input.appendTruncationMarker ?? false;
 
       const runGitCommand = Effect.fn("runGitCommand")(function* () {
+        const subcommand = commandInput.args[0];
+        if (subcommand !== undefined) {
+          yield* Effect.annotateCurrentSpan({ "git.subcommand": subcommand });
+        }
         const trace2Monitor = yield* createTrace2Monitor(commandInput, input.progress).pipe(
           Effect.provideService(Path.Path, path),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -1928,23 +1938,36 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             Effect.catchDefect((cause) => Effect.fail(spawnError(cause))),
           );
 
+        // A reader that stops early leaves Git blocked on a full pipe, and an uninterruptible
+        // caller cannot interrupt the exit wait. Forked so the reader's own error is reported.
+        const endGitOnError = <A>(effect: Effect.Effect<A, GitCommandError>) =>
+          effect.pipe(
+            Effect.onError(() =>
+              Effect.forkScoped(Effect.ignore(child.kill({ forceKillAfter: "1 second" }))),
+            ),
+          );
+
         const [stdout, stderr, exitCode] = yield* Effect.all(
           [
-            collectOutput(
-              commandInput,
-              child.stdout,
-              maxOutputBytes,
-              appendTruncationMarker,
-              input.progress?.onStdoutLine,
-              input.keepLineCallbacksAfterTruncation,
+            endGitOnError(
+              collectOutput(
+                commandInput,
+                child.stdout,
+                maxOutputBytes,
+                appendTruncationMarker,
+                input.progress?.onStdoutLine,
+                input.keepLineCallbacksAfterTruncation,
+              ),
             ),
-            collectOutput(
-              commandInput,
-              child.stderr,
-              maxOutputBytes,
-              appendTruncationMarker,
-              input.progress?.onStderrLine,
-              input.keepLineCallbacksAfterTruncation,
+            endGitOnError(
+              collectOutput(
+                commandInput,
+                child.stderr,
+                maxOutputBytes,
+                appendTruncationMarker,
+                input.progress?.onStderrLine,
+                input.keepLineCallbacksAfterTruncation,
+              ),
             ),
             child.exitCode.pipe(
               Effect.mapError(
@@ -1959,25 +1982,32 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ),
             input.stdin === undefined
               ? Effect.void
-              : Stream.run(
-                  typeof input.stdin === "string"
-                    ? Stream.encodeText(Stream.make(input.stdin))
-                    : Stream.make(input.stdin),
-                  child.stdin,
-                ).pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new GitCommandError({
-                        ...gitCommandContext(commandInput),
-                        detail: "Failed to write Git process input.",
-                        cause,
-                      }),
+              : endGitOnError(
+                  Stream.run(
+                    typeof input.stdin === "string"
+                      ? Stream.encodeText(Stream.make(input.stdin))
+                      : Stream.make(input.stdin),
+                    child.stdin,
+                  ).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new GitCommandError({
+                          ...gitCommandContext(commandInput),
+                          detail: "Failed to write Git process input.",
+                          cause,
+                        }),
+                    ),
                   ),
                 ),
           ],
           { concurrency: "unbounded" },
         ).pipe(Effect.map(([stdout, stderr, exitCode]) => [stdout, stderr, exitCode] as const));
         yield* trace2Monitor.flush;
+        yield* Effect.annotateCurrentSpan({
+          "git.exit_code": exitCode,
+          "git.stdout_bytes": stdout.bytes,
+          "git.stderr_bytes": stderr.bytes,
+        });
 
         if (!input.allowNonZeroExit && exitCode !== 0) {
           const reason = classifyGitFailure(stderr.text);
@@ -2265,19 +2295,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
     const desiredBranch = blockedByParent ? segments.join("-") : requestedBranch;
     if (!blockedNames.has(desiredBranch.toLowerCase())) return desiredBranch;
-    for (let suffix = 1; suffix <= 100; suffix += 1) {
+    // Recurring tasks reuse one name on every run, so no fixed cap; a free suffix exists within
+    // `blockedNames.size + 1` tries.
+    for (let suffix = 1; ; suffix += 1) {
       const candidate = `${desiredBranch}-${suffix}`;
       if (!blockedNames.has(candidate.toLowerCase())) return candidate;
     }
-
-    return yield* new GitCommandError({
-      ...gitCommandContext({
-        operation: "GitVcsDriver.renameBranch",
-        cwd,
-        args: ["branch", "-m", "--", desiredBranch],
-      }),
-      detail: `Could not find an available branch name for '${desiredBranch}'.`,
-    });
   });
 
   // `--abbrev-ref` prints `remotes/origin/<name>` when a local `origin/<name>` branch exists.
@@ -9821,6 +9844,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner),
     );
     if (result.exitCode === 0) {
       // Git for Windows reports success without removing NTFS junctions or their parent directories.

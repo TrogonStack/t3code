@@ -102,6 +102,13 @@ describe("observability", () => {
     Effect.gen(function* () {
       const names: Array<string> = [];
       const delegates: Array<Tracer.Span> = [];
+      const stats = {
+        spansWritten: 0,
+        spansSampledOut: 0,
+        spansDropped: 0,
+        bytesWritten: 0,
+        bufferHighWaterBytes: 0,
+      };
       const tracer = yield* makeLocalFileTracer({
         filePath: "unused",
         maxBytes: 1024,
@@ -114,6 +121,10 @@ describe("observability", () => {
           flush: Effect.void,
           flushSync: () => {},
           close: () => Effect.void,
+          stats,
+          recordSampledOut: () => {
+            stats.spansSampledOut++;
+          },
         },
         delegate: Tracer.make({
           span: (options) => {
@@ -137,6 +148,7 @@ describe("observability", () => {
         );
       }
       assert.deepEqual(names, ["sample", "slow", "failed", "logged", "other"]);
+      assert.equal(stats.spansSampledOut, 2);
       assert.deepEqual(
         delegates.map((span) => span.status._tag),
         Array(7).fill("Ended"),
@@ -217,6 +229,10 @@ describe("observability", () => {
             records.map((record) => record.name),
             ["first", ...Array.from({ length: 2_000 }, () => "small"), "large", "large"],
           );
+          assert.equal(sink.stats.spansWritten, 2_003);
+          assert.equal(sink.stats.spansDropped, 1);
+          assert.isAbove(sink.stats.bytesWritten, 0);
+          assert.isAbove(sink.stats.bufferHighWaterBytes, 0);
           assert.isTrue(yield* Ref.get(closed));
         }),
     );
@@ -243,6 +259,8 @@ describe("observability", () => {
           records.map((record) => record.name),
           ["before-exit"],
         );
+        assert.equal(sink.stats.spansWritten, 1);
+        assert.isAbove(sink.stats.bytesWritten, 0);
       }),
     );
 

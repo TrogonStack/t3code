@@ -92,6 +92,7 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import { resolveProviderEnvironmentSecrets } from "../secrets/providerEnvironmentSecrets.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { increment, terminalSessionsTotal } from "../observability/Metrics.ts";
+import * as Retained from "../observability/Retained.ts";
 import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProcessRunner from "../processRunner.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
@@ -1222,6 +1223,10 @@ export class BoundedTerminalHistory {
     this.maxLines = maxLines;
     this.maxBytes = maxBytes;
     this.append(initial);
+  }
+
+  get retainedBytes(): number {
+    return this.byteLength;
   }
 
   append(text: string): void {
@@ -2424,6 +2429,16 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const managerStateRef = yield* SynchronizedRef.make<TerminalManagerState>({
     sessions: new Map(),
     killFibers: new Map(),
+  });
+  yield* Retained.register("terminal_sessions", {
+    entries: () => SynchronizedRef.getUnsafe(managerStateRef).sessions.size,
+    bytes: () => {
+      let bytes = 0;
+      for (const session of SynchronizedRef.getUnsafe(managerStateRef).sessions.values()) {
+        bytes += session.history.retainedBytes + session.outputDeltaBytes;
+      }
+      return bytes;
+    },
   });
   // Keep close markers in memory so unknown IDs recover after a server restart.
   const closedSessionKeys = new Set<string>();

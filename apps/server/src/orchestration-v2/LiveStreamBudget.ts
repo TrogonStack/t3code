@@ -1,14 +1,18 @@
 import * as Schema from "effect/Schema";
 import * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Metric from "effect/Metric";
 import * as Queue from "effect/Queue";
 import * as PubSub from "effect/PubSub";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+
+import * as Retained from "../observability/Retained.ts";
 
 export class LiveStreamBufferError extends Schema.TaggedError<LiveStreamBufferError>()(
   "LiveStreamBufferError",
@@ -26,6 +30,12 @@ export interface RetainedLiveItem<A> {
 // Immutable events are shared across subscribers; cache sizes without retaining events or serialized copies.
 const serializedSizes = new WeakMap<object, number>();
 
+// One gauge per registry, not per stream: a budget lives for one subscription.
+const retainedTotals = new WeakMap<
+  Metric.MetricRegistry,
+  { items: number; serializedBytes: number }
+>();
+
 function serializedSize(value: object): number {
   const cached = serializedSizes.get(value);
   if (cached !== undefined) {
@@ -42,6 +52,19 @@ export const makeLiveStreamBudget = Effect.fn("makeLiveStreamBudget")(function* 
 }) {
   const maxItems = limits?.maxItems ?? LIVE_STREAM_MAX_ITEMS;
   const maxSerializedBytes = limits?.maxSerializedBytes ?? LIVE_STREAM_MAX_SERIALIZED_BYTES;
+  const context = yield* Effect.context<never>();
+  const registry = Context.get(context, Metric.MetricRegistry);
+  const existingTotals = retainedTotals.get(registry);
+  const totals = existingTotals ?? { items: 0, serializedBytes: 0 };
+  if (existingTotals === undefined) {
+    retainedTotals.set(registry, totals);
+    Retained.registerGauge(Retained.entriesMetric("live_stream_budgets"), context, () => ({
+      value: totals.items,
+    }));
+    Retained.registerGauge(Retained.bytesMetric("live_stream_budgets"), context, () => ({
+      value: totals.serializedBytes,
+    }));
+  }
   const failed = yield* Deferred.make<never, LiveStreamBufferError>();
   const cleanupComplete = yield* Deferred.make<void>();
   let failure: LiveStreamBufferError | undefined;
@@ -54,6 +77,8 @@ export const makeLiveStreamBudget = Effect.fn("makeLiveStreamBudget")(function* 
         continue;
       }
       retainedSerializedBytes -= item.serializedBytes;
+      totals.items -= 1;
+      totals.serializedBytes -= item.serializedBytes;
     }
   };
   yield* Effect.addFinalizer(() =>
@@ -97,6 +122,8 @@ export const makeLiveStreamBudget = Effect.fn("makeLiveStreamBudget")(function* 
       const item = { value, serializedBytes };
       retained.add(item);
       retainedSerializedBytes = nextSerializedBytes;
+      totals.items += 1;
+      totals.serializedBytes += serializedBytes;
       return Effect.succeed(item);
     });
 
@@ -130,6 +157,8 @@ export const makeLiveStreamBudget = Effect.fn("makeLiveStreamBudget")(function* 
         retained.add(item);
       }
       retainedSerializedBytes = nextSerializedBytes;
+      totals.items += next.length;
+      totals.serializedBytes += next.reduce((sum, item) => sum + item.serializedBytes, 0);
       return Effect.succeed(next);
     });
 

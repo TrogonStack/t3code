@@ -2,7 +2,9 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   EventId,
+  NodeId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   RunId,
   ThreadId,
@@ -151,5 +153,102 @@ it.effect("skips a project command's pre-commit write when a thread command owns
       })
       .pipe(Effect.flip);
     assert.isFalse(wrote);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("drops activity from a subagent row that settles, whichever path wrote it", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("settle-parent");
+    const providerInstanceId = ProviderInstanceId.make("codex");
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("settle-parent-created"),
+          type: "thread.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: threadId,
+            projectId: ProjectId.make("project"),
+            title: "Parent",
+            createdBy: "user",
+            creationSource: "web",
+            providerInstanceId,
+            modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            deletedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            snoozedUntil: null,
+            snoozedAt: null,
+            lastVisitedAt: null,
+          },
+        },
+      ],
+    });
+    const id = NodeId.make("settle-task");
+    const task = {
+      id,
+      threadId,
+      runId: RunId.make("settle-run"),
+      parentNodeId: NodeId.make("settle-root"),
+      origin: "app_owned" as const,
+      createdBy: "agent" as const,
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId,
+      providerThreadId: null,
+      childThreadId: null,
+      nativeTaskRef: null,
+      prompt: "Build it",
+      title: "Build it",
+      model: null,
+      result: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      lastProgressAt: DateTime.makeUnsafe(DateTime.toEpochMillis(now)),
+      activity: {
+        state: "quiet" as const,
+        since: DateTime.makeUnsafe(DateTime.toEpochMillis(now)),
+      },
+    };
+    const write = (eventId: string, status: "running" | "failed") =>
+      sink.write({
+        events: [
+          {
+            id: EventId.make(eventId),
+            type: "subagent.updated",
+            threadId,
+            nodeId: id,
+            driver: task.driver,
+            providerInstanceId,
+            occurredAt: now,
+            payload: { ...task, status },
+          },
+        ],
+      });
+    const stored = () =>
+      projections
+        .getThreadRecords(threadId, ["subagents"])
+        .pipe(Effect.map((records) => records.subagents.find((row) => row.id === id)));
+
+    yield* write("settle-running", "running");
+    assert.equal((yield* stored())?.activity?.state, "quiet");
+    yield* write("settle-failed", "failed");
+    const settled = yield* stored();
+    assert.equal(settled?.status, "failed");
+    assert.isUndefined(settled?.activity);
   }).pipe(Effect.provide(layer)),
 );

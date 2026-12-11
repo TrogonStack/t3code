@@ -95,18 +95,6 @@ const decodeOpenCodeSettings = Schema.decodeSync(OpenCodeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("opencode");
 
-// A loopback server runs on this environment, but can outlive its CLI installation.
-// Its reported version may therefore differ from the installed executable after an update.
-function isLocalOpenCodeServerUrl(serverUrl: string): boolean {
-  const url = URL.parse(serverUrl.trim());
-  if (url?.protocol !== "http:" && url?.protocol !== "https:") return false;
-  return (
-    url.hostname === "localhost" ||
-    url.hostname === "[::1]" ||
-    /^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(url.hostname)
-  );
-}
-
 function isOpenCodeNativeCommandPath(commandPath: string): boolean {
   const normalized = normalizeCommandPath(commandPath);
   return (
@@ -350,7 +338,7 @@ export const OpenCodeDriver: ProviderDriver<
       );
     const cachedMaintenance = yield* makeCachedProviderMaintenanceResolution(
       maintenanceFor(
-        isLocalOpenCodeServerUrl(effectiveConfig.serverUrl)
+        OpenCodeRuntime.isLocalOpenCodeServerUrl(effectiveConfig.serverUrl)
           ? probeOpenCodeBinary(
               effectiveConfig.binaryPath,
               providerProbeEnvironment(processEnv),
@@ -611,7 +599,8 @@ export const OpenCodeDriver: ProviderDriver<
         // CLI separately so a completed npm update is not mistaken for a failure
         // while that independently managed server still runs the previous binary.
         installedVersion:
-          effectiveConfig.enabled && isLocalOpenCodeServerUrl(effectiveConfig.serverUrl)
+          effectiveConfig.enabled &&
+          OpenCodeRuntime.isLocalOpenCodeServerUrl(effectiveConfig.serverUrl)
             ? probeOpenCodeBinary(
                 effectiveConfig.binaryPath,
                 providerProbeEnvironment(processEnv),
@@ -945,6 +934,11 @@ export const OpenCodeDriver: ProviderDriver<
             ),
       workspaceRescans: Stream.merge(catalogWatch.rescans, Stream.fromQueue(skillRescans)),
       invalidateCaches: openCode2Server.forget,
+      // On Windows a running server locks the executable the installer must replace.
+      beforeUpdate: Effect.all([serverOwner.closeIdle, openCode2Server.closeIdle], {
+        concurrency: "unbounded",
+        discard: true,
+      }),
       afterUpdate,
       orchestrationAdapter,
       textGeneration,

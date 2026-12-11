@@ -436,6 +436,10 @@
       "types": "./src/AgentScope.ts",
       "import": "./src/AgentScope.ts"
     },
+    "./ProviderProcessRoots": {
+      "types": "./src/ProviderProcessRoots.ts",
+      "import": "./src/ProviderProcessRoots.ts"
+    },
     "./managedPolicyFile": {
       "types": "./src/managedPolicyFile.ts",
       "import": "./src/managedPolicyFile.ts"

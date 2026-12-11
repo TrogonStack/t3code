@@ -173,6 +173,18 @@ export interface TraceSinkFlushStats {
   readonly durationMs: number;
 }
 
+/**
+ * Cumulative trace-pipeline counters. `spansDropped` counts records refused because the
+ * in-memory buffer reached its byte cap, not records lost to disk failures.
+ */
+export interface TraceSinkStats {
+  readonly spansWritten: number;
+  readonly spansSampledOut: number;
+  readonly spansDropped: number;
+  readonly bytesWritten: number;
+  readonly bufferHighWaterBytes: number;
+}
+
 export interface TraceSink {
   readonly filePath: string;
   push: (record: TraceRecord) => void;
@@ -180,6 +192,10 @@ export interface TraceSink {
   /** Appends buffered records synchronously, for process exit where async writes never land. */
   flushSync: () => void;
   close: () => Effect.Effect<void>;
+  /** Live cumulative counters. Custom sinks may omit them. */
+  readonly stats?: TraceSinkStats;
+  /** Records one routine span skipped by local sampling. */
+  readonly recordSampledOut?: () => void;
 }
 
 export interface LocalFileTracerOptions extends TraceSinkOptions {
@@ -438,6 +454,13 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
   let writeFailing = false;
   let droppedCount = 0;
   let failureReported = false;
+  const sinkStats = {
+    spansWritten: 0,
+    spansSampledOut: 0,
+    spansDropped: 0,
+    bytesWritten: 0,
+    bufferHighWaterBytes: 0,
+  };
   let pendingFlushStats: TraceSinkFlushStats = {
     logicalWriteBytes: 0,
     count: 0,
@@ -478,9 +501,12 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
         return;
       }
       writeFailing = false;
+      const writtenCount = nextIndex - persistedCount;
+      sinkStats.spansWritten += writtenCount;
+      sinkStats.bytesWritten += chunkBytes;
       pendingFlushStats = {
         logicalWriteBytes: pendingFlushStats.logicalWriteBytes + chunkBytes,
-        count: pendingFlushStats.count + nextIndex - persistedCount,
+        count: pendingFlushStats.count + writtenCount,
         durationMs: pendingFlushStats.durationMs + Math.max(0, performance.now() - startedAt),
       };
       persistedCount = nextIndex;
@@ -553,10 +579,14 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
         if (bytes > options.maxBytes) return;
         if (bufferBytes + bytes > maxBufferBytes) {
           droppedCount++;
+          sinkStats.spansDropped++;
           return;
         }
         buffer.push({ text, bytes });
         bufferBytes += bytes;
+        if (bufferBytes > sinkStats.bufferHighWaterBytes) {
+          sinkStats.bufferHighWaterBytes = bufferBytes;
+        }
         if (buffer.length === 1) {
           Queue.offerUnsafe(wakeRequests, undefined);
         }
@@ -570,7 +600,9 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
     flush,
     flushSync() {
       if (buffer.length === 0) return;
-      const text = buffer.map((record) => record.text).join("");
+      const records = buffer;
+      const text = records.map((record) => record.text).join("");
+      const bytes = records.reduce((total, record) => total + record.bytes, 0);
       buffer = [];
       bufferBytes = 0;
       try {
@@ -578,8 +610,14 @@ export const makeTraceSink = Effect.fn("makeTraceSink")(function* (options: Trac
       } catch {
         return;
       }
+      sinkStats.spansWritten += records.length;
+      sinkStats.bytesWritten += bytes;
     },
     close: () => flush,
+    stats: sinkStats,
+    recordSampledOut: () => {
+      sinkStats.spansSampledOut++;
+    },
   } satisfies TraceSink;
 });
 
@@ -640,16 +678,19 @@ class LocalFileSpan implements Tracer.Span {
   private readonly delegate: Tracer.Span;
   private readonly sampleRoutineSpans: boolean;
   private readonly push: (record: EffectTraceRecord) => void;
+  private readonly recordSampledOut: (() => void) | undefined;
 
   constructor(
     options: Parameters<Tracer.Tracer["span"]>[0],
     delegate: Tracer.Span,
     push: (record: EffectTraceRecord) => void,
     sampleRoutineSpans: boolean,
+    recordSampledOut: (() => void) | undefined,
   ) {
     this.delegate = delegate;
     this.sampleRoutineSpans = sampleRoutineSpans;
     this.push = push;
+    this.recordSampledOut = recordSampledOut;
     this.name = delegate.name;
     this.spanId = delegate.spanId;
     this.traceId = delegate.traceId;
@@ -677,9 +718,12 @@ class LocalFileSpan implements Tracer.Span {
     };
     this.delegate.end(endTime, redactExitCredentials(traceExit));
 
-    if (this.sampled && !(this.sampleRoutineSpans && this.isDroppableRoutine(endTime, traceExit))) {
-      this.push(spanToTraceRecord(this));
+    if (!this.sampled) return;
+    if (this.sampleRoutineSpans && this.isDroppableRoutine(endTime, traceExit)) {
+      this.recordSampledOut?.();
+      return;
     }
+    this.push(spanToTraceRecord(this));
   }
 
   // Keyed per span: background fibers share the boot trace, and recurring ticks reuse one parent span.
@@ -737,6 +781,7 @@ export const makeLocalFileTracer = Effect.fn("makeLocalFileTracer")(function* (
     Tracer.make({
       span: (spanOptions) => new Tracer.NativeSpan(spanOptions),
     });
+  const recordSampledOut = sink.recordSampledOut?.bind(sink);
 
   return Tracer.make({
     span(spanOptions) {
@@ -745,6 +790,7 @@ export const makeLocalFileTracer = Effect.fn("makeLocalFileTracer")(function* (
         delegate.span(spanOptions),
         sink.push,
         options.sampleRoutineSpans === true,
+        recordSampledOut,
       );
     },
     ...(delegate.context ? { context: delegate.context } : {}),

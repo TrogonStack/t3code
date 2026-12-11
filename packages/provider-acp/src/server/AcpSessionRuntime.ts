@@ -30,6 +30,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpProtocol from "effect-acp/protocol";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { AgentScope, AgentScopeThreadId, RAISE_OOM_SCORE_LINE } from "@t3tools/shared/AgentScope";
+import { ProviderProcessRoots } from "@t3tools/shared/ProviderProcessRoots";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 
@@ -1591,6 +1592,12 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           }),
       ),
     );
+
+  const rootThreadId = yield* AgentScopeThreadId;
+  if (rootThreadId !== undefined) {
+    const releaseRoot = (yield* ProviderProcessRoots).register(rootThreadId, Number(child.pid));
+    yield* Scope.addFinalizer(runtimeScope, Effect.sync(releaseRoot));
+  }
 
   // Detached children can keep stdout open, delaying protocol termination.
   if (scopeUnit !== undefined) {
