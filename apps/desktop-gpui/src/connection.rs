@@ -1033,9 +1033,13 @@ impl Threads {
         let payload = SubscribeThreadPayload {
             accept_bounded_snapshot: None,
             accept_compact_ids: None,
+            accept_compact_item_bodies: None,
             accept_compact_turn_items: None,
             accept_deduped_bodies: None,
+            accept_deferred_turns: None,
             accept_deferred_work: None,
+            accept_pruned_off_window_messages: None,
+            accept_text_deltas: None,
             after_sequence: None,
             request_completion_marker: None,
             thread_id: thread_id.to_owned(),

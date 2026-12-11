@@ -5,16 +5,16 @@ use crate::projects;
 use crate::status::{LastError, PrBadge, PrState, Section, ShellView, ThreadRow, TopStatus};
 use crate::thread_card;
 use crate::wire::generated::{
-    LineageRelationshipToParent as LineageRelationship, PullRequestsItem,
-    PullRequestsItemSource as LinkSource, SnapshotState as PrSnapshotState,
+    LineageRelationshipToParent as LineageRelationship, PullRequestsEntry,
+    PullRequestsEntrySource as LinkSource, SnapshotState as PrSnapshotState,
     ThreadsEntryActivityRunStatus as Activity, ThreadsEntryInteractionMode as InteractionMode,
-    ThreadsEntryLastErrorClass, ThreadsEntryPendingRuntimeRequestKind as RequestKind,
+    ThreadsEntryLastErrorClass, PendingRuntimeRequestKind as RequestKind,
     ThreadsEntrySettledOverride as Override, ThreadsEntryStatus as RunStatus,
 };
 use crate::wire::generated::{
     OrchestrationSubscribeShellSuccess as Item,
-    OrchestrationSubscribeShellSuccessVariant5Location as Location,
-    OrchestrationSubscribeShellSuccessVariant6Location as RemovedLocation,
+    OrchestrationSubscribeShellSuccessVariant6Location as Location,
+    OrchestrationSubscribeShellSuccessVariant8Location as RemovedLocation,
 };
 use crate::wire::{Project, Thread};
 use std::cmp::Ordering;
@@ -309,7 +309,7 @@ fn pr_badge(thread: &Thread) -> Option<PrBadge> {
             repository: Some(linked.repository.clone()),
         });
     }
-    let state_of = |link: &&PullRequestsItem| match link.snapshot.as_ref() {
+    let state_of = |link: &&PullRequestsEntry| match link.snapshot.as_ref() {
         None => PrState::Open,
         Some(snapshot) => match snapshot.state {
             PrSnapshotState::Open if snapshot.is_draft => PrState::Draft,
@@ -481,7 +481,9 @@ impl ShellState {
             Item::Variant0 { .. } => false,
             // Only sent to resumes with `afterSequence`, which this client never sends.
             Item::Variant1 { .. } => false,
-            Item::Variant2 {
+            // `cursor` and `thread.patched` need `acceptShellDeltas`, which this client never sends.
+            Item::Variant2 { .. } | Item::Variant7 { .. } => false,
+            Item::Variant3 {
                 snapshot,
                 resolved_repository_identity_roots: resolved,
                 ..
@@ -514,7 +516,7 @@ impl ShellState {
                 self.seeded = true;
                 true
             }
-            Item::Variant3 {
+            Item::Variant4 {
                 sequence, project, ..
             } => {
                 if !self.advance(sequence) {
@@ -523,7 +525,7 @@ impl ShellState {
                 self.projects.insert(project.id.clone(), project);
                 true
             }
-            Item::Variant4 {
+            Item::Variant5 {
                 sequence,
                 project_id,
                 ..
@@ -534,7 +536,7 @@ impl ShellState {
                 self.projects.remove(&project_id);
                 true
             }
-            Item::Variant5 {
+            Item::Variant6 {
                 sequence,
                 location,
                 thread,
@@ -554,7 +556,7 @@ impl ShellState {
                 }
                 true
             }
-            Item::Variant6 {
+            Item::Variant8 {
                 sequence,
                 thread_id,
                 location,

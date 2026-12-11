@@ -10,6 +10,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import * as Schema from "effect/Schema";
+import * as SchemaAST from "effect/SchemaAST";
 import { RpcSchema } from "effect/rpc";
 
 import { WsRpcGroup } from "../src/rpc.ts";
@@ -63,6 +64,18 @@ interface Root {
   readonly schema: Schema.Top;
 }
 
+// Opt-in compact wires (shell, id table, sparse settings) decode from an untyped JSON value, so
+// their encoded side is `{}`. Clients that do not opt in receive the inner codec's encoded
+// shape: the `to` of the first link once flipped.
+const plainWire = (schema: Schema.Top): Schema.Top => {
+  const last = schema.ast.encoding?.at(-1)?.to;
+  if (last === undefined || !SchemaAST.isDeclaration(last) || last.typeParameters.length > 0) {
+    return schema;
+  }
+  const inner = SchemaAST.flip(schema.ast).encoding?.[0].to;
+  return inner === undefined ? schema : Schema.make(SchemaAST.toType(inner));
+};
+
 const rootsOf = () => {
   const methods: Array<{ tag: string; stream: boolean; roots: ReadonlyArray<Root> }> = [];
   for (const rpc of [...WsRpcGroup.requests.values()].sort((a, b) =>
@@ -82,7 +95,7 @@ const rootsOf = () => {
       stream,
       roots: [
         { tag: rpc._tag, part: "payload", schema: rpc.payloadSchema as Schema.Top },
-        { tag: rpc._tag, part: "success", schema: success as Schema.Top },
+        { tag: rpc._tag, part: "success", schema: plainWire(success as Schema.Top) },
         { tag: rpc._tag, part: "error", schema: error as Schema.Top },
       ],
     });
