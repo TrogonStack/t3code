@@ -434,6 +434,7 @@ export function SubagentNotificationLink(props: {
             event: {
               status: NOTIFICATION_OUTCOME_STATUS[props.outcome],
               label: m(NOTIFICATION_OUTCOME_LABEL[props.outcome]),
+              interim: props.outcome === "updated",
               timestamp: formatShortTimestamp(props.createdAt, props.timestampFormat),
             },
           })}
@@ -466,6 +467,7 @@ function SubagentTimelineLink(props: {
   readonly event?: {
     readonly status: OrchestrationV2TurnItem["status"] | null;
     readonly label: string;
+    readonly interim: boolean;
     readonly timestamp: string;
   };
 }) {
@@ -494,7 +496,13 @@ function SubagentTimelineLink(props: {
   const result = (agent?.result ?? props.result)?.trim();
   const progress = (agent?.progress ?? props.progress)?.trim();
   const settled = SETTLED_SUBAGENT_STATUSES.has(status ?? liveStatus);
-  const rawDetail = settled ? result || progress : progress || result;
+  // An interim notice must not take on the outcome of a task that has since settled.
+  const rawDetail =
+    props.event?.interim && SETTLED_SUBAGENT_STATUSES.has(liveStatus)
+      ? undefined
+      : settled
+        ? result || progress
+        : progress || result;
   const detail = subagentCardDetail(rawDetail);
   const failed = status === "failed";
   const timing = {
