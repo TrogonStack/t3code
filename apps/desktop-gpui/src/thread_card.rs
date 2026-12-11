@@ -4,7 +4,7 @@
 use crate::shell::timestamp_ms;
 use crate::status::PrState;
 use crate::wire::generated::{
-    PullRequestsItem, PullRequestsItemSource as LinkSource, SnapshotState,
+    PullRequestsEntry, PullRequestsEntrySource as LinkSource, SnapshotState,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -38,7 +38,7 @@ struct Chain {
     depths: Vec<usize>,
 }
 
-fn repository_key(link: &PullRequestsItem) -> String {
+fn repository_key(link: &PullRequestsEntry) -> String {
     format!(
         "{}/{}",
         link.host.trim().to_lowercase(),
@@ -46,11 +46,11 @@ fn repository_key(link: &PullRequestsItem) -> String {
     )
 }
 
-fn key_of(link: &PullRequestsItem) -> String {
+fn key_of(link: &PullRequestsEntry) -> String {
     format!("{}#{}", repository_key(link), link.number)
 }
 
-fn latest_updated_at(link: &PullRequestsItem) -> i64 {
+fn latest_updated_at(link: &PullRequestsEntry) -> i64 {
     let value = link
         .snapshot
         .as_ref()
@@ -60,7 +60,7 @@ fn latest_updated_at(link: &PullRequestsItem) -> i64 {
 }
 
 /// `resolveThreadPullRequestChains` over the visible links.
-fn chains(visible: &[&PullRequestsItem]) -> Vec<Chain> {
+fn chains(visible: &[&PullRequestsEntry]) -> Vec<Chain> {
     let mut chains = Vec::new();
     let mut placed: HashSet<String> = HashSet::new();
 
@@ -178,7 +178,7 @@ fn chains(visible: &[&PullRequestsItem]) -> Vec<Chain> {
     chains
 }
 
-fn state_of(link: &PullRequestsItem) -> PrState {
+fn state_of(link: &PullRequestsEntry) -> PrState {
     match &link.snapshot {
         None => PrState::Pending,
         Some(snapshot) => match snapshot.state {
@@ -192,8 +192,8 @@ fn state_of(link: &PullRequestsItem) -> PrState {
 
 /// `visibleThreadPullRequests`, `resolveThreadPullRequestChains` and `pullRequestListLines`:
 /// chains newest first, each from its base up, indented by depth.
-pub fn pr_lines(links: &[PullRequestsItem]) -> Vec<PrLine> {
-    let visible: Vec<&PullRequestsItem> = links
+pub fn pr_lines(links: &[PullRequestsEntry]) -> Vec<PrLine> {
+    let visible: Vec<&PullRequestsEntry> = links
         .iter()
         .filter(|link| link.source != LinkSource::StackDismissed)
         .collect();
@@ -266,7 +266,7 @@ mod tests {
     }
 
     fn lines(links: Vec<Value>) -> Vec<PrLine> {
-        pr_lines(&serde_json::from_value::<Vec<PullRequestsItem>>(links.into()).expect("links"))
+        pr_lines(&serde_json::from_value::<Vec<PullRequestsEntry>>(links.into()).expect("links"))
     }
 
     fn shape(lines: &[PrLine]) -> Vec<(u64, usize)> {

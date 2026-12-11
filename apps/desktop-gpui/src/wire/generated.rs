@@ -74,6 +74,11 @@ pub struct DefaultProjectScriptsItem {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub auto_open_preview: ::std::option::Option<bool>,
+    #[serde(
+        rename = "closeOnSuccess",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub close_on_success: ::std::option::Option<bool>,
     pub command: ::std::string::String,
     pub icon: DefaultProjectScriptsItemIcon,
     pub id: ::std::string::String,
@@ -481,6 +486,11 @@ pub struct Goal {
     )]
     pub last_check: ::std::option::Option<::std::string::String>,
     pub objective: ::std::string::String,
+    #[serde(
+        rename = "resumeOnWake",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub resume_on_wake: ::std::option::Option<bool>,
     pub status: GoalStatus,
     #[serde(
         rename = "timeUsedSeconds",
@@ -562,6 +572,299 @@ impl ::std::convert::TryFrom<&str> for GoalStatus {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for GoalStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`Handoff`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Handoff {
+    #[serde(
+        rename = "acceptedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub accepted_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "continuationPrompt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub continuation_prompt: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "environmentId")]
+    pub environment_id: ::std::string::String,
+    #[serde(rename = "handoffId")]
+    pub handoff_id: ::std::string::String,
+    pub label: ::std::string::String,
+    #[serde(
+        rename = "projectId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub project_id: ::std::option::Option<::std::string::String>,
+    pub state: HandoffState,
+}
+///`Handoff2`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Handoff2 {
+    #[serde(
+        rename = "confirmingImport",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub confirming_import: ::std::option::Option<bool>,
+    #[serde(
+        rename = "continuationPrompt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub continuation_prompt: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "environmentId")]
+    pub environment_id: ::std::string::String,
+    #[serde(rename = "handoffId")]
+    pub handoff_id: ::std::string::String,
+    pub label: ::std::string::String,
+    #[serde(
+        rename = "projectId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub project_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "sentBundle",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub sent_bundle: ::std::option::Option<Handoff2SentBundle>,
+    pub state: Handoff2State,
+}
+///`Handoff2SentBundle`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Handoff2SentBundle {
+    #[serde(rename = "attachmentId")]
+    pub attachment_id: ::std::string::String,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub branch: ::std::option::Option<::std::string::String>,
+    pub snapshot: ::std::string::String,
+    pub tip: ::std::string::String,
+}
+///`Handoff2State`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum Handoff2State {
+    #[serde(rename = "departing")]
+    Departing,
+}
+impl ::std::fmt::Display for Handoff2State {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Departing => f.write_str("departing"),
+        }
+    }
+}
+impl ::std::str::FromStr for Handoff2State {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "departing" => Ok(Self::Departing),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Handoff2State {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Handoff2State {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`Handoff3`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Handoff3 {
+    #[serde(rename = "environmentId")]
+    pub environment_id: ::std::string::String,
+    #[serde(rename = "handoffId")]
+    pub handoff_id: ::std::string::String,
+    pub label: ::std::string::String,
+    pub state: Handoff3State,
+    #[serde(rename = "threadId")]
+    pub thread_id: ::std::string::String,
+}
+///`Handoff3State`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum Handoff3State {
+    #[serde(rename = "departed")]
+    Departed,
+}
+impl ::std::fmt::Display for Handoff3State {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Departed => f.write_str("departed"),
+        }
+    }
+}
+impl ::std::str::FromStr for Handoff3State {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "departed" => Ok(Self::Departed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Handoff3State {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Handoff3State {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`Handoff4`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Handoff4 {
+    #[serde(rename = "environmentId")]
+    pub environment_id: ::std::string::String,
+    #[serde(rename = "handoffId")]
+    pub handoff_id: ::std::string::String,
+    pub label: ::std::string::String,
+    #[serde(rename = "lastError")]
+    pub last_error: ::std::string::String,
+    pub state: Handoff4State,
+}
+///`Handoff4State`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum Handoff4State {
+    #[serde(rename = "failed")]
+    Failed,
+}
+impl ::std::fmt::Display for Handoff4State {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Failed => f.write_str("failed"),
+        }
+    }
+}
+impl ::std::str::FromStr for Handoff4State {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Handoff4State {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Handoff4State {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`HandoffState`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum HandoffState {
+    #[serde(rename = "pending")]
+    Pending,
+}
+impl ::std::fmt::Display for HandoffState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Pending => f.write_str("pending"),
+        }
+    }
+}
+impl ::std::str::FromStr for HandoffState {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "pending" => Ok(Self::Pending),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for HandoffState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for HandoffState {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -731,6 +1034,74 @@ impl ::std::convert::TryFrom<::std::string::String> for LastTitleRegenerationSta
         value.parse()
     }
 }
+///`LatestVisibleMessage`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct LatestVisibleMessage {
+    pub id: ::std::string::String,
+    pub role: LatestVisibleMessageRole,
+    pub text: ::std::string::String,
+    #[serde(rename = "updatedAt")]
+    pub updated_at: ::std::string::String,
+}
+///`LatestVisibleMessageRole`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum LatestVisibleMessageRole {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "assistant")]
+    Assistant,
+    #[serde(rename = "system")]
+    System,
+}
+impl ::std::fmt::Display for LatestVisibleMessageRole {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::User => f.write_str("user"),
+            Self::Assistant => f.write_str("assistant"),
+            Self::System => f.write_str("system"),
+        }
+    }
+}
+impl ::std::str::FromStr for LatestVisibleMessageRole {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "user" => Ok(Self::User),
+            "assistant" => Ok(Self::Assistant),
+            "system" => Ok(Self::System),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for LatestVisibleMessageRole {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for LatestVisibleMessageRole {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`LimitRecovery`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct LimitRecovery {
@@ -831,6 +1202,8 @@ impl ::std::convert::TryFrom<::std::string::String> for LineageRelationshipToPar
 pub struct LinkOrigin {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub access: ::std::option::Option<LinkOriginAccess>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub adopted: ::std::option::Option<bool>,
     pub label: ::std::string::String,
     #[serde(rename = "sessionId")]
     pub session_id: ::std::string::String,
@@ -921,9 +1294,57 @@ pub struct ModelSelection {
     pub instance_id: ::std::option::Option<::serde_json::Value>,
     pub model: ::serde_json::Value,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub options: ::std::option::Option<::serde_json::Value>,
+    pub options: ::std::option::Option<ModelSelectionOptions>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub provider: ::std::option::Option<::serde_json::Value>,
+}
+///`ModelSelectionOptions`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum ModelSelectionOptions {
+    Array(::std::vec::Vec<ModelSelectionOptionsArrayItem>),
+    Object(::serde_json::Map<::std::string::String, ::serde_json::Value>),
+    Null,
+}
+impl ::std::convert::From<::std::vec::Vec<ModelSelectionOptionsArrayItem>>
+for ModelSelectionOptions {
+    fn from(value: ::std::vec::Vec<ModelSelectionOptionsArrayItem>) -> Self {
+        Self::Array(value)
+    }
+}
+impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json::Value>>
+for ModelSelectionOptions {
+    fn from(
+        value: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    ) -> Self {
+        Self::Object(value)
+    }
+}
+///`ModelSelectionOptionsArrayItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct ModelSelectionOptionsArrayItem {
+    pub id: ::std::string::String,
+    pub value: ModelSelectionOptionsArrayItemValue,
+}
+///`ModelSelectionOptionsArrayItemValue`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum ModelSelectionOptionsArrayItemValue {
+    String(::std::string::String),
+    Boolean(bool),
+}
+impl ::std::fmt::Display for ModelSelectionOptionsArrayItemValue {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::String(x) => x.fmt(f),
+            Self::Boolean(x) => x.fmt(f),
+        }
+    }
+}
+impl ::std::convert::From<bool> for ModelSelectionOptionsArrayItemValue {
+    fn from(value: bool) -> Self {
+        Self::Boolean(value)
+    }
 }
 ///`Opens`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -932,6 +1353,8 @@ pub struct Opens {
     pub opened_at: f64,
     pub picks: ::std::vec::Vec<OpensPicksItem>,
     pub score: f64,
+    #[serde(rename = "scoredAt", skip_serializing_if = "::std::option::Option::is_none")]
+    pub scored_at: ::std::option::Option<f64>,
 }
 ///`OpensPicksItem`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -1040,10 +1463,25 @@ for OrchestrationGetThreadProjectionError {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
 pub struct OrchestrationSubscribeShellPayload {
     #[serde(
+        rename = "acceptShellDeltas",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub accept_shell_deltas: ::std::option::Option<bool>,
+    #[serde(
         rename = "afterSequence",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub after_sequence: ::std::option::Option<i64>,
+    #[serde(
+        rename = "compactIds",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub compact_ids: ::std::option::Option<bool>,
+    #[serde(
+        rename = "compactShell",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub compact_shell: ::std::option::Option<bool>,
     #[serde(
         rename = "httpSnapshotFallback",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -1074,38 +1512,74 @@ pub struct OrchestrationSubscribeShellPayload {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(untagged)]
 pub enum OrchestrationSubscribeShellSuccess {
-    Variant0 { kind: OrchestrationSubscribeShellSuccessVariant0Kind },
+    Variant0 {
+        kind: OrchestrationSubscribeShellSuccessVariant0Kind,
+        #[serde(
+            rename = "throughSequence",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        through_sequence: ::std::option::Option<i64>,
+    },
     Variant1 { kind: OrchestrationSubscribeShellSuccessVariant1Kind },
-    Variant2 {
-        kind: OrchestrationSubscribeShellSuccessVariant2Kind,
+    Variant2 { kind: OrchestrationSubscribeShellSuccessVariant2Kind, sequence: i64 },
+    Variant3 {
+        #[serde(
+            rename = "compactShell",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        compact_shell: ::std::option::Option<bool>,
+        #[serde(
+            rename = "idTable",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        id_table: ::std::option::Option<bool>,
+        kind: OrchestrationSubscribeShellSuccessVariant3Kind,
         #[serde(
             rename = "resolvedRepositoryIdentityRoots",
             default,
             skip_serializing_if = "::std::vec::Vec::is_empty"
         )]
         resolved_repository_identity_roots: ::std::vec::Vec<::std::string::String>,
-        snapshot: OrchestrationSubscribeShellSuccessVariant2Snapshot,
-    },
-    Variant3 {
-        kind: OrchestrationSubscribeShellSuccessVariant3Kind,
-        project: ProjectsEntry,
-        sequence: i64,
+        snapshot: OrchestrationSubscribeShellSuccessVariant3Snapshot,
     },
     Variant4 {
+        #[serde(
+            rename = "compactShell",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        compact_shell: ::std::option::Option<bool>,
         kind: OrchestrationSubscribeShellSuccessVariant4Kind,
-        #[serde(rename = "projectId")]
-        project_id: ::std::string::String,
+        project: ProjectsEntry,
         sequence: i64,
     },
     Variant5 {
         kind: OrchestrationSubscribeShellSuccessVariant5Kind,
-        location: OrchestrationSubscribeShellSuccessVariant5Location,
+        #[serde(rename = "projectId")]
+        project_id: ::std::string::String,
+        sequence: i64,
+    },
+    Variant6 {
+        #[serde(
+            rename = "compactShell",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        compact_shell: ::std::option::Option<bool>,
+        kind: OrchestrationSubscribeShellSuccessVariant6Kind,
+        location: OrchestrationSubscribeShellSuccessVariant6Location,
         sequence: i64,
         thread: ThreadsEntry,
     },
-    Variant6 {
-        kind: OrchestrationSubscribeShellSuccessVariant6Kind,
-        location: OrchestrationSubscribeShellSuccessVariant6Location,
+    Variant7 {
+        kind: OrchestrationSubscribeShellSuccessVariant7Kind,
+        location: OrchestrationSubscribeShellSuccessVariant7Location,
+        patch: OrchestrationSubscribeShellSuccessVariant7Patch,
+        sequence: i64,
+        #[serde(rename = "threadId")]
+        thread_id: ::std::string::String,
+    },
+    Variant8 {
+        kind: OrchestrationSubscribeShellSuccessVariant8Kind,
+        location: OrchestrationSubscribeShellSuccessVariant8Location,
         sequence: i64,
         #[serde(rename = "threadId")]
         thread_id: ::std::string::String,
@@ -1229,13 +1703,13 @@ for OrchestrationSubscribeShellSuccessVariant1Kind {
     PartialOrd
 )]
 pub enum OrchestrationSubscribeShellSuccessVariant2Kind {
-    #[serde(rename = "snapshot")]
-    Snapshot,
+    #[serde(rename = "cursor")]
+    Cursor,
 }
 impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant2Kind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
-            Self::Snapshot => f.write_str("snapshot"),
+            Self::Cursor => f.write_str("cursor"),
         }
     }
 }
@@ -1245,7 +1719,7 @@ impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant2Kind {
         value: &str,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
-            "snapshot" => Ok(Self::Snapshot),
+            "cursor" => Ok(Self::Cursor),
             _ => Err("invalid value".into()),
         }
     }
@@ -1267,33 +1741,6 @@ for OrchestrationSubscribeShellSuccessVariant2Kind {
         value.parse()
     }
 }
-///`OrchestrationSubscribeShellSuccessVariant2Snapshot`
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct OrchestrationSubscribeShellSuccessVariant2Snapshot {
-    #[serde(rename = "archivedThreads")]
-    pub archived_threads: Threads,
-    #[serde(
-        rename = "olderSettled",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub older_settled: ::std::option::Option<
-        OrchestrationSubscribeShellSuccessVariant2SnapshotOlderSettled,
-    >,
-    pub projects: Projects,
-    #[serde(rename = "schemaVersion")]
-    pub schema_version: ::std::num::NonZeroU64,
-    #[serde(rename = "snapshotSequence")]
-    pub snapshot_sequence: i64,
-    pub threads: Threads,
-}
-///`OrchestrationSubscribeShellSuccessVariant2SnapshotOlderSettled`
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct OrchestrationSubscribeShellSuccessVariant2SnapshotOlderSettled {
-    #[serde(rename = "asOfSequence")]
-    pub as_of_sequence: i64,
-    pub before: ::std::string::String,
-    pub counts: Counts,
-}
 ///`OrchestrationSubscribeShellSuccessVariant3Kind`
 #[derive(
     ::serde::Deserialize,
@@ -1308,13 +1755,13 @@ pub struct OrchestrationSubscribeShellSuccessVariant2SnapshotOlderSettled {
     PartialOrd
 )]
 pub enum OrchestrationSubscribeShellSuccessVariant3Kind {
-    #[serde(rename = "project.updated")]
-    ProjectUpdated,
+    #[serde(rename = "snapshot")]
+    Snapshot,
 }
 impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant3Kind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
-            Self::ProjectUpdated => f.write_str("project.updated"),
+            Self::Snapshot => f.write_str("snapshot"),
         }
     }
 }
@@ -1324,7 +1771,7 @@ impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant3Kind {
         value: &str,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
-            "project.updated" => Ok(Self::ProjectUpdated),
+            "snapshot" => Ok(Self::Snapshot),
             _ => Err("invalid value".into()),
         }
     }
@@ -1346,6 +1793,33 @@ for OrchestrationSubscribeShellSuccessVariant3Kind {
         value.parse()
     }
 }
+///`OrchestrationSubscribeShellSuccessVariant3Snapshot`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OrchestrationSubscribeShellSuccessVariant3Snapshot {
+    #[serde(rename = "archivedThreads")]
+    pub archived_threads: Threads,
+    #[serde(
+        rename = "olderSettled",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub older_settled: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant3SnapshotOlderSettled,
+    >,
+    pub projects: Projects,
+    #[serde(rename = "schemaVersion")]
+    pub schema_version: ::std::num::NonZeroU64,
+    #[serde(rename = "snapshotSequence")]
+    pub snapshot_sequence: i64,
+    pub threads: Threads,
+}
+///`OrchestrationSubscribeShellSuccessVariant3SnapshotOlderSettled`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OrchestrationSubscribeShellSuccessVariant3SnapshotOlderSettled {
+    #[serde(rename = "asOfSequence")]
+    pub as_of_sequence: i64,
+    pub before: ::std::string::String,
+    pub counts: Counts,
+}
 ///`OrchestrationSubscribeShellSuccessVariant4Kind`
 #[derive(
     ::serde::Deserialize,
@@ -1360,13 +1834,13 @@ for OrchestrationSubscribeShellSuccessVariant3Kind {
     PartialOrd
 )]
 pub enum OrchestrationSubscribeShellSuccessVariant4Kind {
-    #[serde(rename = "project.removed")]
-    ProjectRemoved,
+    #[serde(rename = "project.updated")]
+    ProjectUpdated,
 }
 impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant4Kind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
-            Self::ProjectRemoved => f.write_str("project.removed"),
+            Self::ProjectUpdated => f.write_str("project.updated"),
         }
     }
 }
@@ -1376,7 +1850,7 @@ impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant4Kind {
         value: &str,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
-            "project.removed" => Ok(Self::ProjectRemoved),
+            "project.updated" => Ok(Self::ProjectUpdated),
             _ => Err("invalid value".into()),
         }
     }
@@ -1412,13 +1886,13 @@ for OrchestrationSubscribeShellSuccessVariant4Kind {
     PartialOrd
 )]
 pub enum OrchestrationSubscribeShellSuccessVariant5Kind {
-    #[serde(rename = "thread.updated")]
-    ThreadUpdated,
+    #[serde(rename = "project.removed")]
+    ProjectRemoved,
 }
 impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant5Kind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
-            Self::ThreadUpdated => f.write_str("thread.updated"),
+            Self::ProjectRemoved => f.write_str("project.removed"),
         }
     }
 }
@@ -1428,7 +1902,7 @@ impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant5Kind {
         value: &str,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
-            "thread.updated" => Ok(Self::ThreadUpdated),
+            "project.removed" => Ok(Self::ProjectRemoved),
             _ => Err("invalid value".into()),
         }
     }
@@ -1450,63 +1924,6 @@ for OrchestrationSubscribeShellSuccessVariant5Kind {
         value.parse()
     }
 }
-///`OrchestrationSubscribeShellSuccessVariant5Location`
-#[derive(
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd
-)]
-pub enum OrchestrationSubscribeShellSuccessVariant5Location {
-    #[serde(rename = "active")]
-    Active,
-    #[serde(rename = "archive")]
-    Archive,
-}
-impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant5Location {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Active => f.write_str("active"),
-            Self::Archive => f.write_str("archive"),
-        }
-    }
-}
-impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant5Location {
-    type Err = self::error::ConversionError;
-    fn from_str(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "active" => Ok(Self::Active),
-            "archive" => Ok(Self::Archive),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str>
-for OrchestrationSubscribeShellSuccessVariant5Location {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String>
-for OrchestrationSubscribeShellSuccessVariant5Location {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
 ///`OrchestrationSubscribeShellSuccessVariant6Kind`
 #[derive(
     ::serde::Deserialize,
@@ -1521,13 +1938,13 @@ for OrchestrationSubscribeShellSuccessVariant5Location {
     PartialOrd
 )]
 pub enum OrchestrationSubscribeShellSuccessVariant6Kind {
-    #[serde(rename = "thread.removed")]
-    ThreadRemoved,
+    #[serde(rename = "thread.updated")]
+    ThreadUpdated,
 }
 impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant6Kind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
-            Self::ThreadRemoved => f.write_str("thread.removed"),
+            Self::ThreadUpdated => f.write_str("thread.updated"),
         }
     }
 }
@@ -1537,7 +1954,7 @@ impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant6Kind {
         value: &str,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
-            "thread.removed" => Ok(Self::ThreadRemoved),
+            "thread.updated" => Ok(Self::ThreadUpdated),
             _ => Err("invalid value".into()),
         }
     }
@@ -1616,6 +2033,1387 @@ for OrchestrationSubscribeShellSuccessVariant6Location {
         value.parse()
     }
 }
+///`OrchestrationSubscribeShellSuccessVariant7Kind`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7Kind {
+    #[serde(rename = "thread.patched")]
+    ThreadPatched,
+}
+impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant7Kind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ThreadPatched => f.write_str("thread.patched"),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant7Kind {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "thread.patched" => Ok(Self::ThreadPatched),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationSubscribeShellSuccessVariant7Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7Location`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7Location {
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "archive")]
+    Archive,
+}
+impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant7Location {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Active => f.write_str("active"),
+            Self::Archive => f.write_str("archive"),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant7Location {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "active" => Ok(Self::Active),
+            "archive" => Ok(Self::Archive),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant7Location {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7Location {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7Patch`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
+pub struct OrchestrationSubscribeShellSuccessVariant7Patch {
+    #[serde(
+        rename = "activeOrderAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub active_order_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "activeOrderKey",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub active_order_key: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "activeProviderThreadId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub active_provider_thread_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "activeRunId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub active_run_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "activityRunStartedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub activity_run_started_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "activityRunStatus",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub activity_run_status: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchActivityRunStatus,
+    >,
+    #[serde(
+        rename = "archivedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub archived_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "autoSettleDisabledAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub auto_settle_disabled_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "blockedOnThreadWait",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub blocked_on_thread_wait: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub branch: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "branchPullRequest",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub branch_pull_request: ::std::option::Option<LinkedPullRequest>,
+    #[serde(
+        rename = "createdAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub created_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "createdBy",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub created_by: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchCreatedBy,
+    >,
+    #[serde(
+        rename = "creationSource",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub creation_source: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchCreationSource,
+    >,
+    #[serde(
+        rename = "delegatedFrom",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub delegated_from: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchDelegatedFrom,
+    >,
+    #[serde(
+        rename = "deletedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub deleted_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "forkedFrom",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub forked_from: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchForkedFrom,
+    >,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub goal: ::std::option::Option<Goal>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub group: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchGroup,
+    >,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub handoff: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchHandoff,
+    >,
+    #[serde(
+        rename = "hasActionableProposedPlan",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub has_actionable_proposed_plan: ::std::option::Option<bool>,
+    #[serde(
+        rename = "historyOrigin",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub history_origin: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchHistoryOrigin,
+    >,
+    #[serde(
+        rename = "interactionMode",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub interaction_mode: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchInteractionMode,
+    >,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub issues: ::std::option::Option<Issues>,
+    #[serde(
+        rename = "itemCount",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub item_count: ::std::option::Option<i64>,
+    #[serde(
+        rename = "lastError",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub last_error: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "lastErrorClass",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub last_error_class: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchLastErrorClass,
+    >,
+    #[serde(
+        rename = "lastErrorCode",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub last_error_code: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "lastTitleRegeneration",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub last_title_regeneration: ::std::option::Option<LastTitleRegeneration>,
+    #[serde(
+        rename = "lastVisitedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub last_visited_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "latestRunBackgroundWake",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_run_background_wake: ::std::option::Option<bool>,
+    #[serde(
+        rename = "latestRunCompletedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_run_completed_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "latestRunId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_run_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "latestRunRequestedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_run_requested_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "latestRunStartedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_run_started_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "latestRunStopRequested",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_run_stop_requested: ::std::option::Option<bool>,
+    #[serde(
+        rename = "latestUserAuthoredMessageAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_user_authored_message_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "latestUserMessageAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_user_message_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "latestVisibleMessage",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_visible_message: ::std::option::Option<LatestVisibleMessage>,
+    #[serde(
+        rename = "limitRecovery",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub limit_recovery: ::std::option::Option<LimitRecovery>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub lineage: ::std::option::Option<Lineage>,
+    #[serde(
+        rename = "linkOrigin",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub link_origin: ::std::option::Option<LinkOrigin>,
+    #[serde(
+        rename = "linkedPullRequest",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub linked_pull_request: ::std::option::Option<LinkedPullRequest>,
+    #[serde(
+        rename = "modelSelection",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub model_selection: ::std::option::Option<ModelSelection>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub opens: ::std::option::Option<Opens>,
+    #[serde(
+        rename = "pendingBackgroundTasks",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub pending_background_tasks: ::std::option::Option<PendingBackgroundTasks>,
+    #[serde(
+        rename = "pendingGuestMessageCount",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub pending_guest_message_count: ::std::option::Option<i64>,
+    #[serde(
+        rename = "pendingRuntimeRequest",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub pending_runtime_request: ::std::option::Option<PendingRuntimeRequest>,
+    #[serde(
+        rename = "pinOrderKey",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub pin_order_key: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "pinnedAt", skip_serializing_if = "::std::option::Option::is_none")]
+    pub pinned_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "projectCoordinatorThreadId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub project_coordinator_thread_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "projectId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub project_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "providerInstanceHistory",
+        default,
+        skip_serializing_if = "::std::vec::Vec::is_empty"
+    )]
+    pub provider_instance_history: ::std::vec::Vec<::std::string::String>,
+    #[serde(
+        rename = "providerInstanceId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub provider_instance_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "pullRequests",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub pull_requests: ::std::option::Option<PullRequests>,
+    #[serde(
+        rename = "runningSubagentCount",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub running_subagent_count: ::std::option::Option<i64>,
+    #[serde(
+        rename = "runtimeMode",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub runtime_mode: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchRuntimeMode,
+    >,
+    #[serde(
+        rename = "settledAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub settled_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "settledOverride",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub settled_override: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchSettledOverride,
+    >,
+    #[serde(
+        rename = "snoozedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub snoozed_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "snoozedUntil",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub snoozed_until: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub status: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchStatus,
+    >,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub tags: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub title: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "titleRegeneration",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub title_regeneration: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchTitleRegeneration,
+    >,
+    #[serde(
+        rename = "toolOverrides",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub tool_overrides: ::std::option::Option<ToolOverrides>,
+    #[serde(
+        rename = "unsettledAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub unsettled_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "updatedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub updated_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "usageLimitResetAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub usage_limit_reset_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "visibleItemCount",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub visible_item_count: ::std::option::Option<i64>,
+    #[serde(
+        rename = "workflowRun",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub workflow_run: ::std::option::Option<WorkflowRun>,
+    #[serde(
+        rename = "worktreePath",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub worktree_path: ::std::option::Option<::std::string::String>,
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchActivityRunStatus`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchActivityRunStatus {
+    #[serde(rename = "preparing")]
+    Preparing,
+    #[serde(rename = "starting")]
+    Starting,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "waiting")]
+    Waiting,
+}
+impl ::std::fmt::Display
+for OrchestrationSubscribeShellSuccessVariant7PatchActivityRunStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Preparing => f.write_str("preparing"),
+            Self::Starting => f.write_str("starting"),
+            Self::Running => f.write_str("running"),
+            Self::Waiting => f.write_str("waiting"),
+        }
+    }
+}
+impl ::std::str::FromStr
+for OrchestrationSubscribeShellSuccessVariant7PatchActivityRunStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "preparing" => Ok(Self::Preparing),
+            "starting" => Ok(Self::Starting),
+            "running" => Ok(Self::Running),
+            "waiting" => Ok(Self::Waiting),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant7PatchActivityRunStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7PatchActivityRunStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchCreatedBy`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchCreatedBy {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "agent")]
+    Agent,
+    #[serde(rename = "system")]
+    System,
+}
+impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant7PatchCreatedBy {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::User => f.write_str("user"),
+            Self::Agent => f.write_str("agent"),
+            Self::System => f.write_str("system"),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant7PatchCreatedBy {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "user" => Ok(Self::User),
+            "agent" => Ok(Self::Agent),
+            "system" => Ok(Self::System),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant7PatchCreatedBy {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7PatchCreatedBy {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchCreationSource`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchCreationSource {
+    #[serde(rename = "web")]
+    Web,
+    #[serde(rename = "mobile")]
+    Mobile,
+    #[serde(rename = "mcp")]
+    Mcp,
+    #[serde(rename = "provider")]
+    Provider,
+    #[serde(rename = "server")]
+    Server,
+}
+impl ::std::fmt::Display
+for OrchestrationSubscribeShellSuccessVariant7PatchCreationSource {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Web => f.write_str("web"),
+            Self::Mobile => f.write_str("mobile"),
+            Self::Mcp => f.write_str("mcp"),
+            Self::Provider => f.write_str("provider"),
+            Self::Server => f.write_str("server"),
+        }
+    }
+}
+impl ::std::str::FromStr
+for OrchestrationSubscribeShellSuccessVariant7PatchCreationSource {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "web" => Ok(Self::Web),
+            "mobile" => Ok(Self::Mobile),
+            "mcp" => Ok(Self::Mcp),
+            "provider" => Ok(Self::Provider),
+            "server" => Ok(Self::Server),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant7PatchCreationSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7PatchCreationSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchDelegatedFrom`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OrchestrationSubscribeShellSuccessVariant7PatchDelegatedFrom {
+    #[serde(rename = "environmentId")]
+    pub environment_id: ::std::string::String,
+    #[serde(rename = "threadId")]
+    pub thread_id: ::std::string::String,
+    pub title: ::std::string::String,
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchForkedFrom`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchForkedFrom {
+    Variant0 {
+        #[serde(rename = "runId")]
+        run_id: ::std::string::String,
+        #[serde(rename = "threadId")]
+        thread_id: ::std::string::String,
+        #[serde(rename = "type")]
+        type_: OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant0Type,
+    },
+    Variant1 {
+        #[serde(rename = "nodeId")]
+        node_id: ::std::string::String,
+        #[serde(rename = "type")]
+        type_: OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant1Type,
+    },
+    Variant2(ForkedFrom),
+    Variant3,
+}
+impl ::std::convert::From<ForkedFrom>
+for OrchestrationSubscribeShellSuccessVariant7PatchForkedFrom {
+    fn from(value: ForkedFrom) -> Self {
+        Self::Variant2(value)
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant0Type`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant0Type {
+    #[serde(rename = "run")]
+    Run,
+}
+impl ::std::fmt::Display
+for OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant0Type {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Run => f.write_str("run"),
+        }
+    }
+}
+impl ::std::str::FromStr
+for OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant0Type {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "run" => Ok(Self::Run),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant0Type {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant0Type {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant1Type`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant1Type {
+    #[serde(rename = "node")]
+    Node,
+}
+impl ::std::fmt::Display
+for OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant1Type {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Node => f.write_str("node"),
+        }
+    }
+}
+impl ::std::str::FromStr
+for OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant1Type {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "node" => Ok(Self::Node),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant1Type {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant1Type {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchGroup`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OrchestrationSubscribeShellSuccessVariant7PatchGroup {
+    pub id: ::std::string::String,
+    pub name: ::std::string::String,
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchHandoff`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchHandoff {
+    Handoff(Handoff),
+    Handoff2(Handoff2),
+    Handoff3(Handoff3),
+    Handoff4(Handoff4),
+    Null,
+}
+impl ::std::convert::From<Handoff>
+for OrchestrationSubscribeShellSuccessVariant7PatchHandoff {
+    fn from(value: Handoff) -> Self {
+        Self::Handoff(value)
+    }
+}
+impl ::std::convert::From<Handoff2>
+for OrchestrationSubscribeShellSuccessVariant7PatchHandoff {
+    fn from(value: Handoff2) -> Self {
+        Self::Handoff2(value)
+    }
+}
+impl ::std::convert::From<Handoff3>
+for OrchestrationSubscribeShellSuccessVariant7PatchHandoff {
+    fn from(value: Handoff3) -> Self {
+        Self::Handoff3(value)
+    }
+}
+impl ::std::convert::From<Handoff4>
+for OrchestrationSubscribeShellSuccessVariant7PatchHandoff {
+    fn from(value: Handoff4) -> Self {
+        Self::Handoff4(value)
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchHistoryOrigin`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchHistoryOrigin {
+    #[serde(rename = "native")]
+    Native,
+    #[serde(rename = "v1_import")]
+    V1Import,
+}
+impl ::std::fmt::Display
+for OrchestrationSubscribeShellSuccessVariant7PatchHistoryOrigin {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Native => f.write_str("native"),
+            Self::V1Import => f.write_str("v1_import"),
+        }
+    }
+}
+impl ::std::str::FromStr
+for OrchestrationSubscribeShellSuccessVariant7PatchHistoryOrigin {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "native" => Ok(Self::Native),
+            "v1_import" => Ok(Self::V1Import),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant7PatchHistoryOrigin {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7PatchHistoryOrigin {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchInteractionMode`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchInteractionMode {
+    #[serde(rename = "default")]
+    Default,
+    #[serde(rename = "plan")]
+    Plan,
+}
+impl ::std::fmt::Display
+for OrchestrationSubscribeShellSuccessVariant7PatchInteractionMode {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Default => f.write_str("default"),
+            Self::Plan => f.write_str("plan"),
+        }
+    }
+}
+impl ::std::str::FromStr
+for OrchestrationSubscribeShellSuccessVariant7PatchInteractionMode {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "default" => Ok(Self::Default),
+            "plan" => Ok(Self::Plan),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant7PatchInteractionMode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7PatchInteractionMode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchLastErrorClass`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchLastErrorClass {
+    #[serde(rename = "usage_limit")]
+    UsageLimit,
+    #[serde(rename = "provider_error")]
+    ProviderError,
+    #[serde(rename = "transport_error")]
+    TransportError,
+    #[serde(rename = "permission_error")]
+    PermissionError,
+    #[serde(rename = "validation_error")]
+    ValidationError,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl ::std::fmt::Display
+for OrchestrationSubscribeShellSuccessVariant7PatchLastErrorClass {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::UsageLimit => f.write_str("usage_limit"),
+            Self::ProviderError => f.write_str("provider_error"),
+            Self::TransportError => f.write_str("transport_error"),
+            Self::PermissionError => f.write_str("permission_error"),
+            Self::ValidationError => f.write_str("validation_error"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+impl ::std::str::FromStr
+for OrchestrationSubscribeShellSuccessVariant7PatchLastErrorClass {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "usage_limit" => Ok(Self::UsageLimit),
+            "provider_error" => Ok(Self::ProviderError),
+            "transport_error" => Ok(Self::TransportError),
+            "permission_error" => Ok(Self::PermissionError),
+            "validation_error" => Ok(Self::ValidationError),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant7PatchLastErrorClass {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7PatchLastErrorClass {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchRuntimeMode`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchRuntimeMode {
+    #[serde(rename = "approval-required")]
+    ApprovalRequired,
+    #[serde(rename = "auto-accept-edits")]
+    AutoAcceptEdits,
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "full-access")]
+    FullAccess,
+}
+impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant7PatchRuntimeMode {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ApprovalRequired => f.write_str("approval-required"),
+            Self::AutoAcceptEdits => f.write_str("auto-accept-edits"),
+            Self::Auto => f.write_str("auto"),
+            Self::FullAccess => f.write_str("full-access"),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant7PatchRuntimeMode {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "approval-required" => Ok(Self::ApprovalRequired),
+            "auto-accept-edits" => Ok(Self::AutoAcceptEdits),
+            "auto" => Ok(Self::Auto),
+            "full-access" => Ok(Self::FullAccess),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant7PatchRuntimeMode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7PatchRuntimeMode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchSettledOverride`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchSettledOverride {
+    #[serde(rename = "settled")]
+    Settled,
+    #[serde(rename = "active")]
+    Active,
+}
+impl ::std::fmt::Display
+for OrchestrationSubscribeShellSuccessVariant7PatchSettledOverride {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Settled => f.write_str("settled"),
+            Self::Active => f.write_str("active"),
+        }
+    }
+}
+impl ::std::str::FromStr
+for OrchestrationSubscribeShellSuccessVariant7PatchSettledOverride {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "settled" => Ok(Self::Settled),
+            "active" => Ok(Self::Active),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant7PatchSettledOverride {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7PatchSettledOverride {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchStatus`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant7PatchStatus {
+    #[serde(rename = "idle")]
+    Idle,
+    #[serde(rename = "preparing")]
+    Preparing,
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "starting")]
+    Starting,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "completed")]
+    Completed,
+    #[serde(rename = "interrupted")]
+    Interrupted,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "rolled_back")]
+    RolledBack,
+}
+impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant7PatchStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Idle => f.write_str("idle"),
+            Self::Preparing => f.write_str("preparing"),
+            Self::Queued => f.write_str("queued"),
+            Self::Starting => f.write_str("starting"),
+            Self::Running => f.write_str("running"),
+            Self::Waiting => f.write_str("waiting"),
+            Self::Completed => f.write_str("completed"),
+            Self::Interrupted => f.write_str("interrupted"),
+            Self::Failed => f.write_str("failed"),
+            Self::Cancelled => f.write_str("cancelled"),
+            Self::RolledBack => f.write_str("rolled_back"),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant7PatchStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "idle" => Ok(Self::Idle),
+            "preparing" => Ok(Self::Preparing),
+            "queued" => Ok(Self::Queued),
+            "starting" => Ok(Self::Starting),
+            "running" => Ok(Self::Running),
+            "waiting" => Ok(Self::Waiting),
+            "completed" => Ok(Self::Completed),
+            "interrupted" => Ok(Self::Interrupted),
+            "failed" => Ok(Self::Failed),
+            "cancelled" => Ok(Self::Cancelled),
+            "rolled_back" => Ok(Self::RolledBack),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant7PatchStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant7PatchStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchTitleRegeneration`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OrchestrationSubscribeShellSuccessVariant7PatchTitleRegeneration {
+    #[serde(rename = "requestId")]
+    pub request_id: ::std::string::String,
+    #[serde(rename = "startedAt")]
+    pub started_at: ::std::string::String,
+}
+///`OrchestrationSubscribeShellSuccessVariant8Kind`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant8Kind {
+    #[serde(rename = "thread.removed")]
+    ThreadRemoved,
+}
+impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant8Kind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ThreadRemoved => f.write_str("thread.removed"),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant8Kind {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "thread.removed" => Ok(Self::ThreadRemoved),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for OrchestrationSubscribeShellSuccessVariant8Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant8Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`OrchestrationSubscribeShellSuccessVariant8Location`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum OrchestrationSubscribeShellSuccessVariant8Location {
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "archive")]
+    Archive,
+}
+impl ::std::fmt::Display for OrchestrationSubscribeShellSuccessVariant8Location {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Active => f.write_str("active"),
+            Self::Archive => f.write_str("archive"),
+        }
+    }
+}
+impl ::std::str::FromStr for OrchestrationSubscribeShellSuccessVariant8Location {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "active" => Ok(Self::Active),
+            "archive" => Ok(Self::Archive),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for OrchestrationSubscribeShellSuccessVariant8Location {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for OrchestrationSubscribeShellSuccessVariant8Location {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`OrchestrationSubscribeThreadPayload`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct OrchestrationSubscribeThreadPayload {
@@ -1630,6 +3428,11 @@ pub struct OrchestrationSubscribeThreadPayload {
     )]
     pub accept_compact_ids: ::std::option::Option<bool>,
     #[serde(
+        rename = "acceptCompactItemBodies",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub accept_compact_item_bodies: ::std::option::Option<bool>,
+    #[serde(
         rename = "acceptCompactTurnItems",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -1640,10 +3443,25 @@ pub struct OrchestrationSubscribeThreadPayload {
     )]
     pub accept_deduped_bodies: ::std::option::Option<bool>,
     #[serde(
+        rename = "acceptDeferredTurns",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub accept_deferred_turns: ::std::option::Option<bool>,
+    #[serde(
         rename = "acceptDeferredWork",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub accept_deferred_work: ::std::option::Option<bool>,
+    #[serde(
+        rename = "acceptPrunedOffWindowMessages",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub accept_pruned_off_window_messages: ::std::option::Option<bool>,
+    #[serde(
+        rename = "acceptTextDeltas",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub accept_text_deltas: ::std::option::Option<bool>,
     #[serde(
         rename = "afterSequence",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -1867,6 +3685,16 @@ pub struct PendingBackgroundTasksItemSubtype0 {
     )]
     pub native_item_id: ::std::option::Option<::std::string::String>,
     #[serde(
+        rename = "needsUserAction",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub needs_user_action: ::std::option::Option<bool>,
+    #[serde(
+        rename = "needsUserActionAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub needs_user_action_at: ::std::option::Option<::std::string::String>,
+    #[serde(
         rename = "parentTaskId",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -1883,6 +3711,11 @@ pub struct PendingBackgroundTasksItemSubtype0 {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub source_thread_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "startedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub started_at: ::std::option::Option<::std::string::String>,
     #[serde(rename = "taskId")]
     pub task_id: ::std::string::String,
 }
@@ -1956,6 +3789,16 @@ pub struct PendingBackgroundTasksItemSubtype1 {
     )]
     pub native_item_id: ::std::option::Option<::std::string::String>,
     #[serde(
+        rename = "needsUserAction",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub needs_user_action: ::std::option::Option<bool>,
+    #[serde(
+        rename = "needsUserActionAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub needs_user_action_at: ::std::option::Option<::std::string::String>,
+    #[serde(
         rename = "parentTaskId",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -1967,6 +3810,11 @@ pub struct PendingBackgroundTasksItemSubtype1 {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub source_thread_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "startedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub started_at: ::std::option::Option<::std::string::String>,
     #[serde(rename = "taskId")]
     pub task_id: ::std::string::String,
 }
@@ -2040,6 +3888,16 @@ pub struct PendingBackgroundTasksItemSubtype2 {
     )]
     pub native_item_id: ::std::option::Option<::std::string::String>,
     #[serde(
+        rename = "needsUserAction",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub needs_user_action: ::std::option::Option<bool>,
+    #[serde(
+        rename = "needsUserActionAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub needs_user_action_at: ::std::option::Option<::std::string::String>,
+    #[serde(
         rename = "parentTaskId",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -2051,6 +3909,11 @@ pub struct PendingBackgroundTasksItemSubtype2 {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub source_thread_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "startedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub started_at: ::std::option::Option<::std::string::String>,
     #[serde(rename = "taskId")]
     pub task_id: ::std::string::String,
 }
@@ -2124,6 +3987,16 @@ pub struct PendingBackgroundTasksItemSubtype3 {
     )]
     pub native_item_id: ::std::option::Option<::std::string::String>,
     #[serde(
+        rename = "needsUserAction",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub needs_user_action: ::std::option::Option<bool>,
+    #[serde(
+        rename = "needsUserActionAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub needs_user_action_at: ::std::option::Option<::std::string::String>,
+    #[serde(
         rename = "parentTaskId",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -2135,6 +4008,11 @@ pub struct PendingBackgroundTasksItemSubtype3 {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub source_thread_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "startedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub started_at: ::std::option::Option<::std::string::String>,
     #[serde(rename = "taskId")]
     pub task_id: ::std::string::String,
 }
@@ -2209,6 +4087,16 @@ pub struct PendingBackgroundTasksItemSubtype4 {
     )]
     pub native_item_id: ::std::option::Option<::std::string::String>,
     #[serde(
+        rename = "needsUserAction",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub needs_user_action: ::std::option::Option<bool>,
+    #[serde(
+        rename = "needsUserActionAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub needs_user_action_at: ::std::option::Option<::std::string::String>,
+    #[serde(
         rename = "parentTaskId",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -2220,8 +4108,104 @@ pub struct PendingBackgroundTasksItemSubtype4 {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub source_thread_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "startedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub started_at: ::std::option::Option<::std::string::String>,
     #[serde(rename = "taskId")]
     pub task_id: ::std::string::String,
+}
+///`PendingRuntimeRequest`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct PendingRuntimeRequest {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub blocking: ::std::option::Option<bool>,
+    #[serde(rename = "createdAt")]
+    pub created_at: ::std::string::String,
+    pub id: ::std::string::String,
+    pub kind: PendingRuntimeRequestKind,
+    #[serde(rename = "userOnly", skip_serializing_if = "::std::option::Option::is_none")]
+    pub user_only: ::std::option::Option<bool>,
+}
+///`PendingRuntimeRequestKind`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum PendingRuntimeRequestKind {
+    #[serde(rename = "command")]
+    Command,
+    #[serde(rename = "file-read")]
+    FileRead,
+    #[serde(rename = "file-change")]
+    FileChange,
+    #[serde(rename = "mcp-elicitation")]
+    McpElicitation,
+    #[serde(rename = "permission")]
+    Permission,
+    #[serde(rename = "dynamic_tool_call")]
+    DynamicToolCall,
+    #[serde(rename = "user_input")]
+    UserInput,
+    #[serde(rename = "auth_refresh")]
+    AuthRefresh,
+}
+impl ::std::fmt::Display for PendingRuntimeRequestKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Command => f.write_str("command"),
+            Self::FileRead => f.write_str("file-read"),
+            Self::FileChange => f.write_str("file-change"),
+            Self::McpElicitation => f.write_str("mcp-elicitation"),
+            Self::Permission => f.write_str("permission"),
+            Self::DynamicToolCall => f.write_str("dynamic_tool_call"),
+            Self::UserInput => f.write_str("user_input"),
+            Self::AuthRefresh => f.write_str("auth_refresh"),
+        }
+    }
+}
+impl ::std::str::FromStr for PendingRuntimeRequestKind {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "command" => Ok(Self::Command),
+            "file-read" => Ok(Self::FileRead),
+            "file-change" => Ok(Self::FileChange),
+            "mcp-elicitation" => Ok(Self::McpElicitation),
+            "permission" => Ok(Self::Permission),
+            "dynamic_tool_call" => Ok(Self::DynamicToolCall),
+            "user_input" => Ok(Self::UserInput),
+            "auth_refresh" => Ok(Self::AuthRefresh),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for PendingRuntimeRequestKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for PendingRuntimeRequestKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 ///`PermissionsEntry`
 #[derive(
@@ -3700,26 +5684,26 @@ for ProjectsMutateSuccessProjectIconVariant1Kind {
 ///`PullRequests`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(transparent)]
-pub struct PullRequests(pub ::std::vec::Vec<PullRequestsItem>);
+pub struct PullRequests(pub ::std::vec::Vec<PullRequestsEntry>);
 impl ::std::ops::Deref for PullRequests {
-    type Target = ::std::vec::Vec<PullRequestsItem>;
-    fn deref(&self) -> &::std::vec::Vec<PullRequestsItem> {
+    type Target = ::std::vec::Vec<PullRequestsEntry>;
+    fn deref(&self) -> &::std::vec::Vec<PullRequestsEntry> {
         &self.0
     }
 }
-impl ::std::convert::From<PullRequests> for ::std::vec::Vec<PullRequestsItem> {
+impl ::std::convert::From<PullRequests> for ::std::vec::Vec<PullRequestsEntry> {
     fn from(value: PullRequests) -> Self {
         value.0
     }
 }
-impl ::std::convert::From<::std::vec::Vec<PullRequestsItem>> for PullRequests {
-    fn from(value: ::std::vec::Vec<PullRequestsItem>) -> Self {
+impl ::std::convert::From<::std::vec::Vec<PullRequestsEntry>> for PullRequests {
+    fn from(value: ::std::vec::Vec<PullRequestsEntry>) -> Self {
         Self(value)
     }
 }
-///`PullRequestsItem`
+///`PullRequestsEntry`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct PullRequestsItem {
+pub struct PullRequestsEntry {
     #[serde(
         rename = "endedWatch",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -3737,14 +5721,14 @@ pub struct PullRequestsItem {
     pub repository_web_url: ::std::option::Option<::std::string::String>,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub snapshot: ::std::option::Option<Snapshot>,
-    pub source: PullRequestsItemSource,
+    pub source: PullRequestsEntrySource,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub stack: ::std::option::Option<Stack>,
     pub url: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub watch: ::std::option::Option<EndedWatch>,
 }
-///`PullRequestsItemSource`
+///`PullRequestsEntrySource`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -3757,7 +5741,7 @@ pub struct PullRequestsItem {
     PartialEq,
     PartialOrd
 )]
-pub enum PullRequestsItemSource {
+pub enum PullRequestsEntrySource {
     #[serde(rename = "manual")]
     Manual,
     #[serde(rename = "created")]
@@ -3769,7 +5753,7 @@ pub enum PullRequestsItemSource {
     #[serde(rename = "stack-dismissed")]
     StackDismissed,
 }
-impl ::std::fmt::Display for PullRequestsItemSource {
+impl ::std::fmt::Display for PullRequestsEntrySource {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Manual => f.write_str("manual"),
@@ -3780,7 +5764,7 @@ impl ::std::fmt::Display for PullRequestsItemSource {
         }
     }
 }
-impl ::std::str::FromStr for PullRequestsItemSource {
+impl ::std::str::FromStr for PullRequestsEntrySource {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -3795,7 +5779,7 @@ impl ::std::str::FromStr for PullRequestsItemSource {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for PullRequestsItemSource {
+impl ::std::convert::TryFrom<&str> for PullRequestsEntrySource {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -3803,7 +5787,7 @@ impl ::std::convert::TryFrom<&str> for PullRequestsItemSource {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for PullRequestsItemSource {
+impl ::std::convert::TryFrom<::std::string::String> for PullRequestsEntrySource {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -4350,6 +6334,11 @@ impl ::std::convert::From<::std::vec::Vec<ThreadsEntry>> for Threads {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct ThreadsEntry {
     #[serde(
+        rename = "activeOrderAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub active_order_at: ::std::option::Option<::std::string::String>,
+    #[serde(
         rename = "activeOrderKey",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -4416,6 +6405,10 @@ pub struct ThreadsEntry {
     pub forked_from: ThreadsEntryForkedFrom,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub goal: ::std::option::Option<Goal>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub group: ::std::option::Option<ThreadsEntryGroup>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub handoff: ::std::option::Option<ThreadsEntryHandoff>,
     #[serde(rename = "hasActionableProposedPlan")]
     pub has_actionable_proposed_plan: bool,
     #[serde(
@@ -4499,7 +6492,7 @@ pub struct ThreadsEntry {
         rename = "latestVisibleMessage",
         deserialize_with = "::std::option::Option::deserialize"
     )]
-    pub latest_visible_message: ::std::option::Option<ThreadsEntryLatestVisibleMessage>,
+    pub latest_visible_message: ::std::option::Option<LatestVisibleMessage>,
     #[serde(
         rename = "limitRecovery",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -4534,9 +6527,7 @@ pub struct ThreadsEntry {
         rename = "pendingRuntimeRequest",
         deserialize_with = "::std::option::Option::deserialize"
     )]
-    pub pending_runtime_request: ::std::option::Option<
-        ThreadsEntryPendingRuntimeRequest,
-    >,
+    pub pending_runtime_request: ::std::option::Option<PendingRuntimeRequest>,
     #[serde(
         rename = "pinOrderKey",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -4544,6 +6535,11 @@ pub struct ThreadsEntry {
     pub pin_order_key: ::std::option::Option<::std::string::String>,
     #[serde(rename = "pinnedAt", skip_serializing_if = "::std::option::Option::is_none")]
     pub pinned_at: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "projectCoordinatorThreadId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub project_coordinator_thread_id: ::std::option::Option<::std::string::String>,
     #[serde(rename = "projectId")]
     pub project_id: ::std::string::String,
     #[serde(
@@ -4560,6 +6556,11 @@ pub struct ThreadsEntry {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub pull_requests: ::std::option::Option<PullRequests>,
+    #[serde(
+        rename = "runningSubagentCount",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub running_subagent_count: ::std::option::Option<i64>,
     #[serde(rename = "runtimeMode")]
     pub runtime_mode: ThreadsEntryRuntimeMode,
     #[serde(
@@ -4591,6 +6592,11 @@ pub struct ThreadsEntry {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub title_regeneration: ::std::option::Option<ThreadsEntryTitleRegeneration>,
+    #[serde(
+        rename = "toolOverrides",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub tool_overrides: ::std::option::Option<ToolOverrides>,
     #[serde(
         rename = "unsettledAt",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -4944,6 +6950,42 @@ for ThreadsEntryForkedFromVariant1Type {
         value.parse()
     }
 }
+///`ThreadsEntryGroup`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct ThreadsEntryGroup {
+    pub id: ::std::string::String,
+    pub name: ::std::string::String,
+}
+///`ThreadsEntryHandoff`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum ThreadsEntryHandoff {
+    Handoff(Handoff),
+    Handoff2(Handoff2),
+    Handoff3(Handoff3),
+    Handoff4(Handoff4),
+    Null,
+}
+impl ::std::convert::From<Handoff> for ThreadsEntryHandoff {
+    fn from(value: Handoff) -> Self {
+        Self::Handoff(value)
+    }
+}
+impl ::std::convert::From<Handoff2> for ThreadsEntryHandoff {
+    fn from(value: Handoff2) -> Self {
+        Self::Handoff2(value)
+    }
+}
+impl ::std::convert::From<Handoff3> for ThreadsEntryHandoff {
+    fn from(value: Handoff3) -> Self {
+        Self::Handoff3(value)
+    }
+}
+impl ::std::convert::From<Handoff4> for ThreadsEntryHandoff {
+    fn from(value: Handoff4) -> Self {
+        Self::Handoff4(value)
+    }
+}
 ///`ThreadsEntryHistoryOrigin`
 #[derive(
     ::serde::Deserialize,
@@ -5118,167 +7160,6 @@ impl ::std::convert::TryFrom<&str> for ThreadsEntryLastErrorClass {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryLastErrorClass {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-///`ThreadsEntryLatestVisibleMessage`
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct ThreadsEntryLatestVisibleMessage {
-    pub id: ::std::string::String,
-    pub role: ThreadsEntryLatestVisibleMessageRole,
-    pub text: ::std::string::String,
-    #[serde(rename = "updatedAt")]
-    pub updated_at: ::std::string::String,
-}
-///`ThreadsEntryLatestVisibleMessageRole`
-#[derive(
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd
-)]
-pub enum ThreadsEntryLatestVisibleMessageRole {
-    #[serde(rename = "user")]
-    User,
-    #[serde(rename = "assistant")]
-    Assistant,
-    #[serde(rename = "system")]
-    System,
-}
-impl ::std::fmt::Display for ThreadsEntryLatestVisibleMessageRole {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::User => f.write_str("user"),
-            Self::Assistant => f.write_str("assistant"),
-            Self::System => f.write_str("system"),
-        }
-    }
-}
-impl ::std::str::FromStr for ThreadsEntryLatestVisibleMessageRole {
-    type Err = self::error::ConversionError;
-    fn from_str(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "user" => Ok(Self::User),
-            "assistant" => Ok(Self::Assistant),
-            "system" => Ok(Self::System),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str> for ThreadsEntryLatestVisibleMessageRole {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String>
-for ThreadsEntryLatestVisibleMessageRole {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-///`ThreadsEntryPendingRuntimeRequest`
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct ThreadsEntryPendingRuntimeRequest {
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub blocking: ::std::option::Option<bool>,
-    #[serde(rename = "createdAt")]
-    pub created_at: ::std::string::String,
-    pub id: ::std::string::String,
-    pub kind: ThreadsEntryPendingRuntimeRequestKind,
-    #[serde(rename = "userOnly", skip_serializing_if = "::std::option::Option::is_none")]
-    pub user_only: ::std::option::Option<bool>,
-}
-///`ThreadsEntryPendingRuntimeRequestKind`
-#[derive(
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd
-)]
-pub enum ThreadsEntryPendingRuntimeRequestKind {
-    #[serde(rename = "command")]
-    Command,
-    #[serde(rename = "file-read")]
-    FileRead,
-    #[serde(rename = "file-change")]
-    FileChange,
-    #[serde(rename = "mcp-elicitation")]
-    McpElicitation,
-    #[serde(rename = "permission")]
-    Permission,
-    #[serde(rename = "dynamic_tool_call")]
-    DynamicToolCall,
-    #[serde(rename = "user_input")]
-    UserInput,
-    #[serde(rename = "auth_refresh")]
-    AuthRefresh,
-}
-impl ::std::fmt::Display for ThreadsEntryPendingRuntimeRequestKind {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Command => f.write_str("command"),
-            Self::FileRead => f.write_str("file-read"),
-            Self::FileChange => f.write_str("file-change"),
-            Self::McpElicitation => f.write_str("mcp-elicitation"),
-            Self::Permission => f.write_str("permission"),
-            Self::DynamicToolCall => f.write_str("dynamic_tool_call"),
-            Self::UserInput => f.write_str("user_input"),
-            Self::AuthRefresh => f.write_str("auth_refresh"),
-        }
-    }
-}
-impl ::std::str::FromStr for ThreadsEntryPendingRuntimeRequestKind {
-    type Err = self::error::ConversionError;
-    fn from_str(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "command" => Ok(Self::Command),
-            "file-read" => Ok(Self::FileRead),
-            "file-change" => Ok(Self::FileChange),
-            "mcp-elicitation" => Ok(Self::McpElicitation),
-            "permission" => Ok(Self::Permission),
-            "dynamic_tool_call" => Ok(Self::DynamicToolCall),
-            "user_input" => Ok(Self::UserInput),
-            "auth_refresh" => Ok(Self::AuthRefresh),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str> for ThreadsEntryPendingRuntimeRequestKind {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String>
-for ThreadsEntryPendingRuntimeRequestKind {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -5502,6 +7383,18 @@ pub struct ThreadsEntryTitleRegeneration {
     pub request_id: ::std::string::String,
     #[serde(rename = "startedAt")]
     pub started_at: ::std::string::String,
+}
+///`ToolOverrides`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
+pub struct ToolOverrides {
+    #[serde(
+        rename = "mcpServers",
+        default,
+        skip_serializing_if = "::std::collections::HashMap::is_empty"
+    )]
+    pub mcp_servers: ::std::collections::HashMap<::std::string::String, bool>,
+    #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
+    pub skills: ::std::collections::HashMap<::std::string::String, bool>,
 }
 ///`TrackedFolders`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
