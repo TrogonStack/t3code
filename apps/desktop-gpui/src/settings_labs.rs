@@ -1,12 +1,11 @@
-//! The Labs tab (`LabsSettingsPanel.tsx`, `LegacyFeaturesSection` in `SettingsPanels.tsx`): its
+//! The Labs tab (`LabsSettingsPanel.tsx`): its
 //! device settings, the settings scope bar's model (`settingsScope.ts`, `settingsScopeAxis.ts`),
 //! the copy links and the search entries. The panel and the pickers only draw this.
 //!
 //! Where each Labs key lives (packages/contracts/src/settings.ts):
 //! - Device settings, `client-settings.json` (`ClientSettingsSchema`): `boringSidebarEnabled`,
 //!   `boringSidebarMultilineRows`, `legacySidebarEnabled` (hidden, cleared
-//!   by the boring sidebar switch), `planModeEnabled`, `contextWindowMeterEnabled`. A device
-//!   setting ignores the scope bar.
+//!   by the boring sidebar switch). A device setting ignores the scope bar.
 //! - Server settings, environment-wide: `guestSharingEnabled`, `linkedEnvironmentsEnabled`,
 //!   `simlockDeviceHostsEnabled`. None is in `PROJECT_SCOPED_SERVER_SETTING_KEYS`, so a project
 //!   scope cannot write them.
@@ -14,10 +13,16 @@
 use crate::projects::{MachineKind, ProjectIcon};
 use crate::settings::{SearchItem, Section};
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 /// Call tokens of the Labs tab's server writes start here.
 pub const TOKEN_BASE: u64 = 1 << 44;
+
+pub fn next_token() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(TOKEN_BASE);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 /// The Labs keys of `ClientSettingsSchema`, with the schema's defaults.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,8 +30,6 @@ pub struct LabsSettings {
     pub boring_sidebar: bool,
     pub boring_multiline: bool,
     pub legacy_sidebar: bool,
-    pub plan_mode: bool,
-    pub context_meter: bool,
 }
 
 /// The document is bare or wrapped as `{"settings": {...}}` (`decodeClientSettingsJson`).
@@ -58,18 +61,14 @@ impl LabsSettings {
             boring_sidebar: flag("boringSidebarEnabled"),
             boring_multiline: flag("boringSidebarMultilineRows"),
             legacy_sidebar: flag("legacySidebarEnabled"),
-            plan_mode: flag("planModeEnabled"),
-            context_meter: flag("contextWindowMeterEnabled"),
         })
     }
 
-    pub fn entries(self) -> [(&'static str, Value); 5] {
+    pub fn entries(self) -> [(&'static str, Value); 3] {
         [
             ("boringSidebarEnabled", json!(self.boring_sidebar)),
             ("boringSidebarMultilineRows", json!(self.boring_multiline)),
             ("legacySidebarEnabled", json!(self.legacy_sidebar)),
-            ("planModeEnabled", json!(self.plan_mode)),
-            ("contextWindowMeterEnabled", json!(self.context_meter)),
         ]
     }
 
@@ -111,20 +110,23 @@ impl LabsSettings {
     }
 }
 
-/// The three environment-wide server settings of the tab.
+/// The environment-wide server switches in Labs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ServerKey {
     GuestSharing,
     LinkedEnvironments,
     SimlockHosts,
+    Workflows,
+    FastWorktreeCheckout,
 }
 
 impl ServerKey {
-    #[cfg(test)]
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 5] = [
         Self::GuestSharing,
         Self::LinkedEnvironments,
         Self::SimlockHosts,
+        Self::Workflows,
+        Self::FastWorktreeCheckout,
     ];
 
     pub fn wire(self) -> &'static str {
@@ -132,6 +134,8 @@ impl ServerKey {
             Self::GuestSharing => "guestSharingEnabled",
             Self::LinkedEnvironments => "linkedEnvironmentsEnabled",
             Self::SimlockHosts => "simlockDeviceHostsEnabled",
+            Self::Workflows => "workflowsEnabled",
+            Self::FastWorktreeCheckout => "fastWorktreeCheckout",
         }
     }
 
@@ -146,19 +150,25 @@ impl ServerKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerFlags {
     pub guest_sharing: bool,
     pub linked_environments: bool,
     pub simlock_hosts: bool,
+    pub workflows: bool,
+    pub fast_worktree_checkout: bool,
+    pub fast_worktree_checkout_supported: bool,
+    pub locked: HashSet<ServerKey>,
 }
 
 impl ServerFlags {
-    pub fn get(self, key: ServerKey) -> bool {
+    pub fn get(&self, key: ServerKey) -> bool {
         match key {
             ServerKey::GuestSharing => self.guest_sharing,
             ServerKey::LinkedEnvironments => self.linked_environments,
             ServerKey::SimlockHosts => self.simlock_hosts,
+            ServerKey::Workflows => self.workflows,
+            ServerKey::FastWorktreeCheckout => self.fast_worktree_checkout,
         }
     }
 
@@ -167,6 +177,8 @@ impl ServerFlags {
             ServerKey::GuestSharing => self.guest_sharing = enabled,
             ServerKey::LinkedEnvironments => self.linked_environments = enabled,
             ServerKey::SimlockHosts => self.simlock_hosts = enabled,
+            ServerKey::Workflows => self.workflows = enabled,
+            ServerKey::FastWorktreeCheckout => self.fast_worktree_checkout = enabled,
         }
     }
 }
@@ -230,6 +242,16 @@ const fn item(id: &'static str, title: &'static str, terms: &'static str) -> Sea
 /// The Labs tab's `searchableSetting` entries (settingsSearch.ts:458-497, 863-873).
 pub const LABS_ITEMS: &[SearchItem] = &[
     item(
+        "workflows-beta",
+        "Workflows",
+        "run multi-step workflow automation",
+    ),
+    item(
+        "worktree-fast-checkout",
+        "Fast worktree checkout",
+        "clone cache mac",
+    ),
+    item(
         "boring-sidebar",
         "Boring sidebar (group by project)",
         "beta folders project tree legacy old classic sidebar",
@@ -253,16 +275,6 @@ pub const LABS_ITEMS: &[SearchItem] = &[
         "simlock-hosts",
         "Simlock device hosts (alpha)",
         "beta alpha simlock callstack simulator emulator ios android pool lease gateway",
-    ),
-    item(
-        "legacy-plan-mode",
-        "Plan mode (legacy)",
-        "build plan composer old",
-    ),
-    item(
-        "legacy-context-window-indicator",
-        "Context window indicator (legacy)",
-        "composer meter usage tokens circle old",
     ),
 ];
 
@@ -811,7 +823,6 @@ mod tests {
     fn defaults_match_the_contract() {
         let d = LabsSettings::default();
         assert!(!d.boring_sidebar && !d.boring_multiline && !d.legacy_sidebar);
-        assert!(!d.plan_mode && !d.context_meter);
     }
 
     #[test]
@@ -1028,13 +1039,7 @@ mod tests {
         assert!(search_hits("zen").is_empty());
         assert_eq!(search_hits("simlock").first(), Some(&"simlock-hosts"));
         assert_eq!(search_hits("guest").first(), Some(&"guest-links"));
-        assert_eq!(search_hits("plan").first(), Some(&"legacy-plan-mode"));
-        assert_eq!(
-            search_hits("meter").first(),
-            Some(&"legacy-context-window-indicator")
-        );
         assert!(LABS_ITEMS.iter().all(|i| i.section == Section::Labs));
-        assert_eq!(LABS_ITEMS.len(), 7);
     }
 
     #[test]

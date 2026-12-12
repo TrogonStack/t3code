@@ -10,6 +10,7 @@ use std::path::PathBuf;
 /// RPC methods whose payload, success and error types are generated. Add a method here when the
 /// client starts calling it.
 const METHODS: &[&str] = &[
+    "orchestration.getArchivedShellSnapshot",
     "orchestration.subscribeShell",
     "orchestration.subscribeThread",
     "projects.mutate",

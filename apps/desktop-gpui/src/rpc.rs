@@ -78,6 +78,14 @@ impl Method for OrchestrationDispatchCommand {
     type Success = Value;
 }
 
+pub struct OrchestrationGetArchivedShellSnapshot;
+
+impl Method for OrchestrationGetArchivedShellSnapshot {
+    const TAG: &'static str = "orchestration.getArchivedShellSnapshot";
+    type Payload = wire::generated::OrchestrationGetArchivedShellSnapshotPayload;
+    type Success = wire::generated::OrchestrationGetArchivedShellSnapshotSuccess;
+}
+
 /// `server.updateSettings`, a unary call that carries a settings patch.
 pub struct ServerUpdateSettings;
 

@@ -1,5 +1,4 @@
-//! The Labs tab: `LabsSettingsPanel` (LabsSettingsPanel.tsx) and `LegacyFeaturesSection`
-//! (SettingsPanels.tsx:749-783) under the scope sentence (SettingsScopeSentence.tsx:45-91).
+//! The Labs tab: `LabsSettingsPanel` under the scope sentence.
 //! The panel owns its select menu, pickers and focus handles, so the other tabs stay untouched.
 
 use super::components::{group, row, section, switch};
@@ -24,12 +23,11 @@ pub enum LabsEvent {
 pub struct LabsPanel {
     actions: ActionSender,
     settings: LabsSettings,
-    flags: ServerFlags,
+    flags: Option<ServerFlags>,
     scope: Entity<ScopeBar>,
     wide: bool,
-    /// Server writes in flight: the key and the value to fall back to.
+    /// The value shown while a server write is pending.
     pending: HashMap<u64, (ServerKey, bool)>,
-    next_token: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -41,11 +39,10 @@ impl LabsPanel {
         Self {
             actions,
             settings: LabsSettings::load(),
-            flags: ServerFlags::default(),
+            flags: None,
             scope,
             wide: true,
             pending: HashMap::new(),
-            next_token: labs::TOKEN_BASE,
             _subscriptions: vec![observed],
         }
     }
@@ -64,9 +61,12 @@ impl LabsPanel {
     }
 
     /// The attached environment's flags, as the status carries them.
-    pub fn set_flags(&mut self, flags: ServerFlags, cx: &mut Context<Self>) {
-        if self.pending.is_empty() && self.flags != flags {
+    pub fn set_flags(&mut self, flags: Option<ServerFlags>, cx: &mut Context<Self>) {
+        if self.flags != flags {
             self.flags = flags;
+            if self.flags.is_none() {
+                self.pending.clear();
+            }
             cx.notify();
         }
     }
@@ -77,13 +77,13 @@ impl LabsPanel {
         if matches!(event, CallEvent::Progress(_)) {
             return;
         }
-        let Some((key, previous)) = self.pending.remove(&token) else {
+        let Some((key, requested)) = self.pending.remove(&token) else {
             return;
         };
-        if matches!(event, CallEvent::Failed(_)) {
-            self.flags.set(key, previous);
-            cx.notify();
+        if let (Some(flags), CallEvent::Done(settings)) = (&mut self.flags, event) {
+            flags.set(key, settings[key.wire()].as_bool().unwrap_or(requested));
         }
+        cx.notify();
     }
 
     fn update(&mut self, change: impl FnOnce(&mut LabsSettings), cx: &mut Context<Self>) {
@@ -99,28 +99,64 @@ impl LabsPanel {
         }
     }
 
-    /// A server switch: the write goes to the environments in scope that this app can write.
-    fn toggle_server(&mut self, key: ServerKey, cx: &mut Context<Self>) {
-        let Reach::Targets(_) = labs::reach(
-            key,
-            self.scope.read(cx).search(),
-            self.scope.read(cx).data(),
-        ) else {
-            return;
+    fn read_only_reason(&self, key: ServerKey, cx: &App) -> Option<String> {
+        let scope = self.scope.read(cx);
+        match labs::reach(key, scope.search(), scope.data()) {
+            Reach::Inert(message) => return Some(message),
+            Reach::Targets(targets) if targets.as_slice() == ["primary"] => {}
+            Reach::Targets(_) => {
+                return Some("Select the attached environment to change this setting.".into());
+            }
+        }
+        let Some(flags) = &self.flags else {
+            return Some("Connect an environment to change this setting.".into());
         };
-        let previous = self.flags.get(key);
-        let token = self.next_token;
-        self.next_token += 1;
+        if flags.locked.contains(&key) {
+            return Some("This setting is managed by your organization.".into());
+        }
+        self.pending
+            .values()
+            .any(|(pending, _)| *pending == key)
+            .then(|| "Saving".into())
+    }
+
+    fn show_fast_worktree_checkout(&self, cx: &App) -> bool {
+        let scope = self.scope.read(cx);
+        let eligible_scope = match labs::resolve(scope.search(), scope.data()) {
+            labs::Scope::All => scope
+                .data()
+                .environments
+                .iter()
+                .filter(|env| env.connected)
+                .all(|env| env.id == "primary"),
+            labs::Scope::Environment(id) => id == "primary",
+            _ => false,
+        };
+        eligible_scope
+            && self
+                .flags
+                .as_ref()
+                .is_some_and(|flags| flags.fast_worktree_checkout_supported)
+    }
+
+    fn toggle_server(&mut self, key: ServerKey, cx: &mut Context<Self>) {
+        if self.read_only_reason(key, cx).is_some()
+            || (key == ServerKey::FastWorktreeCheckout && !self.show_fast_worktree_checkout(cx))
+        {
+            return;
+        }
+        let Some(flags) = &self.flags else { return };
+        let requested = !flags.get(key);
+        let token = labs::next_token();
         let action = Action::Call {
             token,
             call: Call::UpdateSettings,
-            payload: key.patch(!previous),
+            payload: key.patch(requested),
         };
         if self.actions.try_send(action).is_err() {
             return;
         }
-        self.flags.set(key, !previous);
-        self.pending.insert(token, (key, previous));
+        self.pending.insert(token, (key, requested));
         cx.notify();
     }
 
@@ -152,20 +188,28 @@ impl LabsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity();
-        let checked = self.flags.get(key);
-        match labs::reach(
-            key,
-            self.scope.read(cx).search(),
-            self.scope.read(cx).data(),
-        ) {
-            Reach::Targets(_) => switch(
+        let checked = self
+            .pending
+            .values()
+            .find_map(|(pending, value)| (*pending == key).then_some(*value))
+            .unwrap_or_else(|| {
+                let scope = self.scope.read(cx);
+                scope
+                    .search()
+                    .machine
+                    .as_deref()
+                    .is_none_or(|id| id == "primary")
+                    && self.flags.as_ref().is_some_and(|flags| flags.get(key))
+            });
+        match self.read_only_reason(key, cx) {
+            None => switch(
                 id,
                 checked,
                 Rc::new(move |_, cx| view.update(cx, |this, cx| this.toggle_server(key, cx))),
                 window,
                 cx,
             ),
-            Reach::Inert(message) => div()
+            Some(message) => div()
                 .id((id, 1usize))
                 .opacity(0.5)
                 .tooltip(tooltip(message))
@@ -231,118 +275,97 @@ impl Render for LabsPanel {
                 .map(IntoElement::into_any_element)
                 .collect()
         };
-        let beta = group(
-            rows(vec![
-                row(
-                    "Boring sidebar (group by project)",
-                    "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.",
-                    None,
-                    switch(
-                        "settings-boring-sidebar",
-                        s.boring_checked(),
-                        {
-                            let view = cx.entity();
-                            Rc::new(move |_, cx| {
-                                view.update(cx, |this, cx| {
-                                    let checked = !this.settings.boring_checked();
-                                    this.update(|s| s.set_boring(checked), cx)
-                                })
+        let mut items = vec![
+            row(
+                "Boring sidebar (group by project)",
+                "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.",
+                None,
+                switch(
+                    "settings-boring-sidebar",
+                    s.boring_checked(),
+                    {
+                        let view = cx.entity();
+                        Rc::new(move |_, cx| {
+                            view.update(cx, |this, cx| {
+                                let checked = !this.settings.boring_checked();
+                                this.update(|s| s.set_boring(checked), cx)
                             })
-                        },
-                        window,
-                        cx,
-                    ),
-                    wide,
+                        })
+                    },
+                    window,
                     cx,
                 ),
-                row(
-                    "Two-line folder rows",
-                    "In the boring sidebar, show folder threads on two lines: the title, then the branch, pull request, and agent.",
-                    None,
-                    self.flag(
-                        "settings-boring-multiline",
-                        s.boring_multiline,
-                        |s| s.boring_multiline = !s.boring_multiline,
-                        window,
-                        cx,
-                    ),
-                    wide,
+                wide,
+                cx,
+            ),
+            row(
+                "Two-line folder rows",
+                "In the boring sidebar, show folder threads on two lines: the title, then the branch, pull request, and agent.",
+                None,
+                self.flag(
+                    "settings-boring-multiline",
+                    s.boring_multiline,
+                    |s| s.boring_multiline = !s.boring_multiline,
+                    window,
                     cx,
                 ),
-                row(
-                    "Guest links",
-                    self.linked("settings-labs-guest-links", GUEST_LINKS, cx),
-                    None,
-                    self.server_switch("settings-guest-links", ServerKey::GuestSharing, window, cx),
-                    wide,
+                wide,
+                cx,
+            ),
+            row(
+                "Guest links",
+                self.linked("settings-labs-guest-links", GUEST_LINKS, cx),
+                None,
+                self.server_switch("settings-guest-links", ServerKey::GuestSharing, window, cx),
+                wide,
+                cx,
+            ),
+            row(
+                "Linked environments",
+                self.linked("settings-labs-linked", LINKED_ENVIRONMENTS, cx),
+                None,
+                self.server_switch(
+                    "settings-linked-environments",
+                    ServerKey::LinkedEnvironments,
+                    window,
                     cx,
                 ),
-                row(
-                    "Linked environments",
-                    self.linked("settings-labs-linked", LINKED_ENVIRONMENTS, cx),
-                    None,
-                    self.server_switch(
-                        "settings-linked-environments",
-                        ServerKey::LinkedEnvironments,
-                        window,
-                        cx,
-                    ),
-                    wide,
+                wide,
+                cx,
+            ),
+            row(
+                "Simlock device hosts (alpha)",
+                self.linked("settings-labs-simlock", SIMLOCK_HOSTS, cx),
+                None,
+                self.server_switch(
+                    "settings-simlock-hosts",
+                    ServerKey::SimlockHosts,
+                    window,
                     cx,
                 ),
-                row(
-                    "Simlock device hosts (alpha)",
-                    self.linked("settings-labs-simlock", SIMLOCK_HOSTS, cx),
-                    None,
-                    self.server_switch(
-                        "settings-simlock-hosts",
-                        ServerKey::SimlockHosts,
-                        window,
-                        cx,
-                    ),
-                    wide,
-                    cx,
-                ),
-            ]),
-            cx,
-        );
-        let legacy = group(
-            rows(vec![
-                row(
-                    "Plan mode (legacy)",
-                    "Restore Build/Plan, /plan, /default, and Shift+Tab. Off uses build mode.",
-                    None,
-                    self.flag(
-                        "settings-plan-mode",
-                        s.plan_mode,
-                        |s| s.plan_mode = !s.plan_mode,
-                        window,
-                        cx,
-                    ),
-                    wide,
-                    cx,
-                ),
-                row(
-                    "Context window indicator (legacy)",
-                    "Shows context window usage as a circular indicator in the composer.",
-                    None,
-                    self.flag(
-                        "settings-context-meter",
-                        s.context_meter,
-                        |s| s.context_meter = !s.context_meter,
-                        window,
-                        cx,
-                    ),
-                    wide,
-                    cx,
-                ),
-            ]),
-            cx,
-        );
-        v_flex()
-            .w_full()
-            .gap_8()
-            .child(section("Beta", beta))
-            .child(section("Legacy", legacy))
+                wide,
+                cx,
+            ),
+            row(
+                "Workflows",
+                "Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the command palette. While off, nothing in that folder runs and runs wait until it is on again.",
+                None,
+                self.server_switch("settings-workflows", ServerKey::Workflows, window, cx),
+                wide,
+                cx,
+            ),
+        ];
+        if self.show_fast_worktree_checkout(cx) {
+            items.push(row(
+                "Fast worktree checkout",
+                "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git's normal checkout when it can't. Turning it off deletes the cache.",
+                None,
+                self.server_switch("settings-fast-worktree", ServerKey::FastWorktreeCheckout, window, cx),
+                wide,
+                cx,
+            ));
+        }
+        let beta = group(rows(items), cx);
+        v_flex().w_full().child(section("Beta", beta))
     }
 }

@@ -223,7 +223,7 @@ impl ProjectIcon {
         }
     }
 
-    fn of(project: &Project) -> Self {
+    pub(crate) fn of(project: &Project) -> Self {
         let kind = icon_kind(project).unwrap_or_else(|| {
             if is_scratch(project) {
                 IconKind::Lucide {

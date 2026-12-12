@@ -12,7 +12,7 @@ pub const TOKEN_BASE: u64 = 1 << 55;
 /// `defaultRuntimeMode`'s default (contracts/src/settings.ts).
 pub const DEFAULT_RUNTIME_MODE: &str = "full-access";
 /// `sidebarAutoSettleAfterDays`'s default, and what the switch writes when turned on.
-pub const AUTO_SETTLE_DEFAULT_DAYS: u32 = 3;
+pub const AUTO_SETTLE_DEFAULT_DAYS: u32 = 7;
 pub const AUTO_SETTLE_MIN_DAYS: u32 = 1;
 pub const AUTO_SETTLE_MAX_DAYS: u32 = 90;
 /// `MAX_SNOOZE_PRESETS`.
@@ -34,6 +34,11 @@ pub const THREADS_ITEMS: &[SearchItem] = &[
         "add-project-starts-in",
         "Add project starts in",
         "base directory folder browser path home",
+    ),
+    item(
+        "ghq-clone-layout",
+        "Clone into host folders",
+        "ghq clone destination host owner repository root layout",
     ),
     item(
         "default-model",

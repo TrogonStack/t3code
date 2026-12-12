@@ -279,6 +279,7 @@ pub struct DeviceSettings {
     pub confirm_unpin: bool,
     pub confirm_archive: bool,
     pub confirm_delete: bool,
+    pub confirm_terminal_close: bool,
     pub confirm_quit: QuitMode,
     pub language: Language,
     pub time_format: TimeFormat,
@@ -302,6 +303,7 @@ impl Default for DeviceSettings {
             confirm_unpin: false,
             confirm_archive: false,
             confirm_delete: true,
+            confirm_terminal_close: true,
             confirm_quit: QuitMode::Hold,
             language: Language::DEFAULT,
             time_format: TimeFormat::Locale,
@@ -349,6 +351,7 @@ impl DeviceSettings {
             confirm_unpin: flag("confirmThreadUnpin", defaults.confirm_unpin),
             confirm_archive: flag("confirmThreadArchive", defaults.confirm_archive),
             confirm_delete: flag("confirmThreadDelete", defaults.confirm_delete),
+            confirm_terminal_close: flag("confirmTerminalClose", defaults.confirm_terminal_close),
             // A legacy boolean decodes `true` to hold and `false` to direct.
             confirm_quit: match map.get("confirmQuit") {
                 Some(Value::Bool(true)) => QuitMode::Hold,
@@ -399,6 +402,7 @@ impl DeviceSettings {
             ("confirmThreadUnpin", json!(self.confirm_unpin)),
             ("confirmThreadArchive", json!(self.confirm_archive)),
             ("confirmThreadDelete", json!(self.confirm_delete)),
+            ("confirmTerminalClose", json!(self.confirm_terminal_close)),
             ("confirmQuit", json!(self.confirm_quit.wire())),
             ("timestampFormat", json!(self.time_format.wire())),
             ("composerRichTextEnabled", json!(self.composer_rich_text)),
@@ -572,6 +576,10 @@ impl DeviceSettings {
             (
                 self.confirm_archive != d.confirm_archive,
                 "Archive confirmation",
+            ),
+            (
+                self.confirm_terminal_close != d.confirm_terminal_close,
+                "Terminal close confirmation",
             ),
             (
                 self.confirm_delete != d.confirm_delete,
@@ -840,6 +848,12 @@ pub const GENERAL_ITEMS: &[SearchItem] = &[
         false,
     ),
     item(
+        "terminal-close-confirmation",
+        "Terminal close confirmation",
+        "ask before delete stop process shell console history",
+        false,
+    ),
+    item(
         "quit-confirmation",
         "Quit shortcut",
         "confirmation desktop app exit direct hold double click press twice",
@@ -906,6 +920,7 @@ pub fn searchable() -> &'static [SearchItem] {
             .chain(crate::settings_voice::VOICE_ITEMS)
             .chain(crate::settings_browser::BROWSER_ITEMS)
             .chain(crate::settings_snapshot::SNAPSHOT_ITEMS)
+            .chain(crate::settings_archive::ITEMS)
             .copied()
             .collect()
     })
@@ -994,6 +1009,7 @@ mod tests {
             confirm_unpin: true,
             confirm_archive: true,
             confirm_delete: false,
+            confirm_terminal_close: false,
             confirm_quit: QuitMode::DoubleClick,
             language: Language::Locale(6),
             time_format: TimeFormat::Hour24,
@@ -1227,7 +1243,8 @@ mod tests {
             [
                 "unpin-confirmation",
                 "archive-confirmation",
-                "delete-confirmation"
+                "delete-confirmation",
+                "terminal-close-confirmation"
             ]
         );
         assert_eq!(ids("sidebar manual"), ["project-order"]);

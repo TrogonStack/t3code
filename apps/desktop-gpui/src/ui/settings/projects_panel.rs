@@ -9,7 +9,9 @@ use super::components::{
     tab_stop,
 };
 use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
-use super::devices_panel::widgets::{Variant, button, dialog_of, note, problem, xs_button};
+use super::devices_panel::widgets::{
+    Variant, button, dialog_of, note, problem, warning, xs_button,
+};
 use super::model_chips::{ChipCtx, ChipHost, Chips};
 use super::scope_pickers::ScopeBar;
 use super::secret_field::sm_field;
@@ -73,6 +75,13 @@ struct Removal {
     whole_group: bool,
 }
 
+struct ProjectFileRead {
+    environment_id: String,
+    root: String,
+    pending: Option<u64>,
+    invalid: bool,
+}
+
 const DIALOG_WIDTH: f32 = 512.;
 const INFO: &str =
     "Can't find a setting? Keep this project picked above and hop to any other settings page.";
@@ -117,7 +126,7 @@ pub struct ProjectsPanel {
     error: Option<String>,
     /// The members the removal confirmation asks about.
     confirm: Option<Vec<Member>>,
-    next_token: u64,
+    project_file: Option<ProjectFileRead>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -180,7 +189,7 @@ impl ProjectsPanel {
             removal: None,
             error: None,
             confirm: None,
-            next_token: model::TOKEN_BASE,
+            project_file: None,
             _subscriptions: subscriptions,
         }
     }
@@ -239,6 +248,7 @@ impl ProjectsPanel {
         self.menu = None;
         let _ = self.chips.close();
         self.error = None;
+        self.project_file = None;
         self.seeded = None;
         self.grouping = DeviceSettings::grouping_overrides();
         self.global_grouping = DeviceSettings::load().project_grouping;
@@ -282,9 +292,40 @@ impl ProjectsPanel {
         self.groups().find(|entry| entry.scope_key() == key)
     }
 
+    fn read_project_file(&mut self, entry: &ProjectEntry, cx: &App) {
+        if self.environment_id.is_empty()
+            || self
+                .scope
+                .read(cx)
+                .search()
+                .machine
+                .as_deref()
+                .is_some_and(|id| id != "primary")
+        {
+            self.project_file = None;
+            return;
+        }
+        if self.project_file.as_ref().is_some_and(|read| {
+            read.environment_id == self.environment_id && read.root == entry.root
+        }) {
+            return;
+        }
+        let token = model::next_token();
+        let action = Action::Call {
+            token,
+            call: Call::ReadFile,
+            payload: json!({"cwd": entry.root, "relativePath": "t3.json", "allowMissing": true}),
+        };
+        self.project_file = Some(ProjectFileRead {
+            environment_id: self.environment_id.clone(),
+            root: entry.root.clone(),
+            pending: self.actions.try_send(action).is_ok().then_some(token),
+            invalid: false,
+        });
+    }
+
     fn send(&mut self, project_id: &str, payload: Value, failure: &str) -> Option<u64> {
-        let token = self.next_token;
-        self.next_token += 1;
+        let token = model::next_token();
         let action = Action::Call {
             token,
             call: Call::ProjectsMutate,
@@ -319,6 +360,16 @@ impl ProjectsPanel {
     }
 
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        if let Some(read) = self.project_file.as_mut()
+            && read.pending == Some(token)
+        {
+            if !matches!(event, CallEvent::Progress(_)) {
+                read.pending = None;
+                read.invalid = matches!(&event, CallEvent::Done(value) if model::project_file_is_invalid(value));
+                cx.notify();
+            }
+            return;
+        }
         if !matches!(event, CallEvent::Progress(_))
             && self
                 .chips
@@ -920,6 +971,7 @@ impl Render for ProjectsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wanted = self.scope.read(cx).search().project.clone();
         let Some(key) = wanted else {
+            self.project_file = None;
             let theme = Tokens::of(cx);
             let rows: Vec<AnyElement> = self
                 .groups()
@@ -947,11 +999,13 @@ impl Render for ProjectsPanel {
             .find(|entry| entry.scope_key() == key)
             .cloned()
         else {
+            self.project_file = None;
             return div()
                 .px_4()
                 .child(note("This project is no longer available.", cx))
                 .into_any_element();
         };
+        self.read_project_file(&entry, cx);
         let editable = !entry.members.is_empty();
         self.detail(entry, editable, window, cx)
     }
@@ -985,8 +1039,7 @@ impl ChipHost for ProjectsPanel {
     }
 
     fn chip_call(&mut self, payload: Value) -> Option<u64> {
-        let token = self.next_token;
-        self.next_token += 1;
+        let token = model::next_token();
         let action = Action::Call {
             token,
             call: Call::UpdateSettings,

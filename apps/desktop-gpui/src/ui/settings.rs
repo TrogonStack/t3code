@@ -1,9 +1,11 @@
 //! The web's Settings route (`_chat.settings.tsx`) as an `AppRouteModal`, with its section
 //! navigation (`SettingsSidebarNav.tsx`) and the General tab (`GeneralSettingsPanel`).
 
+mod about_panel;
 mod appearance_panel;
 mod appearance_themes;
 mod appearance_typography;
+mod archive_panel;
 mod components;
 pub(crate) mod confirm_dialog;
 mod connections_panel;
@@ -34,6 +36,7 @@ use crate::settings::{
 };
 use appearance_panel::AppearancePanel;
 use appearance_typography::AppearanceTypography;
+use archive_panel::ArchivePanel;
 use components::{
     HoverHandler, KeyHandler, Menu, PickHandler, SelectTrigger, close_button, disclosure,
     ghost_button, group, reset_button, row, section, select_menu, select_menu_checked, switch,
@@ -216,6 +219,7 @@ pub struct SettingsDialog {
     triggers: [FocusHandle; Pick::ALL.len()],
     /// `AdvancedSettings`' local `open` state: not persisted, closed again on leaving the tab.
     advanced_open: bool,
+    about: Entity<about_panel::AboutPanel>,
     diffs: Entity<DiffsPanel>,
     appearance: Entity<AppearancePanel>,
     typography: Entity<AppearanceTypography>,
@@ -233,6 +237,7 @@ pub struct SettingsDialog {
     projects: Entity<ProjectsPanel>,
     keybindings: Entity<KeybindingsPanel>,
     snapshot: Entity<SnapShotPanel>,
+    archive: Entity<ArchivePanel>,
     scope: Entity<ScopeBar>,
     confirm_restore: bool,
     scroll: ScrollHandle,
@@ -293,6 +298,15 @@ impl SettingsDialog {
         });
         let secrets = cx.new(|cx| SecretsPanel::new(actions.clone(), scope.clone(), window, cx));
         let connections = cx.new(ConnectionsPanel::new);
+        let about = cx.new(|_| about_panel::AboutPanel::new());
+        cx.subscribe(&about, |_, _, notice: &Notice, cx| {
+            cx.emit(Notice {
+                title: notice.title.clone(),
+                description: notice.description.clone(),
+                error: notice.error,
+            });
+        })
+        .detach();
         cx.subscribe(&connections, |_, _, notice: &Notice, cx| {
             cx.emit(Notice {
                 title: notice.title.clone(),
@@ -308,6 +322,15 @@ impl SettingsDialog {
             cx.new(|cx| KeybindingsPanel::new(actions.clone(), scope.clone(), window, cx));
         let scheduled_tasks =
             cx.new(|cx| ScheduledTasksPanel::new(actions.clone(), scope.clone(), window, cx));
+        let archive = cx.new(|cx| ArchivePanel::new(actions.clone(), scope.clone(), cx));
+        cx.subscribe(&archive, |_, _, notice: &Notice, cx| {
+            cx.emit(Notice {
+                title: notice.title.clone(),
+                description: notice.description.clone(),
+                error: notice.error,
+            });
+        })
+        .detach();
         let labs = cx.new(|cx| LabsPanel::new(actions, scope.clone(), cx));
         let labs_events =
             cx.subscribe_in(&labs, window, |this, _, event: &LabsEvent, window, cx| {
@@ -342,6 +365,7 @@ impl SettingsDialog {
             menu: None,
             triggers: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             advanced_open: false,
+            about,
             diffs: cx.new(DiffsPanel::new),
             appearance: cx.new(AppearancePanel::new),
             typography: cx.new(|cx| AppearanceTypography::new(window, cx)),
@@ -359,6 +383,7 @@ impl SettingsDialog {
             projects,
             keybindings,
             snapshot: cx.new(SnapShotPanel::new),
+            archive,
             scope,
             confirm_restore: false,
             scroll: ScrollHandle::new(),
@@ -372,11 +397,18 @@ impl SettingsDialog {
         self.open
     }
 
+    pub(super) fn confirm_terminal_close(&self) -> bool {
+        self.settings.confirm_terminal_close
+    }
+
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             return;
         }
         self.open = true;
+        self.archive.update(cx, |panel, cx| {
+            panel.set_active(self.section == Section::Archived, cx)
+        });
         self.previous_focus = window.focused(cx);
         self.settings = DeviceSettings::load();
         self.diffs.update(cx, |panel, cx| panel.reload(cx));
@@ -413,11 +445,22 @@ impl SettingsDialog {
             return;
         }
         self.open = false;
+        self.archive
+            .update(cx, |panel, cx| panel.set_active(false, cx));
         self.clear_search(window, cx);
         if let Some(previous) = self.previous_focus.take() {
             window.focus(&previous, cx);
         }
         cx.notify();
+    }
+
+    pub fn set_about_policy(
+        &mut self,
+        managed_policy: Option<crate::providers::ManagedPolicy>,
+        cx: &mut Context<Self>,
+    ) {
+        self.about
+            .update(cx, |panel, cx| panel.set_policy(managed_policy, cx));
     }
 
     /// The scope bar's data and the attached environment's Labs flags.
@@ -428,9 +471,11 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         self.scope.update(cx, |bar, cx| bar.set_data(data, cx));
-        if let Some(flags) = flags {
-            self.labs.update(cx, |panel, cx| panel.set_flags(flags, cx));
-        }
+        self.labs.update(cx, |panel, cx| panel.set_flags(flags, cx));
+    }
+
+    pub fn clear_labs_flags(&mut self, cx: &mut Context<Self>) {
+        self.labs.update(cx, |panel, cx| panel.set_flags(None, cx));
     }
 
     pub fn on_labs_call(
@@ -450,6 +495,44 @@ impl SettingsDialog {
     ) {
         self.scheduled_tasks
             .update(cx, |panel, cx| panel.set_projects(projects, cx));
+    }
+
+    pub fn set_archive_projects(
+        &mut self,
+        projects: crate::settings_scheduled_tasks::ProjectsByEnvironment,
+        cx: &mut Context<Self>,
+    ) {
+        self.archive
+            .update(cx, |panel, cx| panel.set_projects(projects, cx));
+    }
+
+    pub fn on_archive_call(
+        &mut self,
+        token: u64,
+        event: crate::status::CallEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.archive
+            .update(cx, |panel, cx| panel.on_call(token, event, cx));
+    }
+
+    pub fn archive_changed(
+        &mut self,
+        environment: &str,
+        change: &crate::settings_archive::Change,
+        cx: &mut Context<Self>,
+    ) {
+        self.archive
+            .update(cx, |panel, cx| panel.invalidate(environment, change, cx));
+    }
+
+    pub fn archive_disconnected(&mut self, environment: &str, cx: &mut Context<Self>) {
+        self.archive
+            .update(cx, |panel, cx| panel.disconnected(environment, cx));
+    }
+
+    pub fn archive_reconnected(&mut self, cx: &mut Context<Self>) {
+        self.archive.update(cx, |panel, cx| panel.sync_scope(cx));
     }
 
     pub fn set_scheduled_tasks_editor_data(
@@ -760,6 +843,9 @@ impl SettingsDialog {
         self.section = section;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.scope.update(cx, |bar, cx| bar.reset(window, cx));
+        self.archive.update(cx, |panel, cx| {
+            panel.set_active(section == Section::Archived, cx)
+        });
         match section {
             Section::Diffs => self.diffs.update(cx, |p, cx| p.reload(cx)),
             Section::Appearance => {
@@ -787,6 +873,12 @@ impl SettingsDialog {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .archive
+            .update(cx, |panel, cx| panel.cancel_confirmation(cx))
+        {
+            return;
+        }
         if self.scope.update(cx, |bar, cx| bar.close_menu(cx)) {
             return;
         }
@@ -1032,6 +1124,9 @@ impl Render for SettingsDialog {
         let connections = self
             .connections
             .update(cx, |panel, cx| panel.overlay(window, cx));
+        let archive = self
+            .archive
+            .update(cx, |panel, cx| panel.overlay(window, cx));
         div()
             .absolute()
             .inset_0()
@@ -1082,8 +1177,9 @@ impl Render for SettingsDialog {
                                     .id("settings-scroll")
                                     .flex_1()
                                     .min_h_0()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.scroll)
+                                    .when(self.section != Section::Archived, |scroll| {
+                                        scroll.overflow_y_scroll().track_scroll(&self.scroll)
+                                    })
                                     .child(body),
                             ),
                         ),
@@ -1098,6 +1194,7 @@ impl Render for SettingsDialog {
             .children(projects)
             .children(browser)
             .children(snapshot)
+            .children(archive)
             .into_any_element()
     }
 }
@@ -1468,6 +1565,23 @@ impl SettingsDialog {
     /// `SettingsPageContainer`: `max-w-4xl px-6 pt-6 pb-12 gap-8`.
     fn body(&self, content_width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let wide = content_width >= ROW_WIDE + 48.;
+        if self.section == Section::Archived {
+            self.archive
+                .update(cx, |panel, cx| panel.set_wide(wide, cx));
+            return v_flex()
+                .size_full()
+                .items_center()
+                .child(
+                    v_flex()
+                        .size_full()
+                        .max_w(px(CONTENT_MAX))
+                        .pt_6()
+                        .gap_8()
+                        .child(div().px_6().child(self.scope.clone()))
+                        .child(self.archive.clone()),
+                )
+                .into_any_element();
+        }
         let panel = if self.section == Section::General {
             self.general(wide, window, cx)
         } else if self.section == Section::Chat {
@@ -1540,6 +1654,9 @@ impl SettingsDialog {
             self.snapshot
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));
             vec![self.snapshot.clone().into_any_element()]
+        } else if self.section == Section::About {
+            self.about.update(cx, |panel, cx| panel.set_wide(wide, cx));
+            vec![self.about.clone().into_any_element()]
         } else {
             Vec::new()
         };
@@ -2050,6 +2167,26 @@ impl SettingsDialog {
                         "settings-delete-confirmation",
                         s.confirm_delete,
                         |s| s.confirm_delete = !s.confirm_delete,
+                        window,
+                        cx,
+                    ),
+                    wide,
+                    cx,
+                ),
+                row(
+                    "Terminal close confirmation",
+                    "Ask before closing terminals and stopping their running processes.",
+                    self.reset(
+                        "settings-reset-terminal-close-confirmation",
+                        s.confirm_terminal_close != d.confirm_terminal_close,
+                        |s, d| s.confirm_terminal_close = d.confirm_terminal_close,
+                        window,
+                        cx,
+                    ),
+                    self.flag(
+                        "settings-terminal-close-confirmation",
+                        s.confirm_terminal_close,
+                        |s| s.confirm_terminal_close = !s.confirm_terminal_close,
                         window,
                         cx,
                     ),

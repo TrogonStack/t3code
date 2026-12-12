@@ -3,14 +3,15 @@
 //! `ChatView.logic.ts`, `ComposerModelEffort.tsx`). Decoded by hand from `server.getConfig`,
 //! which the generated wire types do not cover.
 
+use crate::settings_models::{self, CustomModel, ProviderModel};
 use crate::strip::Defaults;
 use crate::usage::Limits;
 use crate::usage_limits::Native;
 use crate::usage_prices::{Price, Snapshot};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const DEFAULT_ENABLED_OFF_DRIVERS: &[&str] = &[
     "cursor",
@@ -89,7 +90,7 @@ where
         .collect())
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Choice {
     id: String,
@@ -100,7 +101,7 @@ struct Choice {
     description: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(
     tag = "type",
     rename_all = "lowercase",
@@ -128,7 +129,7 @@ enum Descriptor {
     },
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Capabilities {
     #[serde(default, deserialize_with = "lenient")]
@@ -297,6 +298,8 @@ struct Settings {
     #[serde(default)]
     provider_instances: HashMap<String, InstanceConfig>,
     #[serde(default)]
+    provider_model_preferences: Option<HashMap<String, settings_models::ModelPreferences>>,
+    #[serde(default)]
     project_settings_overrides: HashMap<String, ProjectOverride>,
     #[serde(default)]
     default_model_selection: Option<Selection>,
@@ -318,6 +321,10 @@ struct Settings {
     guest_sharing_enabled: bool,
     #[serde(default)]
     linked_environments_enabled: bool,
+    #[serde(default)]
+    workflows_enabled: bool,
+    #[serde(default)]
+    fast_worktree_checkout: bool,
 }
 
 #[derive(Deserialize)]
@@ -330,6 +337,8 @@ struct Config {
     available_editors: Vec<String>,
     #[serde(default, deserialize_with = "lenient_option")]
     environment: Option<EnvironmentConfig>,
+    #[serde(default, rename = "managedPolicy", deserialize_with = "lenient_option")]
+    managed_policy: Option<ManagedPolicy>,
 }
 
 #[derive(Default, Deserialize)]
@@ -350,12 +359,41 @@ struct EnvironmentCapabilities {
     usage_model_aliases: bool,
     #[serde(default, rename = "serverBrowser")]
     server_browser: bool,
+    #[serde(default, rename = "fastWorktreeCheckout")]
+    fast_worktree_checkout: bool,
+    #[serde(default, rename = "worktreesDirectory")]
+    worktrees_directory: bool,
+    #[serde(default, rename = "settledWorktreeCleanup")]
+    settled_worktree_cleanup: bool,
+    #[serde(default, rename = "storageCleanupRun")]
+    storage_cleanup_run: bool,
 }
 
 #[derive(Deserialize)]
 struct FileAttachments {
     #[serde(rename = "maxUploadBytes")]
     max_upload_bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedPolicy {
+    pub organization: String,
+    pub support_url: Option<String>,
+    #[serde(default)]
+    locked_settings: Vec<String>,
+    limits: Option<ManagedPolicyLimits>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+struct ManagedPolicyLimits {
+    telemetry: Option<bool>,
+}
+
+impl ManagedPolicy {
+    pub fn telemetry_disabled(&self) -> bool {
+        self.limits.as_ref().and_then(|limits| limits.telemetry) == Some(false)
+    }
 }
 
 /// The provider snapshots and settings of one environment.
@@ -370,6 +408,14 @@ pub struct Catalog {
     usage_model_aliases: bool,
     /// `environment.capabilities.serverBrowser`: the server runs browser tabs and owns profile data.
     server_browser: bool,
+    /// `environment.capabilities.worktreesDirectory`.
+    worktrees_directory: bool,
+    /// `environment.capabilities.settledWorktreeCleanup`.
+    settled_worktree_cleanup: bool,
+    /// `environment.capabilities.storageCleanupRun`.
+    storage_cleanup_run: bool,
+    pub managed_policy: Option<ManagedPolicy>,
+    fast_worktree_checkout_supported: bool,
     /// The Devices tab's keys.
     devices: crate::settings_devices::DeviceConfig,
     /// The Source control tab's keys.
@@ -387,6 +433,8 @@ pub struct InstanceRow {
     pub enabled: bool,
     pub status: String,
     pub message: Option<String>,
+    /// The provider snapshot's models, for the Providers tab's Models section.
+    pub models: Vec<ProviderModel>,
 }
 
 /// The two-letter instance chip at the icon's bottom-right.
@@ -491,6 +539,7 @@ impl Catalog {
             settings,
             available_editors,
             environment,
+            managed_policy,
         } = serde_json::from_value(value).map_err(|error| error.to_string())?;
         Ok(Self {
             providers,
@@ -499,12 +548,25 @@ impl Catalog {
             devices,
             source_control,
             secrets,
+            managed_policy,
             usage_model_aliases: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.usage_model_aliases),
             server_browser: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.server_browser),
+            fast_worktree_checkout_supported: environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.fast_worktree_checkout),
+            worktrees_directory: environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.worktrees_directory),
+            settled_worktree_cleanup: environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.settled_worktree_cleanup),
+            storage_cleanup_run: environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.storage_cleanup_run),
             max_file_upload_bytes: environment
                 .and_then(|environment| environment.capabilities.file_attachments)
                 .map(|files| files.max_upload_bytes),
@@ -577,6 +639,21 @@ impl Catalog {
         self.server_browser
     }
 
+    /// Whether the attached environment supports custom worktree directory (`capabilities.worktreesDirectory`).
+    pub fn worktrees_directory(&self) -> bool {
+        self.worktrees_directory
+    }
+
+    /// Whether the attached environment supports settled worktree cleanup (`capabilities.settledWorktreeCleanup`).
+    pub fn settled_worktree_cleanup(&self) -> bool {
+        self.settled_worktree_cleanup
+    }
+
+    /// Whether the attached environment supports storage cleanup run (`capabilities.storageCleanupRun`).
+    pub fn storage_cleanup_run(&self) -> bool {
+        self.storage_cleanup_run
+    }
+
     /// The attached environment's secret providers.
     pub fn secrets(&self) -> &crate::settings_secrets::Config {
         &self.secrets
@@ -588,6 +665,17 @@ impl Catalog {
             guest_sharing: self.settings.guest_sharing_enabled,
             linked_environments: self.settings.linked_environments_enabled,
             simlock_hosts: self.settings.simlock_device_hosts_enabled,
+            workflows: self.settings.workflows_enabled,
+            fast_worktree_checkout: self.settings.fast_worktree_checkout,
+            fast_worktree_checkout_supported: self.fast_worktree_checkout_supported,
+            locked: crate::settings_labs::ServerKey::ALL
+                .into_iter()
+                .filter(|key| {
+                    self.managed_policy.as_ref().is_some_and(|policy| {
+                        policy.locked_settings.iter().any(|name| name == key.wire())
+                    })
+                })
+                .collect(),
         }
     }
 
@@ -649,8 +737,20 @@ impl Catalog {
                 enabled: entry.enabled,
                 status: entry.provider.status.clone(),
                 message: entry.provider.message.clone(),
+                models: provider_models(entry.provider, true),
             })
             .collect()
+    }
+
+    /// The saved custom models of one instance.
+    pub fn custom_models(&self, instance_id: &str, driver: &str) -> Vec<CustomModel> {
+        let config = self
+            .settings
+            .provider_instances
+            .get(instance_id)
+            .map(|instance| instance.config.clone())
+            .unwrap_or_else(|| serde_json::json!({}));
+        settings_models::custom_models_for(&config, driver)
     }
 
     /// The model as the sidebar card names it: the instance's short name for the slug, else the slug.
@@ -679,23 +779,72 @@ impl Catalog {
                     name: mark.display_name.clone(),
                     unavailable: (!entry.available() || provider.status != "ready")
                         .then(|| unavailable_note(&mark.display_name, provider)),
-                    models: provider
-                        .models
-                        .iter()
-                        .map(|model| PickerModel {
-                            slug: model.slug.clone(),
-                            label: trigger_model_name(model, &provider.driver),
-                            title: display_model_name(&model.name, model.sub_provider.as_deref()),
-                            name: model.name.clone(),
-                            short_name: model.short_name.clone(),
-                            sub_provider: model.sub_provider.clone(),
-                            favorite: self.is_favorite(&provider.instance_id, &model.slug),
-                            legacy: model.is_legacy,
-                            new: model.badge.as_deref() == Some("new"),
-                        })
-                        .collect(),
+                    models: self.picker_models(provider),
                     driver: provider.driver.clone(),
                     mark,
+                }
+            })
+            .collect()
+    }
+
+    /// The models the picker lists for one instance: the web's `getAppModelOptionsForInstance`
+    /// (saved custom models, hidden models removed) in the saved order.
+    fn picker_models(&self, provider: &Provider) -> Vec<PickerModel> {
+        let custom = self.custom_models(&provider.instance_id, &provider.driver);
+        let merged = settings_models::merged_models(&provider_models(provider, false), &custom);
+        let preferences = self
+            .settings
+            .provider_model_preferences
+            .as_ref()
+            .and_then(|preferences| preferences.get(&provider.instance_id))
+            .cloned()
+            .unwrap_or_default();
+        let hidden: HashSet<&str> = preferences
+            .hidden_models
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let order: HashMap<&str, usize> = preferences
+            .model_order
+            .iter()
+            .enumerate()
+            .map(|(index, slug)| (slug.as_str(), index))
+            .collect();
+        let mut models: Vec<(usize, ProviderModel)> = merged
+            .into_iter()
+            .enumerate()
+            .filter(|(_, model)| model.is_custom || !hidden.contains(model.slug.as_str()))
+            .collect();
+        models.sort_by_key(|(index, model)| {
+            (
+                order
+                    .get(model.slug.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX),
+                *index,
+            )
+        });
+        models
+            .into_iter()
+            .map(|(_, model)| {
+                let short = model
+                    .short_name
+                    .clone()
+                    .or_else(|| model_short_name(&model.name, native_families(&provider.driver)));
+                let label = match short {
+                    Some(short) => display_model_name(&short, model.sub_provider.as_deref()),
+                    None => display_model_name(&model.name, model.sub_provider.as_deref()),
+                };
+                PickerModel {
+                    slug: model.slug.clone(),
+                    label,
+                    title: display_model_name(&model.name, model.sub_provider.as_deref()),
+                    name: model.name,
+                    short_name: model.short_name,
+                    sub_provider: model.sub_provider,
+                    favorite: self.is_favorite(&provider.instance_id, &model.slug),
+                    legacy: model.legacy,
+                    new: model.new,
                 }
             })
             .collect()
@@ -1329,6 +1478,30 @@ fn trigger_model_name(model: &Model, driver: &str) -> String {
     }
 }
 
+fn provider_models(provider: &Provider, with_capabilities: bool) -> Vec<ProviderModel> {
+    provider
+        .models
+        .iter()
+        .map(|model| ProviderModel {
+            slug: model.slug.clone(),
+            name: model.name.clone(),
+            is_custom: model.is_custom,
+            capabilities: with_capabilities
+                .then(|| {
+                    model
+                        .capabilities
+                        .as_ref()
+                        .and_then(|capabilities| serde_json::to_value(capabilities).ok())
+                })
+                .flatten(),
+            short_name: model.short_name.clone(),
+            sub_provider: model.sub_provider.clone(),
+            legacy: model.is_legacy,
+            new: model.badge.as_deref() == Some("new"),
+        })
+        .collect()
+}
+
 fn is_reasoning(descriptor: &Descriptor) -> bool {
     match descriptor {
         Descriptor::Select { id, role, .. } => {
@@ -1873,6 +2046,46 @@ mod tests {
         .unwrap();
         assert_eq!(with.available_editors(), ["zed", "file-manager"]);
         assert!(catalog(vec![], json!({})).available_editors().is_empty());
+    }
+
+    #[test]
+    fn labs_reads_capability_and_policy_independently_of_switch_values() {
+        use crate::settings_labs::ServerKey;
+
+        let config = Catalog::decode(json!({
+            "settings": {"workflowsEnabled": true, "fastWorktreeCheckout": false},
+            "environment": {"capabilities": {"fastWorktreeCheckout": true}},
+            "managedPolicy": {"organization": "Example", "lockedSettings": ["workflowsEnabled"]}
+        }))
+        .unwrap();
+        let flags = config.labs_flags();
+        assert!(flags.fast_worktree_checkout_supported);
+        assert!(!flags.get(ServerKey::FastWorktreeCheckout));
+        assert!(flags.get(ServerKey::Workflows));
+        assert!(flags.locked.contains(&ServerKey::Workflows));
+        assert!(!flags.locked.contains(&ServerKey::FastWorktreeCheckout));
+
+        let legacy = catalog(vec![], json!({})).labs_flags();
+        assert!(!legacy.fast_worktree_checkout_supported);
+        assert!(!legacy.get(ServerKey::Workflows));
+    }
+
+    #[test]
+    fn the_managed_policy_is_read_from_the_top_level_of_the_server_config() {
+        let catalog = Catalog::decode(json!({
+            "settings": {},
+            "managedPolicy": {
+                "organization": "Example Organization",
+                "supportUrl": "https://example.com/help"
+            }
+        }))
+        .unwrap();
+        let policy = catalog.managed_policy.unwrap();
+        assert_eq!(policy.organization, "Example Organization");
+        assert_eq!(
+            policy.support_url.as_deref(),
+            Some("https://example.com/help")
+        );
     }
 
     #[test]
@@ -2510,5 +2723,52 @@ mod tests {
         starred.set_favorite("codex", "gpt-6", true);
         assert_eq!(starred.settings.favorites.as_ref().unwrap().len(), 1);
         assert!(!catalog(vec![], json!({})).has_favorites());
+    }
+
+    #[test]
+    fn the_picker_uses_saved_custom_models_hidden_models_and_order() {
+        let mut stale_custom = model("mine", "Stale", false);
+        stale_custom["isCustom"] = json!(true);
+        let catalog = catalog(
+            vec![provider(
+                "codex",
+                "codex",
+                "ready",
+                vec![
+                    model("a", "A", false),
+                    model("b", "B", false),
+                    model("c", "C", false),
+                    stale_custom,
+                ],
+            )],
+            json!({
+                "providerInstances": {"codex": {"driver": "codex", "config": {
+                    "customModels": [{"slug": "mine", "name": "Mine"}]
+                }}},
+                "providerModelPreferences": {"codex": {
+                    "hiddenModels": ["b"],
+                    "modelOrder": ["c", "a", "mine"]
+                }}
+            }),
+        );
+        let models = catalog.picker(None).remove(0).models;
+        let slugs: Vec<&str> = models.iter().map(|model| model.slug.as_str()).collect();
+        assert_eq!(slugs, ["c", "a", "mine"]);
+        assert_eq!(models[2].label, "Mine");
+        assert_eq!(models[2].name, "Mine");
+    }
+
+    #[test]
+    fn the_picker_loads_when_model_preferences_have_never_been_saved() {
+        let catalog = catalog(
+            vec![provider(
+                "codex",
+                "codex",
+                "ready",
+                vec![model("a", "A", false)],
+            )],
+            json!({"providerModelPreferences": null}),
+        );
+        assert_eq!(catalog.picker(None)[0].models[0].slug, "a");
     }
 }

@@ -795,4 +795,29 @@ mod tests {
             json!({"provider": "codex", "model": "gpt-5", "favorite": true})
         );
     }
+
+    #[test]
+    fn model_visibility_order_and_custom_models_match_the_settings_contract() {
+        use crate::settings_models as models;
+
+        for patch in [
+            models::set_models_hidden("codex", &[("gpt-5", true), ("gpt-6", false)]),
+            models::set_model_order("codex", &["gpt-6".to_owned(), "gpt-5".to_owned()]),
+            models::set_model_favorite("codex", "gpt-5", false),
+        ] {
+            assert_matches_contract("server.updateSettings", &json!({"patch": patch}));
+        }
+
+        let instance = json!({
+            "driver": "codex",
+            "config": {"customModels": [
+                "plain",
+                {"slug": "named", "name": "Named", "capabilities": {"optionDescriptors": [
+                    {"id": "fastMode", "label": "Fast Mode", "type": "boolean", "currentValue": true}
+                ]}}
+            ]}
+        });
+        let payload = crate::settings_providers::upsert_payload("codex", &instance);
+        assert_matches_contract("server.updateSettings", &payload);
+    }
 }

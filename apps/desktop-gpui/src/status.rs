@@ -30,6 +30,10 @@ pub enum Status {
     Failed(String),
     /// Another saved environment's projects; says nothing about the primary connection.
     Environment(EnvironmentProjects),
+    ArchiveChanged {
+        environment: Option<String>,
+        change: crate::settings_archive::Change,
+    },
     /// The primary connection's provider instances, for the composer's model picker.
     Providers(Box<Catalog>),
     /// The primary connection's resolved keybindings, and what the server found wrong in them.
@@ -265,6 +269,7 @@ impl fmt::Display for Status {
             ),
             Self::Failed(message) => f.write_str(message),
             Self::Environment(other) => write!(f, "Environment {}", other.label),
+            Self::ArchiveChanged { .. } => f.write_str("Archive changed"),
             Self::Providers(_) => f.write_str("Providers"),
             Self::Thread { id, .. } => write!(f, "Thread {id}"),
             Self::Branch { root, .. } => write!(f, "Branch of {root}"),

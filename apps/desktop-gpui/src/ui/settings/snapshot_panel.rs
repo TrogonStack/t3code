@@ -532,19 +532,20 @@ impl SnapShotPanel {
                     .iter()
                     .enumerate()
                     .map(|(index, option)| {
-                        let (label, play): (AnyElement, bool) = match option {
-                            SoundSelection::Off => (div().child("Off").into_any_element(), false),
+                        let (label, play): (AnyElement, Option<Sound>) = match option {
+                            SoundSelection::Off => (div().child("Off").into_any_element(), None),
                             SoundSelection::Sound(Sound::SoftPop) => (
                                 h_flex()
                                     .gap_1()
                                     .child("Whoosh")
                                     .child(div().text_color(muted).child("(Default)"))
                                     .into_any_element(),
-                                true,
+                                Some(Sound::SoftPop),
                             ),
-                            SoundSelection::Sound(Sound::CameraShutter) => {
-                                (div().child("Click").into_any_element(), true)
-                            }
+                            SoundSelection::Sound(Sound::CameraShutter) => (
+                                div().child("Click").into_any_element(),
+                                Some(Sound::CameraShutter),
+                            ),
                         };
                         let (pick, hover) = (view.clone(), on_hover.clone());
                         let option = *option;
@@ -574,22 +575,23 @@ impl SnapShotPanel {
                             .child(label);
                         h_flex()
                             .child(item)
-                            .when(play, |row| {
-                                row.child(
-                                    div()
-                                        .id((SOUND_MENU, index + 10))
-                                        .min_h(px(28.))
-                                        .flex()
-                                        .items_center()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded(px(4.))
-                                        .cursor_pointer()
-                                        .text_color(muted.opacity(0.8))
-                                        .hover(move |style| style.bg(accent))
-                                        .child(Icon::new(Icons::Play).size(px(16.))),
-                                )
-                            })
+                            .children(play.map(|sound| {
+                                div()
+                                    .id((SOUND_MENU, index + 10))
+                                    .min_h(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .text_color(muted.opacity(0.8))
+                                    .hover(move |style| style.bg(accent))
+                                    .on_click(move |_, _, _| {
+                                        crate::snapshot_sound::play(sound);
+                                    })
+                                    .child(Icon::new(Icons::Play).size(px(16.)))
+                            }))
                             .into_any_element()
                     });
                 popup_shell(160., cx).children(rows)

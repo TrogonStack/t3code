@@ -674,10 +674,22 @@ impl MainView {
                 crate::settings_devices::project_ids(&other.projects),
             );
         }
+        let mut archive_projects = task_projects.clone();
+        if let Some(primary) = archive_projects.get_mut("primary") {
+            for (key, ids) in crate::settings_devices::project_ids(&archived) {
+                primary.entry(key).or_default().extend(ids);
+            }
+        }
         let editor_data = self.scheduled_task_editor_data(&entries);
+        let managed_policy = self
+            .providers
+            .as_ref()
+            .and_then(|catalog| catalog.managed_policy.clone());
         self.settings.update(cx, |settings, cx| {
             settings.set_labs_data(data, flags, cx);
+            settings.set_about_policy(managed_policy, cx);
             settings.set_scheduled_tasks_projects(task_projects, cx);
+            settings.set_archive_projects(archive_projects, cx);
             settings.set_scheduled_tasks_editor_data(editor_data, cx);
             if let Some((config, projects, sources)) = devices {
                 settings.set_devices_data(config, projects, sources, cx);
@@ -730,6 +742,11 @@ impl MainView {
             return;
         }
         if let Status::Environment(other) = status {
+            if !other.connected {
+                self.settings.update(cx, |settings, cx| {
+                    settings.archive_disconnected(&other.id, cx)
+                });
+            }
             match self.environments.iter_mut().find(|e| e.id == other.id) {
                 Some(known) => *known = other,
                 None => self.environments.push(other),
@@ -788,7 +805,23 @@ impl MainView {
             self.set_diff(cwd, diff);
             return cx.notify();
         }
+        if let Status::ArchiveChanged {
+            environment,
+            change,
+        } = status
+        {
+            self.settings.update(cx, |settings, cx| {
+                settings.archive_changed(environment.as_deref().unwrap_or("primary"), &change, cx);
+            });
+            return;
+        }
         if let Status::Call { token, event } = status {
+            if token >= crate::settings_archive::TOKEN_BASE {
+                self.settings.update(cx, |settings, cx| {
+                    settings.on_archive_call(token, event, cx)
+                });
+                return;
+            }
             if token >= crate::favicon::TOKEN_BASE {
                 crate::favicon::on_call(token, event, cx);
                 return;
@@ -900,6 +933,13 @@ impl MainView {
                 .update(cx, |card, cx| card.on_call(token, event, cx));
             return;
         }
+        if matches!(status, Status::Connecting | Status::Failed(_)) {
+            self.settings.update(cx, |settings, cx| {
+                settings.archive_disconnected("primary", cx);
+                settings.set_about_policy(None, cx);
+                settings.clear_labs_flags(cx);
+            });
+        }
         if matches!(status, Status::Connecting) {
             crate::favicon::reset(cx);
             self.branches_requested.clear();
@@ -931,9 +971,15 @@ impl MainView {
             usage.set_access(access, cx);
         });
         let projects_changed = status.projects_changed(&self.status);
+        let archive_reconnected = matches!(status, Status::Connected { shell: Some(_), .. })
+            && !matches!(self.status, Status::Connected { shell: Some(_), .. });
         self.status = status;
         if projects_changed {
             self.sync_labs(cx);
+        }
+        if archive_reconnected {
+            self.settings
+                .update(cx, |settings, cx| settings.archive_reconnected(cx));
         }
         // Thread activity reorders recency on every delta, so the default must not follow it.
         if self.selected_project.is_none() {
@@ -2027,13 +2073,16 @@ impl MainView {
         cx.notify();
     }
 
-    /// The web asks before closing a terminal by hand (`confirmTerminalClose`).
-    fn request_close(&mut self, id: String, _: &mut Window, cx: &mut Context<Self>) {
+    fn request_close(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.details_key() else {
             return;
         };
         self.close_confirm = Some((key, id));
-        cx.notify();
+        if self.settings.read(cx).confirm_terminal_close() {
+            cx.notify();
+        } else {
+            self.answer_close(true, window, cx);
+        }
     }
 
     fn close_confirm_dialog(
