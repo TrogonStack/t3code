@@ -3,9 +3,7 @@
 //! `server.removeKeybinding`; the config stream brings the result back. The `when` popover keeps
 //! the web's expression input and condition tree in step, through the same grammar.
 
-use super::components::{
-    KeyHandler, SelectTrigger, group, popup_shell, row as settings_row, section, tab_stop,
-};
+use super::components::{group, popup_shell, row as settings_row, section, tab_stop};
 use super::devices_panel::widgets::{
     Variant, button, field, icon_button, menu_item, note, problem, warning,
 };
@@ -23,6 +21,7 @@ use gpui::{
     Bounds, ElementId, Keystroke, MouseButton, MouseDownEvent, Subscription, canvas, deferred,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState};
 use serde_json::Value;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -63,6 +62,32 @@ struct NewRow {
     command: Option<String>,
     key: String,
     when: String,
+    command_picker: Entity<SelectState<SearchableVec<CommandChoice>>>,
+    _command_selection: Subscription,
+}
+
+#[derive(Clone)]
+struct CommandChoice {
+    id: String,
+    label: SharedString,
+}
+
+impl SelectItem for CommandChoice {
+    type Value = String;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &String {
+        &self.id
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        format!("{} {}", self.id, self.label)
+            .to_lowercase()
+            .contains(&query.trim().to_lowercase())
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -100,7 +125,6 @@ pub struct KeybindingsPanel {
     recording: Option<Target>,
     /// The row whose "..." menu is open.
     menu: Option<String>,
-    picking: bool,
     when_edit: Option<WhenEdit>,
     pending: HashMap<u64, Pending>,
     error: Option<String>,
@@ -145,7 +169,6 @@ impl KeybindingsPanel {
             new: None,
             recording: None,
             menu: None,
-            picking: false,
             when_edit: None,
             pending: HashMap::new(),
             error: None,
@@ -189,7 +212,6 @@ impl KeybindingsPanel {
         self.recording = None;
         self._keys = None;
         self.menu = None;
-        self.picking = false;
         self.when_edit = None;
         self.error = None;
         cx.notify();
@@ -197,9 +219,7 @@ impl KeybindingsPanel {
 
     /// Closes the innermost open layer; returns whether there was one, so Escape stops there.
     pub fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        let closed = self.close_when_layer()
-            || self.menu.take().is_some()
-            || std::mem::take(&mut self.picking);
+        let closed = self.close_when_layer() || self.menu.take().is_some();
         if closed {
             cx.notify();
         }
@@ -240,6 +260,9 @@ impl KeybindingsPanel {
     }
 
     fn send(&mut self, call: Call, payload: Value, pending: Pending, cx: &mut Context<Self>) {
+        if !self.pending.is_empty() {
+            return;
+        }
         self.error = None;
         let token = self.next_token;
         self.next_token += 1;
@@ -341,6 +364,25 @@ impl KeybindingsPanel {
         self.send(Call::RemoveKeybinding, payload, Pending::Remove, cx);
     }
 
+    fn unassign_row(&mut self, row: &Row, cx: &mut Context<Self>) {
+        self.menu = None;
+        let payload = upsert_payload(
+            &row.command,
+            &row.key,
+            "false",
+            Some(target_payload(&row.command, &row.key, &row.when)),
+        );
+        self.send(
+            Call::UpsertKeybinding,
+            payload,
+            Pending::Save {
+                row: Some(row.id.clone()),
+                adding: false,
+            },
+            cx,
+        );
+    }
+
     fn save_new(&mut self, cx: &mut Context<Self>) {
         let Some(new) = &self.new else {
             return;
@@ -386,6 +428,13 @@ impl KeybindingsPanel {
         if let (Some(input), Some(target)) = (input, self.recording.clone()) {
             match target {
                 Target::Row(id) => {
+                    if self.when_drafts.get(&id).is_none_or(|when| when == "false")
+                        && let Some(row) = rules::build_rows(&self.merged, is_mac())
+                            .into_iter()
+                            .find(|row| row.id == id && row.is_unassigned())
+                    {
+                        self.when_drafts.insert(id.clone(), row.default_when);
+                    }
                     self.key_drafts.insert(id, input);
                 }
                 Target::New => {
@@ -1184,11 +1233,21 @@ impl KeybindingsPanel {
         id: ElementId,
         target: Target,
         key: &str,
+        unassigned: bool,
         editable: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = Tokens::of(cx);
         let (border, accent) = (theme.border.opacity(0.7), theme.accent);
+        let label = if unassigned {
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("Unassigned")
+                .into_any_element()
+        } else {
+            Self::pill(key, cx).into_any_element()
+        };
         div()
             .id(id)
             .h(px(28.))
@@ -1204,7 +1263,7 @@ impl KeybindingsPanel {
                     .hover(move |style| style.border_color(border).bg(accent))
             })
             .when(!editable, |cell| cell.opacity(0.64))
-            .child(Self::pill(key, cx))
+            .child(label)
             .when(editable, |cell| {
                 cell.on_click(
                     cx.listener(move |this, _, _, cx| this.start_recording(target.clone(), cx)),
@@ -1357,9 +1416,10 @@ impl KeybindingsPanel {
     }
 
     fn row_menu(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let can_unassign = row.source == Source::Default;
         let can_reset = row.source == Source::Custom && row.default_key.is_some();
-        let can_remove = row.source != Source::Default;
-        if !can_reset && !can_remove {
+        let can_remove = row.source != Source::Default && !row.is_unassigned();
+        if !can_unassign && !can_reset && !can_remove {
             return None;
         }
         let open = self.menu.as_deref() == Some(row.id.as_str());
@@ -1377,6 +1437,14 @@ impl KeybindingsPanel {
         let popup = open.then(|| {
             let view = cx.entity();
             let mut items = popup_shell(176., cx);
+            if can_unassign {
+                let (view, row) = (view.clone(), row.clone());
+                items = items.child(
+                    menu_item(eid("keybinding-unassign", &row.id), "Unassign", true, cx).on_click(
+                        move |_, _, cx| view.update(cx, |this, cx| this.unassign_row(&row, cx)),
+                    ),
+                );
+            }
             if can_reset {
                 let (view, row) = (view.clone(), row.clone());
                 items = items.child(
@@ -1454,26 +1522,36 @@ impl KeybindingsPanel {
                     .child(command_label(&row.command)),
             )
             .children(badge);
-        let when_line = self.when_line(
-            self.when_trigger(
-                eid("keybinding-when", &row.id),
-                target.clone(),
-                &when,
-                editable,
-                window,
+        let when_line = if row.is_unassigned() && !dirty {
+            note(
+                "No keyboard shortcut assigned. Click Unassigned to set one.",
                 cx,
-            ),
-            cx,
-        );
+            )
+        } else {
+            self.when_line(
+                self.when_trigger(
+                    eid("keybinding-when", &row.id),
+                    target.clone(),
+                    &when,
+                    editable,
+                    window,
+                    cx,
+                ),
+                cx,
+            )
+        };
         let save = dirty.then(|| {
             let saved = row.clone();
+            let is_saving = self.pending.values().any(
+                |pending| matches!(pending, Pending::Save { row: Some(id), .. } if id == &row.id),
+            );
             button(
                 eid("keybinding-save", &row.id),
                 Variant::Primary,
                 editable && self.pending.is_empty() && !self.when_invalid(&target),
                 cx,
             )
-            .child("Save")
+            .child(if is_saving { "Saving" } else { "Save" })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.editable(cx) {
                     this.save_row(&saved, cx)
@@ -1483,14 +1561,14 @@ impl KeybindingsPanel {
         let recording = self.recording.as_ref() == Some(&target);
         let key_id = eid("keybinding-key", &row.id);
         let key_control = if !recording && key == row.key && !key.is_empty() && !dirty {
-            self.key_pill(key_id, target, &key, editable, cx)
+            self.key_pill(key_id, target, &row.key, row.is_unassigned(), editable, cx)
                 .mr(px(-6.))
         } else {
             self.key_input(key_id, target, &key, editable, cx)
         };
         // Hidden until the row is hovered, and kept while its popup is open.
         let group = SharedString::from(format!("keybinding-row-{}", row.id));
-        let menu = editable
+        let menu = (editable && self.pending.is_empty())
             .then(|| self.row_menu(row, cx))
             .flatten()
             .map(|menu| {
@@ -1520,97 +1598,37 @@ impl KeybindingsPanel {
             .into_any_element()
     }
 
-    /// `NewKeybindingCommandSelect`: `Select size="sm"` at `w-56`, its list under the trigger.
-    fn command_select(
-        &self,
-        new: &NewRow,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = Tokens::of(cx);
-        let view = cx.entity();
-        let id = ElementId::from("keybinding-command");
-        let handle = tab_stop(&id, window, cx);
-        let on_key: KeyHandler = Rc::new({
-            let view = view.clone();
-            move |event, _, cx| {
-                if matches!(
-                    event.keystroke.key.as_str(),
-                    "enter" | "space" | "down" | "up"
-                ) {
-                    cx.stop_propagation();
-                    view.update(cx, |this, cx| {
-                        this.picking = true;
-                        cx.notify();
-                    });
+    fn start_new_binding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let choices = command_options(&self.merged)
+            .into_iter()
+            .map(|id| CommandChoice {
+                label: command_label(&id).into(),
+                id,
+            })
+            .collect::<Vec<_>>();
+        let command_picker = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(choices), None, window, cx).searchable(true)
+        });
+        let command_selection = cx.subscribe(
+            &command_picker,
+            |this, picker, event: &SelectEvent<SearchableVec<CommandChoice>>, cx| {
+                let SelectEvent::Confirm(selection) = event;
+                if let Some(draft) = this.new.as_mut()
+                    && draft.command_picker == picker
+                {
+                    draft.command = selection.clone();
+                    cx.notify();
                 }
-            }
+            },
+        );
+        self.new = Some(NewRow {
+            command: None,
+            key: String::new(),
+            when: String::new(),
+            command_picker,
+            _command_selection: command_selection,
         });
-        let value = match new.command.as_deref() {
-            Some(command) => div().child(command_label(command)).into_any_element(),
-            None => div()
-                .text_color(theme.muted_foreground)
-                .child("Command")
-                .into_any_element(),
-        };
-        let trigger = SelectTrigger::new(id, "", COMMAND_WIDTH, handle, on_key)
-            .content(value)
-            .open(self.picking);
-        let popup = self.picking.then(|| {
-            let options = command_options(&self.merged);
-            let mut list = popup_shell(COMMAND_WIDTH, cx)
-                .id("keybinding-commands")
-                .max_h(px(288.))
-                .overflow_y_scroll();
-            for (index, command) in options.into_iter().enumerate() {
-                let view = view.clone();
-                let choice = command.clone();
-                list = list.child(
-                    menu_item(
-                        ElementId::from(("keybinding-command-option", index)),
-                        command_label(&command),
-                        false,
-                        cx,
-                    )
-                    .on_click(move |_, _, cx| {
-                        view.update(cx, |this, cx| {
-                            if let Some(new) = &mut this.new {
-                                new.command = Some(choice.clone());
-                            }
-                            this.picking = false;
-                            cx.notify();
-                        })
-                    }),
-                );
-            }
-            deferred(
-                div()
-                    .absolute()
-                    .top(px(32.))
-                    .left_0()
-                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        if std::mem::take(&mut this.picking) {
-                            cx.notify();
-                        }
-                    }))
-                    .child(list),
-            )
-            .with_priority(1)
-        });
-        div()
-            .relative()
-            .flex_shrink_0()
-            .child(
-                div()
-                    .id("keybinding-command-trigger")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.picking = !this.picking;
-                        cx.notify();
-                    }))
-                    .child(trigger),
-            )
-            .children(popup)
-            .into_any_element()
+        cx.notify();
     }
 
     /// `NewKeybindingSettingsRow` (KeybindingsSettings.tsx:1224-1255): a `bg-muted/15` row with the
@@ -1625,11 +1643,17 @@ impl KeybindingsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Tokens::of(cx);
+        let is_saving = self
+            .pending
+            .values()
+            .any(|pending| matches!(pending, Pending::Save { adding: true, .. }));
         let ready = editable
             && self.pending.is_empty()
             && new.command.is_some()
             && !new.key.trim().is_empty()
             && !self.when_invalid(&Target::New);
+        let save_id = ElementId::from("keybinding-new-save");
+        let save_focus = ready.then(|| tab_stop(&save_id, window, cx));
         let conflicts = conflict_labels(all, "new", &new.key, &new.when, is_mac());
         let when_line = self.when_line(
             self.when_trigger(
@@ -1646,7 +1670,19 @@ impl KeybindingsPanel {
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(self.command_select(new, window, cx))
+            .child(
+                div().w(px(COMMAND_WIDTH)).h(px(28.)).flex_shrink_0().child(
+                    Select::new(&new.command_picker)
+                        .w_full()
+                        .menu_width(px(384.))
+                        .small()
+                        .placeholder("Command")
+                        .accessibility_label("Command")
+                        .search_placeholder("Search")
+                        .disabled(!editable || !self.pending.is_empty())
+                        .empty(|_, _| div().px_3().py_2().child("No results found.")),
+                ),
+            )
             .children(Self::conflict_icon(
                 "keybinding-new-conflict".into(),
                 &conflicts,
@@ -1660,13 +1696,19 @@ impl KeybindingsPanel {
                 cx,
             ))
             .child(
-                button("keybinding-new-save", Variant::Primary, ready, cx)
-                    .child("Save")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.editable(cx) {
-                            this.save_new(cx)
-                        }
-                    })),
+                button(save_id, Variant::Primary, ready, cx)
+                    .child(if is_saving { "Saving" } else { "Save" })
+                    .when_some(save_focus, |button, focus| {
+                        button
+                            .track_focus(&focus)
+                            .on_click(cx.listener(|this, _, _, cx| this.save_new(cx)))
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.save_new(cx);
+                                }
+                            }))
+                    }),
             )
             .child(
                 icon_button(
@@ -1679,7 +1721,6 @@ impl KeybindingsPanel {
                 .child(Icon::new(IconName::Close).size(px(14.)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.new = None;
-                    this.picking = false;
                     this.recording = None;
                     this._keys = None;
                     cx.notify();
@@ -1728,14 +1769,9 @@ impl Render for KeybindingsPanel {
                 button("keybindings-add", Variant::Outline, editable, cx)
                     .child(Icon::new(Icons::Plus).size(px(14.)))
                     .child("Add keybinding")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         if this.editable(cx) && this.new.is_none() {
-                            this.new = Some(NewRow {
-                                command: None,
-                                key: String::new(),
-                                when: String::new(),
-                            });
-                            cx.notify();
+                            this.start_new_binding(window, cx);
                         }
                     })),
             )

@@ -4,9 +4,26 @@
 
 use super::super::components::disclosure;
 use super::*;
+use crate::settings_labs::Environment;
 use crate::settings_worktrees as worktrees;
 
 const RESET: &str = "Reset to default";
+
+fn scope_has_primary_catalog(scope: &Scope, environments: &[Environment]) -> bool {
+    let mut connected = environments.iter().filter(|environment| {
+        environment.connected
+            && match scope {
+                Scope::All => true,
+                Scope::Environment(id) => &environment.id == id,
+                Scope::Project(ids) => ids.contains(&environment.id),
+                Scope::Unavailable(_) => false,
+            }
+    });
+    connected
+        .next()
+        .is_some_and(|environment| environment.id == "primary")
+        && connected.next().is_none()
+}
 
 impl ScopedPanel {
     pub(super) fn worktrees(
@@ -24,7 +41,7 @@ impl ScopedPanel {
 
     fn creation(&self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut rows = Vec::new();
-        if !ctx.in_project {
+        if !ctx.in_project && self.chips.worktrees_directory() && self.has_worktree_catalog(cx) {
             let field = Field::WorktreesDir;
             rows.push(self.setting(
                 ids!("storage-worktrees-location"),
@@ -80,6 +97,12 @@ impl ScopedPanel {
             cx,
         ));
         section("Creation", group(rows, cx)).into_any_element()
+    }
+
+    fn has_worktree_catalog(&self, cx: &App) -> bool {
+        let scope = self.scope.read(cx);
+        let data = scope.data();
+        scope_has_primary_catalog(&resolve(scope.search(), data), &data.environments)
     }
 
     fn submodules(&self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -382,9 +405,10 @@ impl ScopedPanel {
                 window,
                 cx,
             ));
-            let keep_when = rules["worktreeKeepWhen"].clone();
-            let advanced = vec![
-                self.setting(
+            let catalog_in_scope = self.has_worktree_catalog(cx);
+            let mut advanced = Vec::new();
+            if catalog_in_scope && self.chips.settled_worktree_cleanup() {
+                advanced.push(self.setting(
                     ids!("worktree-cleanup-settled-days"),
                     "Delete settled worktrees",
                     "Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept.",
@@ -401,26 +425,29 @@ impl ScopedPanel {
                     ctx,
                     window,
                     cx,
-                ),
-                self.setting(
-                    ids!("worktree-cleanup-unchanged"),
-                    "Delete unchanged worktrees",
-                    "Remove worktrees with no commits beyond the default branch.",
-                    field,
-                    None,
-                    self.rule_flag(
-                        "settings-worktree-cleanup-unchanged",
-                        "worktreeUnchanged",
-                        ctx,
-                        window,
-                        cx,
-                    ),
-                    None,
+                ));
+            }
+            advanced.push(self.setting(
+                ids!("worktree-cleanup-unchanged"),
+                "Delete unchanged worktrees",
+                "Remove worktrees with no commits beyond the default branch.",
+                field,
+                None,
+                self.rule_flag(
+                    "settings-worktree-cleanup-unchanged",
+                    "worktreeUnchanged",
                     ctx,
                     window,
                     cx,
                 ),
-                self.setting(
+                None,
+                ctx,
+                window,
+                cx,
+            ));
+            if catalog_in_scope && self.chips.storage_cleanup_run() {
+                let keep_when = &rules["worktreeKeepWhen"];
+                advanced.push(self.setting(
                     ids!("storage-worktree-keep-when"),
                     "Keep worktrees with local changes",
                     worktrees::keep_when_description(keep_when.as_str().unwrap_or_default()),
@@ -428,7 +455,7 @@ impl ScopedPanel {
                     None,
                     self.select(
                         Pick::KeepWhen,
-                        Pick::KeepWhen.selected(&keep_when),
+                        Pick::KeepWhen.selected(keep_when),
                         192.,
                         self.gate(field, cx),
                         cx,
@@ -437,8 +464,8 @@ impl ScopedPanel {
                     ctx,
                     window,
                     cx,
-                ),
-            ];
+                ));
+            }
             let view = cx.entity();
             rows.push(disclosure(
                 "settings-worktree-cleanup-advanced",
@@ -455,5 +482,42 @@ impl ScopedPanel {
             ));
         }
         section("Cleanup", group(rows, cx)).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::MachineKind;
+
+    #[test]
+    fn the_primary_catalog_only_applies_to_its_connected_scope() {
+        let environment = |id: &str, connected| Environment {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            address: String::new(),
+            display_url: String::new(),
+            machine: MachineKind::Desktop,
+            connected,
+            writable: id == "primary",
+        };
+        let environments = [environment("primary", true), environment("linked", true)];
+        assert!(!scope_has_primary_catalog(&Scope::All, &environments));
+        assert!(!scope_has_primary_catalog(
+            &Scope::Environment("linked".into()),
+            &environments,
+        ));
+        assert!(scope_has_primary_catalog(
+            &Scope::Project(vec!["primary".into()]),
+            &environments,
+        ));
+        assert!(scope_has_primary_catalog(
+            &Scope::All,
+            &[environment("primary", true), environment("linked", false)],
+        ));
+        assert!(!scope_has_primary_catalog(
+            &Scope::All,
+            &[environment("primary", false)],
+        ));
     }
 }

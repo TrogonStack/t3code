@@ -474,6 +474,21 @@ impl ShellState {
         }
     }
 
+    pub fn archive_change(&self, item: &Item) -> Option<crate::settings_archive::Change> {
+        use crate::settings_archive::Change;
+        match item {
+            Item::Variant8 { .. } | Item::Variant6 { location: Location::Archive, .. } => {
+                Some(Change::SnapshotChanged)
+            }
+            Item::Variant6 { location: Location::Active, thread, .. }
+                if !self.threads.contains_key(&thread.id) =>
+            {
+                Some(Change::Activated(thread.id.clone()))
+            }
+            _ => None,
+        }
+    }
+
     /// Applies one stream item. Returns whether the counts or sync marker may have changed.
     pub fn apply(&mut self, item: Item) -> bool {
         match item {

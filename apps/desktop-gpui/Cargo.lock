@@ -6517,6 +6517,7 @@ dependencies = [
  "markdown",
  "p256",
  "prettyplease",
+ "regex",
  "reqwest",
  "schemars 0.8.22",
  "security-framework",

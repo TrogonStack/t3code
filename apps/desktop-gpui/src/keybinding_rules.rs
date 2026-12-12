@@ -797,6 +797,12 @@ pub struct Row {
     pub conflicts: Vec<String>,
 }
 
+impl Row {
+    pub fn is_unassigned(&self) -> bool {
+        self.when == "false" && self.default_key.as_deref() == Some(self.key.as_str())
+    }
+}
+
 fn source_of(rule: &Rule) -> Source {
     if rule.command.starts_with("script.") {
         return Source::Project;
@@ -825,6 +831,15 @@ fn default_for(rule: &Rule) -> Option<&'static Rule> {
             entry.command == rule.command
                 && shortcut_input(&entry.shortcut) == key
                 && when_expression(entry.when.as_ref()) == when
+        })
+        .or_else(|| {
+            if when == "false" {
+                defaults.iter().find(|entry| {
+                    entry.command == rule.command && shortcut_input(&entry.shortcut) == key
+                })
+            } else {
+                None
+            }
         })
         .or_else(|| {
             defaults.iter().find(|entry| {
@@ -1107,6 +1122,69 @@ pub fn value_for_command(rules: &[Rule], command: &str) -> Option<String> {
         })
 }
 
+fn matches_settings_context(when: &When, mac: bool) -> bool {
+    match when {
+        When::Identifier(name) => match name.as_str() {
+            "true" | "isDesktop" => true,
+            "isMac" => mac,
+            _ => false,
+        },
+        When::Not(inner) => !matches_settings_context(inner, mac),
+        When::And(left, right) => {
+            matches_settings_context(left, mac) && matches_settings_context(right, mac)
+        }
+        When::Or(left, right) => {
+            matches_settings_context(left, mac) || matches_settings_context(right, mac)
+        }
+    }
+}
+
+pub fn settings_shortcut_label(rules: &[Rule], command: &str, mac: bool) -> Option<String> {
+    let mut claimed = BTreeSet::new();
+    let shortcut = &rules
+        .iter()
+        .rev()
+        .filter(|rule| {
+            rule.when
+                .as_ref()
+                .is_none_or(|when| matches_settings_context(when, mac))
+        })
+        .filter(|rule| claimed.insert(conflict_key(&rule.shortcut, mac)))
+        .find(|rule| rule.command == command)?
+        .shortcut;
+    let key = match shortcut.key.as_str() {
+        " " => "Space".to_owned(),
+        "escape" => "Esc".to_owned(),
+        "arrowup" => "Up".to_owned(),
+        "arrowdown" => "Down".to_owned(),
+        "arrowleft" => "Left".to_owned(),
+        "arrowright" => "Right".to_owned(),
+        "pageup" => "PageUp".to_owned(),
+        "pagedown" => "PageDown".to_owned(),
+        other => title_case(other),
+    };
+    let parts = [
+        (
+            shortcut.ctrl || (shortcut.modifier && !mac),
+            if mac { "\u{2303}" } else { "Ctrl" },
+        ),
+        (shortcut.alt, if mac { "\u{2325}" } else { "Alt" }),
+        (shortcut.shift, if mac { "\u{21e7}" } else { "Shift" }),
+        (
+            shortcut.meta || (shortcut.modifier && mac),
+            if mac { "\u{2318}" } else { "Meta" },
+        ),
+    ];
+    Some(
+        parts
+            .into_iter()
+            .filter_map(|(selected, label)| selected.then_some(label))
+            .chain([key.as_str()])
+            .collect::<Vec<_>>()
+            .join(if mac { "" } else { "+" }),
+    )
+}
+
 /// One piece of a shortcut as the pill shows it (`KeybindingPill`).
 pub fn pill_parts(input: &str, mac: bool) -> Vec<String> {
     let mut tokens: Vec<&str> = input.split('+').collect();
@@ -1358,6 +1436,18 @@ mod tests {
     }
 
     #[test]
+    fn an_unassigned_shortcut_keeps_the_matching_default() {
+        let disabled = compile("mod+shift+o", "chat.new", "false").unwrap();
+        let rows = build_rows(&[disabled], true);
+        assert!(rows[0].is_unassigned());
+        assert_eq!(rows[0].default_key.as_deref(), Some("mod+shift+o"));
+        assert_eq!(rows[0].default_when, "!terminalFocus");
+
+        let custom = compile("mod+shift+9", "chat.new", "false").unwrap();
+        assert!(!build_rows(&[custom], true)[0].is_unassigned());
+    }
+
+    #[test]
     fn labels_follow_the_web() {
         assert_eq!(command_label("sidebar.toggle"), "Sidebar: Toggle");
         assert_eq!(command_label("thread.jump.3"), "Thread: Jump: 3");
@@ -1367,6 +1457,28 @@ mod tests {
         );
         assert_eq!(command_label("usage.period.week"), "Usage: Period: 7 days");
         assert_eq!(command_label("composer.cycleHost"), "Composer: Cycle Host");
+    }
+
+    #[test]
+    fn settings_shortcuts_include_modifiers_and_skip_shadowed_rules() {
+        let action = "script.test.run";
+        let rules = [
+            compile("mod+shift+y", action, "isDesktop").unwrap(),
+            compile("mod+shift+y", "chat.new", "terminalFocus").unwrap(),
+        ];
+        assert_eq!(
+            settings_shortcut_label(&rules, action, true).as_deref(),
+            Some("\u{21e7}\u{2318}Y")
+        );
+        assert_eq!(
+            settings_shortcut_label(&rules, action, false).as_deref(),
+            Some("Ctrl+Shift+Y")
+        );
+        let shadowed = [
+            rules[0].clone(),
+            compile("meta+shift+y", "chat.new", "").unwrap(),
+        ];
+        assert_eq!(settings_shortcut_label(&shadowed, action, true), None);
     }
 
     #[test]

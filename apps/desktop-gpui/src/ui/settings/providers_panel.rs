@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 mod extras;
+mod models;
 
 const LIST_WIDTH: f32 = 272.;
 const SPLIT_WIDTH: f32 = 768.;
@@ -65,6 +66,7 @@ struct Ctx {
     connected: bool,
     editable: bool,
     in_project: bool,
+    catalog_available: bool,
     label: String,
 }
 
@@ -77,6 +79,8 @@ pub struct ProvidersPanel {
     settings: Value,
     instances: Vec<InstanceRow>,
     sources: Vec<SecretSource>,
+    /// The newest server snapshot, applied once the in-flight writes settle.
+    deferred: Option<(Config, Vec<InstanceRow>, Vec<SecretSource>)>,
     selected: Option<String>,
     /// Settings writes in flight, with the settings to fall back to.
     pending: HashMap<u64, Value>,
@@ -99,6 +103,7 @@ pub struct ProvidersPanel {
     /// The Runtime inputs of the selected instance, by field key.
     runtime: Vec<(&'static str, Entity<InputState>)>,
     extras: extras::Extras,
+    models: models::Models,
     _runtime_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -114,6 +119,7 @@ impl ProvidersPanel {
         let add_label = cx.new(|cx| InputState::new(window, cx).placeholder("Provider label"));
         let add_id = cx.new(|cx| InputState::new(window, cx).placeholder("Instance ID"));
         let extras = extras::Extras::new(window, cx);
+        let models = models::Models::new(window, cx);
         let subscriptions = vec![
             cx.observe(&scope, |_, _, cx| cx.notify()),
             cx.subscribe_in(
@@ -152,6 +158,7 @@ impl ProvidersPanel {
             settings: Value::Null,
             instances: Vec::new(),
             sources: Vec::new(),
+            deferred: None,
             selected: None,
             pending: HashMap::new(),
             checks: HashMap::new(),
@@ -169,6 +176,7 @@ impl ProvidersPanel {
             creating: None,
             runtime: Vec::new(),
             extras,
+            models,
             _runtime_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
         }
@@ -190,7 +198,7 @@ impl ProvidersPanel {
         }
     }
 
-    /// The attached environment's instances; ignored while a write is in flight.
+    /// The attached environment's instances; held while a write is in flight.
     pub fn set_data(
         &mut self,
         config: Config,
@@ -201,9 +209,17 @@ impl ProvidersPanel {
     ) {
         self.extras.set_restricted(config.providers_restricted);
         self.extras.set_agents(pickers, cx);
-        if !self.pending.is_empty() {
-            return;
+        self.deferred = Some((config, instances, sources));
+        if self.pending.is_empty() {
+            self.apply_deferred(cx);
         }
+    }
+
+    /// Applies the latest config snapshot; writes show their optimistic value until then.
+    fn apply_deferred(&mut self, cx: &mut Context<Self>) {
+        let Some((config, instances, sources)) = self.deferred.take() else {
+            return;
+        };
         if self.settings != config.settings
             || self.instances != instances
             || self.sources != sources
@@ -229,6 +245,7 @@ impl ProvidersPanel {
         self.creating = None;
         self.reseed = true;
         self.extras_reload(cx);
+        self.models.reset();
         cx.notify();
     }
 
@@ -260,10 +277,17 @@ impl ProvidersPanel {
             .or_else(|| data.environments.iter().find(|e| e.connected && e.writable))
             .or_else(|| data.environments.iter().find(|e| e.connected))
             .or(data.environments.first());
+        let catalog_available = match &resolved {
+            Scope::All => true,
+            Scope::Environment(id) => id == "primary",
+            Scope::Project(ids) => ids.iter().any(|id| id == "primary"),
+            Scope::Unavailable(_) => false,
+        };
         Ctx {
             connected: environment.is_some_and(|e| e.connected),
-            editable: environment.is_some_and(|e| e.connected && e.writable),
+            editable: catalog_available && environment.is_some_and(|e| e.connected && e.writable),
             in_project: matches!(resolved, Scope::Project(_)),
+            catalog_available,
             label: environment.map(|e| e.label.clone()).unwrap_or_default(),
         }
     }
@@ -287,7 +311,7 @@ impl ProvidersPanel {
     }
 
     /// Stores `instance`, showing it at once.
-    fn write(&mut self, instance_id: &str, instance: Value, cx: &mut Context<Self>) {
+    fn write(&mut self, instance_id: &str, instance: Value, cx: &mut Context<Self>) -> Option<u64> {
         let previous = self.settings.clone();
         model::apply_instance(&mut self.settings, instance_id, &instance);
         match self.send(
@@ -296,10 +320,15 @@ impl ProvidersPanel {
         ) {
             Some(token) => {
                 self.pending.insert(token, previous);
+                cx.notify();
+                Some(token)
             }
-            None => self.settings = previous,
+            None => {
+                self.settings = previous;
+                cx.notify();
+                None
+            }
         }
-        cx.notify();
     }
 
     /// The outcome of a write or of a secret check.
@@ -315,6 +344,7 @@ impl ProvidersPanel {
         if self.extras_call(token, &event, cx) {
             return;
         }
+        self.models.on_call(token, &event);
         if let Some(row) = self.checks.remove(&token) {
             let state = match event {
                 CallEvent::Done(value) if value["_tag"] == "Resolved" => Check::Resolved,
@@ -361,8 +391,11 @@ impl ProvidersPanel {
         if matches!(event, CallEvent::Failed(_)) {
             self.settings = previous;
             self.reseed = true;
-            cx.notify();
         }
+        if self.pending.is_empty() {
+            self.apply_deferred(cx);
+        }
+        cx.notify();
     }
 
     fn base_of(&self, instance: &InstanceRow) -> Value {
@@ -377,7 +410,7 @@ impl ProvidersPanel {
         if let Some(object) = stored.as_object_mut() {
             object.insert("enabled".into(), json!(enabled));
         }
-        self.write(id, stored, cx);
+        let _ = self.write(id, stored, cx);
     }
 
     fn commit_name(&mut self, cx: &mut Context<Self>) {
@@ -397,7 +430,7 @@ impl ProvidersPanel {
                 object.insert("displayName".into(), json!(typed));
             }
         }
-        self.write(&instance.id, stored, cx);
+        let _ = self.write(&instance.id, stored, cx);
     }
 
     fn variable(&self, row: &Row, cx: &App) -> Variable {
@@ -450,7 +483,7 @@ impl ProvidersPanel {
         }
         let instance_value = model::with_environment(&self.base_of(&instance), &published);
         self.last = published;
-        self.write(&instance.id, instance_value, cx);
+        let _ = self.write(&instance.id, instance_value, cx);
     }
 
     fn make_row(
@@ -609,7 +642,7 @@ impl ProvidersPanel {
         if model::runtime_value(&stored, key) == typed {
             return;
         }
-        self.write(&instance.id, model::with_runtime(&stored, key, &typed), cx);
+        let _ = self.write(&instance.id, model::with_runtime(&stored, key, &typed), cx);
     }
 
     fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -722,6 +755,7 @@ impl ProvidersPanel {
 
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected = Some(id);
+        self.models.reset();
         cx.notify();
     }
 
@@ -1134,6 +1168,7 @@ impl ProvidersPanel {
                 .collect::<Vec<_>>();
             section("Runtime", flat_group(fields, cx))
         });
+        let models = self.models_section(instance, editable, window, cx);
         v_flex()
             .gap_6()
             .child(section_with_action(
@@ -1143,6 +1178,7 @@ impl ProvidersPanel {
             ))
             .children(runtime)
             .child(section("Environment", environment))
+            .child(section("Models", models))
             .into_any_element()
     }
 }
@@ -1312,6 +1348,10 @@ impl Render for ProvidersPanel {
         let note_line = |text: &'static str| div().px_4().child(note(text, cx));
         if !ctx.connected {
             return note_line("Connect an environment to manage its providers.").into_any_element();
+        }
+        if !ctx.catalog_available {
+            return note_line("Provider settings are unavailable for this scope.")
+                .into_any_element();
         }
         let editable = ctx.editable && !ctx.in_project;
         if self.instances.is_empty() {

@@ -33,6 +33,18 @@ fn marker_id(row: &'static str) -> &'static str {
     }
 }
 
+fn action_icon(icon: &str) -> Icon {
+    let asset = match icon {
+        "test" => "flask-conical",
+        "lint" => "list-checks",
+        "configure" => "wrench",
+        "build" => "hammer",
+        "debug" => "bug",
+        _ => "play",
+    };
+    Icon::empty().path(crate::assets::lucide_path(asset))
+}
+
 impl ProjectsPanel {
     pub(super) fn member_ids(entry: &ProjectEntry) -> Vec<String> {
         entry.members.iter().map(|m| m.id.clone()).collect()
@@ -53,8 +65,7 @@ impl ProjectsPanel {
         let patch = self.config.patch(&changes, Some(&members));
         let previous = self.config.clone();
         self.config.apply(&changes, Some(&members));
-        let token = self.next_token;
-        self.next_token += 1;
+        let token = model::next_token();
         let action = Action::Call {
             token,
             call: Call::UpdateSettings,
@@ -74,8 +85,7 @@ impl ProjectsPanel {
 
     /// One shortcut write after the settings write that came with it.
     pub(super) fn send_shortcut(&mut self, call: Call, payload: Value) {
-        let token = self.next_token;
-        self.next_token += 1;
+        let token = model::next_token();
         let action = Action::Call {
             token,
             call,
@@ -443,12 +453,13 @@ impl ProjectsPanel {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let icon = model::SCRIPT_ICONS
-            .iter()
-            .find(|(wire, _)| *wire == script.icon)
-            .map_or("Play", |(_, label)| *label);
         let id = script.id.clone();
         let label: SharedString = format!("Edit {}", script.name).into();
+        let shortcut_label = crate::keybinding_rules::settings_shortcut_label(
+            &self.keybindings.rules,
+            &format!("script.{id}.run"),
+            cfg!(target_os = "macos"),
+        );
         h_flex()
             .items_start()
             .gap_3()
@@ -464,10 +475,10 @@ impl ProjectsPanel {
                             .gap_2()
                             .items_center()
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(icon),
+                                action_icon(&script.icon)
+                                    .size(px(16.))
+                                    .flex_shrink_0()
+                                    .text_color(theme.muted_foreground),
                             )
                             .child(
                                 div()
@@ -492,12 +503,24 @@ impl ProjectsPanel {
                     ),
             )
             .child(
-                button(("project-action-edit", index), Variant::Outline, true, cx)
-                    .child("Edit")
-                    .aria_label(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_editor(Some(id.clone()), window, cx)
-                    })),
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .children(shortcut_label.map(|shortcut| {
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(shortcut)
+                    }))
+                    .child(
+                        button(("project-action-edit", index), Variant::Outline, true, cx)
+                            .child("Edit")
+                            .aria_label(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_editor(Some(id.clone()), window, cx)
+                            })),
+                    ),
             )
             .into_any_element()
     }
@@ -555,6 +578,16 @@ impl ProjectsPanel {
         }
         for (index, script) in scripts.iter().enumerate() {
             rows.push(self.script_row(script, index, cx));
+        }
+        if self.project_file.as_ref().is_some_and(|read| read.invalid) {
+            rows.push(row(
+                div().text_color(warning(&Tokens::of(cx))).child("t3.json is invalid"),
+                "A t3.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
+                None,
+                div().into_any_element(),
+                self.wide,
+                cx,
+            ).into_any_element());
         }
         section("Actions", group(rows, cx)).into_any_element()
     }
@@ -824,6 +857,7 @@ impl ProjectsPanel {
                             let wire = *wire;
                             button(("project-action-icon", index), Variant::Outline, true, cx)
                                 .when(selected, |b| b.bg(theme.accent))
+                                .child(action_icon(wire).size(px(14.)))
                                 .child(*label)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.flip(|form| form.icon = wire.to_owned(), cx)
@@ -951,6 +985,15 @@ impl ProjectsPanel {
                 form.stop_on_settle,
                 true,
                 |f, v| f.stop_on_settle = v,
+                window,
+                cx,
+            ),
+            self.switch_row(
+                "project-action-close-on-success",
+                "Close the terminal when the command succeeds",
+                form.close_on_success,
+                true,
+                |f, v| f.close_on_success = v,
                 window,
                 cx,
             ),

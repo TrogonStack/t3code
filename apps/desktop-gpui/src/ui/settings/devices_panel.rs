@@ -22,7 +22,7 @@ use gpui::{ElementId, Subscription};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::rc::Rc;
-use widgets::{Variant, button, icon_button, menu_item, spinner, warning};
+use widgets::{Variant, button, icon_button, menu_item, spinner, warning, xs_button};
 
 /// A switch write in flight.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -902,42 +902,74 @@ impl DevicesPanel {
 
     fn platform_icon(
         &self,
-        index: usize,
-        row_index: usize,
+        row_key: &str,
         availability: &devices::Availability,
-        cx: &App,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Tokens::of(cx);
+        let text_color = if availability.available {
+            theme.foreground
+        } else {
+            theme.muted_foreground.opacity(0.45)
+        };
         let (name, icon) = match availability.platform {
             devices::Platform::Ios => ("iOS", Icons::Apple),
             devices::Platform::Android => ("Android", Icons::Bot),
         };
-        let text = if availability.available {
-            format!("{name} available")
-        } else {
-            format!(
-                "{name} not available. {}",
-                availability
-                    .reason
-                    .as_deref()
-                    .unwrap_or("Not set up on this machine.")
-            )
-        };
-        div()
-            .id(("settings-device-platform", row_index * 2 + index))
+        let available = availability.available;
+        let reason = availability
+            .reason
+            .clone()
+            .unwrap_or_else(|| "Not set up on this machine.".to_owned());
+        let id = |part| SharedString::from(format!("settings-device-{part}-{row_key}-{name}"));
+        let open = window.use_keyed_state(ElementId::from(id("platform-open")), cx, |_, _| false);
+        let opened = *open.read(cx);
+        let toggled = open.clone();
+        let trigger = div()
+            .id(id("platform-trigger"))
             .size(px(24.))
             .flex()
             .flex_shrink_0()
             .items_center()
             .justify_center()
             .rounded(px(6.))
-            .text_color(if availability.available {
-                theme.foreground
-            } else {
-                theme.muted_foreground.opacity(0.45)
+            .cursor_pointer()
+            .text_color(text_color)
+            .hover(move |style| style.bg(theme.accent))
+            .child(Icon::new(icon).size(px(16.)));
+        Popover::new(ElementId::from(id("platform-popover")))
+            .anchor(Anchor::TopRight)
+            .offset(px(4.))
+            .open(opened)
+            .p_0()
+            .appearance(false)
+            .on_open_change(move |next, _, cx| toggled.update(cx, |open, _| *open = *next))
+            .trigger(PopTrigger::new(trigger))
+            .content(move |_, _, cx| {
+                let theme = Tokens::of(cx);
+                let heading = if available {
+                    format!("{name} available")
+                } else {
+                    format!("{name} not available")
+                };
+                let mut body = popup_shell(cx).p_3().child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(heading),
+                );
+                if !available {
+                    body = body.child(
+                        div()
+                            .mt_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(reason.clone()),
+                    );
+                }
+                body
             })
-            .tooltip(tooltip(text))
-            .child(Icon::new(icon).size(px(16.)))
             .into_any_element()
     }
 
@@ -1071,6 +1103,7 @@ impl DevicesPanel {
         index: usize,
         row: &Row,
         locked: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Tokens::of(cx);
@@ -1100,25 +1133,66 @@ impl DevicesPanel {
                 Tone::Warning => warn,
                 Tone::Error => destructive,
             };
-            let text = match &status.detail {
-                Some(detail) => format!("{}: {detail}", status.label),
-                None => status.label.clone(),
+            let text = match status.tone {
+                Tone::Error => status
+                    .detail
+                    .clone()
+                    .unwrap_or_else(|| status.label.clone()),
+                _ => status.label.clone(),
             };
-            h_flex()
+            let mut line = h_flex()
+                .flex_wrap()
                 .items_center()
                 .gap_1()
                 .text_xs()
-                .text_color(color)
-                .when(status.tone == Tone::Pending, |line| {
-                    line.child(spinner(12., color))
-                })
-                .child(div().min_w_0().truncate().child(text))
+                .text_color(color);
+            if status.tone == Tone::Pending {
+                line = line.child(spinner(12., color));
+            }
+            line = line.child(div().min_w_0().child(text));
+            if status.tone == Tone::Warning
+                && let Some(detail) = status.detail.clone()
+            {
+                let id = |part| {
+                    SharedString::from(format!("settings-device-details-{part}-{}", row.key))
+                };
+                let open = window.use_keyed_state(ElementId::from(id("open")), cx, |_, _| false);
+                let opened = *open.read(cx);
+                let toggled = open.clone();
+                let trigger = xs_button(id("trigger"), Variant::Ghost, true, cx).child("Details");
+                line = line.child(
+                    Popover::new(ElementId::from(id("popover")))
+                        .anchor(Anchor::TopRight)
+                        .offset(px(4.))
+                        .open(opened)
+                        .p_0()
+                        .appearance(false)
+                        .on_open_change(move |next, _, cx| {
+                            toggled.update(cx, |open, _| *open = *next)
+                        })
+                        .trigger(PopTrigger::new(trigger))
+                        .content(move |_, _, cx| {
+                            let theme = Tokens::of(cx);
+                            let mono = cx.theme().mono_font_family.clone();
+                            popup_shell(cx).p_3().child(
+                                div()
+                                    .max_w(px(320.))
+                                    .font_family(mono)
+                                    .text_xs()
+                                    .line_height(px(16.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(detail.clone()),
+                            )
+                        })
+                        .into_any_element(),
+                );
+            }
+            line
         });
         let icons: Vec<AnyElement> = row
             .platforms
             .iter()
-            .enumerate()
-            .map(|(i, availability)| self.platform_icon(i, index, availability, cx))
+            .map(|availability| self.platform_icon(&row.key, availability, window, cx))
             .collect();
         h_flex()
             .items_center()
@@ -1220,14 +1294,14 @@ impl DevicesPanel {
         )
     }
 
-    fn sources_section(&self, ctx: &Ctx, cx: &mut Context<Self>) -> gpui::Div {
+    fn sources_section(&self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let active = self.config.enable_device_support;
         let rows = devices::rows(&self.config, self.state.as_ref(), 1, active);
         let locked = devices::sources_disabled(ctx.in_project, self.hosts_busy(), ctx.connected);
         let cards: Vec<AnyElement> = rows
             .iter()
             .enumerate()
-            .map(|(index, row)| self.source_row(index, row, locked, cx))
+            .map(|(index, row)| self.source_row(index, row, locked, window, cx))
             .collect();
         let header = h_flex()
             .min_h(px(28.))
@@ -1416,6 +1490,6 @@ impl Render for DevicesPanel {
             .w_full()
             .gap_8()
             .child(section("Devices", card))
-            .child(self.sources_section(&ctx, cx))
+            .child(self.sources_section(&ctx, window, cx))
     }
 }

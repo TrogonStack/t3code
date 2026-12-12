@@ -396,6 +396,16 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 continue;
             }
             let (projects, connected) = match update {
+                Status::ArchiveChanged { change, .. } => {
+                    publish(
+                        &status,
+                        Status::ArchiveChanged {
+                            environment: Some(id.clone()),
+                            change,
+                        },
+                    );
+                    continue;
+                }
                 Status::Connected {
                     shell: Some(shell), ..
                 } => (shell.project_entries, true),
@@ -416,8 +426,8 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     });
                     (Vec::new(), false)
                 }
-                // A dropped socket must not leave a stale "Also on".
-                _ => (Vec::new(), false),
+                Status::NotConnected | Status::Starting | Status::Connecting => (Vec::new(), false),
+                _ => continue,
             };
             if connected {
                 environment_state::update(&id, |state| {

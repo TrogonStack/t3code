@@ -1438,6 +1438,37 @@ for OrchestrationGetArchivedShellSnapshotError {
         Self::EnvironmentAuthorizationErrorEncoded(value)
     }
 }
+///`OrchestrationGetArchivedShellSnapshotPayload`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
+pub struct OrchestrationGetArchivedShellSnapshotPayload {
+    #[serde(
+        rename = "compactIds",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub compact_ids: ::std::option::Option<bool>,
+    #[serde(
+        rename = "compactShell",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub compact_shell: ::std::option::Option<bool>,
+}
+///`OrchestrationGetArchivedShellSnapshotSuccess`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OrchestrationGetArchivedShellSnapshotSuccess {
+    #[serde(
+        rename = "compactShell",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub compact_shell: ::std::option::Option<bool>,
+    #[serde(rename = "idTable", skip_serializing_if = "::std::option::Option::is_none")]
+    pub id_table: ::std::option::Option<bool>,
+    pub projects: Projects,
+    #[serde(rename = "schemaVersion")]
+    pub schema_version: ::std::num::NonZeroU64,
+    #[serde(rename = "snapshotSequence")]
+    pub snapshot_sequence: i64,
+    pub threads: Threads,
+}
 ///`OrchestrationGetThreadProjectionError`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(untagged)]

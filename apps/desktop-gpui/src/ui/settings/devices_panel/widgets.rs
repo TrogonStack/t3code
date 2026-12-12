@@ -16,6 +16,7 @@ pub(in crate::ui::settings) enum Variant {
     GhostMuted,
     GhostDestructive,
     Destructive,
+    DestructiveOutline,
 }
 
 /// `--warning-foreground` (index.css:1165, 1217): amber-700, amber-400 in dark.
@@ -57,6 +58,16 @@ pub(in crate::ui::settings) fn button(
             gpui::white(),
             theme.destructive.opacity(0.9),
         ),
+        Variant::DestructiveOutline => (
+            if theme.dark {
+                theme.input.opacity(0.32)
+            } else {
+                theme.popover
+            },
+            theme.input,
+            theme.destructive,
+            theme.destructive.opacity(0.04),
+        ),
         Variant::Ghost => (
             gpui::transparent_black(),
             gpui::transparent_black(),
@@ -69,11 +80,6 @@ pub(in crate::ui::settings) fn button(
             theme.muted_foreground,
             theme.accent,
         ),
-    };
-    let hover_text = match variant {
-        Variant::GhostMuted => Some(theme.foreground),
-        Variant::GhostDestructive => Some(theme.destructive),
-        _ => None,
     };
     div()
         .id(id)
@@ -96,9 +102,13 @@ pub(in crate::ui::settings) fn button(
         .when(enabled, |button| {
             button.cursor_pointer().hover(move |style| {
                 let style = style.bg(hover);
-                match hover_text {
-                    Some(color) => style.text_color(color),
-                    None => style,
+                match variant {
+                    Variant::GhostMuted => style.text_color(theme.foreground),
+                    Variant::GhostDestructive => style.text_color(theme.destructive),
+                    Variant::DestructiveOutline => {
+                        style.border_color(theme.destructive.opacity(0.32))
+                    }
+                    _ => style,
                 }
             })
         })

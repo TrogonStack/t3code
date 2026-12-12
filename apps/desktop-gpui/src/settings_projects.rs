@@ -8,6 +8,12 @@ use serde_json::{Value, json};
 /// Call tokens, above every other range.
 pub const TOKEN_BASE: u64 = 1 << 52;
 
+pub fn next_token() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(TOKEN_BASE);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// One `project.update`: `fields` are the keys of `ProjectUpdatePayload` that change.
 pub fn update_payload(project_id: &str, command_id: String, fields: Value) -> Value {
     let mut payload = json!({
@@ -177,6 +183,7 @@ pub struct Script {
     /// Empty when the action has no preview.
     pub preview_url: String,
     pub auto_open_preview: bool,
+    pub close_on_success: bool,
 }
 
 impl Script {
@@ -193,6 +200,7 @@ impl Script {
             stop_on_settle: false,
             preview_url: String::new(),
             auto_open_preview: false,
+            close_on_success: false,
         }
     }
 
@@ -216,6 +224,7 @@ impl Script {
             stop_on_settle: flag("stopOnSettle"),
             preview_url: text("previewUrl").unwrap_or_default().to_owned(),
             auto_open_preview: flag("autoOpenPreview"),
+            close_on_success: flag("closeOnSuccess"),
         })
     }
 
@@ -241,6 +250,9 @@ impl Script {
             script["previewUrl"] = json!(self.preview_url);
             script["autoOpenPreview"] = json!(self.auto_open_preview);
         }
+        if self.close_on_success {
+            script["closeOnSuccess"] = json!(true);
+        }
         script
     }
 }
@@ -250,6 +262,106 @@ pub fn decode_scripts(value: &Value) -> Vec<Script> {
         .as_array()
         .map(|scripts| scripts.iter().filter_map(Script::decode).collect())
         .unwrap_or_default()
+}
+
+pub fn project_file_is_invalid(result: &Value) -> bool {
+    if result["exists"].as_bool() == Some(false) || result["truncated"].as_bool() == Some(true) {
+        return false;
+    }
+    result["contents"]
+        .as_str()
+        .is_some_and(|contents| parse_project_file(contents).is_none())
+}
+
+fn parse_project_file(contents: &str) -> Option<Value> {
+    use regex::{Captures, Regex};
+    use std::sync::LazyLock;
+
+    // Match string literals first so comments and trailing commas in commands stay intact.
+    static COMMENTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"("(?:[^"\\]|\\.)*")|//[^\r\n]*|/\*[\s\S]*?\*/"#).unwrap());
+    static TRAILING_COMMAS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"("(?:[^"\\]|\\.)*")|([\[{][\t\r\n ]*,)|,([\t\r\n ]*[}\]])"#).unwrap()
+    });
+    let json = COMMENTS.replace_all(
+        contents.trim_start_matches('\u{feff}'),
+        |captures: &Captures| {
+            captures
+                .get(1)
+                .map_or(" ", |literal| literal.as_str())
+                .to_owned()
+        },
+    );
+    let json = TRAILING_COMMAS.replace_all(&json, |captures: &Captures| {
+        captures
+            .get(1)
+            .or_else(|| captures.get(2))
+            .or_else(|| captures.get(3))
+            .unwrap()
+            .as_str()
+            .to_owned()
+    });
+    let file: Value = serde_json::from_str(&json).ok()?;
+    let fields = file.as_object()?;
+    let optional = |name, validate: fn(&Value) -> bool| fields.get(name).is_none_or(validate);
+    let valid = optional("$schema", Value::is_string)
+        && optional("iconPath", |value| valid_project_file_text(value, 512))
+        && optional("defaultThreadEnvMode", |value| {
+            matches!(value.as_str(), Some("local" | "worktree"))
+        })
+        && optional("worktreeSubmodules", |value| {
+            matches!(value.as_str(), Some("recursive" | "top-level" | "none"))
+        })
+        && optional("ignoreRepositories", |value| {
+            value
+                .as_array()
+                .is_some_and(|paths| paths.iter().all(Value::is_string))
+        })
+        && optional("worktreeLayout", |value| {
+            valid_project_file_text(&value["create"], 4096)
+                && value
+                    .get("remove")
+                    .is_none_or(|value| valid_project_file_text(value, 4096))
+        })
+        && optional("worktreeSparsePatternsPath", |value| {
+            valid_project_file_text(value, 512)
+        })
+        && optional("scripts", |value| {
+            value.as_array().is_some_and(|scripts| {
+                scripts.len() <= 50 && scripts.iter().all(valid_project_file_script)
+            })
+        });
+    valid.then_some(file)
+}
+
+fn valid_project_file_text(value: &Value, max_length: usize) -> bool {
+    value.as_str().is_some_and(|text| {
+        !text
+            .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+            .is_empty()
+            && text.encode_utf16().count() <= max_length
+    })
+}
+
+fn valid_project_file_script(value: &Value) -> bool {
+    valid_project_file_text(&value["name"], usize::MAX)
+        && valid_project_file_text(&value["command"], usize::MAX)
+        && value
+            .get("icon")
+            .is_none_or(|icon| SCRIPT_ICONS.iter().any(|(id, _)| icon.as_str() == Some(id)))
+        && value
+            .get("previewUrl")
+            .is_none_or(|url| valid_project_file_text(url, usize::MAX))
+        && [
+            "runOnWorktreeCreate",
+            "runOnSettle",
+            "stopOnSettle",
+            "closeOnSuccess",
+            "async",
+            "autoOpenPreview",
+        ]
+        .into_iter()
+        .all(|key| value.get(key).is_none_or(Value::is_boolean))
 }
 
 /// The editor's validation, in the order it shows them.
@@ -367,6 +479,39 @@ pub fn grouping_key(environment_id: &str, root: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_existing_complete_invalid_project_files_trigger_the_warning() {
+        assert!(!project_file_is_invalid(
+            &json!({"exists": false, "contents": ""})
+        ));
+        assert!(!project_file_is_invalid(
+            &json!({"truncated": true, "contents": "{"})
+        ));
+        assert!(!project_file_is_invalid(&json!({"contents": "{}"})));
+        assert!(project_file_is_invalid(
+            &json!({"exists": true, "contents": ""})
+        ));
+        assert!(project_file_is_invalid(
+            &json!({"contents": r#"{"scripts":[{"name":"Build","command":"make","icon":"unknown"}]}"#})
+        ));
+        assert!(project_file_is_invalid(
+            &json!({"contents": r#"{"worktreeLayout":{"create":null}}"#})
+        ));
+    }
+
+    #[test]
+    fn project_files_allow_comments_and_trailing_commas_without_changing_strings() {
+        let file = parse_project_file(
+            r#"{
+            // This script includes a URL and characters that look like JSON delimiters.
+            "scripts": [{"name": "Preview", "command": "echo https://host/*/,]",},],
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(file["scripts"][0]["command"], "echo https://host/*/,]");
+        assert!(parse_project_file(r#"{"scripts":[,]}"#).is_none());
+    }
+
     fn member(title: &str) -> Member {
         Member {
             id: format!("id-{title}"),
@@ -455,18 +600,26 @@ mod tests {
         let wire = json!({
             "id": "test", "name": "Test", "command": "bun test", "icon": "test",
             "runOnWorktreeCreate": true, "async": false, "runOnSettle": true,
+            "closeOnSuccess": true,
             "previewUrl": "http://localhost:5173", "autoOpenPreview": true
         });
         let script = Script::decode(&wire).unwrap();
-        assert!(script.wait_for_setup && script.run_on_settle && script.auto_open_preview);
+        assert!(
+            script.wait_for_setup
+                && script.run_on_settle
+                && script.auto_open_preview
+                && script.close_on_success
+        );
         assert_eq!(script.encode(), wire);
         let mut plain = script;
         plain.run_on_worktree_create = false;
         plain.run_on_settle = false;
         plain.preview_url.clear();
+        plain.close_on_success = false;
         let encoded = plain.encode();
         assert!(encoded.get("async").is_none() && encoded.get("runOnSettle").is_none());
         assert!(encoded.get("previewUrl").is_none() && encoded.get("autoOpenPreview").is_none());
+        assert!(encoded.get("closeOnSuccess").is_none());
         assert_eq!(Script::decode(&json!({"id": "x", "name": "X"})), None);
     }
 

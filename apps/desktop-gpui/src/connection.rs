@@ -205,6 +205,7 @@ pub enum Call {
     PullRequestsInvalidate,
     PullRequestsRunAction,
     PullRequestsComment,
+    GetArchivedShellSnapshot,
 }
 
 pub type ActionSender = async_channel::Sender<Action>;
@@ -290,6 +291,7 @@ impl Call {
             Self::PullRequestsInvalidate => "refresh the pull request",
             Self::PullRequestsRunAction => "run the pull request action",
             Self::PullRequestsComment => "post the comment",
+            Self::GetArchivedShellSnapshot => "load archived threads",
         }
     }
 
@@ -365,6 +367,11 @@ impl Call {
             Self::PullRequestsInvalidate => session.request::<PullRequestsInvalidate>(payload),
             Self::PullRequestsRunAction => session.request::<PullRequestsRunAction>(payload),
             Self::PullRequestsComment => session.request::<PullRequestsComment>(payload),
+            Self::GetArchivedShellSnapshot => {
+                let payload =
+                    serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
+                session.request::<crate::rpc::OrchestrationGetArchivedShellSnapshot>(&payload)
+            }
         }
     }
 }
@@ -685,6 +692,7 @@ async fn serve(
             None
         }
     };
+    let mut streamed_config = None;
     let mut keybindings_path: Option<String> = None;
     // Whatever was clicked while disconnected is stale by now, except which thread is open.
     while let Ok(action) = actions.try_recv() {
@@ -944,6 +952,9 @@ async fn serve(
                                         keybindings_path = found.path.clone();
                                         publish(status, Status::Keybindings(Box::new(found)));
                                     }
+                                    if let Some(config) = project_server_config(&mut streamed_config, value) {
+                                        publish_catalog(config.clone(), status);
+                                    }
                                     continue;
                                 }
                                 Event::Failed {
@@ -963,7 +974,15 @@ async fn serve(
                         }
                         if config_request.as_ref().is_some_and(|id| owns(&event, id)) {
                             config_request = None;
-                            publish_catalog(event, status);
+                            match event {
+                                Event::Done { value, .. } if streamed_config.is_none() => {
+                                    publish_catalog(value, status);
+                                }
+                                Event::Failed { message, .. } => {
+                                    eprintln!("[rpc] could not load providers: {message}");
+                                }
+                                _ => {}
+                            }
                             continue;
                         }
                         if let Some(cwd) = request_id(&event).and_then(|id| diffs.remove(id)) {
@@ -1400,15 +1419,33 @@ fn publish_diff(cwd: String, event: Event, status: &StatusSender) {
     publish(status, Status::Diff { cwd, diff });
 }
 
-/// Publishes the provider catalog; a failure leaves the composer without a model trigger.
-fn publish_catalog(event: Event, status: &StatusSender) {
-    match event {
-        Event::Done { value, .. } => match Catalog::decode(value) {
-            Ok(catalog) => publish(status, Status::Providers(Box::new(catalog))),
-            Err(error) => eprintln!("[rpc] unreadable provider config: {error}"),
-        },
-        Event::Failed { message, .. } => eprintln!("[rpc] could not load providers: {message}"),
-        _ => {}
+fn project_server_config<'a>(
+    current: &'a mut Option<serde_json::Value>,
+    event: &serde_json::Value,
+) -> Option<&'a serde_json::Value> {
+    let field = match event["type"].as_str()? {
+        "snapshot" => {
+            let config = event.get("config")?.as_object()?;
+            *current = Some(serde_json::Value::Object(config.clone()));
+            return current.as_ref();
+        }
+        "providerStatuses" => "providers",
+        "settingsUpdated" => "settings",
+        _ => return None,
+    };
+    let next = event.get("payload")?.get(field)?;
+    let config = current.as_mut()?;
+    if config.get(field) == Some(next) {
+        return None;
+    }
+    config[field] = next.clone();
+    Some(config)
+}
+
+fn publish_catalog(value: serde_json::Value, status: &StatusSender) {
+    match Catalog::decode(value) {
+        Ok(catalog) => publish(status, Status::Providers(Box::new(catalog))),
+        Err(error) => eprintln!("[rpc] unreadable provider config: {error}"),
     }
 }
 
@@ -1455,7 +1492,17 @@ fn handle(
     match event {
         Event::Item { value, .. } => match serde_json::from_value::<ShellItem>(value) {
             Ok(item) => {
+                let change = shell.archive_change(&item);
                 if shell.apply(item) && shell.is_seeded() {
+                    if let Some(change) = change {
+                        publish(
+                            status,
+                            Status::ArchiveChanged {
+                                environment: None,
+                                change,
+                            },
+                        );
+                    }
                     publish(
                         status,
                         Status::Connected {
@@ -1481,6 +1528,38 @@ fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_stream_keeps_model_preferences_and_provider_catalog_current() {
+        use serde_json::json;
+
+        let mut config = None;
+        project_server_config(
+            &mut config,
+            &json!({"type": "snapshot", "config": {
+                "providers": [{"instanceId": "codex"}],
+                "settings": {},
+                "availableEditors": ["zed"]
+            }}),
+        );
+        let settings = json!({"providerModelPreferences": {"codex": {"hiddenModels": ["a"]}}});
+        assert!(
+            project_server_config(
+                &mut config,
+                &json!({"type": "settingsUpdated", "payload": {"settings": settings}}),
+            )
+            .is_some()
+        );
+        let next_providers = json!([{"instanceId": "codex", "models": [{"slug": "b"}]}]);
+        let projected = project_server_config(
+            &mut config,
+            &json!({"type": "providerStatuses", "payload": {"providers": next_providers}}),
+        )
+        .unwrap();
+        assert_eq!(projected["providers"], next_providers);
+        assert_eq!(projected["settings"], settings);
+        assert_eq!(projected["availableEditors"], json!(["zed"]));
+    }
 
     #[test]
     fn backoff_doubles_to_a_cap_and_resets() {

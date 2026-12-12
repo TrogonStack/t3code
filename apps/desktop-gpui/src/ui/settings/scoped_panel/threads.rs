@@ -51,7 +51,27 @@ impl ScopedPanel {
             window,
             cx,
         );
-        section("New projects", group(vec![row], cx)).into_any_element()
+        let layout = Field::CloneHostLayout;
+        let clone_layout = self.setting(
+            ids!("ghq-clone-layout"),
+            "Clone into host folders",
+            "Clones go to github.com/owner/repo under the folder above, like ghq.",
+            layout,
+            self.reset(
+                "settings-ghq-clone-layout-reset",
+                RESET,
+                &[layout],
+                ctx,
+                window,
+                cx,
+            ),
+            self.flag("settings-ghq-clone-layout", layout, ctx, window, cx),
+            None,
+            ctx,
+            window,
+            cx,
+        );
+        section("New projects", group(vec![row, clone_layout], cx)).into_any_element()
     }
 
     fn new_threads(
@@ -265,7 +285,7 @@ impl ScopedPanel {
                     "settings-auto-settle-inactive-threads",
                     Field::SettleDays,
                     on,
-                    json!(threads::AUTO_SETTLE_DEFAULT_DAYS),
+                    Field::SettleDays.default_value(),
                     Value::Null,
                     window,
                     cx,

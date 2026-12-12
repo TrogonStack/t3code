@@ -143,6 +143,7 @@ pub enum Field {
     Scripts,
     /// The Threads tab's keys (SettingsPanels.tsx:1496-1830).
     BaseDirectory,
+    CloneHostLayout,
     FallbackModel,
     RuntimeMode,
     ResumeLimited,
@@ -190,6 +191,7 @@ impl Field {
             Self::ThreadEnvMode => "defaultThreadEnvMode",
             Self::Scripts => "defaultProjectScripts",
             Self::BaseDirectory => "addProjectBaseDirectory",
+            Self::CloneHostLayout => "ghqCloneLayout",
             Self::FallbackModel => "fallbackModelSelection",
             Self::RuntimeMode => "defaultRuntimeMode",
             Self::ResumeLimited => "autoResumeLimitedThreads",
@@ -232,6 +234,7 @@ impl Field {
             self,
             Self::ReviewGuides
                 | Self::BaseDirectory
+                | Self::CloneHostLayout
                 | Self::FallbackModel
                 | Self::ResumeLimited
                 | Self::SnoozeLimited
@@ -255,6 +258,7 @@ impl Field {
             Self::ThreadEnvMode => Value::Null,
             Self::Scripts => json!([]),
             Self::BaseDirectory | Self::TitleInstructions => json!(""),
+            Self::CloneHostLayout => json!(false),
             Self::FallbackModel => Value::Null,
             Self::RuntimeMode => json!(crate::settings_threads::DEFAULT_RUNTIME_MODE),
             Self::ResumeLimited | Self::SnoozeLimited | Self::SettleKeepPr => json!(false),
@@ -284,7 +288,7 @@ impl Field {
         }
     }
 
-    const ALL: [Self; 36] = [
+    const ALL: [Self; 37] = [
         Self::AutoPull,
         Self::AgentCredits,
         Self::MergeMethod,
@@ -299,6 +303,7 @@ impl Field {
         Self::ThreadEnvMode,
         Self::Scripts,
         Self::BaseDirectory,
+        Self::CloneHostLayout,
         Self::FallbackModel,
         Self::RuntimeMode,
         Self::ResumeLimited,
