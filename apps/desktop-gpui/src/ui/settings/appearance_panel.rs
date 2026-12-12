@@ -8,14 +8,70 @@ use super::components::{
     Change, HoverHandler, KeyHandler, Menu, PickHandler, SelectTrigger, disclosure, group,
     outline_button, popup_shell, reset_button, row, section, select_menu, slider, switch,
 };
+use super::devices_panel::widgets::{Variant, button as dialog_button, dialog_of};
 use super::tokens::Tokens;
 use super::*;
 use crate::settings_appearance::{
     AppearanceSettings, CONTRAST, ChatWidth, ColorMode, EffortDisplay, EnvironmentIdentification,
-    GLASS, PANEL_MS, Slide, THREAD_ITEMS, ThemeChoice, ThemeId,
+    GLASS, PANEL_MS, Slide, Stage, THREAD_ITEMS, ThemeChoice, ThemeId, block_for_item,
+};
+use crate::sidebar_row_layout::{
+    Form as RowForm, ItemId as RowItem, Layout as RowLayout, Line as RowLine, Token as RowToken,
 };
 use gpui::{BoxShadow, FocusHandle, KeyDownEvent, MouseButton, point, relative};
 use std::rc::Rc;
+
+fn menu_order_button(
+    id: String,
+    icon: gpui_kit_assets::IconName,
+    label: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let theme = Tokens::of(cx);
+    let element_id = gpui::ElementId::from(id.clone());
+    div()
+        .id(element_id)
+        .debug_selector(move || id.clone())
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(20.))
+        .rounded(px(4.))
+        .text_color(theme.muted_foreground)
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.muted).text_color(theme.foreground))
+                .tooltip(tooltip(label))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    on_click(event, window, cx);
+                })
+        })
+        .when(!enabled, |button| button.opacity(0.35))
+        .child(Icon::new(icon).size(px(12.)))
+}
+
+fn row_item_icon(id: RowItem) -> gpui_kit_assets::IconName {
+    use gpui_kit_assets::IconName;
+    match id {
+        RowItem::Title => IconName::Type,
+        RowItem::ProjectIcon => IconName::SquareDashed,
+        RowItem::ProjectName => IconName::Folder,
+        RowItem::Environment => IconName::Laptop,
+        RowItem::Branch => IconName::GitBranch,
+        RowItem::Terminals => IconName::Terminal,
+        RowItem::PullRequest => IconName::GitPullRequest,
+        RowItem::Issues => IconName::Ticket,
+        RowItem::Agents => IconName::Cpu,
+        RowItem::Subagents => IconName::Bot,
+        RowItem::Time => IconName::Clock,
+        RowItem::Spacer => IconName::GripVertical,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
@@ -46,9 +102,9 @@ impl Choice {
             Self::Width => ChatWidth::ALL.iter().map(|v| v.menu_label()).collect(),
             Self::Details => THREAD_ITEMS.iter().map(|item| item.label).collect(),
             Self::Effort => EffortDisplay::ALL.iter().map(|v| v.menu_label()).collect(),
-            Self::Environment => EnvironmentIdentification::ALL
+            Self::Environment => EnvironmentIdentification::options(Stage::current())
                 .iter()
-                .map(|v| v.label())
+                .map(|(_, label)| *label)
                 .collect(),
         }
     }
@@ -61,7 +117,7 @@ impl Choice {
             Self::Effort => EffortDisplay::ALL
                 .iter()
                 .position(|v| *v == settings.effort_display),
-            Self::Environment => Some(settings.environment_identification.index()),
+            Self::Environment => Some(settings.environment_identification.index(Stage::current())),
             Self::Details => None,
         };
         index.unwrap_or(0)
@@ -71,7 +127,10 @@ impl Choice {
         match self {
             Self::Width => settings.chat_width.label().into(),
             Self::Effort => settings.effort_display.label().into(),
-            Self::Environment => settings.environment_identification.label().into(),
+            Self::Environment => settings
+                .environment_identification
+                .label_for(Stage::current())
+                .into(),
             Self::Details => format!("{} of {} on", settings.items_on(), THREAD_ITEMS.len()),
         }
     }
@@ -81,7 +140,8 @@ impl Choice {
             Self::Width => settings.chat_width = ChatWidth::ALL[index],
             Self::Effort => settings.effort_display = EffortDisplay::ALL[index],
             Self::Environment => {
-                settings.environment_identification = EnvironmentIdentification::ALL[index]
+                settings.environment_identification =
+                    EnvironmentIdentification::options(Stage::current())[index].0
             }
             Self::Details => {}
         }
@@ -104,6 +164,8 @@ pub struct AppearancePanel {
     triggers: [FocusHandle; 4],
     advanced_open: bool,
     preview_open: bool,
+    customize_open: bool,
+    persist_changes: bool,
     wide: bool,
     content_width: f32,
     scale: u32,
@@ -118,6 +180,8 @@ impl AppearancePanel {
             triggers: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             advanced_open: false,
             preview_open: true,
+            customize_open: false,
+            persist_changes: true,
             wide: true,
             content_width: 896.,
             scale: 2,
@@ -128,6 +192,7 @@ impl AppearancePanel {
         self.settings = AppearanceSettings::load();
         self.theme = ThemeChoice::load();
         self.menu = None;
+        self.customize_open = false;
         cx.notify();
     }
 
@@ -149,6 +214,11 @@ impl AppearancePanel {
     }
 
     pub fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.customize_open {
+            self.customize_open = false;
+            cx.notify();
+            return true;
+        }
         let Some((choice, _)) = self.menu.take() else {
             return false;
         };
@@ -168,7 +238,10 @@ impl AppearancePanel {
     }
 
     fn toggle_item(&mut self, index: usize, cx: &mut Context<Self>) {
-        let item = &THREAD_ITEMS[index];
+        let items = self.settings.ordered_items();
+        let Some(item) = items.get(index).copied() else {
+            return;
+        };
         self.update(
             |settings| settings.set_item(item, !settings.item_on(item)),
             cx,
@@ -177,8 +250,47 @@ impl AppearancePanel {
 
     fn update(&mut self, change: impl FnOnce(&mut AppearanceSettings), cx: &mut Context<Self>) {
         change(&mut self.settings);
-        self.settings.save();
+        if self.persist_changes {
+            self.settings.save();
+        }
         cx.notify();
+    }
+
+    fn open_customize(&mut self, cx: &mut Context<Self>) {
+        self.customize_open = true;
+        cx.notify();
+    }
+
+    fn move_sidebar_token(
+        &mut self,
+        key: String,
+        line: RowLine,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let layout = self
+            .settings
+            .sidebar_row_layout
+            .move_token(&key, line, index);
+        self.update(|settings| settings.sidebar_row_layout = layout, cx);
+    }
+
+    fn set_sidebar_form(&mut self, key: String, form: RowForm, cx: &mut Context<Self>) {
+        let layout = self.settings.sidebar_row_layout.set_form(&key, form);
+        self.update(|settings| settings.sidebar_row_layout = layout, cx);
+    }
+
+    fn add_sidebar_spacer(&mut self, cx: &mut Context<Self>) {
+        let (layout, _) = self
+            .settings
+            .sidebar_row_layout
+            .insert_spacer(RowLine::Bottom, usize::MAX);
+        self.update(|settings| settings.sidebar_row_layout = layout, cx);
+    }
+
+    fn keep_sidebar_lines(&mut self, kept: bool, cx: &mut Context<Self>) {
+        let layout = self.settings.sidebar_row_layout.set_kept(kept);
+        self.update(|settings| settings.sidebar_row_layout = layout, cx);
     }
 
     fn update_theme(&mut self, change: impl FnOnce(&mut ThemeChoice), cx: &mut Context<Self>) {
@@ -191,7 +303,10 @@ impl AppearancePanel {
         let Some((choice, highlighted)) = self.menu else {
             return;
         };
-        let count = choice.labels().len();
+        let count = match choice {
+            Choice::Details => self.settings.ordered_items().len(),
+            _ => choice.labels().len(),
+        };
         match event.keystroke.key.as_str() {
             "down" => self.menu = Some((choice, (highlighted + 1) % count)),
             "up" => self.menu = Some((choice, (highlighted + count - 1) % count)),
@@ -308,6 +423,7 @@ impl AppearancePanel {
             self.triggers[choice.slot()].clone(),
             on_key,
         )
+        .debug_id(choice.id())
     }
 
     fn popover(&self, choice: Choice, cx: &mut Context<Self>) -> Popover {
@@ -382,20 +498,36 @@ impl AppearancePanel {
             Some((Choice::Details, index)) => index,
             _ => usize::MAX,
         };
-        let on: Vec<bool> = THREAD_ITEMS
+        let items = self.settings.ordered_items();
+        let on: Vec<bool> = items
             .iter()
             .map(|item| self.settings.item_on(item))
             .collect();
+        let order = self.settings.thread_order.clone();
         self.popover(Choice::Details, cx)
             .trigger(self.trigger(Choice::Details, cx))
             .content(move |_, _, cx| {
                 let theme = Tokens::of(cx);
-                let mut menu = popup_shell(224., cx);
-                for (index, item) in THREAD_ITEMS.iter().enumerate() {
+                let mut menu = popup_shell(264., cx).child(
+                    div()
+                        .px_2()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Show in thread details"),
+                );
+                for (index, item) in items.iter().copied().enumerate() {
+                    let block = block_for_item(item.key);
+                    let block_index = order.iter().position(|id| id == block).unwrap_or(0);
+                    let first_in_block = items
+                        .iter()
+                        .position(|candidate| block_for_item(candidate.key) == block)
+                        == Some(index);
                     let (toggle, hover) = (view.clone(), view.clone());
                     menu = menu.child(
                         h_flex()
                             .id(("settings-thread-item", index))
+                            .debug_selector(|| format!("settings-thread-item-{index}"))
                             .min_h(px(28.))
                             .items_center()
                             .gap_2()
@@ -422,12 +554,347 @@ impl AppearancePanel {
                             .child(div().size(px(14.)).flex_shrink_0().when(on[index], |slot| {
                                 slot.child(Icon::new(Icons::Check).size(px(14.)))
                             }))
-                            .child(item.label),
+                            .child(div().flex_1().min_w_0().child(item.label))
+                            .when(first_in_block, |row| {
+                                let up = view.clone();
+                                let down = view.clone();
+                                row.child(menu_order_button(
+                                    format!("settings-thread-item-up-{index}"),
+                                    Icons::ArrowUp,
+                                    "Move section up",
+                                    block_index > 0,
+                                    move |_, _, cx| {
+                                        up.update(cx, |this, cx| {
+                                            this.update(|settings| settings.move_item(item, -1), cx)
+                                        })
+                                    },
+                                    cx,
+                                ))
+                                .child(menu_order_button(
+                                    format!("settings-thread-item-down-{index}"),
+                                    Icons::ArrowDown,
+                                    "Move section down",
+                                    block_index + 1 < order.len(),
+                                    move |_, _, cx| {
+                                        down.update(cx, |this, cx| {
+                                            this.update(|settings| settings.move_item(item, 1), cx)
+                                        })
+                                    },
+                                    cx,
+                                ))
+                            }),
                     );
                 }
-                menu
+                let reset = view.clone();
+                menu.child(div().h(px(1.)).mx_2().my_1().bg(theme.border))
+                    .child(
+                        h_flex()
+                            .id("settings-thread-details-reset")
+                            .debug_selector(|| "settings-thread-details-reset".to_owned())
+                            .min_h(px(28.))
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.))
+                            .text_sm()
+                            .text_color(theme.foreground)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.accent))
+                            .on_click(move |_, _, cx| {
+                                reset.update(cx, |this, cx| {
+                                    this.update(|settings| settings.reset_items(), cx)
+                                })
+                            })
+                            .child(Icon::new(Icons::RotateCcw).size(px(14.)))
+                            .child("Reset to default"),
+                    )
             })
             .into_any_element()
+    }
+
+    fn customize_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        outline_button("settings-sidebar-row-customize", cx)
+            .debug_selector(|| "settings-sidebar-row-customize".to_owned())
+            .child("Customize")
+            .on_click(move |_, _, cx| view.update(cx, |this, cx| this.open_customize(cx)))
+            .into_any_element()
+    }
+
+    fn sidebar_token_row(
+        &self,
+        line: RowLine,
+        index: usize,
+        token: &RowToken,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let key = token.key.clone();
+        let view = cx.entity();
+        let forms = token.id.forms();
+        let form = (!forms.is_empty()).then(|| {
+            let current = token.form.unwrap_or(forms[0]);
+            let next = forms
+                [(forms.iter().position(|form| *form == current).unwrap_or(0) + 1) % forms.len()];
+            let view = view.clone();
+            let key = key.clone();
+            let debug_key = key.clone();
+            dialog_button(
+                format!("sidebar-row-form-{key}"),
+                Variant::Outline,
+                true,
+                cx,
+            )
+            .debug_selector(move || format!("sidebar-row-form-{debug_key}"))
+            .child(current.label())
+            .on_click(move |_, _, cx| {
+                view.update(cx, |this, cx| this.set_sidebar_form(key.clone(), next, cx))
+            })
+        });
+        let move_button = |id: String,
+                           icon: gpui_kit_assets::IconName,
+                           tip: &'static str,
+                           target: Option<(RowLine, usize)>,
+                           cx: &App| {
+            let enabled = target.is_some();
+            let view = view.clone();
+            let key = key.clone();
+            dialog_button(id.clone(), Variant::Ghost, enabled, cx)
+                .debug_selector(move || id.clone())
+                .tooltip(tooltip(tip))
+                .child(Icon::new(icon).size(px(12.)))
+                .when(enabled, |button| {
+                    button.on_click(move |_, _, cx| {
+                        if let Some((line, index)) = target {
+                            view.update(cx, |this, cx| {
+                                this.move_sidebar_token(key.clone(), line, index, cx)
+                            });
+                        }
+                    })
+                })
+        };
+        let previous = line.previous().map(|line| (line, usize::MAX));
+        let next = line
+            .next()
+            .filter(|next| !(*next == RowLine::Hidden && token.id == RowItem::Title));
+        h_flex()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .min_h(px(28.))
+            .px_2()
+            .rounded(px(6.))
+            .bg(theme.muted.opacity(0.45))
+            .child(
+                Icon::new(row_item_icon(token.id))
+                    .size(px(14.))
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .truncate()
+                    .child(token.id.label()),
+            )
+            .children(form)
+            .child(move_button(
+                format!("sidebar-row-earlier-{}", token.key),
+                Icons::ChevronUp,
+                "Move earlier in line",
+                if index > 0 {
+                    Some((line, index - 1))
+                } else {
+                    None
+                },
+                cx,
+            ))
+            .child(move_button(
+                format!("sidebar-row-later-{}", token.key),
+                Icons::ChevronDown,
+                "Move later in line",
+                (index + 1 < self.settings.sidebar_row_layout.line(line).len())
+                    .then_some((line, index + 1)),
+                cx,
+            ))
+            .child(move_button(
+                format!("sidebar-row-up-{}", token.key),
+                Icons::ArrowUp,
+                "Move to previous line",
+                previous,
+                cx,
+            ))
+            .child(move_button(
+                format!("sidebar-row-down-{}", token.key),
+                Icons::ArrowDown,
+                "Move to next line",
+                next.map(|line| (line, usize::MAX)),
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn sidebar_lane(&self, line: RowLine, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let tokens = self.settings.sidebar_row_layout.line(line);
+        let rows = tokens
+            .iter()
+            .enumerate()
+            .map(|(index, token)| self.sidebar_token_row(line, index, token, cx))
+            .collect::<Vec<_>>();
+        v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(line.label()),
+            )
+            .children(rows)
+            .when(tokens.is_empty(), |lane| {
+                lane.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(if line == RowLine::Hidden {
+                            "Move an item here to hide it."
+                        } else {
+                            "Empty line"
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn sidebar_height_choice(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let fixed = self.settings.sidebar_row_layout.keep_middle;
+        let fit = {
+            let view = cx.entity();
+            dialog_button("sidebar-row-height-fit", Variant::Outline, true, cx)
+                .debug_selector(|| "sidebar-row-height-fit".to_owned())
+                .child("Fit each thread")
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.keep_sidebar_lines(false, cx))
+                })
+        };
+        let same = {
+            let view = cx.entity();
+            dialog_button("sidebar-row-height-same", Variant::Outline, true, cx)
+                .debug_selector(|| "sidebar-row-height-same".to_owned())
+                .child("Same height")
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.keep_sidebar_lines(true, cx))
+                })
+        };
+        v_flex()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Row height"),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(fit.when(!fixed, |button| button.border_color(theme.ring)))
+                    .child(same.when(fixed, |button| button.border_color(theme.ring))),
+            )
+            .into_any_element()
+    }
+
+    /// The Customize dialog, mounted above the Settings route by `SettingsDialog`.
+    pub fn overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.customize_open {
+            return None;
+        }
+        let reset = cx.entity();
+        let done = cx.entity();
+        let dismiss = cx.entity();
+        let reset_button = dialog_button(
+            "sidebar-row-reset",
+            Variant::Outline,
+            !self.settings.sidebar_row_layout.is_default(),
+            cx,
+        )
+        .debug_selector(|| "sidebar-row-reset".to_owned())
+        .child("Reset")
+        .on_click(move |_, _, cx| {
+            reset.update(cx, |this, cx| {
+                this.update(
+                    |settings| settings.sidebar_row_layout = RowLayout::default(),
+                    cx,
+                )
+            })
+        });
+        let done_button = dialog_button("sidebar-row-done", Variant::Primary, true, cx)
+            .debug_selector(|| "sidebar-row-done".to_owned())
+            .child("Done")
+            .on_click(move |_, _, cx| {
+                done.update(cx, |this, cx| {
+                    this.customize_open = false;
+                    cx.notify();
+                })
+            });
+        let add_spacer = {
+            let view = cx.entity();
+            dialog_button("sidebar-row-add-spacer", Variant::Outline, true, cx)
+                .debug_selector(|| "sidebar-row-add-spacer".to_owned())
+                .child(Icon::new(Icons::Plus).size(px(12.)))
+                .child("Spacer")
+                .on_click(move |_, _, cx| view.update(cx, |this, cx| this.add_sidebar_spacer(cx)))
+        };
+        let lanes = v_flex()
+            .gap_3()
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(Tokens::of(cx).muted_foreground)
+                            .child("Layout · move items with the arrows"),
+                    )
+                    .child(add_spacer),
+            )
+            .child(self.sidebar_lane(RowLine::Top, cx))
+            .child(self.sidebar_lane(RowLine::Middle, cx))
+            .child(self.sidebar_lane(RowLine::Bottom, cx))
+            .child(self.sidebar_lane(RowLine::Hidden, cx));
+        let body = vec![
+            lanes.into_any_element(),
+            div()
+                .text_xs()
+                .text_color(Tokens::of(cx).muted_foreground)
+                .child("A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.")
+                .into_any_element(),
+            self.sidebar_height_choice(cx),
+        ];
+        Some(dialog_of(
+            "sidebar-row-layout-dialog",
+            760.,
+            "Sidebar thread rows",
+            "Choose what each thread row shows, and where.",
+            body,
+            vec![
+                reset_button.into_any_element(),
+                done_button.into_any_element(),
+            ],
+            move |_, cx| {
+                dismiss.update(cx, |this, cx| {
+                    this.customize_open = false;
+                    cx.notify();
+                })
+            },
+            cx,
+        ))
     }
 
     /// `PanelAnimationsPreview`: replay by click; the panels snap, as nothing animates here yet.
@@ -799,6 +1266,7 @@ impl Render for AppearancePanel {
         self.scale = window.scale_factor().ceil().clamp(1., 4.) as u32;
         let s = self.settings.clone();
         let d = AppearanceSettings::default();
+        let stage = Stage::current();
         let wide = self.wide;
         let view = cx.entity();
         let rows = |items: Vec<gpui::Div>| -> Vec<AnyElement> {
@@ -876,7 +1344,7 @@ impl Render for AppearancePanel {
             ),
             row(
                 "Environment identification",
-                "Choose how Dev and Nightly environments are identified.",
+                EnvironmentIdentification::description(stage),
                 self.reset(
                     "settings-reset-environment-identification",
                     s.environment_identification != d.environment_identification,
@@ -996,6 +1464,20 @@ impl Render for AppearancePanel {
                         cx,
                     ),
                     row(
+                        "Sidebar thread rows",
+                        "Choose what sidebar thread cards show, and where.",
+                        self.reset(
+                            "settings-reset-sidebar-row-layout",
+                            !s.sidebar_row_layout.is_default(),
+                            |s, _| s.sidebar_row_layout = RowLayout::default(),
+                            window,
+                            cx,
+                        ),
+                        self.customize_control(cx),
+                        wide,
+                        cx,
+                    ),
+                    row(
                         "Effort display",
                         "Show reasoning effort in the composer as its name, such as High, or as bars.",
                         self.reset(
@@ -1041,5 +1523,197 @@ impl Render for AppearancePanel {
             .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
             .child(self.themes(cx))
             .child(section("Interface", interface))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Host {
+        panel: Entity<AppearancePanel>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let overlay = self.panel.update(cx, |panel, cx| panel.overlay(window, cx));
+            div()
+                .relative()
+                .size_full()
+                .child(self.panel.clone())
+                .children(overlay)
+        }
+    }
+
+    fn host(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<AppearancePanel>, &mut gpui::VisualTestContext) {
+        cx.update(gpui_component::init);
+        let (host, cx) = cx.add_window_view(|_, cx| fixture(cx));
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        (panel, cx)
+    }
+
+    fn fixture(cx: &mut App) -> Host {
+        use gpui::AppContext as _;
+
+        let panel = cx.new(|cx| {
+            let mut panel = AppearancePanel::new(cx);
+            panel.settings = AppearanceSettings::default();
+            panel.theme = ThemeChoice::default();
+            panel.persist_changes = false;
+            panel
+        });
+        Host { panel }
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    #[test]
+    fn environment_options_follow_the_channel() {
+        assert_eq!(
+            EnvironmentIdentification::options(Stage::Dev)
+                .iter()
+                .map(|(_, label)| *label)
+                .collect::<Vec<_>>(),
+            ["Dev artwork", "Nightly artwork", "Version pill", "None"]
+        );
+        assert_eq!(
+            EnvironmentIdentification::options(Stage::Nightly)
+                .iter()
+                .map(|(value, _)| *value)
+                .collect::<Vec<_>>(),
+            [
+                EnvironmentIdentification::Artwork,
+                EnvironmentIdentification::DevArtwork,
+                EnvironmentIdentification::Pill,
+                EnvironmentIdentification::None,
+            ]
+        );
+        assert_eq!(
+            EnvironmentIdentification::options(Stage::Latest)
+                .iter()
+                .map(|(value, label)| (*value, *label))
+                .collect::<Vec<_>>(),
+            [
+                (EnvironmentIdentification::Artwork, "None"),
+                (EnvironmentIdentification::NightlyArtwork, "Nightly artwork"),
+                (EnvironmentIdentification::DevArtwork, "Dev artwork"),
+            ]
+        );
+        assert_eq!(
+            EnvironmentIdentification::NightlyArtwork.artwork(Stage::Latest),
+            Some(crate::settings_appearance::StageArtwork::Nightly)
+        );
+        assert_eq!(EnvironmentIdentification::Pill.artwork(Stage::Dev), None);
+        assert_eq!(
+            EnvironmentIdentification::description(Stage::Dev),
+            "Choose how Dev and Nightly environments are identified."
+        );
+        assert_eq!(
+            EnvironmentIdentification::description(Stage::Latest),
+            "Show Dev or Nightly artwork in the sidebar header."
+        );
+        let mut settings = AppearanceSettings::default();
+        Choice::Environment.apply(&mut settings, 1);
+        assert_eq!(
+            settings.environment_identification,
+            EnvironmentIdentification::options(Stage::current())[1].0
+        );
+    }
+
+    #[gpui::test]
+    fn thread_details_emits_native_toggle_and_order_events(cx: &mut gpui::TestAppContext) {
+        let (panel, cx) = host(cx);
+        click(cx, "settings-thread-details");
+        click(cx, "settings-thread-item-0");
+        assert!(!cx.update(|_, cx| panel.read(cx).settings.item_on(&THREAD_ITEMS[0])));
+        click(cx, "settings-thread-item-down-0");
+        let order = cx.update(|_, cx| panel.read(cx).settings.thread_order.clone());
+        assert_eq!(order[0], "openIn");
+        assert_eq!(order[1], "environment");
+    }
+
+    #[gpui::test]
+    fn sidebar_customize_dialog_edits_the_native_layout(cx: &mut gpui::TestAppContext) {
+        let (panel, cx) = host(cx);
+        exercise_sidebar_customize(&panel, cx, || {});
+    }
+
+    fn exercise_sidebar_customize(
+        panel: &Entity<AppearancePanel>,
+        cx: &mut gpui::VisualTestContext,
+        capture: impl FnOnce(),
+    ) {
+        click(cx, "settings-sidebar-row-customize");
+        click(cx, "sidebar-row-form-environment");
+        assert_eq!(
+            cx.update(|_, cx| panel
+                .read(cx)
+                .settings
+                .sidebar_row_layout
+                .find("environment")
+                .map(|(_, _, token)| token.form)),
+            Some(Some(RowForm::Compact))
+        );
+        click(cx, "sidebar-row-down-time");
+        assert_eq!(
+            cx.update(|_, cx| panel
+                .read(cx)
+                .settings
+                .sidebar_row_layout
+                .find("time")
+                .map(|(line, _, _)| line)),
+            Some(RowLine::Middle)
+        );
+        capture();
+        click(cx, "sidebar-row-reset");
+        assert!(cx.update(|_, cx| panel.read(cx).settings.sidebar_row_layout.is_default()));
+        click(cx, "sidebar-row-done");
+        assert!(!cx.update(|_, cx| panel.read(cx).customize_open));
+    }
+
+    #[cfg(feature = "headless-screenshots")]
+    #[test]
+    fn captures_sidebar_customize_dialog() {
+        use gpui::AppContext as _;
+
+        let Some(output_dir) = crate::headless_screenshots::output_dir() else {
+            return;
+        };
+        let host = Rc::new(std::cell::RefCell::new(None));
+        let host_in_window = host.clone();
+        let mut harness = crate::headless_screenshots::HeadlessHarness::new(
+            output_dir,
+            gpui::size(gpui::px(1200.), gpui::px(1200.)),
+            move |_, cx| {
+                let fixture = fixture(cx);
+                *host_in_window.borrow_mut() = Some(fixture.panel.clone());
+                cx.new(|_| fixture)
+            },
+        );
+        let panel = host.borrow_mut().take().expect("headless Appearance panel");
+        let (mut cx, mut capture) = harness.visual_and_capture();
+        exercise_sidebar_customize(&panel, &mut cx, || {
+            let path = capture.capture("appearance-sidebar-customize");
+            println!("HEADLESS_SCREENSHOT={}", path.display());
+        });
     }
 }

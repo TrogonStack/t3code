@@ -1,4 +1,6 @@
-use crate::assets::{STAGE_DEV, STAGE_DEV_BUTTON, chip_icon, provider_icon};
+use crate::assets::{
+    STAGE_DEV, STAGE_DEV_BUTTON, STAGE_NIGHTLY, STAGE_NIGHTLY_BUTTON, chip_icon, provider_icon,
+};
 use crate::attachments::{self, Upload};
 use crate::branch_picker::{self, BranchPicker};
 use crate::connection::{Action, ActionSender, Call, command_id, new_project_id};
@@ -11,6 +13,10 @@ use crate::permissions::PermissionState;
 use crate::projects::{self, EnvironmentProjects, MachineKind, NewProject, ProjectEntry};
 use crate::providers::{self, Catalog, Mark, Pick, Trigger};
 use crate::send::{self, Primary};
+use crate::settings_appearance::{self, EnvironmentIdentification, Stage, StageArtwork};
+use crate::sidebar_row_layout::{
+    self, Form as RowForm, ItemId as RowItem, Line as RowLine, Token as RowToken,
+};
 use crate::slow_requests;
 use crate::status::{
     CallEvent, LastError, PrBadge, PrState, Section, ShellView, Status, ThreadRow, TopStatus,
@@ -93,10 +99,28 @@ const SIDEBAR_RAIL_WIDTH: f32 = 16.;
 const TOPBAR_HEIGHT: f32 = 52.;
 /// Clears the traffic lights, like `--workspace-controls-left` from `titlebar-area-x`.
 const TITLEBAR_CONTENT_LEFT: f32 = 84.;
-/// The web shows the dev stage art in dev builds (`APP_STAGE_LABEL` is "Dev").
-const STAGE_BACKDROP: bool = cfg!(debug_assertions);
 /// `SidebarStageBackdrop`'s `h-20`.
 const STAGE_BACKDROP_HEIGHT: f32 = 80.;
+
+fn stage_artwork() -> Option<StageArtwork> {
+    settings_appearance::runtime()
+        .environment_identification
+        .artwork(Stage::current())
+}
+
+fn stage_asset(artwork: StageArtwork) -> &'static str {
+    match artwork {
+        StageArtwork::Dev => STAGE_DEV,
+        StageArtwork::Nightly => STAGE_NIGHTLY,
+    }
+}
+
+fn stage_button_asset(artwork: StageArtwork) -> &'static str {
+    match artwork {
+        StageArtwork::Dev => STAGE_DEV_BUTTON,
+        StageArtwork::Nightly => STAGE_NIGHTLY_BUTTON,
+    }
+}
 
 actions!(
     t3,
@@ -181,9 +205,6 @@ fn toggled(narrow: bool, open: bool, overlay_open: bool) -> (bool, bool) {
         (!open, overlay_open)
     }
 }
-/// A thread card (`h-[4.875rem]`) between the `py-0.5` of its list item.
-const CARD_HEIGHT: f32 = 78.;
-const ROW_HEIGHT: f32 = CARD_HEIGHT + 4.;
 /// Where the window is: the project in the picker and the thread open in the main area, if any.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Route {
@@ -2615,6 +2636,7 @@ impl MainView {
                 .or_else(|| project.map(|entry| entry.id.clone())),
             has_run: row.is_some_and(|row| row.has_run),
             max_height,
+            appearance: settings_appearance::runtime(),
             cwd,
         };
         self.card.update(cx, |card, _| card.sync(props));
@@ -2630,7 +2652,12 @@ impl MainView {
 
     /// The web's `SidebarChrome`: toggle, then the brand and history while the sidebar is shown.
     fn sidebar_chrome(&self, open: bool, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let backdrop = open && STAGE_BACKDROP;
+        let runtime = settings_appearance::runtime();
+        let artwork = runtime.environment_identification.artwork(Stage::current());
+        let backdrop = open && artwork.is_some();
+        let pill = (runtime.environment_identification == EnvironmentIdentification::Pill)
+            .then(|| Stage::current().pill_label())
+            .flatten();
         let (brand, brand_muted) = if backdrop {
             (gpui::white(), gpui::white().opacity(0.7))
         } else {
@@ -2695,6 +2722,18 @@ impl MainView {
                                     .child("Code"),
                             ),
                     )
+                    .children(pill.map(|label| {
+                        div()
+                            .ml_1()
+                            .px_2()
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .bg(gpui::white().opacity(0.14))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(brand)
+                            .child(label)
+                    }))
                     .child(
                         nav_button(
                             "go-back",
@@ -2820,6 +2859,7 @@ impl MainView {
     /// The sidebar's background, border and stage art, painted under the top bar and sidebar
     /// so the art runs behind both, as the web's `SidebarStageBackdrop` does.
     fn sidebar_surface(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let artwork = stage_artwork();
         div()
             .absolute()
             .top_0()
@@ -2829,9 +2869,9 @@ impl MainView {
             .bg(cx.theme().sidebar)
             .border_r_1()
             .border_color(cx.theme().sidebar_border)
-            .when(STAGE_BACKDROP, |surface| {
+            .when(artwork.is_some(), |surface| {
                 surface.child(
-                    img(STAGE_DEV)
+                    img(stage_asset(artwork.unwrap()))
                         .absolute()
                         .top_0()
                         .left_0()
@@ -2897,6 +2937,7 @@ impl MainView {
         let rows: &[ThreadRow] = scoped.as_deref().unwrap_or(&[]);
         let shelves = shelves(rows, self.shelves);
         let top = top_rows(rows);
+        let appearance = settings_appearance::runtime();
         let mut list = v_flex()
             .id("threads")
             .flex_1()
@@ -2904,10 +2945,13 @@ impl MainView {
             .gap_px()
             .overflow_y_scroll();
         for index in top {
-            list = list.child(self.thread_item(&rows[index], cx).flex_shrink_0());
+            list = list.child(
+                self.thread_item(&rows[index], &appearance, cx)
+                    .flex_shrink_0(),
+            );
         }
         for (position, shelf) in shelves.into_iter().enumerate() {
-            list = list.child(self.shelf(shelf, position == 0, rows, cx));
+            list = list.child(self.shelf(shelf, position == 0, rows, &appearance, cx));
         }
         v_flex()
             .w(px(width))
@@ -2921,7 +2965,12 @@ impl MainView {
     }
 
     /// A sidebar row; picking it opens the thread, and closes the overlay like the web.
-    fn thread_item(&self, row: &ThreadRow, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn thread_item(
+        &self,
+        row: &ThreadRow,
+        appearance: &settings_appearance::RuntimeAppearance,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let selected = self.selected_thread.as_deref() == Some(row.id.as_str());
         let id = row.id.clone();
         let project = self.shell().and_then(|shell| {
@@ -2934,18 +2983,19 @@ impl MainView {
             .providers
             .as_ref()
             .and_then(|catalog| catalog.instance(&row.provider_instance));
+        let environment = match &self.status {
+            Status::Connected { label, machine, .. } => {
+                Some((strip::environment_label(label), *machine))
+            }
+            _ => None,
+        };
         let anchor = Rc::new(Cell::new(Bounds::default()));
         let card = ThreadCard::new(
             row,
             project,
             provider.as_ref(),
             self.providers.as_ref(),
-            match &self.status {
-                Status::Connected { label, machine, .. } => {
-                    Some((strip::environment_label(label), *machine))
-                }
-                _ => None,
-            },
+            environment.clone(),
         );
         let theme = cx.theme();
         let (muted, dark) = (theme.muted_foreground, theme.is_dark());
@@ -2985,8 +3035,10 @@ impl MainView {
             row,
             project,
             provider,
+            environment,
             selected,
             self.rendered_sidebar_width.get(),
+            &appearance.sidebar_row_layout,
             RowParts {
                 anchor: anchor.clone(),
                 pr_control,
@@ -3008,6 +3060,7 @@ impl MainView {
         shelf: Shelf,
         first: bool,
         all: &[ThreadRow],
+        appearance: &settings_appearance::RuntimeAppearance,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Shelf {
@@ -3037,7 +3090,7 @@ impl MainView {
                 more = window.more;
             }
             items.extend(rows.into_iter().map(|row| {
-                self.thread_item(&all[row], cx)
+                self.thread_item(&all[row], appearance, cx)
                     .flex_shrink_0()
                     .into_any_element()
             }));
@@ -6057,7 +6110,9 @@ fn send_button(primary: Primary, hovered: bool, cx: &App) -> gpui::Stateful<gpui
     let enabled = !matches!(primary, Primary::Send { enabled: false });
     let stop = primary == Primary::Stop;
     let theme = cx.theme();
-    let (bg, hover_bg, fg) = if STAGE_BACKDROP {
+    let artwork = stage_artwork();
+    let backdrop = artwork.is_some();
+    let (bg, hover_bg, fg) = if backdrop {
         (
             gpui::transparent_black(),
             gpui::white().opacity(0.1),
@@ -6093,10 +6148,10 @@ fn send_button(primary: Primary, hovered: bool, cx: &App) -> gpui::Stateful<gpui
                 .inset_0()
                 .rounded_full()
                 .bg(bg)
-                .when(STAGE_BACKDROP && !enabled, |circle| circle.opacity(0.64))
-                .when(STAGE_BACKDROP, |circle| {
+                .when(backdrop && !enabled, |circle| circle.opacity(0.64))
+                .when(backdrop, |circle| {
                     circle.child(
-                        img(STAGE_DEV_BUTTON)
+                        img(stage_button_asset(artwork.unwrap()))
                             .absolute()
                             .size_full()
                             // `overflow_hidden` does not round-clip images.
@@ -6913,39 +6968,47 @@ fn project_name<'a>(row: &'a ThreadRow, entry: Option<&'a ProjectEntry>) -> &'a 
     entry.map_or(row.project.as_str(), |entry| entry.title.as_str())
 }
 
-/// What a row takes from its owner: the hover card's anchor and the interactive PR badge.
+/// What a row takes from its owner: the hover card's anchor and interactive PR badge.
 struct RowParts {
     anchor: Rc<Cell<Bounds<Pixels>>>,
     pr_control: Option<gpui::Stateful<gpui::Div>>,
 }
 
-/// The web's card `SidebarThreadRow`. Snooze and Settle appear on hover, as in the web, but do
-/// nothing yet.
+/// The web's card `SidebarThreadRow`, arranged by the user's `sidebarRowLayout`.
 fn thread_row(
     row: &ThreadRow,
     project: Option<&ProjectEntry>,
     provider: Option<Mark>,
+    environment: Option<(String, MachineKind)>,
     selected: bool,
     sidebar_width: f32,
+    layout: &sidebar_row_layout::Layout,
     parts: RowParts,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
-    let RowParts { anchor, pr_control } = parts;
+    let RowParts {
+        anchor,
+        mut pr_control,
+    } = parts;
     let theme = cx.theme();
     let dark = theme.is_dark();
     let (muted, foreground) = (theme.muted_foreground, theme.foreground);
     let group = gpui::SharedString::from(format!("thread-{}", row.id));
     let name = project_name(row, project);
-    let status = row.top.map(|top| {
-        let color = top_status_color(top, dark).map_or(muted, |hex| rgb(hex).into());
-        h_flex()
-            .gap_1()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(color)
-            .group_hover(group.clone(), |style| style.invisible())
-            .child(Icon::new(top_status_icon(top)).size_4())
-            .child(top.label())
-    });
+    let provider_present = provider.is_some();
+    let make_status = |group: &gpui::SharedString| {
+        row.top.map(|top| {
+            let color = top_status_color(top, dark).map_or(muted, |hex| rgb(hex).into());
+            h_flex()
+                .gap_1()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color)
+                .group_hover(group.clone(), |style| style.invisible())
+                .child(Icon::new(top_status_icon(top)).size_4())
+                .child(top.label())
+                .into_any_element()
+        })
+    };
     let actions = h_flex()
         .absolute()
         .top_0()
@@ -6962,17 +7025,179 @@ fn thread_row(
                 .child(Icon::new(Icons::Check).size(px(14.)))
                 .child("Settle"),
         );
-    let provider = provider.map(|mark| provider_mark(&mark, 0.6, cx));
+    let has_content = |token: &RowToken| match token.id {
+        RowItem::Title | RowItem::Time | RowItem::Spacer => true,
+        RowItem::ProjectIcon => project.is_some(),
+        RowItem::ProjectName => !name.is_empty(),
+        RowItem::Environment => environment.is_some(),
+        RowItem::Branch => row
+            .branch
+            .as_deref()
+            .is_some_and(|branch| !branch.is_empty()),
+        RowItem::PullRequest => row.pr.is_some(),
+        RowItem::Agents => provider_present,
+        RowItem::Terminals | RowItem::Issues | RowItem::Subagents => false,
+    };
+    let lines = sidebar_row_layout::resolve_lines(layout, has_content);
+    let title_line = lines.title_line(layout);
+    let title_wrapped = layout
+        .line(title_line)
+        .iter()
+        .any(|token| token.id == RowItem::Title && token.form == Some(RowForm::Wrap));
+    let time_present = RowLine::VISIBLE.into_iter().any(|line| {
+        lines
+            .line(line)
+            .is_some_and(|tokens| tokens.iter().any(|token| token.id == RowItem::Time))
+    });
+    let branch_room = branch_budget(
+        sidebar_width,
+        row.worktree,
+        row.pr.as_ref(),
+        provider_present,
+    );
+    let mut render_token = |token: &RowToken| -> Option<AnyElement> {
+        match token.id {
+            RowItem::Title => {
+                let title = div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(foreground)
+                    .child(row.title.clone());
+                Some(if token.form == Some(RowForm::Wrap) {
+                    title.line_clamp(2).h(px(40.)).into_any_element()
+                } else {
+                    title
+                        .truncate()
+                        .h(px(sidebar_row_layout::line_height(title_line, title_line)))
+                        .into_any_element()
+                })
+            }
+            RowItem::ProjectIcon => Some(project_badge(project, 16., cx)),
+            RowItem::ProjectName => Some(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(name.to_owned())
+                    .into_any_element(),
+            ),
+            RowItem::Environment => {
+                let (label, machine) = environment.as_ref()?;
+                let icon = machine_icon(*machine);
+                let item = h_flex()
+                    .id(format!("row-environment-{}", row.id))
+                    .gap_1()
+                    .flex_shrink_0()
+                    .items_center()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(Icon::new(icon).size(px(14.)));
+                Some(if token.form == Some(RowForm::Compact) {
+                    item.tooltip(tooltip(label.clone())).into_any_element()
+                } else {
+                    item.child(div().truncate().child(label.clone()))
+                        .into_any_element()
+                })
+            }
+            RowItem::Branch => {
+                let branch = row.branch.as_deref().filter(|branch| !branch.is_empty())?;
+                let icon = if row.worktree {
+                    Icons::FolderGit2
+                } else {
+                    Icons::GitBranch
+                };
+                let item = h_flex()
+                    .id(format!("row-branch-{}", row.id))
+                    .gap_1()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(Icon::new(icon).size(px(14.)));
+                Some(if token.form == Some(RowForm::Compact) {
+                    item.tooltip(tooltip(branch.to_owned())).into_any_element()
+                } else {
+                    item.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(middle_truncate(branch, branch_room)),
+                    )
+                    .into_any_element()
+                })
+            }
+            RowItem::PullRequest => pr_control.take().map(|control| control.into_any_element()),
+            RowItem::Agents => provider
+                .as_ref()
+                .map(|mark| provider_mark(mark, 0.6, cx).into_any_element()),
+            RowItem::Time => {
+                if let Some(status) = make_status(&group) {
+                    return Some(status);
+                }
+                let updated = row.updated_at_ms?;
+                Some(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(crate::pull_request::relative_age(
+                            updated,
+                            crate::auth::now_ms() as i64,
+                        ))
+                        .into_any_element(),
+                )
+            }
+            RowItem::Spacer => Some(div().flex_1().min_w_0().into_any_element()),
+            RowItem::Terminals | RowItem::Issues | RowItem::Subagents => None,
+        }
+    };
+    let card_height = sidebar_row_layout::card_height(layout, &lines);
+    let mut rendered_lines: Vec<AnyElement> = Vec::new();
+    for line in RowLine::VISIBLE {
+        let Some(tokens) = lines.line(line) else {
+            continue;
+        };
+        let height = sidebar_row_layout::line_height(line, title_line)
+            + if title_wrapped && line == title_line {
+                20.
+            } else {
+                0.
+            };
+        let mut rendered = h_flex()
+            .h(px(height))
+            .w_full()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(6.));
+        for token in tokens {
+            if let Some(token) = render_token(token) {
+                rendered = rendered.child(token);
+            }
+        }
+        if line == RowLine::Top
+            && !time_present
+            && let Some(status) = make_status(&group)
+        {
+            rendered = rendered.child(div().ml_auto().child(status));
+        }
+        rendered_lines.push(rendered.into_any_element());
+    }
     div()
         .id(row.id.clone())
         .group(group)
-        .h(px(ROW_HEIGHT))
+        .h(px(card_height + 4.))
         .w_full()
         .py(px(2.))
         .cursor_pointer()
         .child(
             v_flex()
-                .h(px(CARD_HEIGHT))
+                .h(px(card_height))
                 .w_full()
                 .overflow_hidden()
                 .px(px(10.))
@@ -6988,75 +7213,8 @@ fn thread_row(
                         .absolute()
                         .size_full(),
                 )
-                .child(
-                    h_flex()
-                        .h(px(20.))
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(project_badge(project, 16., cx))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(name.to_owned()),
-                        )
-                        .child(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .justify_end()
-                                .h_full()
-                                .min_w_8()
-                                .text_xs()
-                                .children(status)
-                                .child(actions),
-                        ),
-                )
-                .child(
-                    div()
-                        .mt_1()
-                        .h(px(20.))
-                        .flex_shrink_0()
-                        .truncate()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(foreground)
-                        .child(row.title.clone()),
-                )
-                .child(
-                    h_flex()
-                        .mt(px(2.))
-                        .h(px(16.))
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_xs()
-                        .text_color(muted)
-                        .when(row.worktree, |line| {
-                            line.child(Icon::new(Icons::FolderGit2).size(px(14.)))
-                        })
-                        .child(div().flex_1().min_w_0().truncate().children(
-                            row.branch.as_deref().map(|branch| {
-                                middle_truncate(
-                                    branch,
-                                    branch_budget(
-                                        sidebar_width,
-                                        row.worktree,
-                                        row.pr.as_ref(),
-                                        provider.is_some(),
-                                    ),
-                                )
-                            }),
-                        ))
-                        .children(pr_control)
-                        .children(provider),
-                ),
+                .children(rendered_lines)
+                .child(actions),
         )
 }
 

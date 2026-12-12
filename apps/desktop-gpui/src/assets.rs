@@ -159,10 +159,14 @@ const MAC_ACCESSIBILITY_SVG: &str = concat!(
 
 /// The web's dev `SidebarStageBackdrop` art, dark palette, faded into the sidebar.
 pub const STAGE_DEV: &str = "images/stage-dev.svg";
+/// The web's nightly `SidebarStageBackdrop` art, dark palette, faded into the sidebar.
+pub const STAGE_NIGHTLY: &str = "images/stage-nightly.svg";
 /// Pierre's `diffs-icon-symbol-modified`, the header icon of a changed file.
 pub const DIFF_SYMBOL_MODIFIED: &str = "images/diff-symbol-modified.svg";
 /// The same art cropped like the web's `StageBackdropButtonArt`, for the send button.
 pub const STAGE_DEV_BUTTON: &str = "images/stage-dev-button.svg";
+/// The nightly art cropped for the send button.
+pub const STAGE_NIGHTLY_BUTTON: &str = "images/stage-nightly-button.svg";
 
 /// The web's provider icons (`ProviderInstanceIcon`), one file per color scheme where the fills differ.
 const PROVIDER_ICONS: &[(&str, &[u8])] = &[
@@ -469,6 +473,9 @@ impl AssetSource for AppAssets {
         if path == STAGE_DEV {
             return Ok(Some(Cow::Borrowed(include_bytes!("stage-dev.svg"))));
         }
+        if path == STAGE_NIGHTLY {
+            return Ok(Some(Cow::Borrowed(include_bytes!("stage-nightly.svg"))));
+        }
         if path == DIFF_SYMBOL_MODIFIED {
             return Ok(Some(Cow::Borrowed(include_bytes!(
                 "diff-symbol-modified.svg"
@@ -476,6 +483,11 @@ impl AssetSource for AppAssets {
         }
         if path == STAGE_DEV_BUTTON {
             return Ok(Some(Cow::Borrowed(include_bytes!("stage-dev-button.svg"))));
+        }
+        if path == STAGE_NIGHTLY_BUTTON {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "stage-nightly-button.svg"
+            ))));
         }
         if let Some((_, bytes)) = PROVIDER_ICONS.iter().find(|(known, _)| *known == path) {
             return Ok(Some(Cow::Borrowed(bytes)));

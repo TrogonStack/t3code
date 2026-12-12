@@ -73,6 +73,7 @@ mod settings_typography;
 mod settings_voice;
 mod settings_worktrees;
 mod shell;
+mod sidebar_row_layout;
 mod slow_request_tracker;
 mod slow_requests;
 mod snapshot_sound;

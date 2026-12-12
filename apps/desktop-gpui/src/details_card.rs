@@ -13,6 +13,7 @@ use crate::git_actions::{
 use crate::ref_picker::RefMenu;
 use crate::refs::Page;
 use crate::settings::DeviceSettings;
+use crate::settings_appearance::{RuntimeAppearance, THREAD_BLOCKS, THREAD_ITEMS};
 use crate::status::CallEvent;
 use crate::usage::{self, Limits, Tone};
 use gpui::{
@@ -36,6 +37,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -57,6 +59,7 @@ pub struct Props {
     pub project_id: Option<String>,
     pub has_run: bool,
     pub max_height: f32,
+    pub appearance: Arc<RuntimeAppearance>,
 }
 
 enum Pending {
@@ -1258,31 +1261,88 @@ impl Render for DetailsCard {
             usage_rows,
         };
         let density = details::density_for(props.max_height, inputs);
-        let show = Show::resolve(density, inputs);
+        let appearance = props.appearance.clone();
+        let visible = |key: &str| {
+            THREAD_ITEMS
+                .iter()
+                .find(|item| item.key == key)
+                .is_some_and(|item| appearance.item_on(item))
+        };
+        let mut show = Show::resolve(density, inputs);
+        show.open_in &= visible("openIn");
+        show.branch &= visible("branch");
+        show.git_actions &= visible("gitActions");
+        show.changes &= visible("changes");
+        show.usage &= visible("usage");
         if show.is_empty() {
             return div().into_any_element();
         }
+        let order = appearance.thread_order.clone();
+        let group_of = |block: &str| {
+            THREAD_BLOCKS
+                .iter()
+                .find(|candidate| candidate.id == block)
+                .map_or("", |candidate| candidate.group)
+        };
+        let version_available =
+            status.is_some() && (show.branch || show.git_actions || show.changes);
+        let version_rows = |order: &[String], cx: &mut Context<Self>| {
+            let mut rows: Vec<AnyElement> = Vec::new();
+            for block in order {
+                match block.as_str() {
+                    "branch" if show.branch => {
+                        if let Some(status) = status {
+                            rows.push(self.branch_row(status, cx));
+                        }
+                    }
+                    "git" => {
+                        if let Some(status) = status {
+                            if show.git_actions {
+                                rows.push(self.git_row(status, cx));
+                            }
+                            if show.changes {
+                                rows.push(self.changes_row(status, cx).into_any_element());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            rows
+        };
         let mut sections: Vec<AnyElement> = Vec::new();
-        if show.open_in {
-            sections.push(self.open_in_section(&props.editors, cx).into_any_element());
-        }
-        if let Some(status) = status
-            && (show.branch || show.git_actions || show.changes)
-        {
-            let mut rows = v_flex();
-            if show.branch {
-                rows = rows.child(self.branch_row(status, cx));
+        let mut last_group: Option<&'static str> = None;
+        for (index, block) in order.iter().enumerate() {
+            let group = group_of(block);
+            let has_content = match group {
+                "workspace" => block == "openIn" && show.open_in,
+                "versionControl" => version_available,
+                _ => block == "usage" && show.usage && props.limits.is_some(),
+            };
+            if !has_content {
+                continue;
             }
-            if show.git_actions {
-                rows = rows.child(self.git_row(status, cx));
+            if group == "versionControl" {
+                if last_group == Some(group) {
+                    continue;
+                }
+                let end = order[index..]
+                    .iter()
+                    .take_while(|block| group_of(block) == group)
+                    .count();
+                let rows = version_rows(&order[index..index + end], cx);
+                if rows.is_empty() {
+                    continue;
+                }
+                sections.push(v_flex().children(rows).into_any_element());
+            } else if group == "workspace" {
+                sections.push(self.open_in_section(&props.editors, cx).into_any_element());
+            } else if block == "usage"
+                && let Some(limits) = props.limits.as_ref()
+            {
+                sections.push(self.usage_section(limits, cx));
             }
-            if show.changes {
-                rows = rows.child(self.changes_row(status, cx));
-            }
-            sections.push(rows.into_any_element());
-        }
-        if let (true, Some(limits)) = (show.usage, props.limits.as_ref()) {
-            sections.push(self.usage_section(limits, cx));
+            last_group = Some(group);
         }
         let theme = cx.theme();
         let divider = theme.border;
