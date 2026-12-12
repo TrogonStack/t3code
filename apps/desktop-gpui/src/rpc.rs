@@ -95,6 +95,24 @@ impl Method for ServerUpdateSettings {
     type Success = Value;
 }
 
+/// `mcpGateway.servers`, the environment's MCP inventory and its Labs switch.
+pub struct McpGatewayServers;
+
+impl Method for McpGatewayServers {
+    const TAG: &'static str = "mcpGateway.servers";
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `tools.agentMcpServers`, the servers the environment's agents configure themselves.
+pub struct ToolsAgentMcpServers;
+
+impl Method for ToolsAgentMcpServers {
+    const TAG: &'static str = "tools.agentMcpServers";
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `preview.clearProfile`, which deletes a browser profile's cookies and cache on the server.
 pub struct PreviewClearProfile;
 

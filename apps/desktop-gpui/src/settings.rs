@@ -642,6 +642,7 @@ pub enum Section {
     Voice,
     SnapShot,
     Providers,
+    Tools,
     Threads,
     Browser,
     Devices,
@@ -671,6 +672,7 @@ impl Section {
             Self::Voice => "Voice",
             Self::SnapShot => "SnapShots",
             Self::Providers => "Providers",
+            Self::Tools => "Tools",
             Self::Threads => "Threads",
             Self::Browser => "Browser",
             Self::Devices => "Devices",
@@ -713,6 +715,7 @@ pub const NAV_GROUPS: &[NavGroup] = &[
         heading: Some("Agents"),
         sections: &[
             Section::Providers,
+            Section::Tools,
             Section::Threads,
             Section::Browser,
             Section::Devices,
@@ -956,6 +959,7 @@ pub fn searchable() -> &'static [SearchItem] {
             .chain(crate::settings_snapshot::SNAPSHOT_ITEMS)
             .chain(crate::settings_archive::ITEMS)
             .chain(crate::settings_maintenance::MAINTENANCE_ITEMS)
+            .chain(crate::settings_tools::TOOLS_ITEMS)
             .copied()
             .collect()
     })
@@ -1267,7 +1271,7 @@ mod tests {
             .iter()
             .flat_map(|group| group.sections.iter().copied())
             .collect();
-        assert_eq!(all.len(), 23);
+        assert_eq!(all.len(), 24);
         assert_eq!(all[0], Section::General);
         assert_eq!(all[all.len() - 1], Section::Archived);
         let at = |section| all.iter().position(|s| *s == section);
@@ -1276,7 +1280,7 @@ mod tests {
         let mut unique = all.clone();
         unique.sort_by_key(|section| section.label());
         unique.dedup();
-        assert_eq!(unique.len(), 23);
+        assert_eq!(unique.len(), 24);
     }
 
     #[test]

@@ -708,12 +708,19 @@ impl MainView {
             .providers
             .as_ref()
             .and_then(|catalog| catalog.managed_policy.clone());
+        let tools = self
+            .providers
+            .as_ref()
+            .map(|catalog| (catalog.tools().clone(), catalog.managed_policy.clone()));
         let maintenance = self
             .providers
             .as_ref()
             .map(|catalog| catalog.maintenance().clone());
         self.settings.update(cx, |settings, cx| {
             settings.set_labs_data(data, flags, cx);
+            if let Some((config, managed_policy)) = tools {
+                settings.set_tools_data(Some(config), managed_policy, cx);
+            }
             settings.set_about_policy(managed_policy, cx);
             settings.set_scheduled_tasks_projects(task_projects.clone(), cx);
             settings.set_maintenance_data(maintenance, task_projects, cx);
@@ -896,6 +903,11 @@ impl MainView {
             return;
         }
         if let Status::Call { token, event } = status {
+            if crate::settings_tools::owns(token) {
+                self.settings
+                    .update(cx, |settings, cx| settings.on_tools_call(token, event, cx));
+                return;
+            }
             if crate::settings_sandboxes::owns(token) {
                 self.settings.update(cx, |settings, cx| {
                     settings.on_sandboxes_call(token, event, cx)

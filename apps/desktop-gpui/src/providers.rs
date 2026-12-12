@@ -394,6 +394,23 @@ impl ManagedPolicy {
     pub fn telemetry_disabled(&self) -> bool {
         self.limits.as_ref().and_then(|limits| limits.telemetry) == Some(false)
     }
+
+    /// `isManagedSettingPath`: the path itself, a parent, or a child is locked.
+    pub fn locks(&self, path: &str) -> bool {
+        self.locked_settings.iter().any(|locked| {
+            locked == path
+                || locked
+                    .strip_prefix(path)
+                    .is_some_and(|rest| rest.starts_with('.'))
+                || path
+                    .strip_prefix(locked)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        })
+    }
+
+    pub fn managed_message(&self) -> String {
+        format!("Managed by {}.", self.organization)
+    }
 }
 
 /// The provider snapshots and settings of one environment.
@@ -424,6 +441,8 @@ pub struct Catalog {
     source_control: crate::settings_source_control::SourceControlConfig,
     /// The Secrets tab's settings.
     secrets: crate::settings_secrets::Config,
+    /// The Tools tab's settings.
+    tools: crate::settings_tools::ToolsConfig,
 }
 
 /// One row of the Providers tab's list.
@@ -537,6 +556,7 @@ impl Catalog {
                 .is_null(),
         };
         let maintenance = crate::settings_maintenance::ServerConfig::from_config(&value);
+        let tools = crate::settings_tools::ToolsConfig::from_settings(&value["settings"]);
         let Config {
             providers,
             settings,
@@ -551,6 +571,7 @@ impl Catalog {
             devices,
             source_control,
             secrets,
+            tools,
             managed_policy,
             maintenance,
             usage_model_aliases: environment
@@ -681,6 +702,11 @@ impl Catalog {
                 })
                 .collect(),
         }
+    }
+
+    /// The attached environment's Tools settings.
+    pub fn tools(&self) -> &crate::settings_tools::ToolsConfig {
+        &self.tools
     }
 
     /// The Maintenance tab's settings, project overrides, capability and managed policy.

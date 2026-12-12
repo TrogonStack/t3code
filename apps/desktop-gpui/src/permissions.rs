@@ -27,6 +27,7 @@ pub enum ScopeRequirement {
     OrchestrationRead,
     OrchestrationOperate,
     SettingsWrite,
+    ProvidersManage,
 }
 
 impl ScopeRequirement {
@@ -35,13 +36,14 @@ impl ScopeRequirement {
             Self::OrchestrationRead => "orchestration:read",
             Self::OrchestrationOperate => "orchestration:operate",
             Self::SettingsWrite => "settings:write",
+            Self::ProvidersManage => "providers:manage",
         }
     }
 
     /// The pre-split parent scope old servers still present in `scopes`.
     fn legacy_parent(self) -> Option<Self> {
         match self {
-            Self::SettingsWrite => Some(Self::OrchestrationOperate),
+            Self::SettingsWrite | Self::ProvidersManage => Some(Self::OrchestrationOperate),
             Self::OrchestrationRead | Self::OrchestrationOperate => None,
         }
     }

@@ -1,0 +1,1553 @@
+//! The Tools settings section: MCP server inventory from the gateway RPC.
+//!
+//! The web's `ToolsSettingsPanel.tsx`, read-only for now: environment-owned servers grouped as
+//! Signed in / Needs sign-in / Other servers, the gateway-off notice, and the servers agents
+//! configure themselves. Add/edit and sign-in mutations arrive in the next slice.
+
+use super::components::{Menu, group, note_row, row, section_with_action, select_menu};
+use super::devices_panel::widgets::{Variant, button, spinner, warning};
+use super::scope_pickers::ScopeBar;
+use super::tokens::Tokens;
+use super::*;
+use crate::connection::{Action, ActionSender, Call};
+use crate::permissions::{PermissionState, ScopeRequirement};
+use crate::providers::ManagedPolicy;
+use crate::settings_labs::{self as labs, Scope};
+use crate::settings_tools::{
+    self as tools, AgentMcpServer, AgentMcpServerSource, AgentMcpServers, GatewayOffImpact,
+    McpGatewayServer, McpGatewayServers, McpNoteTone, McpServerNote, ToolsConfig,
+};
+use crate::status::CallEvent;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use gpui::{
+    Anchor, AnyElement, Entity, EventEmitter, Image, ImageFormat, ImageSource, SharedString,
+    Subscription,
+};
+use gpui_component::button::Button as ComponentButton;
+use gpui_component::popover::Popover;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+
+pub(super) struct ToolsPanel {
+    scope: Entity<ScopeBar>,
+    actions: ActionSender,
+    config: ToolsConfig,
+    managed_policy: Option<ManagedPolicy>,
+    wide: bool,
+    active: bool,
+    scope_key: Option<ScopeKey>,
+    mcp_request: Option<u64>,
+    mcp: Option<Result<McpInventory, String>>,
+    agents_request: Option<u64>,
+    agents: Option<Result<AgentInventory, String>>,
+    /// `None` is All agents.
+    agent_filter: Option<String>,
+    agent_menu_open: bool,
+    _scope_subscription: Subscription,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ScopeKey {
+    environment: Option<String>,
+    permission: PermissionState,
+    connected: bool,
+    project_scoped: bool,
+}
+
+#[derive(Clone)]
+struct McpInventory {
+    enabled: bool,
+    servers: Vec<McpGatewayServer>,
+    icons: HashMap<String, Arc<Image>>,
+}
+
+impl McpInventory {
+    fn from_response(response: McpGatewayServers) -> Self {
+        let icons = response
+            .servers
+            .iter()
+            .filter_map(|server| {
+                let icon = server.icon.as_deref().and_then(decode_data_url)?;
+                Some((server.name.clone(), icon))
+            })
+            .collect();
+        Self {
+            enabled: response.enabled,
+            servers: response.servers,
+            icons,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AgentInventory {
+    servers: Vec<AgentMcpServer>,
+    icons: Vec<Option<Arc<Image>>>,
+}
+
+impl AgentInventory {
+    fn from_response(response: AgentMcpServers) -> Self {
+        let icons = response
+            .servers
+            .iter()
+            .map(|server| server.icon.as_deref().and_then(decode_data_url))
+            .collect();
+        Self {
+            servers: response.servers,
+            icons,
+        }
+    }
+}
+
+/// What the panel asks of the dialog.
+pub(super) enum ToolsEvent {
+    OpenLabs,
+}
+
+impl EventEmitter<ToolsEvent> for ToolsPanel {}
+
+impl ToolsPanel {
+    pub fn new(scope: Entity<ScopeBar>, actions: ActionSender, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.observe(&scope, |this, _, cx| this.scope_changed(cx));
+        Self {
+            scope,
+            actions,
+            config: ToolsConfig::default(),
+            managed_policy: None,
+            wide: true,
+            active: false,
+            scope_key: None,
+            mcp_request: None,
+            mcp: None,
+            agents_request: None,
+            agents: None,
+            agent_filter: None,
+            agent_menu_open: false,
+            _scope_subscription: subscription,
+        }
+    }
+
+    pub fn set_wide(&mut self, wide: bool, cx: &mut Context<Self>) {
+        if self.wide != wide {
+            self.wide = wide;
+            cx.notify();
+        }
+    }
+
+    /// The attached environment's `mcpGatewayEnabled`, `mcpServers` and managed policy.
+    pub fn set_config(
+        &mut self,
+        config: ToolsConfig,
+        managed_policy: Option<ManagedPolicy>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.config == config && self.managed_policy == managed_policy {
+            return;
+        }
+        let refresh_inventory = self.config != config
+            && self
+                .target_environment(cx)
+                .is_some_and(|environment| environment.id == "primary");
+        self.config = config;
+        self.managed_policy = managed_policy;
+        if self.active && refresh_inventory {
+            self.mcp = None;
+            self.mcp_request = None;
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_active(&mut self, active: bool, _cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.mcp_request = None;
+        self.mcp = None;
+        self.agents_request = None;
+        self.agents = None;
+        self.agent_filter = None;
+        self.agent_menu_open = false;
+        self.scope_key = Some(self.current_scope_key(cx));
+        if self.active {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    fn current_scope_key(&self, cx: &App) -> ScopeKey {
+        let scope = self.scope.read(cx);
+        let resolved = labs::resolve(scope.search(), scope.data());
+        let target = self.target_environment(cx);
+        ScopeKey {
+            environment: target.as_ref().map(|environment| environment.id.clone()),
+            permission: target
+                .as_ref()
+                .map(|environment| environment.permission.clone())
+                .unwrap_or_default(),
+            connected: target.is_some_and(|environment| environment.connected),
+            project_scoped: matches!(resolved, Scope::Project(_)),
+        }
+    }
+
+    fn scope_changed(&mut self, cx: &mut Context<Self>) {
+        let key = self.current_scope_key(cx);
+        if self.scope_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.scope_key = Some(key);
+        self.mcp_request = None;
+        self.mcp = None;
+        self.agents_request = None;
+        self.agents = None;
+        self.agent_filter = None;
+        self.agent_menu_open = false;
+        if self.active {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    fn target_environment(&self, cx: &App) -> Option<labs::Environment> {
+        let scope = self.scope.read(cx);
+        let data = scope.data();
+        let resolved = labs::resolve(scope.search(), data);
+        let candidates: Vec<String> = match &resolved {
+            Scope::Unavailable(_) => return None,
+            Scope::Environment(id) => vec![id.clone()],
+            Scope::Project(ids) => ids.clone(),
+            Scope::All => data
+                .environments
+                .iter()
+                .map(|environment| environment.id.clone())
+                .collect(),
+        };
+        let find = |id: &str| {
+            data.environments
+                .iter()
+                .find(|environment| environment.id == id)
+                .cloned()
+        };
+        let primary = candidates.iter().find(|id| *id == "primary");
+        primary
+            .and_then(|id| find(id))
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .filter_map(|id| find(id))
+                    .find(|environment| environment.connected)
+            })
+            .or_else(|| candidates.first().and_then(|id| find(id)))
+    }
+
+    fn can_manage(&self, cx: &App) -> bool {
+        self.target_environment(cx).is_some_and(|environment| {
+            environment
+                .permission
+                .grants(ScopeRequirement::ProvidersManage)
+        })
+    }
+
+    fn can_write(&self, cx: &App) -> bool {
+        self.target_environment(cx).is_some_and(|environment| {
+            environment
+                .permission
+                .grants(ScopeRequirement::SettingsWrite)
+        })
+    }
+
+    fn project_scoped(&self, cx: &App) -> bool {
+        let scope = self.scope.read(cx);
+        matches!(
+            labs::resolve(scope.search(), scope.data()),
+            Scope::Project(_)
+        )
+    }
+
+    /// `editDisabledReason`: only shown when this connection could manage servers otherwise.
+    fn scope_notice(&self, cx: &App) -> Option<&'static str> {
+        if !self.can_manage(cx) {
+            return None;
+        }
+        if !self.can_write(cx) {
+            return Some(
+                "This connection lacks permission to change settings on the selected environment.",
+            );
+        }
+        if self.project_scoped(cx) {
+            return Some(
+                "MCP servers apply to the whole environment. Select All projects to change them.",
+            );
+        }
+        None
+    }
+
+    fn managed_reason(&self, server: &str, cx: &App) -> Option<String> {
+        let target = self.target_environment(cx)?;
+        if target.id != "primary" {
+            return None;
+        }
+        let policy = self.managed_policy.as_ref()?;
+        policy
+            .locks(&format!("mcpServers.{server}"))
+            .then(|| policy.managed_message())
+    }
+
+    fn attached_config(&self) -> Option<&ToolsConfig> {
+        (self.scope_key.as_ref()?.environment.as_deref() == Some("primary")).then_some(&self.config)
+    }
+
+    fn send(&mut self, environment: &str, call: Call, payload: Value) -> Option<u64> {
+        let token = tools::next_token();
+        let sender = if environment == "primary" {
+            self.actions.clone()
+        } else {
+            crate::environments::sender(environment)?
+        };
+        sender
+            .try_send(Action::Call {
+                token,
+                call,
+                payload,
+            })
+            .ok()?;
+        Some(token)
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.target_environment(cx) else {
+            return;
+        };
+        if !target.connected {
+            return;
+        }
+        if target
+            .permission
+            .grants(ScopeRequirement::OrchestrationRead)
+            && self.mcp_request.is_none()
+            && self.mcp.is_none()
+        {
+            self.mcp_request = self.send(&target.id, Call::McpGatewayServers, json!({}));
+            if self.mcp_request.is_none() {
+                self.mcp = Some(Err("The connection is unavailable.".to_owned()));
+            }
+        }
+        if self.can_manage(cx) && self.agents_request.is_none() && self.agents.is_none() {
+            self.agents_request = self.send(&target.id, Call::ToolsAgentMcpServers, json!({}));
+            if self.agents_request.is_none() {
+                self.agents = Some(Err("The connection is unavailable.".to_owned()));
+            }
+        }
+        cx.notify();
+    }
+
+    fn retry_mcp(&mut self, cx: &mut Context<Self>) {
+        if self.mcp_request.is_some() {
+            return;
+        }
+        self.mcp = None;
+        self.refresh(cx);
+    }
+
+    fn retry_agents(&mut self, cx: &mut Context<Self>) {
+        if self.agents_request.is_some() {
+            return;
+        }
+        self.agents = None;
+        self.refresh(cx);
+    }
+
+    /// Call from MainView on call result.
+    pub(super) fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        if matches!(event, CallEvent::Progress(_)) {
+            return;
+        }
+        if self.mcp_request == Some(token) {
+            self.mcp_request = None;
+            self.mcp = Some(match event {
+                CallEvent::Done(value) => serde_json::from_value::<McpGatewayServers>(value)
+                    .map(McpInventory::from_response)
+                    .map_err(|error| format!("Invalid MCP server status: {error}")),
+                CallEvent::Failed(message) => Err(message),
+                CallEvent::Progress(_) => unreachable!(),
+            });
+        } else if self.agents_request == Some(token) {
+            self.agents_request = None;
+            self.agents = Some(match event {
+                CallEvent::Done(value) => serde_json::from_value::<AgentMcpServers>(value)
+                    .map(AgentInventory::from_response)
+                    .map_err(|error| format!("Invalid agent MCP server list: {error}")),
+                CallEvent::Failed(message) => Err(message),
+                CallEvent::Progress(_) => unreachable!(),
+            });
+        }
+        cx.notify();
+    }
+
+    fn agent_sources(&self) -> Vec<AgentMcpServerSource> {
+        let Some(Ok(inventory)) = &self.agents else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::new();
+        inventory
+            .servers
+            .iter()
+            .flat_map(|server| server.sources.iter())
+            .filter(|source| seen.insert(source.driver.clone()))
+            .cloned()
+            .collect()
+    }
+
+    fn shown_agent_filter(&self) -> Option<String> {
+        let filter = self.agent_filter.clone()?;
+        self.agent_sources()
+            .iter()
+            .any(|source| source.driver == filter)
+            .then_some(filter)
+    }
+
+    fn visible_agent_indices(&self) -> Vec<usize> {
+        let Some(Ok(inventory)) = &self.agents else {
+            return Vec::new();
+        };
+        let shown = self.shown_agent_filter();
+        let mut indices: Vec<usize> = inventory
+            .servers
+            .iter()
+            .enumerate()
+            .filter(|(_, server)| {
+                shown.as_deref().is_none_or(|driver| {
+                    server.sources.iter().any(|source| source.driver == driver)
+                })
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let configs = self.attached_config().map(|config| &config.mcp_servers);
+        let rank = |server: &AgentMcpServer| {
+            if server.transport.is_none() {
+                2
+            } else {
+                u8::from(
+                    configs
+                        .is_some_and(|configs| tools::is_agent_mcp_server_in_t3(server, configs)),
+                )
+            }
+        };
+        indices.sort_by(|left, right| {
+            let left_server = &inventory.servers[*left];
+            let right_server = &inventory.servers[*right];
+            rank(left_server)
+                .cmp(&rank(right_server))
+                .then_with(|| left_server.name.cmp(&right_server.name))
+        });
+        indices
+    }
+
+    fn gateway_banner(&self) -> Option<GatewayOffImpact> {
+        let Some(Ok(inventory)) = &self.mcp else {
+            return None;
+        };
+        tools::gateway_off_impact(inventory.enabled, &inventory.servers)
+    }
+
+    fn icon(icon: Option<&Arc<Image>>, command: bool, dimmed: bool, cx: &App) -> AnyElement {
+        let theme = Tokens::of(cx);
+        if let Some(icon) = icon {
+            return div()
+                .size(px(16.))
+                .flex_shrink_0()
+                .when(dimmed, |this| this.opacity(0.55))
+                .child(img(ImageSource::Image(icon.clone())).size(px(16.)))
+                .into_any_element();
+        }
+        let color = if dimmed {
+            theme.muted_foreground
+        } else {
+            theme.foreground
+        };
+        Icon::new(if command {
+            Icons::SquareTerminal
+        } else {
+            Icons::Globe
+        })
+        .size(px(16.))
+        .text_color(color)
+        .into_any_element()
+    }
+
+    fn note_badge(id: String, note: McpServerNote, cx: &App) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let dot = match note.tone {
+            McpNoteTone::Ready => theme.muted_foreground.opacity(0.45),
+            McpNoteTone::Muted => theme.muted_foreground.opacity(0.30),
+            McpNoteTone::Warning => warning(&theme),
+            McpNoteTone::Error => theme.destructive,
+        };
+        h_flex()
+            .id(id)
+            .gap_1()
+            .items_center()
+            .min_w_0()
+            .tooltip(tooltip(note.detail()))
+            .child(div().size_2().rounded_full().flex_shrink_0().bg(dot))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .truncate()
+                    .child(note.label()),
+            )
+            .into_any_element()
+    }
+
+    fn managed_icon(&self, server: &str, cx: &App) -> Option<AnyElement> {
+        let reason = self.managed_reason(server, cx)?;
+        Some(
+            div()
+                .id(format!("tools-managed-{server}"))
+                .flex_shrink_0()
+                .tooltip(tooltip(reason))
+                .child(
+                    Icon::new(Icons::Building2)
+                        .size(px(14.))
+                        .text_color(Tokens::of(cx).muted_foreground),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn title_row(
+        &self,
+        name: &str,
+        icon: AnyElement,
+        managed: Option<AnyElement>,
+        dimmed: bool,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = Tokens::of(cx);
+        h_flex()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .child(icon)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if dimmed {
+                        theme.muted_foreground
+                    } else {
+                        theme.foreground
+                    })
+                    .child(SharedString::from(name.to_owned())),
+            )
+            .children(managed)
+            .into_any_element()
+    }
+
+    fn address(id: String, summary: &str, cx: &App) -> AnyElement {
+        div()
+            .id(id)
+            .min_w_0()
+            .truncate()
+            .font_family("monospace")
+            .text_xs()
+            .line_height(px(20.))
+            .text_color(Tokens::of(cx).muted_foreground)
+            .tooltip(tooltip(summary.to_owned()))
+            .child(SharedString::from(summary.to_owned()))
+            .into_any_element()
+    }
+
+    fn server_row(
+        &self,
+        server: &McpGatewayServer,
+        icon: Option<&Arc<Image>>,
+        cx: &App,
+    ) -> AnyElement {
+        let config = self
+            .attached_config()
+            .and_then(|config| config.mcp_servers.get(&server.name));
+        let note = tools::mcp_server_note(server, config);
+        let command = config.is_some_and(|config| config.transport.is_stdio());
+        let dimmed = server.unavailable == Some(tools::McpUnavailable::TurnedOff);
+        let title = self.title_row(
+            &server.name,
+            Self::icon(icon, command, dimmed, cx),
+            self.managed_icon(&server.name, cx),
+            dimmed,
+            cx,
+        );
+        let address = Self::address(format!("tools-server-{}", server.name), &server.summary, cx);
+        let note =
+            note.map(|note| Self::note_badge(format!("tools-note-{}", server.name), note, cx));
+        if self.wide {
+            h_flex()
+                .w_full()
+                .min_h(px(42.))
+                .items_center()
+                .gap_4()
+                .px_4()
+                .py(px(6.))
+                .hover(|style| style.bg(Tokens::of(cx).muted.opacity(0.25)))
+                .child(div().w(px(208.)).flex_shrink_0().child(title))
+                .child(div().flex_1().min_w_0().child(address))
+                .child(div().w(px(150.)).flex_shrink_0().children(note))
+                .into_any_element()
+        } else {
+            v_flex()
+                .w_full()
+                .gap_1()
+                .px_4()
+                .py_2()
+                .hover(|style| style.bg(Tokens::of(cx).muted.opacity(0.25)))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(div().min_w_0().child(title))
+                        .children(note),
+                )
+                .child(address)
+                .into_any_element()
+        }
+    }
+
+    fn mcp_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let target = self.target_environment(cx);
+        let notice = self.scope_notice(cx);
+        let mut rows: Vec<AnyElement> = Vec::new();
+
+        if target.is_none() {
+            let scope = self.scope.read(cx);
+            let message = match labs::resolve(scope.search(), scope.data()) {
+                Scope::Unavailable(message) => message,
+                _ => "No environment is available.",
+            };
+            rows.push(note_row(message, true, cx).into_any_element());
+            return section_with_action("MCP servers", None, group(rows, cx)).into_any_element();
+        }
+
+        if let Some(target) = &target
+            && !target.connected
+        {
+            if let Some(notice) = notice {
+                rows.push(note_row(notice, true, cx).into_any_element());
+            }
+            rows.push(
+                note_row(
+                    format!("Reconnect {} to see its MCP servers.", target.label),
+                    true,
+                    cx,
+                )
+                .into_any_element(),
+            );
+            return section_with_action("MCP servers", None, group(rows, cx)).into_any_element();
+        }
+
+        if let Some(target) = &target
+            && !target
+                .permission
+                .grants(ScopeRequirement::OrchestrationRead)
+        {
+            let message = match &target.permission {
+                PermissionState::Unknown => "Checking access…",
+                PermissionState::Known(_) => {
+                    "This connection lacks permission to view MCP servers."
+                }
+            };
+            rows.push(note_row(message, true, cx).into_any_element());
+            return section_with_action("MCP servers", None, group(rows, cx)).into_any_element();
+        }
+
+        if self.mcp_request.is_some() && self.mcp.is_none() {
+            if let Some(notice) = notice {
+                rows.push(note_row(notice, true, cx).into_any_element());
+            }
+            rows.push(
+                h_flex()
+                    .px_4()
+                    .py_3()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .child(spinner(16., theme.muted_foreground))
+                    .child("Checking your MCP servers…")
+                    .into_any_element(),
+            );
+        } else if let Some(Err(error)) = &self.mcp {
+            if let Some(notice) = notice {
+                rows.push(note_row(notice, true, cx).into_any_element());
+            }
+            let view = cx.entity();
+            rows.push(
+                row(
+                    "Couldn't check your MCP servers",
+                    SharedString::from(error.clone()),
+                    None,
+                    button("tools-mcp-retry", Variant::Outline, true, cx)
+                        .child("Try again")
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| this.retry_mcp(cx));
+                        })
+                        .into_any_element(),
+                    self.wide,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        } else if let Some(Ok(inventory)) = &self.mcp {
+            if inventory.servers.is_empty() {
+                if let Some(notice) = notice {
+                    rows.push(note_row(notice, true, cx).into_any_element());
+                }
+                let description = if self.can_manage(cx) {
+                    "Add one here, or from the servers your agents use below."
+                } else {
+                    "No MCP servers configured on this environment."
+                };
+                rows.push(
+                    row(
+                        "No MCP servers",
+                        description,
+                        None,
+                        div().into_any_element(),
+                        self.wide,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            } else {
+                if let Some(impact) = self.gateway_banner() {
+                    let message = match impact {
+                        GatewayOffImpact::SignIn => {
+                            "The MCP gateway is off, so you can't sign in here."
+                        }
+                        GatewayOffImpact::Use => {
+                            "The MCP gateway is off, so agents don't use these sign-ins."
+                        }
+                        GatewayOffImpact::SignInAndUse => {
+                            "The MCP gateway is off. Turn it on in Labs to use sign-ins here."
+                        }
+                    };
+                    let view = cx.entity();
+                    rows.push(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_x_4()
+                            .gap_y_2()
+                            .px_4()
+                            .py(px(10.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(message),
+                            )
+                            .child(
+                                button("tools-open-labs", Variant::Outline, true, cx)
+                                    .child("Open Labs")
+                                    .on_click(move |_, _, cx| {
+                                        view.update(cx, |_, cx| cx.emit(ToolsEvent::OpenLabs));
+                                    }),
+                            )
+                            .into_any_element(),
+                    );
+                }
+
+                if let Some(notice) = notice {
+                    rows.push(note_row(notice, true, cx).into_any_element());
+                }
+
+                if self.wide {
+                    rows.push(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_4()
+                            .px_4()
+                            .py_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground.opacity(0.75))
+                            .child(div().w(px(208.)).flex_shrink_0().child("Server"))
+                            .child(div().flex_1().min_w_0().child("Address or command"))
+                            .child(div().w(px(150.)).flex_shrink_0())
+                            .into_any_element(),
+                    );
+                }
+
+                let (groups, show_headers) = tools::group_mcp_servers(&inventory.servers);
+                for (group_index, grouped) in groups.iter().enumerate() {
+                    if show_headers {
+                        rows.push(
+                            div()
+                                .w_full()
+                                .px_4()
+                                .pt(px(10.))
+                                .pb_1()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.muted_foreground)
+                                .when(group_index > 0, |this| {
+                                    this.border_t_1().border_color(theme.border.opacity(0.5))
+                                })
+                                .child(grouped.group.label())
+                                .into_any_element(),
+                        );
+                    }
+                    for server in &grouped.servers {
+                        rows.push(self.server_row(server, inventory.icons.get(&server.name), cx));
+                    }
+                }
+            }
+        } else {
+            if let Some(notice) = notice {
+                rows.push(note_row(notice, true, cx).into_any_element());
+            }
+            rows.push(
+                h_flex()
+                    .px_4()
+                    .py_3()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .child(spinner(16., theme.muted_foreground))
+                    .child("Checking your MCP servers…")
+                    .into_any_element(),
+            );
+        }
+
+        section_with_action("MCP servers", None, group(rows, cx)).into_any_element()
+    }
+
+    fn agent_filter(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let agents = self.agent_sources();
+        if agents.len() < 2 {
+            return None;
+        }
+        let shown = self.shown_agent_filter();
+        let label = shown
+            .as_deref()
+            .and_then(|driver| {
+                agents
+                    .iter()
+                    .find(|source| source.driver == driver)
+                    .map(|source| source.agent.clone())
+            })
+            .unwrap_or_else(|| "All agents".to_owned());
+        let view = cx.entity();
+        let trigger = ComponentButton::new("tools-agent-filter")
+            .outline()
+            .with_size(gpui_component::Size::Small)
+            .child(label)
+            .child(Icon::new(Icons::ChevronDown).size(px(14.)));
+        let selected = shown
+            .as_deref()
+            .and_then(|driver| agents.iter().position(|source| source.driver == driver))
+            .map_or(0, |index| index + 1);
+        let choices: Vec<Option<String>> = std::iter::once(None)
+            .chain(agents.iter().map(|source| Some(source.driver.clone())))
+            .collect();
+        let mut labels: Vec<SharedString> = vec!["All agents".into()];
+        labels.extend(agents.iter().map(|source| source.agent.clone().into()));
+        let pick_view = view.clone();
+        let content =
+            move |_: &mut gpui_component::popover::PopoverState,
+                  _: &mut gpui::Window,
+                  cx: &mut gpui::Context<gpui_component::popover::PopoverState>| {
+                let view = pick_view.clone();
+                let choices = choices.clone();
+                select_menu(
+                    &Menu {
+                        id: "tools-agent-filter-menu",
+                        labels: labels.clone(),
+                        icons: Vec::new(),
+                        headings: Vec::new(),
+                        descriptions: Vec::new(),
+                        selected,
+                        highlighted: 0,
+                        width: 200.,
+                        on_pick: Rc::new(move |index, _, cx| {
+                            let filter = choices.get(index).cloned().flatten();
+                            view.update(cx, |this, cx| {
+                                this.agent_filter = filter;
+                                this.agent_menu_open = false;
+                                cx.notify();
+                            });
+                        }),
+                        on_hover: Rc::new(|_, _| {}),
+                    },
+                    cx,
+                )
+                .into_any_element()
+            };
+        Some(
+            Popover::new("tools-agent-filter")
+                .anchor(Anchor::TopRight)
+                .offset(px(4.))
+                .open(self.agent_menu_open)
+                .p_0()
+                .appearance(false)
+                .on_open_change(move |opened, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.agent_menu_open = *opened;
+                        cx.notify();
+                    });
+                })
+                .trigger(trigger)
+                .content(content)
+                .into_any_element(),
+        )
+    }
+
+    fn agent_icons(sources: &[AgentMcpServerSource], dimmed: bool, cx: &App) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let mut seen = HashSet::new();
+        let icons: Vec<AnyElement> = sources
+            .iter()
+            .filter(|source| seen.insert(source.driver.clone()))
+            .map(
+                |source| match crate::assets::provider_icon(&source.driver, theme.dark) {
+                    Some(path) => img(path)
+                        .size(px(14.))
+                        .flex_shrink_0()
+                        .when(dimmed, |icon| icon.opacity(0.6))
+                        .into_any_element(),
+                    None => div()
+                        .size(px(14.))
+                        .rounded_sm()
+                        .bg(theme.muted)
+                        .text_size(px(10.))
+                        .line_height(px(14.))
+                        .text_color(theme.muted_foreground)
+                        .child(source.agent.chars().next().unwrap_or('?').to_string())
+                        .into_any_element(),
+                },
+            )
+            .collect();
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .children(icons)
+            .into_any_element()
+    }
+
+    fn agent_row(
+        &self,
+        index: usize,
+        server: &AgentMcpServer,
+        icon: Option<&Arc<Image>>,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let added = self
+            .attached_config()
+            .is_some_and(|config| tools::is_agent_mcp_server_in_t3(server, &config.mcp_servers));
+        let unsupported = server.transport.is_none();
+        let quiet = added || unsupported;
+        let title = self.title_row(
+            &server.name,
+            Self::icon(
+                icon,
+                server.transport.as_ref().is_some_and(|t| t.is_stdio()),
+                quiet,
+                cx,
+            ),
+            None,
+            quiet,
+            cx,
+        );
+        let summary = match &server.transport {
+            Some(transport) => Self::address(
+                format!("tools-agent-address-{index}"),
+                &tools::transport_summary(transport),
+                cx,
+            ),
+            None => div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(if server.unsupported.as_deref() == Some("sse") {
+                    "SSE transport"
+                } else {
+                    "Unsupported transport"
+                })
+                .into_any_element(),
+        };
+        let sources = h_flex()
+            .id(format!("tools-agent-sources-{index}"))
+            .min_w_0()
+            .items_center()
+            .gap(px(6.))
+            .tooltip(tooltip(tools::format_agent_sources_detail(&server.sources)))
+            .child(Self::agent_icons(&server.sources, quiet, cx))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(tools::format_agent_sources_compact(
+                        &server.sources,
+                    ))),
+            )
+            .into_any_element();
+        let status = if added {
+            Some(
+                h_flex()
+                    .id(format!("tools-agent-added-{index}"))
+                    .items_center()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .tooltip(tooltip("Already in T3 Code."))
+                    .child(
+                        Icon::new(Icons::Check)
+                            .size(px(14.))
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child("Added")
+                    .into_any_element(),
+            )
+        } else if unsupported {
+            Some(
+                h_flex()
+                    .id(format!("tools-agent-unsupported-{index}"))
+                    .items_center()
+                    .gap(px(6.))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .tooltip(tooltip("Uses SSE, which T3 Code doesn't support."))
+                    .child(div().size_2().rounded_full().bg(warning(&theme)))
+                    .child("Unsupported")
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+        if self.wide {
+            h_flex()
+                .w_full()
+                .min_h(px(42.))
+                .items_center()
+                .gap_4()
+                .px_4()
+                .py(px(6.))
+                .hover(|style| style.bg(theme.muted.opacity(0.25)))
+                .child(div().w(px(208.)).flex_shrink_0().child(title))
+                .child(div().flex_1().min_w_0().child(summary))
+                .child(div().w(px(176.)).flex_shrink_0().child(sources))
+                .child(div().w(px(100.)).flex_shrink_0().children(status))
+                .into_any_element()
+        } else {
+            v_flex()
+                .w_full()
+                .gap_1()
+                .px_4()
+                .py_2()
+                .hover(|style| style.bg(theme.muted.opacity(0.25)))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(div().min_w_0().child(title))
+                        .children(status),
+                )
+                .child(summary)
+                .child(sources)
+                .into_any_element()
+        }
+    }
+
+    fn agents_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let mut rows: Vec<AnyElement> = vec![
+            note_row(
+                "Servers from your agents' own configs. Adding one copies it to T3 Code without changing their files.",
+                true,
+                cx,
+            )
+            .into_any_element(),
+        ];
+        if self.agents_request.is_some() && self.agents.is_none() {
+            rows.push(
+                h_flex()
+                    .px_4()
+                    .py_3()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .child(spinner(16., theme.muted_foreground))
+                    .child("Reading your agents' configs…")
+                    .into_any_element(),
+            );
+        } else if let Some(Err(error)) = &self.agents {
+            let view = cx.entity();
+            rows.push(
+                row(
+                    "Couldn't read your agents' configs",
+                    SharedString::from(error.clone()),
+                    None,
+                    button("tools-agents-retry", Variant::Outline, true, cx)
+                        .child("Try again")
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| this.retry_agents(cx));
+                        })
+                        .into_any_element(),
+                    self.wide,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        } else if let Some(Ok(inventory)) = &self.agents {
+            let indices = self.visible_agent_indices();
+            if indices.is_empty() {
+                rows.push(
+                    row(
+                        "No MCP servers found",
+                        "None of Claude, Codex, Grok Build, Kiro, Antigravity or fx names one in its config.",
+                        None,
+                        div().into_any_element(),
+                        self.wide,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            } else {
+                if self.wide {
+                    rows.push(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_4()
+                            .px_4()
+                            .py_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground.opacity(0.75))
+                            .child(div().w(px(208.)).flex_shrink_0().child("Server"))
+                            .child(div().flex_1().min_w_0().child("Address or command"))
+                            .child(div().w(px(176.)).flex_shrink_0().child("From"))
+                            .child(div().w(px(100.)).flex_shrink_0())
+                            .into_any_element(),
+                    );
+                }
+                for index in indices {
+                    rows.push(self.agent_row(
+                        index,
+                        &inventory.servers[index],
+                        inventory.icons[index].as_ref(),
+                        cx,
+                    ));
+                }
+            }
+        } else {
+            rows.push(
+                h_flex()
+                    .px_4()
+                    .py_3()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .child(spinner(16., theme.muted_foreground))
+                    .child("Reading your agents' configs…")
+                    .into_any_element(),
+            );
+        }
+
+        let filter = self.agent_filter(cx);
+        section_with_action("Found in your agents", filter, group(rows, cx)).into_any_element()
+    }
+}
+
+impl Render for ToolsPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut sections = vec![self.mcp_section(cx)];
+        if self.can_manage(cx) {
+            sections.push(self.agents_section(cx));
+        }
+        v_flex().w_full().gap_8().children(sections)
+    }
+}
+
+fn decode_data_url(icon: &str) -> Option<Arc<Image>> {
+    let (header, data) = icon.split_once(',')?;
+    if !header.starts_with("data:image/") || !header.ends_with(";base64") {
+        return None;
+    }
+    let bytes = STANDARD.decode(data).ok()?;
+    let format = if header.contains("svg") {
+        ImageFormat::Svg
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        ImageFormat::Png
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        ImageFormat::Jpeg
+    } else if bytes.starts_with(b"GIF8") {
+        ImageFormat::Gif
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        ImageFormat::Webp
+    } else if bytes.starts_with(&[0, 0, 1, 0]) {
+        ImageFormat::Ico
+    } else {
+        return None;
+    };
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::MachineKind;
+    use crate::settings_labs::{Environment, ScopeData};
+    use crate::settings_tools::McpServerGroup;
+
+    fn scope(permission: PermissionState, project: bool) -> ScopeData {
+        ScopeData {
+            ready: true,
+            environments: vec![Environment {
+                id: "primary".to_owned(),
+                label: "Primary".to_owned(),
+                address: String::new(),
+                display_url: String::new(),
+                machine: MachineKind::Desktop,
+                connected: true,
+                writable: true,
+                permission,
+            }],
+            projects: if project {
+                vec![crate::settings_labs::Project {
+                    key: "project".to_owned(),
+                    name: "Project".to_owned(),
+                    root: "/work/project".to_owned(),
+                    icon: crate::projects::ProjectIcon::for_title("Project"),
+                    archived: false,
+                    environments: vec!["primary".to_owned()],
+                }]
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    fn panel<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        data: ScopeData,
+    ) -> (
+        Entity<ToolsPanel>,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut bar = ScopeBar::new(window, cx);
+                bar.set_data(data, cx);
+                bar
+            });
+            ToolsPanel::new(scope, actions.clone(), cx)
+        });
+        (panel, calls, cx)
+    }
+
+    fn activate(panel: &Entity<ToolsPanel>, cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_active(true, cx);
+                panel.reload(cx);
+            });
+        });
+    }
+
+    fn next_call(calls: &async_channel::Receiver<Action>) -> (u64, Call) {
+        match calls.try_recv() {
+            Ok(Action::Call { token, call, .. }) => (token, call),
+            other => panic!("expected a call, got {other:?}"),
+        }
+    }
+
+    fn read_and(scope: ScopeRequirement) -> PermissionState {
+        PermissionState::Known(crate::permissions::SessionGrants::from_permissions(vec![
+            ScopeRequirement::OrchestrationRead.as_str().to_owned(),
+            scope.as_str().to_owned(),
+        ]))
+    }
+
+    #[gpui::test]
+    fn inventory_loads_when_the_tab_opens(cx: &mut gpui::TestAppContext) {
+        let data = scope(
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            false,
+        );
+        let (panel, calls, cx) = panel(cx, data);
+        activate(&panel, cx);
+
+        let (_, call) = next_call(&calls);
+        assert_eq!(call, Call::McpGatewayServers);
+        assert!(
+            cx.update(|_, cx| panel.read(cx).mcp_request.is_some()),
+            "the request stays pending until its response"
+        );
+        assert!(
+            calls.try_recv().is_err(),
+            "read-only users get no agent discovery call"
+        );
+    }
+
+    #[gpui::test]
+    fn a_gateway_response_drives_groups_notes_and_gateway_off_state(cx: &mut gpui::TestAppContext) {
+        let data = scope(read_and(ScopeRequirement::ProvidersManage), false);
+        let (panel, calls, cx) = panel(cx, data);
+        activate(&panel, cx);
+        let (mcp_token, _) = next_call(&calls);
+        let (agent_token, agent_call) = next_call(&calls);
+        assert_eq!(agent_call, Call::ToolsAgentMcpServers);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    mcp_token,
+                    CallEvent::Done(json!({
+                        "enabled": false,
+                        "servers": [
+                            {"name": "linear", "summary": "https://mcp.linear.app/mcp", "signIn": "signed-in", "unavailable": "labs-off"},
+                            {"name": "notion", "summary": "https://mcp.notion.com/mcp", "signIn": "signed-out", "unavailable": "labs-off"},
+                            {"name": "local", "summary": "npx server", "signIn": "no-sign-in", "unavailable": "runs-locally"}
+                        ]
+                    })),
+                    cx,
+                );
+                panel.on_call(
+                    agent_token,
+                    CallEvent::Done(json!({"servers": []})),
+                    cx,
+                );
+            });
+        });
+
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(panel.gateway_banner(), Some(GatewayOffImpact::SignInAndUse));
+            let inventory = panel.mcp.as_ref().unwrap().as_ref().unwrap();
+            let (groups, show_headers) = tools::group_mcp_servers(&inventory.servers);
+            assert!(show_headers);
+            assert_eq!(
+                groups.iter().map(|group| group.group).collect::<Vec<_>>(),
+                vec![
+                    McpServerGroup::SignedIn,
+                    McpServerGroup::NeedsSignIn,
+                    McpServerGroup::Other
+                ]
+            );
+            assert_eq!(
+                tools::mcp_server_note(&inventory.servers[2], None).map(|note| note.label()),
+                Some("Local")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn failures_keep_the_error_and_try_again_sends_a_fresh_request(cx: &mut gpui::TestAppContext) {
+        let data = scope(
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            false,
+        );
+        let (panel, calls, cx) = panel(cx, data);
+        activate(&panel, cx);
+        let (token, _) = next_call(&calls);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Failed("Not authorized".to_owned()), cx);
+            });
+        });
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).mcp.as_ref().unwrap().as_ref().err().cloned()),
+            Some("Not authorized".to_owned())
+        );
+
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.retry_mcp(cx)));
+        assert!(matches!(next_call(&calls).1, Call::McpGatewayServers));
+    }
+
+    #[gpui::test]
+    fn agent_discovery_requires_manage_and_filter_narrows_to_one_agent(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let data = scope(read_and(ScopeRequirement::ProvidersManage), false);
+        let (panel, calls, cx) = panel(cx, data);
+        activate(&panel, cx);
+        let (mcp_token, _) = next_call(&calls);
+        let (agent_token, _) = next_call(&calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    mcp_token,
+                    CallEvent::Done(json!({"enabled": true, "servers": []})),
+                    cx,
+                );
+                panel.on_call(
+                    agent_token,
+                    CallEvent::Done(json!({
+                        "servers": [
+                            {
+                                "name": "linear",
+                                "transport": {"type": "http", "url": "https://mcp.linear.app/mcp"},
+                                "valuesToEnter": [],
+                                "dropped": [],
+                                "sources": [{"agent": "Claude", "driver": "claudeAgent", "file": "~/.claude.json"}]
+                            },
+                            {
+                                "name": "filesystem",
+                                "transport": {"type": "stdio", "command": "npx", "args": ["-y", "fs"]},
+                                "valuesToEnter": [],
+                                "dropped": [],
+                                "sources": [{"agent": "Codex", "driver": "codex", "file": "~/.codex/config.toml"}]
+                            }
+                        ]
+                    })),
+                    cx,
+                );
+            });
+        });
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                assert_eq!(panel.visible_agent_indices().len(), 2);
+                panel.agent_filter = Some("codex".to_owned());
+                let visible = panel.visible_agent_indices();
+                assert_eq!(visible.len(), 1);
+                let inventory = panel.agents.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(inventory.servers[visible[0]].name, "filesystem");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn project_scope_and_managed_policy_explain_the_locks(cx: &mut gpui::TestAppContext) {
+        let data = scope(
+            PermissionState::Known(crate::permissions::SessionGrants::from_permissions(vec![
+                "providers:manage".to_owned(),
+                "settings:write".to_owned(),
+            ])),
+            true,
+        );
+        let (panel, _calls, cx) = panel(cx, data);
+        let policy: ManagedPolicy = serde_json::from_value(json!({
+            "organization": "Example Org",
+            "lockedSettings": ["mcpServers.linear"]
+        }))
+        .expect("policy");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_config(ToolsConfig::default(), Some(policy), cx);
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_search_for_test(
+                        crate::settings_labs::ScopeSearch {
+                            project: Some("project".to_owned()),
+                            machine: None,
+                        },
+                        cx,
+                    );
+                });
+            });
+        });
+
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(
+                panel.scope_notice(cx),
+                Some("MCP servers apply to the whole environment. Select All projects to change them.")
+            );
+            assert_eq!(
+                panel.managed_reason("linear", cx).as_deref(),
+                Some("Managed by Example Org.")
+            );
+            assert_eq!(panel.managed_reason("other", cx), None);
+        });
+    }
+
+    #[gpui::test]
+    fn read_only_users_do_not_get_the_managed_notice(cx: &mut gpui::TestAppContext) {
+        let data = scope(PermissionState::denied(), true);
+        let (panel, calls, cx) = panel(cx, data);
+        activate(&panel, cx);
+        assert!(calls.try_recv().is_err());
+        let policy: ManagedPolicy = serde_json::from_value(json!({
+            "organization": "Example Org",
+            "lockedSettings": ["mcpServers.linear"]
+        }))
+        .expect("policy");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_config(ToolsConfig::default(), Some(policy), cx);
+            });
+            let panel = panel.read(cx);
+            assert_eq!(panel.scope_notice(cx), None);
+            assert!(!panel.can_manage(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn changing_the_gateway_config_refetches_inventory(cx: &mut gpui::TestAppContext) {
+        let data = scope(
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            false,
+        );
+        let (panel, calls, cx) = panel(cx, data);
+        activate(&panel, cx);
+        let (first, _) = next_call(&calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    first,
+                    CallEvent::Done(json!({"enabled": false, "servers": []})),
+                    cx,
+                );
+                panel.set_config(
+                    ToolsConfig::from_settings(&json!({"mcpGatewayEnabled": true})),
+                    None,
+                    cx,
+                );
+            });
+        });
+        let (second, call) = next_call(&calls);
+        assert_ne!(first, second);
+        assert_eq!(call, Call::McpGatewayServers);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    first,
+                    CallEvent::Done(json!({"enabled": false, "servers": []})),
+                    cx,
+                );
+                assert!(panel.mcp.is_none());
+                panel.on_call(
+                    second,
+                    CallEvent::Done(json!({"enabled": true, "servers": []})),
+                    cx,
+                );
+                assert!(panel.mcp.as_ref().unwrap().as_ref().unwrap().enabled);
+            });
+        });
+    }
+}

@@ -27,6 +27,7 @@ mod secrets_panel;
 mod snapshot_panel;
 mod source_control_panel;
 pub(crate) mod tokens;
+mod tools_panel;
 mod wizard;
 
 use super::add_to_machine::Notice;
@@ -63,6 +64,7 @@ use snapshot_panel::SnapShotPanel;
 use source_control_panel::SourceControlPanel;
 use std::rc::Rc;
 use tokens::Tokens;
+use tools_panel::{ToolsEvent, ToolsPanel};
 
 const CONTEXT: &str = "SettingsPage";
 /// `SettingsSidebarNav`'s `w-60`.
@@ -244,7 +246,9 @@ pub struct SettingsDialog {
     snapshot: Entity<SnapShotPanel>,
     archive: Entity<ArchivePanel>,
     sandboxes: Entity<SandboxesPanel>,
+    tools: Entity<ToolsPanel>,
     scope: Entity<ScopeBar>,
+    tools_available: bool,
     confirm_restore: bool,
     scroll: ScrollHandle,
     _search_events: Subscription,
@@ -253,6 +257,7 @@ pub struct SettingsDialog {
     _sandboxes_events: Subscription,
     _connections_events: Subscription,
     _text_targets: Subscription,
+    _tools_events: Subscription,
 }
 
 impl SettingsDialog {
@@ -342,7 +347,15 @@ impl SettingsDialog {
         })
         .detach();
         let labs = cx.new(|cx| LabsPanel::new(actions.clone(), scope.clone(), cx));
+        let tools = cx.new(|cx| ToolsPanel::new(scope.clone(), actions.clone(), cx));
         let maintenance = cx.new(|cx| MaintenancePanel::new(actions, scope.clone(), window, cx));
+        let tools_events = cx.subscribe_in(
+            &tools,
+            window,
+            |this, _, event: &ToolsEvent, window, cx| match event {
+                ToolsEvent::OpenLabs => this.select_section(Section::Labs, window, cx),
+            },
+        );
         let labs_events =
             cx.subscribe_in(&labs, window, |this, _, event: &LabsEvent, window, cx| {
                 let LabsEvent::OpenSection(section) = event;
@@ -424,7 +437,9 @@ impl SettingsDialog {
             snapshot: cx.new(SnapShotPanel::new),
             archive,
             sandboxes,
+            tools,
             scope,
+            tools_available: false,
             confirm_restore: false,
             scroll: ScrollHandle::new(),
             _search_events: events,
@@ -433,6 +448,7 @@ impl SettingsDialog {
             _sandboxes_events: sandboxes_events,
             _connections_events: connections_events,
             _text_targets: text_targets,
+            _tools_events: tools_events,
         }
     }
 
@@ -458,6 +474,9 @@ impl SettingsDialog {
                 cx,
             )
         });
+        self.tools.update(cx, |panel, cx| {
+            panel.set_active(self.section == Section::Tools, cx)
+        });
         self.previous_focus = window.focused(cx);
         self.settings = DeviceSettings::load();
         self.diffs.update(cx, |panel, cx| panel.reload(cx));
@@ -482,6 +501,7 @@ impl SettingsDialog {
         self.projects.update(cx, |panel, cx| panel.reload(cx));
         self.keybindings.update(cx, |panel, cx| panel.reload(cx));
         self.snapshot.update(cx, |panel, cx| panel.reload(cx));
+        self.tools.update(cx, |panel, cx| panel.reload(cx));
         self.menu = None;
         self.advanced_open = false;
         self.confirm_restore = false;
@@ -497,6 +517,8 @@ impl SettingsDialog {
         self.archive
             .update(cx, |panel, cx| panel.set_active(false, cx));
         self.sandboxes
+            .update(cx, |panel, cx| panel.set_active(false, cx));
+        self.tools
             .update(cx, |panel, cx| panel.set_active(false, cx));
         self.clear_search(window, cx);
         if let Some(previous) = self.previous_focus.take() {
@@ -533,6 +555,22 @@ impl SettingsDialog {
         self.labs.update(cx, |panel, cx| panel.set_flags(None, cx));
     }
 
+    pub fn set_tools_data(
+        &mut self,
+        config: Option<crate::settings_tools::ToolsConfig>,
+        managed_policy: Option<crate::providers::ManagedPolicy>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(config) = config {
+            if self.tools_available != config.mcp_gateway_enabled {
+                self.tools_available = config.mcp_gateway_enabled;
+                cx.notify();
+            }
+            self.tools
+                .update(cx, |panel, cx| panel.set_config(config, managed_policy, cx));
+        }
+    }
+
     /// The attached environment's Maintenance settings and the project ids behind each scope key.
     pub fn set_maintenance_data(
         &mut self,
@@ -557,6 +595,16 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         self.labs
+            .update(cx, |panel, cx| panel.on_call(token, event, cx));
+    }
+
+    pub fn on_tools_call(
+        &mut self,
+        token: u64,
+        event: crate::status::CallEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.tools
             .update(cx, |panel, cx| panel.on_call(token, event, cx));
     }
 
@@ -915,7 +963,10 @@ impl SettingsDialog {
         let query = self.query(cx);
         model::search(&query, model::searchable())
             .into_iter()
-            .filter(|item| desktop || !item.desktop_only)
+            .filter(|item| {
+                (desktop || !item.desktop_only)
+                    && (item.section != Section::Tools || self.tools_available)
+            })
             .collect()
     }
 
@@ -990,6 +1041,9 @@ impl SettingsDialog {
         self.maintenance.update(cx, |panel, cx| {
             panel.set_active(section == Section::Maintenance, cx)
         });
+        self.tools.update(cx, |panel, cx| {
+            panel.set_active(section == Section::Tools, cx)
+        });
         match section {
             Section::Diffs => self.diffs.update(cx, |p, cx| p.reload(cx)),
             Section::Appearance => {
@@ -1012,6 +1066,7 @@ impl SettingsDialog {
                 p.clear_search(window, cx);
             }),
             Section::SnapShot => self.snapshot.update(cx, |p, cx| p.reload(cx)),
+            Section::Tools => self.tools.update(cx, |p, cx| p.reload(cx)),
             _ => {}
         }
     }
@@ -1564,6 +1619,7 @@ impl SettingsDialog {
             Section::ScheduledTasks => Icon::new(Icons::CalendarClock),
             Section::Projects => Icon::new(Icons::PanelsTopLeft),
             Section::SourceControl => Icon::new(Icons::GitBranch),
+            Section::Tools => Icon::new(Icons::Plug),
             Section::Worktrees => Icon::new(Icons::FolderTree),
             Section::Sandboxes => Icon::new(Icons::Box),
             Section::Connections => Icon::new(Icons::Server),
@@ -1598,6 +1654,9 @@ impl SettingsDialog {
         for (index, nav_group) in NAV_GROUPS.iter().enumerate() {
             let mut rows = v_flex().gap_1();
             for section in nav_group.sections {
+                if *section == Section::Tools && !self.tools_available {
+                    continue;
+                }
                 let target = *section;
                 let active = target == self.section;
                 let icon = Self::section_icon(target, active, cx);
@@ -1787,6 +1846,9 @@ impl SettingsDialog {
             self.secrets
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));
             vec![self.secrets.clone().into_any_element()]
+        } else if self.section == Section::Tools {
+            self.tools.update(cx, |panel, cx| panel.set_wide(wide, cx));
+            vec![self.tools.clone().into_any_element()]
         } else if self.section == Section::ScheduledTasks {
             self.scheduled_tasks
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));
@@ -1839,6 +1901,7 @@ impl SettingsDialog {
                 | Section::Providers
                 | Section::Projects
                 | Section::Keybindings
+                | Section::Tools
         );
         div()
             .w_full()
@@ -2414,5 +2477,62 @@ impl SettingsDialog {
             section("Confirmations", confirmations).into_any_element(),
             section("Display", display).into_any_element(),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn tools_search_follows_the_gateway_capability(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (actions, _calls) = async_channel::unbounded();
+        let (dialog, cx) = cx.add_window_view(|window, cx| {
+            let mut dialog = SettingsDialog::new(actions, window, cx);
+            dialog.set_tools_data(
+                Some(crate::settings_tools::ToolsConfig::default()),
+                None,
+                cx,
+            );
+            dialog
+                .search
+                .update(cx, |input, cx| input.set_value("mcp", window, cx));
+            dialog
+        });
+
+        cx.update(|_, cx| {
+            let dialog = dialog.read(cx);
+            assert!(
+                !dialog
+                    .results(cx)
+                    .iter()
+                    .any(|item| item.section == Section::Tools)
+            );
+        });
+
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_tools_data(
+                    Some(crate::settings_tools::ToolsConfig {
+                        mcp_gateway_enabled: true,
+                        mcp_servers: Default::default(),
+                    }),
+                    None,
+                    cx,
+                );
+            });
+        });
+
+        cx.update(|_, cx| {
+            let dialog = dialog.read(cx);
+            let tools = dialog
+                .results(cx)
+                .into_iter()
+                .filter(|item| item.section == Section::Tools)
+                .map(|item| item.id)
+                .collect::<Vec<_>>();
+            assert_eq!(tools, vec!["mcp-servers"]);
+        });
     }
 }
