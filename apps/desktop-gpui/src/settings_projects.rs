@@ -364,6 +364,121 @@ fn valid_project_file_script(value: &Value) -> bool {
         .all(|key| value.get(key).is_none_or(Value::is_boolean))
 }
 
+/// One entry of a checkout's `t3.json` `scripts`, in the shape the action editor saves.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct T3ProjectFileScript {
+    pub name: String,
+    pub command: String,
+    pub icon: Option<String>,
+    pub run_on_worktree_create: bool,
+    /// `async: false` in the file: the agent waits for this setup action.
+    pub wait_for_setup: bool,
+    pub run_on_settle: bool,
+    pub stop_on_settle: bool,
+    pub close_on_success: bool,
+    pub preview_url: Option<String>,
+    pub auto_open_preview: bool,
+}
+
+impl T3ProjectFileScript {
+    /// Decodes a schema-valid entry. The contract trims `name`, `command` and `previewUrl`.
+    fn decode(value: &Value) -> Option<Self> {
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        };
+        let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let run_on_worktree_create = flag("runOnWorktreeCreate");
+        let preview_url = text("previewUrl").map(str::to_owned);
+        Some(Self {
+            name: text("name")?.to_owned(),
+            command: text("command")?.to_owned(),
+            icon: text("icon").map(str::to_owned),
+            run_on_worktree_create,
+            wait_for_setup: run_on_worktree_create
+                && value.get("async").and_then(Value::as_bool) == Some(false),
+            run_on_settle: flag("runOnSettle"),
+            stop_on_settle: flag("stopOnSettle"),
+            close_on_success: flag("closeOnSuccess"),
+            auto_open_preview: preview_url.is_some() && flag("autoOpenPreview"),
+            preview_url,
+        })
+    }
+
+    /// The web's import filter: an existing action claims a command or a name without regard
+    /// to case, so this file script is not offered again.
+    pub fn is_imported_by(&self, script: &Script) -> bool {
+        self.command == script.command || self.name.to_lowercase() == script.name.to_lowercase()
+    }
+
+    /// The web's `NewProjectScriptInput` defaults for a direct import.
+    pub fn into_script(self) -> Script {
+        let preview_url = self.preview_url.unwrap_or_default();
+        Script {
+            id: String::new(),
+            name: self.name,
+            command: self.command,
+            icon: self.icon.unwrap_or_else(|| "play".to_owned()),
+            run_on_worktree_create: self.run_on_worktree_create,
+            wait_for_setup: self.wait_for_setup,
+            run_on_settle: self.run_on_settle,
+            stop_on_settle: self.stop_on_settle,
+            preview_url: preview_url.clone(),
+            auto_open_preview: !preview_url.is_empty() && self.auto_open_preview,
+            close_on_success: self.close_on_success,
+        }
+    }
+}
+
+/// The file's importable scripts, in file order, when the read found a valid complete file.
+pub fn project_file_scripts(result: &Value) -> Option<Vec<T3ProjectFileScript>> {
+    if result["exists"].as_bool() == Some(false) || result["truncated"].as_bool() == Some(true) {
+        return None;
+    }
+    let file = parse_project_file(result.get("contents")?.as_str()?)?;
+    Some(
+        file.get("scripts")
+            .and_then(Value::as_array)
+            .map(|scripts| {
+                scripts
+                    .iter()
+                    .filter_map(T3ProjectFileScript::decode)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    )
+}
+
+/// A file script offered for import, with its position in the file for stable UI identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportableProjectScript {
+    pub source_index: usize,
+    pub script: T3ProjectFileScript,
+}
+
+/// The web's importable list, computed against the selected representative action list.
+pub fn importable_scripts(
+    file_scripts: &[T3ProjectFileScript],
+    current: &[Script],
+) -> Vec<ImportableProjectScript> {
+    file_scripts
+        .iter()
+        .enumerate()
+        .filter(|(_, file_script)| {
+            !current
+                .iter()
+                .any(|script| file_script.is_imported_by(script))
+        })
+        .map(|(source_index, script)| ImportableProjectScript {
+            source_index,
+            script: script.clone(),
+        })
+        .collect()
+}
+
 /// The editor's validation, in the order it shows them.
 pub fn script_problem(name: &str, command: &str) -> Option<&'static str> {
     if name.trim().is_empty() {
@@ -670,5 +785,93 @@ mod tests {
         assert_eq!(grouping_key("env1", " /work/app/ "), "env1:/work/app");
         assert_eq!(grouping_key("env1", "/"), "env1:/");
         assert_eq!(grouping_key("env1", "C:/Work/App/"), "env1:c:\\work\\app");
+    }
+
+    #[test]
+    fn project_file_scripts_keep_the_webs_import_defaults_and_fields() {
+        let scripts = project_file_scripts(&json!({"contents": r#"{
+            // Setup waits for the agent, and keeps its terminal after success.
+            "scripts": [{
+                "name": "  Build  ",
+                "command": " make ",
+                "icon": "build",
+                "runOnWorktreeCreate": true,
+                "async": false,
+                "runOnSettle": true,
+                "stopOnSettle": true,
+                "closeOnSuccess": true,
+                "previewUrl": " http://localhost:3000 ",
+                "autoOpenPreview": true
+            }]
+        }"#}))
+        .unwrap();
+        assert_eq!(scripts.len(), 1);
+        let file_script = scripts.into_iter().next().unwrap();
+        assert_eq!(file_script.name, "Build");
+        assert_eq!(file_script.command, "make");
+        assert!(file_script.wait_for_setup);
+        assert!(file_script.auto_open_preview);
+
+        let mut script = file_script.into_script();
+        script.id = "build".to_owned();
+        assert_eq!(
+            script.encode(),
+            json!({
+                "id": "build",
+                "name": "Build",
+                "command": "make",
+                "icon": "build",
+                "runOnWorktreeCreate": true,
+                "async": false,
+                "runOnSettle": true,
+                "stopOnSettle": true,
+                "previewUrl": "http://localhost:3000",
+                "autoOpenPreview": true,
+                "closeOnSuccess": true
+            })
+        );
+
+        let defaults = project_file_scripts(&json!({"contents": r#"{
+            "scripts": [{
+                "name": "Test",
+                "command": "bun test",
+                "runOnWorktreeCreate": true,
+                "async": true,
+                "autoOpenPreview": true
+            }]
+        }"#}))
+        .unwrap()
+        .remove(0)
+        .into_script();
+        assert_eq!(defaults.icon, "play");
+        assert!(!defaults.wait_for_setup);
+        assert!(!defaults.auto_open_preview);
+    }
+
+    #[test]
+    fn only_scripts_not_claimed_by_an_existing_action_are_importable() {
+        let existing = Script {
+            id: "build".to_owned(),
+            name: "Build".to_owned(),
+            command: "make".to_owned(),
+            ..Script::blank()
+        };
+        let file_script = |name: &str, command: &str| T3ProjectFileScript {
+            name: name.to_owned(),
+            command: command.to_owned(),
+            ..T3ProjectFileScript::default()
+        };
+        let scripts = vec![
+            file_script("Anything", "make"),
+            file_script("build", "bun run build"),
+            file_script("Deploy", "deploy"),
+        ];
+        let importable = importable_scripts(&scripts, std::slice::from_ref(&existing));
+        assert_eq!(importable.len(), 1);
+        assert_eq!(importable[0].source_index, 2);
+        assert_eq!(importable[0].script.name, "Deploy");
+        assert!(importable_scripts(&scripts, &[]).len() == 3);
+        assert!(project_file_scripts(&json!({"exists": false, "contents": "{}"})).is_none());
+        assert!(project_file_scripts(&json!({"truncated": true, "contents": "{}"})).is_none());
     }
 }
