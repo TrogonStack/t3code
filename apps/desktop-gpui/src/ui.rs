@@ -685,10 +685,15 @@ impl MainView {
             .providers
             .as_ref()
             .and_then(|catalog| catalog.managed_policy.clone());
+        let maintenance = self
+            .providers
+            .as_ref()
+            .map(|catalog| catalog.maintenance().clone());
         self.settings.update(cx, |settings, cx| {
             settings.set_labs_data(data, flags, cx);
             settings.set_about_policy(managed_policy, cx);
-            settings.set_scheduled_tasks_projects(task_projects, cx);
+            settings.set_scheduled_tasks_projects(task_projects.clone(), cx);
+            settings.set_maintenance_data(maintenance, task_projects, cx);
             settings.set_archive_projects(archive_projects, cx);
             settings.set_scheduled_tasks_editor_data(editor_data, cx);
             if let Some((config, projects, sources)) = devices {
@@ -930,6 +935,12 @@ impl MainView {
                     .update(cx, |picker, cx| picker.on_call(token, event, cx));
                 return;
             }
+            if crate::settings_maintenance::owns(token) {
+                self.settings.update(cx, |settings, cx| {
+                    settings.on_maintenance_call(token, event, cx)
+                });
+                return;
+            }
             self.card
                 .update(cx, |card, cx| card.on_call(token, event, cx));
             return;
@@ -939,6 +950,7 @@ impl MainView {
                 settings.archive_disconnected("primary", cx);
                 settings.set_about_policy(None, cx);
                 settings.clear_labs_flags(cx);
+                settings.clear_maintenance(cx);
             });
         }
         if matches!(status, Status::Connecting) {

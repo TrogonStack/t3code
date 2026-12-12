@@ -200,6 +200,19 @@ pub(super) fn row_with_status(
     row_with(title, description, None, control, None, status, wide, cx)
 }
 
+/// A `SettingsRow` with both `status` and `resetAction` (the Continue threads row).
+pub(super) fn row_with_status_reset(
+    title: impl IntoElement,
+    description: impl IntoElement,
+    status: Option<SharedString>,
+    reset: Option<AnyElement>,
+    control: AnyElement,
+    wide: bool,
+    cx: &App,
+) -> gpui::Div {
+    row_with(title, description, reset, control, None, status, wide, cx)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn row_with(
     title: impl IntoElement,
