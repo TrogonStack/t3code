@@ -1,17 +1,25 @@
 //! The Labs tab: `LabsSettingsPanel` under the scope sentence.
 //! The panel owns its select menu, pickers and focus handles, so the other tabs stay untouched.
 
-use super::components::{group, row, scoped_switch, section, switch};
+use super::components::{
+    HoverHandler, KeyHandler, Menu as MenuSpec, PickHandler, SelectTrigger, group,
+    reset_button_labeled, row, scoped_switch, section, select_menu, switch, tab_stop,
+};
 use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
 use crate::permissions::ScopeRequirement;
 use crate::settings_labs::{
-    self as labs, GUEST_LINKS, LINKED_ENVIRONMENTS, LabsSettings, Link, MCP_GATEWAY, Piece, Reach,
-    SIMLOCK_HOSTS, ServerFlags, ServerKey,
+    self as labs, AgentFeedbackMode, DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT, GUEST_LINKS,
+    LINKED_ENVIRONMENTS, LabsSettings, Link, MAX_WORKFLOW_SKIPPED_RUNS_KEPT, MCP_GATEWAY, Piece,
+    Reach, SIMLOCK_HOSTS, Scope, ServerFlags, ServerKey, ServerValue,
 };
-use gpui::{EventEmitter, HighlightStyle, InteractiveText, StyledText, UnderlineStyle};
+use gpui::{
+    Anchor, ElementId, EventEmitter, HighlightStyle, InteractiveText, StyledText, UnderlineStyle,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::popover::Popover;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -25,7 +33,7 @@ pub enum LabsEvent {
 struct PendingWrite {
     environment: String,
     key: ServerKey,
-    requested: bool,
+    requested: ServerValue,
 }
 
 pub struct LabsPanel {
@@ -41,19 +49,56 @@ pub struct LabsPanel {
     wide: bool,
     /// The value shown while a server write is pending.
     pending: HashMap<u64, PendingWrite>,
+    skipped_runs_input: Entity<InputState>,
+    skipped_runs_scope: labs::ScopeSearch,
+    /// The text last written to the skipped-runs input, so a server update can tell whether
+    /// the user has edited it since.
+    skipped_runs_shown: String,
+    skipped_runs_placeholder: String,
+    /// The user's uncommitted edit. Focus moves before GPUI dispatches the blur, so render's
+    /// sync must not put the setting back before the blur can commit this.
+    skipped_runs_draft: Option<String>,
+    agent_feedback_menu: Option<usize>,
     #[cfg(test)]
     test_senders: HashMap<String, ActionSender>,
+    #[cfg(test)]
+    test_focus_sink: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<LabsEvent> for LabsPanel {}
 
 impl LabsPanel {
-    pub fn new(actions: ActionSender, scope: Entity<ScopeBar>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        actions: ActionSender,
+        scope: Entity<ScopeBar>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let observed = cx.observe(&scope, |this, _, cx| {
             this.refresh_configs(cx);
             cx.notify();
         });
+        let skipped_runs_scope = scope.read(cx).search().clone();
+        let skipped_runs_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Skipped runs kept"));
+        let skipped_runs_focus = skipped_runs_input.read(cx).focus_handle(cx);
+        let skipped_runs_blur =
+            cx.on_focus_out(&skipped_runs_focus, window, |this, _, window, cx| {
+                this.commit_skipped_runs(window, cx)
+            });
+        let input_events = cx.subscribe_in(
+            &skipped_runs_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.skipped_runs_draft =
+                        Some(this.skipped_runs_input.read(cx).value().to_string());
+                }
+                InputEvent::PressEnter { .. } => this.commit_skipped_runs(window, cx),
+                _ => {}
+            },
+        );
         Self {
             actions,
             settings: LabsSettings::load(),
@@ -65,9 +110,17 @@ impl LabsPanel {
             scope,
             wide: true,
             pending: HashMap::new(),
+            skipped_runs_input,
+            skipped_runs_scope,
+            skipped_runs_shown: String::new(),
+            skipped_runs_placeholder: String::new(),
+            skipped_runs_draft: None,
+            agent_feedback_menu: None,
             #[cfg(test)]
             test_senders: HashMap::new(),
-            _subscriptions: vec![observed],
+            #[cfg(test)]
+            test_focus_sink: cx.new(|cx| InputState::new(window, cx)),
+            _subscriptions: vec![observed, skipped_runs_blur, input_events],
         }
     }
 
@@ -187,8 +240,8 @@ impl LabsPanel {
     }
 
     /// Scope data with `writable` reflecting the channels this panel can actually send on.
-    /// Only the MCP gateway uses linked environments so far; the older Labs rows keep their
-    /// attached-environment behavior.
+    /// The MCP gateway and the three newer rows use linked environments; the older Labs rows
+    /// keep their attached-environment behavior.
     fn writable_data(&self, key: ServerKey, cx: &App) -> labs::ScopeData {
         let mut data = self.scope.read(cx).data().clone();
         for environment in &mut data.environments {
@@ -197,6 +250,10 @@ impl LabsPanel {
             } else if key == ServerKey::McpGateway {
                 environment.writable =
                     environment.connected && self.action_sender(&environment.id).is_some();
+            } else if key.is_multi_environment() {
+                environment.writable = environment.connected
+                    && self.action_sender(&environment.id).is_some()
+                    && self.configs.contains_key(&environment.id);
             } else {
                 environment.writable = false;
             }
@@ -233,7 +290,7 @@ impl LabsPanel {
         if let Some(message) = self.managed_reason(key, &targets) {
             return Err(message);
         }
-        if key == ServerKey::McpGateway {
+        if key.is_multi_environment() {
             let data = self.writable_data(key, cx);
             if let Some(message) = labs::settings_write_block(&data, &targets) {
                 return Err(message);
@@ -245,12 +302,13 @@ impl LabsPanel {
         Ok(targets)
     }
 
-    fn displayed(&self, key: ServerKey, environment: &str) -> bool {
+    fn displayed_value(&self, key: ServerKey, environment: &str) -> ServerValue {
         let mut value = self
             .configs
             .get(environment)
-            .is_some_and(|flags| flags.get(key));
-        let mut pending: Vec<(u64, bool)> = self
+            .map(|flags| flags.value(key))
+            .unwrap_or_else(|| ServerFlags::default().value(key));
+        let mut pending: Vec<(u64, ServerValue)> = self
             .pending
             .iter()
             .filter(|(_, pending)| pending.environment == environment && pending.key == key)
@@ -261,6 +319,71 @@ impl LabsPanel {
             value = requested;
         }
         value
+    }
+
+    fn displayed(&self, key: ServerKey, environment: &str) -> bool {
+        self.displayed_value(key, environment)
+            .as_bool()
+            .unwrap_or(false)
+    }
+
+    fn connected_targets(&self, cx: &App) -> Vec<String> {
+        let scope = self.scope.read(cx);
+        let data = scope.data();
+        let resolved = labs::resolve(scope.search(), data);
+        data.environments
+            .iter()
+            .filter(|environment| {
+                environment.connected
+                    && match &resolved {
+                        Scope::All => true,
+                        Scope::Environment(id) => &environment.id == id,
+                        Scope::Project(ids) => ids.contains(&environment.id),
+                        Scope::Unavailable(_) => false,
+                    }
+            })
+            .map(|environment| environment.id.clone())
+            .collect()
+    }
+
+    fn read_targets(&self, cx: &App) -> Vec<String> {
+        self.connected_targets(cx)
+            .into_iter()
+            .filter(|id| self.configs.contains_key(id))
+            .collect()
+    }
+
+    /// The value every loaded environment in scope agrees on. `None` when there are no
+    /// environments or they are mixed.
+    fn scoped_value(&self, key: ServerKey, cx: &App) -> Option<ServerValue> {
+        let targets = self.read_targets(cx);
+        let first = self.displayed_value(key, targets.first()?);
+        targets
+            .iter()
+            .all(|id| self.displayed_value(key, id) == first)
+            .then_some(first)
+    }
+
+    fn is_mixed(&self, key: ServerKey, cx: &App) -> bool {
+        let targets = self.read_targets(cx);
+        let Some(first) = targets.first() else {
+            return false;
+        };
+        let first = self.displayed_value(key, first);
+        targets
+            .iter()
+            .any(|id| self.displayed_value(key, id) != first)
+    }
+
+    /// The web's `useScopedSettings()` reads the primary when it is in scope, else the first
+    /// connected environment.
+    fn representative_value(&self, key: ServerKey, cx: &App) -> Option<ServerValue> {
+        let targets = self.read_targets(cx);
+        let representative = targets
+            .iter()
+            .find(|id| id.as_str() == "primary")
+            .or_else(|| targets.first())?;
+        Some(self.displayed_value(key, representative))
     }
 
     fn gateway_value_in_scope(&self, cx: &App) -> Option<bool> {
@@ -297,12 +420,7 @@ impl LabsPanel {
         if let (Some(flags), CallEvent::Done(settings)) =
             (self.configs.get_mut(&pending.environment), event)
         {
-            flags.set(
-                pending.key,
-                settings[pending.key.wire()]
-                    .as_bool()
-                    .unwrap_or(pending.requested),
-            );
+            flags.apply_settings(pending.key, &settings, pending.requested);
         }
         cx.notify();
     }
@@ -354,6 +472,33 @@ impl LabsPanel {
         if key == ServerKey::FastWorktreeCheckout && !self.show_fast_worktree_checkout(cx) {
             return;
         }
+        let requested = match key {
+            ServerKey::McpGateway => !self.gateway_value_in_scope(cx).unwrap_or(false),
+            ServerKey::PromptSuggestions => !self
+                .scoped_value(key, cx)
+                .and_then(ServerValue::as_bool)
+                .unwrap_or(false),
+            _ => {
+                let Ok(targets) = self.target_ids(key, cx) else {
+                    return;
+                };
+                let Some(representative) = targets
+                    .iter()
+                    .find(|id| id.as_str() == "primary")
+                    .or_else(|| targets.first())
+                else {
+                    return;
+                };
+                !self.displayed(key, representative)
+            }
+        };
+        self.write_value(key, ServerValue::Bool(requested), cx);
+    }
+
+    fn write_value(&mut self, key: ServerKey, requested: ServerValue, cx: &mut Context<Self>) {
+        if key == ServerKey::AgentFeedback && !self.agent_feedback_available(cx) {
+            return;
+        }
         let Ok(targets) = self.target_ids(key, cx) else {
             return;
         };
@@ -364,17 +509,10 @@ impl LabsPanel {
         {
             return;
         }
-        let Some(representative) = targets
-            .iter()
-            .find(|id| id.as_str() == "primary")
-            .or_else(|| targets.first())
-        else {
-            return;
-        };
-        let requested = if key == ServerKey::McpGateway {
-            !self.gateway_value_in_scope(cx).unwrap_or(false)
-        } else {
-            !self.displayed(key, representative)
+        let payload = match requested {
+            ServerValue::Bool(value) => key.patch(value),
+            ServerValue::Count(value) => key.patch(value),
+            ServerValue::Feedback(mode) => key.patch(json!({"mode": mode.wire()})),
         };
         let mut sent = false;
         for environment in targets {
@@ -385,7 +523,7 @@ impl LabsPanel {
             let action = Action::Call {
                 token,
                 call: Call::UpdateSettings,
-                payload: key.patch(requested),
+                payload: payload.clone(),
             };
             if sender.try_send(action).is_ok() {
                 self.pending.insert(
@@ -432,24 +570,22 @@ impl LabsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity();
-        let checked = if key == ServerKey::McpGateway {
-            self.gateway_value_in_scope(cx)
-        } else {
-            Some(
-                self.pending
-                    .values()
-                    .find(|pending| pending.key == key)
-                    .map(|pending| pending.requested)
-                    .unwrap_or_else(|| {
-                        let scope = self.scope.read(cx);
-                        scope
-                            .search()
-                            .machine
-                            .as_deref()
-                            .is_none_or(|id| id == "primary")
-                            && self.flags.as_ref().is_some_and(|flags| flags.get(key))
-                    }),
-            )
+        let checked = match key {
+            ServerKey::McpGateway => self.gateway_value_in_scope(cx),
+            ServerKey::PromptSuggestions => {
+                self.scoped_value(key, cx).and_then(ServerValue::as_bool)
+            }
+            _ => {
+                let scope = self.scope.read(cx);
+                Some(
+                    scope
+                        .search()
+                        .machine
+                        .as_deref()
+                        .is_none_or(|id| id == "primary")
+                        && self.displayed(key, "primary"),
+                )
+            }
         };
         match self.read_only_reason(key, cx) {
             None => scoped_switch(
@@ -513,10 +649,440 @@ impl LabsPanel {
             })
             .into_any_element()
     }
+
+    fn workflows_enabled(&self, cx: &App) -> bool {
+        self.representative_value(ServerKey::Workflows, cx)
+            .and_then(ServerValue::as_bool)
+            .unwrap_or(false)
+    }
+
+    fn skipped_runs_counts(&self, cx: &App) -> Vec<u32> {
+        self.read_targets(cx)
+            .iter()
+            .filter_map(|id| {
+                self.displayed_value(ServerKey::WorkflowSkippedRuns, id)
+                    .as_count()
+            })
+            .collect()
+    }
+
+    fn skipped_runs_mixed(&self, cx: &App) -> bool {
+        let values = self.skipped_runs_counts(cx);
+        values
+            .first()
+            .is_some_and(|first| values.iter().any(|value| value != first))
+    }
+
+    fn skipped_runs_display_text(&self, cx: &App) -> (String, String) {
+        let values = self.skipped_runs_counts(cx);
+        let Some(first) = values.first().copied() else {
+            return (String::new(), String::new());
+        };
+        if self.skipped_runs_mixed(cx) {
+            (String::new(), "Mixed".to_owned())
+        } else {
+            (first.to_string(), String::new())
+        }
+    }
+
+    /// Updates the input from the server values while the user is not editing it. After a
+    /// commit, `shown` is the requested value, so the server's settled value replaces it
+    /// even though the input keeps focus.
+    fn sync_skipped_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if &self.skipped_runs_scope != self.scope.read(cx).search() {
+            self.force_sync_skipped_runs(window, cx);
+            return;
+        }
+        let (text, placeholder) = self.skipped_runs_display_text(cx);
+        let input = self.skipped_runs_input.clone();
+        let current = input.read(cx).value().to_string();
+        let untouched = current == self.skipped_runs_shown;
+        let focused = input.read(cx).focus_handle(cx).is_focused(window);
+        if self.skipped_runs_draft.is_none()
+            && (untouched || !focused)
+            && (current != text || self.skipped_runs_shown != text)
+        {
+            self.skipped_runs_shown = text.clone();
+            if current != text {
+                input.update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+            }
+        }
+        if self.skipped_runs_placeholder != placeholder {
+            self.skipped_runs_placeholder = placeholder.clone();
+            input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx)
+            });
+        }
+    }
+
+    fn force_sync_skipped_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.skipped_runs_scope = self.scope.read(cx).search().clone();
+        let (text, placeholder) = self.skipped_runs_display_text(cx);
+        self.skipped_runs_shown = text.clone();
+        self.skipped_runs_placeholder = placeholder.clone();
+        self.skipped_runs_draft = None;
+        self.skipped_runs_input.update(cx, |state, cx| {
+            state.set_placeholder(placeholder, window, cx);
+            state.set_value(text, window, cx);
+        });
+    }
+
+    /// Enter and blur commit. Invalid text restores the displayed value, like the web's
+    /// `onValueCommitted` guard.
+    fn commit_skipped_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if &self.skipped_runs_scope != self.scope.read(cx).search() {
+            self.force_sync_skipped_runs(window, cx);
+            return;
+        }
+        let text = self
+            .skipped_runs_draft
+            .take()
+            .unwrap_or_else(|| self.skipped_runs_input.read(cx).value().to_string())
+            .trim()
+            .to_owned();
+        let Some(value) = parse_skipped_runs(&text) else {
+            self.force_sync_skipped_runs(window, cx);
+            return;
+        };
+        let values = self.skipped_runs_counts(cx);
+        let mixed = self.skipped_runs_mixed(cx);
+        if !mixed && values.first() == Some(&value) {
+            self.force_sync_skipped_runs(window, cx);
+            return;
+        }
+        self.write_value(
+            ServerKey::WorkflowSkippedRuns,
+            ServerValue::Count(value),
+            cx,
+        );
+        self.force_sync_skipped_runs(window, cx);
+    }
+
+    /// Escape discards an uncommitted edit and keeps focus, so Settings does not close.
+    fn cancel_skipped_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let current = self.skipped_runs_input.read(cx).value().to_string();
+        if current == self.skipped_runs_shown {
+            self.skipped_runs_draft = None;
+            return false;
+        }
+        self.force_sync_skipped_runs(window, cx);
+        let handle = self.skipped_runs_input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        true
+    }
+
+    fn skipped_runs_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "escape" && self.cancel_skipped_runs(window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    fn reset_skipped_runs(&mut self, cx: &mut Context<Self>) {
+        self.write_value(
+            ServerKey::WorkflowSkippedRuns,
+            ServerValue::Count(DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT),
+            cx,
+        );
+    }
+
+    fn skipped_runs_control(&self, block: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let background = if theme.dark {
+            theme.input.opacity(0.32)
+        } else {
+            theme.background
+        };
+        let mut frame = h_flex()
+            .id("settings-skipped-runs-kept-input")
+            .debug_selector(|| "settings-skipped-runs-kept-input".to_owned())
+            .w(px(96.))
+            .h(px(28.))
+            .items_center()
+            .overflow_hidden()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.input)
+            .bg(background)
+            .text_size(px(14.))
+            .child(
+                Input::new(&self.skipped_runs_input)
+                    .appearance(false)
+                    .bordered(false)
+                    .disabled(block.is_some())
+                    .h(px(26.))
+                    .px_2(),
+            );
+        if let Some(message) = block {
+            frame = frame.opacity(0.5).tooltip(tooltip(message));
+        }
+        let keys = cx.entity();
+        h_flex()
+            .items_center()
+            .child(frame)
+            .on_key_down(move |event, window, cx| {
+                keys.update(cx, |this, cx| this.skipped_runs_key(event, window, cx))
+            })
+            .into_any_element()
+    }
+
+    fn skipped_runs_row(
+        &self,
+        wide: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        if !self.workflows_enabled(cx) {
+            return None;
+        }
+        let key = ServerKey::WorkflowSkippedRuns;
+        let block = self.read_only_reason(key, cx);
+        let mixed = self.skipped_runs_mixed(cx);
+        let kept = self
+            .scoped_value(key, cx)
+            .and_then(ServerValue::as_count)
+            .unwrap_or(DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT);
+        let reset = (block.is_none() && (mixed || kept != DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT))
+            .then(|| {
+                let view = cx.entity();
+                reset_button_labeled(
+                    "settings-skipped-runs-reset",
+                    "Reset skipped runs kept to default",
+                    move |_, _, cx| view.update(cx, |this, cx| this.reset_skipped_runs(cx)),
+                    window,
+                    cx,
+                )
+            });
+        Some(row(
+            "Skipped runs kept",
+            "How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.",
+            reset,
+            self.skipped_runs_control(block, cx),
+            wide,
+            cx,
+        ))
+    }
+
+    fn agent_feedback_available(&self, cx: &App) -> bool {
+        let scope = self.scope.read(cx);
+        let resolved = labs::resolve(scope.search(), scope.data());
+        if matches!(resolved, Scope::Project(_) | Scope::Unavailable(_)) {
+            return false;
+        }
+        let targets = self.connected_targets(cx);
+        !targets.is_empty()
+            && targets.iter().all(|id| {
+                self.configs
+                    .get(id)
+                    .is_some_and(|flags| flags.agent_feedback_supported)
+            })
+    }
+
+    fn pick_agent_feedback(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.agent_feedback_menu = None;
+        let Some(mode) = AgentFeedbackMode::ALL.get(index).copied() else {
+            cx.notify();
+            return;
+        };
+        self.write_value(ServerKey::AgentFeedback, ServerValue::Feedback(mode), cx);
+    }
+
+    fn agent_feedback_trigger_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if self.agent_feedback_menu.is_some()
+            || !matches!(
+                event.keystroke.key.as_str(),
+                "enter" | "space" | "down" | "up"
+            )
+        {
+            return;
+        }
+        let selected = self
+            .scoped_value(ServerKey::AgentFeedback, cx)
+            .and_then(ServerValue::as_feedback)
+            .and_then(|mode| {
+                AgentFeedbackMode::ALL
+                    .iter()
+                    .position(|candidate| *candidate == mode)
+            })
+            .unwrap_or(0);
+        self.agent_feedback_menu = Some(selected);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn agent_feedback_menu_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(highlight) = self.agent_feedback_menu else {
+            return;
+        };
+        let count = AgentFeedbackMode::ALL.len();
+        match event.keystroke.key.as_str() {
+            "down" => self.agent_feedback_menu = Some((highlight + 1) % count),
+            "up" => self.agent_feedback_menu = Some((highlight + count - 1) % count),
+            "home" => self.agent_feedback_menu = Some(0),
+            "end" => self.agent_feedback_menu = Some(count - 1),
+            "enter" | "space" => {
+                self.pick_agent_feedback(highlight, cx);
+            }
+            "escape" => self.agent_feedback_menu = None,
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn agent_feedback_control(
+        &self,
+        mode: AgentFeedbackMode,
+        mixed: bool,
+        block: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = "settings-agent-feedback";
+        let labels: Vec<SharedString> = AgentFeedbackMode::ALL
+            .iter()
+            .map(|mode| mode.label().into())
+            .collect();
+        let selected = if mixed {
+            usize::MAX
+        } else {
+            AgentFeedbackMode::ALL
+                .iter()
+                .position(|candidate| *candidate == mode)
+                .unwrap_or(0)
+        };
+        let label: SharedString = if mixed {
+            "Mixed".into()
+        } else {
+            mode.label().into()
+        };
+        let view = cx.entity();
+        let handle = tab_stop(&ElementId::from(id), window, cx);
+        let on_key: KeyHandler = {
+            let view = view.clone();
+            Rc::new(move |event: &KeyDownEvent, _, cx| {
+                view.update(cx, |this, cx| this.agent_feedback_trigger_key(event, cx));
+            })
+        };
+        let trigger = SelectTrigger::new(id, label, 160., handle, on_key).debug_id(id);
+        if let Some(message) = block {
+            return div()
+                .id((id, 1usize))
+                .opacity(0.5)
+                .tooltip(tooltip(message))
+                .child(trigger)
+                .into_any_element();
+        }
+        let open = self.agent_feedback_menu.is_some();
+        let highlighted = self.agent_feedback_menu.unwrap_or(usize::MAX);
+        let on_pick: PickHandler = {
+            let view = view.clone();
+            Rc::new(move |index, _, cx| {
+                view.update(cx, |this, cx| this.pick_agent_feedback(index, cx))
+            })
+        };
+        let on_hover: HoverHandler = {
+            let view = view.clone();
+            Rc::new(move |index, cx| {
+                view.update(cx, |this, cx| {
+                    if this.agent_feedback_menu.is_some() && this.agent_feedback_menu != Some(index)
+                    {
+                        this.agent_feedback_menu = Some(index);
+                        cx.notify();
+                    }
+                });
+            })
+        };
+        let menu_labels = labels.clone();
+        let menu_keys = view.clone();
+        h_flex()
+            .on_key_down(move |event, _, cx| {
+                menu_keys.update(cx, |this, cx| this.agent_feedback_menu_key(event, cx))
+            })
+            .child(
+                Popover::new("settings-agent-feedback-popover")
+                    .anchor(Anchor::TopRight)
+                    .offset(px(4.))
+                    .open(open)
+                    .p_0()
+                    .appearance(false)
+                    .on_open_change({
+                        let view = view.clone();
+                        move |opened, _, cx| {
+                            view.update(cx, |this, cx| {
+                                if *opened {
+                                    this.agent_feedback_menu =
+                                        Some(if selected == usize::MAX { 0 } else { selected });
+                                } else {
+                                    this.agent_feedback_menu = None;
+                                }
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .trigger(trigger)
+                    .content(move |_, _, cx| {
+                        select_menu(
+                            &MenuSpec {
+                                id: "settings-agent-feedback-item",
+                                labels: menu_labels.clone(),
+                                icons: vec![None; AgentFeedbackMode::ALL.len()],
+                                headings: Vec::new(),
+                                descriptions: vec![None; AgentFeedbackMode::ALL.len()],
+                                selected,
+                                highlighted,
+                                width: 160.,
+                                on_pick: on_pick.clone(),
+                                on_hover: on_hover.clone(),
+                            },
+                            cx,
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn agent_feedback_row(
+        &self,
+        wide: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let key = ServerKey::AgentFeedback;
+        let mixed = self.is_mixed(key, cx);
+        let mode = self
+            .scoped_value(key, cx)
+            .and_then(ServerValue::as_feedback)
+            .unwrap_or_default();
+        let description: String = if mixed {
+            "The selected machines use different agent feedback modes.".to_owned()
+        } else {
+            mode.description().to_owned()
+        };
+        let block = self.read_only_reason(key, cx);
+        row(
+            "Agent feedback",
+            description,
+            None,
+            self.agent_feedback_control(mode, mixed, block, window, cx),
+            wide,
+            cx,
+        )
+    }
+}
+
+fn parse_skipped_runs(text: &str) -> Option<u32> {
+    let value = text.parse::<i64>().ok()?;
+    Some(value.clamp(0, i64::from(MAX_WORKFLOW_SKIPPED_RUNS_KEPT)) as u32)
 }
 
 impl Render for LabsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_skipped_runs(window, cx);
         let s = self.settings;
         let wide = self.wide;
         let rows = |items: Vec<gpui::Div>| -> Vec<AnyElement> {
@@ -604,15 +1170,31 @@ impl Render for LabsPanel {
                 wide,
                 cx,
             ),
-            row(
-                "MCP gateway",
-                self.linked("settings-labs-mcp-gateway", MCP_GATEWAY, cx),
-                None,
-                self.server_switch("settings-mcp-gateway", ServerKey::McpGateway, window, cx),
-                wide,
+        ];
+        if let Some(skipped) = self.skipped_runs_row(wide, window, cx) {
+            items.push(skipped);
+        }
+        items.push(row(
+            "Suggest next prompt",
+            "Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.",
+            None,
+            self.server_switch(
+                "settings-prompt-suggestions",
+                ServerKey::PromptSuggestions,
+                window,
                 cx,
             ),
-        ];
+            wide,
+            cx,
+        ));
+        items.push(row(
+            "MCP gateway",
+            self.linked("settings-labs-mcp-gateway", MCP_GATEWAY, cx),
+            None,
+            self.server_switch("settings-mcp-gateway", ServerKey::McpGateway, window, cx),
+            wide,
+            cx,
+        ));
         if self.show_fast_worktree_checkout(cx) {
             items.push(row(
                 "Fast worktree checkout",
@@ -623,8 +1205,20 @@ impl Render for LabsPanel {
                 cx,
             ));
         }
+        if self.agent_feedback_available(cx) {
+            items.push(self.agent_feedback_row(wide, window, cx));
+        }
         let beta = group(rows(items), cx);
-        v_flex().w_full().child(section("Beta", beta))
+        let panel = v_flex().w_full().child(section("Beta", beta));
+        #[cfg(test)]
+        let panel = panel.child(
+            div()
+                .debug_selector(|| "test-blur-target".to_owned())
+                .w(px(120.))
+                .h(px(28.))
+                .child(Input::new(&self.test_focus_sink)),
+        );
+        panel
     }
 }
 
@@ -635,6 +1229,24 @@ mod tests {
     use crate::projects::MachineKind;
     use crate::settings_labs::{Environment, ScopeData, ScopeSearch};
     use crate::status::CallEvent;
+    use gpui::EntityInputHandler;
+
+    fn read_write() -> PermissionState {
+        PermissionState::Known(crate::permissions::SessionGrants::from_permissions(vec![
+            ScopeRequirement::OrchestrationRead.as_str().to_owned(),
+            ScopeRequirement::SettingsWrite.as_str().to_owned(),
+        ]))
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+    }
     fn environment(id: &str, label: &str, permission: PermissionState) -> Environment {
         Environment {
             id: id.to_owned(),
@@ -686,7 +1298,7 @@ mod tests {
                 bar
             });
             let panel = cx.new(|cx| {
-                let mut panel = LabsPanel::new(actions.clone(), scope, cx);
+                let mut panel = LabsPanel::new(actions.clone(), scope, window, cx);
                 panel.settings = LabsSettings::default();
                 panel.flags = configs
                     .iter()
@@ -700,8 +1312,15 @@ mod tests {
             Host { panel }
         });
         let panel = cx.update(|_, cx| host.read(cx).panel.clone());
-        draw(cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
         (panel, calls, cx)
+    }
+
+    fn blur_input(cx: &mut gpui::VisualTestContext, _panel: &Entity<LabsPanel>) {
+        click(cx, "test-blur-target");
     }
 
     fn draw(cx: &mut gpui::VisualTestContext) {
@@ -898,7 +1517,7 @@ mod tests {
         toggle(cx, &panel, ServerKey::McpGateway);
         assert!(drain_calls(&calls).is_empty());
 
-        let (panel, calls, cx) = open_panel(
+        let (panel, _calls, cx) = open_panel(
             cx,
             data(vec![environment(
                 "primary",
@@ -915,6 +1534,553 @@ mod tests {
                 .is_some_and(|message| message.contains("lacks permission"))
         );
         toggle(cx, &panel, ServerKey::McpGateway);
+        assert!(drain_calls(&calls).is_empty());
+    }
+
+    fn set_text(cx: &mut gpui::VisualTestContext, input: &Entity<InputState>, text: &str) {
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.select_all(window, cx);
+                state.replace_text_in_range(None, text, window, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn input_text(cx: &mut gpui::VisualTestContext, input: &Entity<InputState>) -> String {
+        cx.update(|_, cx| input.read(cx).value().to_string())
+    }
+
+    fn input_focused(cx: &mut gpui::VisualTestContext, input: &Entity<InputState>) -> bool {
+        cx.update(|window, cx| input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn keys(cx: &mut gpui::VisualTestContext, keys: &str) {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn skipped_runs_input(
+        panel: &Entity<LabsPanel>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Entity<InputState> {
+        cx.update(|_, cx| panel.read(cx).skipped_runs_input.clone())
+    }
+
+    fn settle_all(
+        cx: &mut gpui::VisualTestContext,
+        panel: &Entity<LabsPanel>,
+        writes: &[(u64, Call, serde_json::Value)],
+        settings: serde_json::Value,
+    ) {
+        for (token, _, _) in writes {
+            cx.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.on_call(*token, CallEvent::Done(settings.clone()), cx);
+                });
+            });
+        }
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn skipped_runs_commits_on_enter_and_blur_and_escape_cancels(cx: &mut gpui::TestAppContext) {
+        let permission = PermissionState::granted(ScopeRequirement::SettingsWrite);
+        let (panel, calls, cx) = open_panel(
+            cx,
+            data(vec![environment("primary", "Primary", permission)]),
+            ScopeSearch::default().select_environment("primary"),
+            vec![(
+                "primary",
+                ServerFlags {
+                    workflows: true,
+                    workflow_skipped_runs_kept: 500,
+                    ..ServerFlags::default()
+                },
+            )],
+        );
+        draw(cx);
+        let input = skipped_runs_input(&panel, cx);
+        assert_eq!(input_text(cx, &input), "500");
+
+        click(cx, "settings-skipped-runs-kept-input");
+        set_text(cx, &input, "700");
+        keys(cx, "enter");
+        let writes = drain_calls(&calls);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(
+            writes[0].2,
+            json!({"patch": {"workflowSkippedRunsKept": 700}})
+        );
+        assert_eq!(input_text(cx, &input), "700");
+
+        settle_all(
+            cx,
+            &panel,
+            &writes,
+            json!({"workflowsEnabled": true, "workflowSkippedRunsKept": 700}),
+        );
+        draw(cx);
+        assert_eq!(input_text(cx, &input), "700");
+
+        set_text(cx, &input, "900");
+        keys(cx, "escape");
+        assert_eq!(input_text(cx, &input), "700");
+        assert!(input_focused(cx, &input));
+        assert!(drain_calls(&calls).is_empty());
+
+        set_text(cx, &input, "800");
+        blur_input(cx, &panel);
+        assert!(!input_focused(cx, &input));
+        let writes = drain_calls(&calls);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(
+            writes[0].2,
+            json!({"patch": {"workflowSkippedRunsKept": 800}})
+        );
+    }
+
+    #[gpui::test]
+    fn skipped_runs_draft_stays_with_its_original_scope(cx: &mut gpui::TestAppContext) {
+        let permission = read_write();
+        let (panel, primary, cx) = open_panel(
+            cx,
+            data(vec![
+                environment("primary", "Primary", permission.clone()),
+                environment("linked", "Linked", permission),
+            ]),
+            ScopeSearch::default().select_environment("primary"),
+            vec![
+                (
+                    "primary",
+                    ServerFlags {
+                        workflows: true,
+                        workflow_skipped_runs_kept: 100,
+                        ..ServerFlags::default()
+                    },
+                ),
+                (
+                    "linked",
+                    ServerFlags {
+                        workflows: true,
+                        workflow_skipped_runs_kept: 200,
+                        ..ServerFlags::default()
+                    },
+                ),
+            ],
+        );
+        let (linked_sender, linked) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel
+                    .test_senders
+                    .insert("linked".to_owned(), linked_sender);
+            });
+        });
+        let input = skipped_runs_input(&panel, cx);
+        click(cx, "settings-skipped-runs-kept-input");
+        set_text(cx, &input, "900");
+
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_scope(ScopeSearch::default().select_environment("linked"), cx);
+            });
+        });
+        blur_input(cx, &panel);
+        draw(cx);
+
+        assert_eq!(input_text(cx, &input), "200");
+        assert!(drain_calls(&primary).is_empty());
+        assert!(drain_calls(&linked).is_empty());
+    }
+
+    #[gpui::test]
+    fn skipped_runs_mixed_writes_every_environment_and_reset_restores_the_default(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let permission = read_write();
+        let (panel, calls, cx) = open_panel(
+            cx,
+            data(vec![
+                environment("primary", "Primary", permission.clone()),
+                environment("linked", "Linked", permission),
+            ]),
+            ScopeSearch::default(),
+            vec![
+                (
+                    "primary",
+                    ServerFlags {
+                        workflows: true,
+                        workflow_skipped_runs_kept: 100,
+                        ..ServerFlags::default()
+                    },
+                ),
+                (
+                    "linked",
+                    ServerFlags {
+                        workflows: true,
+                        workflow_skipped_runs_kept: 200,
+                        ..ServerFlags::default()
+                    },
+                ),
+            ],
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .test_senders
+                    .insert("linked".to_owned(), linked_actions);
+                panel.set_active(true, cx);
+            });
+        });
+        draw(cx);
+        let input = skipped_runs_input(&panel, cx);
+        let (text, placeholder) = cx.update(|_, cx| panel.read(cx).skipped_runs_display_text(cx));
+        assert_eq!((text.as_str(), placeholder.as_str()), ("", "Mixed"));
+        assert_eq!(input_text(cx, &input), "");
+
+        click(cx, "settings-skipped-runs-kept-input");
+        set_text(cx, &input, "42");
+        keys(cx, "enter");
+        let writes = drain_calls(&calls);
+        let linked_writes = drain_calls(&linked_calls);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(linked_writes.len(), 1);
+        assert_eq!(
+            writes[0].2,
+            json!({"patch": {"workflowSkippedRunsKept": 42}})
+        );
+        assert_eq!(
+            linked_writes[0].2,
+            json!({"patch": {"workflowSkippedRunsKept": 42}})
+        );
+        assert_eq!(input_text(cx, &input), "42");
+
+        settle_all(
+            cx,
+            &panel,
+            &writes,
+            json!({"workflowsEnabled": true, "workflowSkippedRunsKept": 42}),
+        );
+        settle_all(
+            cx,
+            &panel,
+            &linked_writes,
+            json!({"workflowsEnabled": true, "workflowSkippedRunsKept": 42}),
+        );
+        draw(cx);
+
+        click(cx, "settings-skipped-runs-reset");
+        let writes = drain_calls(&calls);
+        let linked_writes = drain_calls(&linked_calls);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(linked_writes.len(), 1);
+        assert_eq!(
+            writes[0].2,
+            json!({"patch": {"workflowSkippedRunsKept": 500}})
+        );
+        assert_eq!(
+            linked_writes[0].2,
+            json!({"patch": {"workflowSkippedRunsKept": 500}})
+        );
+    }
+
+    #[gpui::test]
+    fn prompt_suggestions_mixed_writes_all_and_settles_per_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let permission = read_write();
+        let (panel, calls, cx) = open_panel(
+            cx,
+            data(vec![
+                environment("primary", "Primary", permission.clone()),
+                environment("linked", "Linked", permission),
+            ]),
+            ScopeSearch::default(),
+            vec![
+                (
+                    "primary",
+                    ServerFlags {
+                        prompt_suggestions: false,
+                        ..ServerFlags::default()
+                    },
+                ),
+                (
+                    "linked",
+                    ServerFlags {
+                        prompt_suggestions: true,
+                        ..ServerFlags::default()
+                    },
+                ),
+            ],
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .test_senders
+                    .insert("linked".to_owned(), linked_actions);
+                panel.set_active(true, cx);
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| panel.read(cx).is_mixed(ServerKey::PromptSuggestions, cx)));
+        assert_eq!(
+            cx.update(|_, cx| panel
+                .read(cx)
+                .scoped_value(ServerKey::PromptSuggestions, cx)),
+            None
+        );
+
+        toggle(cx, &panel, ServerKey::PromptSuggestions);
+        let writes = drain_calls(&calls);
+        let linked_writes = drain_calls(&linked_calls);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(linked_writes.len(), 1);
+        assert_eq!(
+            writes[0].2,
+            json!({"patch": {"promptSuggestionsEnabled": true}})
+        );
+        assert_eq!(
+            linked_writes[0].2,
+            json!({"patch": {"promptSuggestionsEnabled": true}})
+        );
+        assert_eq!(
+            cx.update(|_, cx| panel
+                .read(cx)
+                .displayed_value(ServerKey::PromptSuggestions, "primary")),
+            ServerValue::Bool(true)
+        );
+        assert_eq!(
+            cx.update(|_, cx| panel
+                .read(cx)
+                .displayed_value(ServerKey::PromptSuggestions, "linked")),
+            ServerValue::Bool(true)
+        );
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(writes[0].0, CallEvent::Failed("nope".to_owned()), cx);
+                panel.on_call(
+                    linked_writes[0].0,
+                    CallEvent::Done(json!({"promptSuggestionsEnabled": true})),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| panel
+                .read(cx)
+                .displayed_value(ServerKey::PromptSuggestions, "primary")),
+            ServerValue::Bool(false)
+        );
+        assert_eq!(
+            cx.update(|_, cx| panel
+                .read(cx)
+                .displayed_value(ServerKey::PromptSuggestions, "linked")),
+            ServerValue::Bool(true)
+        );
+        assert!(cx.update(|_, cx| panel.read(cx).pending.is_empty()));
+    }
+
+    #[gpui::test]
+    fn agent_feedback_requires_capability_on_every_environment_and_writes_the_mode(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let permission = read_write();
+        let (panel, _calls, cx) = open_panel(
+            cx,
+            data(vec![environment("primary", "Primary", permission.clone())]),
+            ScopeSearch::default(),
+            vec![(
+                "primary",
+                ServerFlags {
+                    agent_feedback_supported: false,
+                    ..ServerFlags::default()
+                },
+            )],
+        );
+        draw(cx);
+        assert!(!cx.update(|_, cx| panel.read(cx).agent_feedback_available(cx)));
+        assert!(cx.debug_bounds("settings-agent-feedback").is_none());
+
+        let (panel, calls, cx) = open_panel(
+            cx,
+            data(vec![
+                environment("primary", "Primary", permission.clone()),
+                environment("linked", "Linked", permission),
+            ]),
+            ScopeSearch::default(),
+            vec![
+                (
+                    "primary",
+                    ServerFlags {
+                        agent_feedback_supported: true,
+                        agent_feedback_mode: AgentFeedbackMode::Off,
+                        ..ServerFlags::default()
+                    },
+                ),
+                (
+                    "linked",
+                    ServerFlags {
+                        agent_feedback_supported: true,
+                        agent_feedback_mode: AgentFeedbackMode::Auto,
+                        ..ServerFlags::default()
+                    },
+                ),
+            ],
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .test_senders
+                    .insert("linked".to_owned(), linked_actions);
+                panel.set_active(true, cx);
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| panel.read(cx).agent_feedback_available(cx)));
+        assert!(cx.update(|_, cx| panel.read(cx).is_mixed(ServerKey::AgentFeedback, cx)));
+
+        click(cx, "settings-agent-feedback");
+        assert!(cx.debug_bounds("settings-agent-feedback-item-1").is_some());
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        draw(cx);
+        let writes = drain_calls(&calls);
+        let linked_writes = drain_calls(&linked_calls);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(linked_writes.len(), 1);
+        assert_eq!(
+            writes[0].2,
+            json!({"patch": {"agentFeedback": {"mode": "on-request"}}})
+        );
+        assert_eq!(
+            linked_writes[0].2,
+            json!({"patch": {"agentFeedback": {"mode": "on-request"}}})
+        );
+
+        settle_all(
+            cx,
+            &panel,
+            &writes,
+            json!({"agentFeedback": {"mode": "on-request"}}),
+        );
+        settle_all(
+            cx,
+            &panel,
+            &linked_writes,
+            json!({"agentFeedback": {"mode": "on-request"}}),
+        );
+        assert_eq!(
+            cx.update(|_, cx| panel
+                .read(cx)
+                .displayed_value(ServerKey::AgentFeedback, "primary")),
+            ServerValue::Feedback(AgentFeedbackMode::OnRequest)
+        );
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.configs.remove("linked");
+                assert!(!panel.agent_feedback_available(cx));
+                panel.pick_agent_feedback(2, cx);
+            });
+        });
+        assert!(drain_calls(&calls).is_empty());
+        assert!(drain_calls(&linked_calls).is_empty());
+
+        let mut managed = ServerFlags {
+            agent_feedback_supported: true,
+            ..ServerFlags::default()
+        };
+        managed.locked.insert(ServerKey::AgentFeedback);
+        managed.managed_organization = Some("Example".to_owned());
+        let (panel, calls, cx) = open_panel(
+            cx,
+            data(vec![environment(
+                "primary",
+                "Primary",
+                PermissionState::granted(ScopeRequirement::SettingsWrite),
+            )]),
+            ScopeSearch::default(),
+            vec![("primary", managed)],
+        );
+        let reason = cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .read_only_reason(ServerKey::AgentFeedback, cx)
+        });
+        assert_eq!(reason.as_deref(), Some("Managed by Example."));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| panel.pick_agent_feedback(2, cx));
+        });
+        assert!(drain_calls(&calls).is_empty());
+    }
+
+    #[gpui::test]
+    fn new_rows_gate_on_permission_and_managed_policy(cx: &mut gpui::TestAppContext) {
+        let (panel, _calls, cx) = open_panel(
+            cx,
+            data(vec![environment(
+                "primary",
+                "Primary",
+                PermissionState::denied(),
+            )]),
+            ScopeSearch::default().select_environment("primary"),
+            vec![("primary", ServerFlags::default())],
+        );
+        for key in [
+            ServerKey::WorkflowSkippedRuns,
+            ServerKey::PromptSuggestions,
+            ServerKey::AgentFeedback,
+        ] {
+            let reason = cx.update(|_, cx| panel.read(cx).read_only_reason(key, cx));
+            assert!(
+                reason
+                    .as_deref()
+                    .is_some_and(|message| message.contains("lacks permission"))
+            );
+        }
+
+        let mut managed = ServerFlags::default();
+        for key in [
+            ServerKey::WorkflowSkippedRuns,
+            ServerKey::PromptSuggestions,
+            ServerKey::AgentFeedback,
+        ] {
+            managed.locked.insert(key);
+        }
+        managed.managed_organization = Some("Example".to_owned());
+        let (panel, calls, cx) = open_panel(
+            cx,
+            data(vec![environment("primary", "Primary", read_write())]),
+            ScopeSearch::default().select_environment("primary"),
+            vec![("primary", managed)],
+        );
+        for key in [
+            ServerKey::WorkflowSkippedRuns,
+            ServerKey::PromptSuggestions,
+            ServerKey::AgentFeedback,
+        ] {
+            let reason = cx.update(|_, cx| panel.read(cx).read_only_reason(key, cx));
+            assert_eq!(reason.as_deref(), Some("Managed by Example."));
+        }
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.write_value(ServerKey::WorkflowSkippedRuns, ServerValue::Count(5), cx);
+                panel.write_value(ServerKey::PromptSuggestions, ServerValue::Bool(true), cx);
+                panel.write_value(
+                    ServerKey::AgentFeedback,
+                    ServerValue::Feedback(AgentFeedbackMode::Auto),
+                    cx,
+                );
+            });
+        });
         assert!(drain_calls(&calls).is_empty());
     }
 }

@@ -420,8 +420,18 @@ struct Settings {
     linked_environments_enabled: bool,
     #[serde(default)]
     workflows_enabled: bool,
+    #[serde(default = "default_workflow_skipped_runs_kept")]
+    workflow_skipped_runs_kept: u32,
+    #[serde(default)]
+    prompt_suggestions_enabled: bool,
     #[serde(default)]
     fast_worktree_checkout: bool,
+    #[serde(default)]
+    agent_feedback: AgentFeedbackSetting,
+}
+
+fn default_workflow_skipped_runs_kept() -> u32 {
+    crate::settings_labs::DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT
 }
 
 #[derive(Deserialize)]
@@ -458,6 +468,8 @@ struct EnvironmentCapabilities {
     server_browser: bool,
     #[serde(default, rename = "fastWorktreeCheckout")]
     fast_worktree_checkout: bool,
+    #[serde(default, rename = "agentFeedback")]
+    agent_feedback: bool,
     #[serde(default, rename = "worktreesDirectory")]
     worktrees_directory: bool,
     #[serde(default, rename = "settledWorktreeCleanup")]
@@ -474,6 +486,13 @@ struct EnvironmentCapabilities {
 struct FileAttachments {
     #[serde(rename = "maxUploadBytes")]
     max_upload_bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct AgentFeedbackSetting {
+    #[serde(default)]
+    mode: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -609,6 +628,8 @@ pub struct Catalog {
     storage_cleanup: bool,
     /// `environment.capabilities.projectWorktreeCleanup`.
     project_worktree_cleanup: bool,
+    /// `environment.capabilities.agentFeedback`.
+    agent_feedback: bool,
     pub managed_policy: Option<ManagedPolicy>,
     fast_worktree_checkout_supported: bool,
     /// The Maintenance tab's environment-wide settings, project overrides and policy.
@@ -1321,6 +1342,9 @@ impl Catalog {
             project_worktree_cleanup: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.project_worktree_cleanup),
+            agent_feedback: environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.agent_feedback),
             max_file_upload_bytes: environment
                 .and_then(|environment| environment.capabilities.file_attachments)
                 .map(|files| files.max_upload_bytes),
@@ -1433,6 +1457,13 @@ impl Catalog {
             workflows: self.settings.workflows_enabled,
             fast_worktree_checkout: self.settings.fast_worktree_checkout,
             fast_worktree_checkout_supported: self.fast_worktree_checkout_supported,
+            workflow_skipped_runs_kept: self.settings.workflow_skipped_runs_kept,
+            prompt_suggestions: self.settings.prompt_suggestions_enabled,
+            agent_feedback_mode: crate::settings_labs::AgentFeedbackMode::parse(
+                &self.settings.agent_feedback.mode,
+            )
+            .unwrap_or_default(),
+            agent_feedback_supported: self.agent_feedback,
             managed_organization: self
                 .managed_policy
                 .as_ref()
@@ -2827,6 +2858,47 @@ mod tests {
         let legacy = catalog(vec![], json!({})).labs_flags();
         assert!(!legacy.get(ServerKey::McpGateway));
         assert!(!legacy.locked.contains(&ServerKey::McpGateway));
+    }
+
+    #[test]
+    fn labs_reads_skipped_runs_prompt_suggestions_and_agent_feedback() {
+        use crate::settings_labs::{AgentFeedbackMode, ServerKey};
+
+        let config = Catalog::decode(json!({
+            "settings": {
+                "workflowsEnabled": true,
+                "workflowSkippedRunsKept": 42,
+                "promptSuggestionsEnabled": true,
+                "agentFeedback": {"mode": "auto"}
+            },
+            "environment": {"capabilities": {"agentFeedback": true}},
+            "managedPolicy": {
+                "organization": "Example",
+                "lockedSettings": [
+                    "workflowSkippedRunsKept",
+                    "promptSuggestionsEnabled",
+                    "agentFeedback.mode"
+                ]
+            }
+        }))
+        .unwrap();
+        let flags = config.labs_flags();
+        assert_eq!(flags.workflow_skipped_runs_kept, 42);
+        assert!(flags.prompt_suggestions);
+        assert_eq!(flags.agent_feedback_mode, AgentFeedbackMode::Auto);
+        assert!(flags.agent_feedback_supported);
+        assert!(flags.locked.contains(&ServerKey::WorkflowSkippedRuns));
+        assert!(flags.locked.contains(&ServerKey::PromptSuggestions));
+        assert!(flags.locked.contains(&ServerKey::AgentFeedback));
+
+        let legacy = catalog(vec![], json!({})).labs_flags();
+        assert_eq!(legacy.workflow_skipped_runs_kept, 500);
+        assert!(!legacy.prompt_suggestions);
+        assert_eq!(legacy.agent_feedback_mode, AgentFeedbackMode::Off);
+        assert!(!legacy.agent_feedback_supported);
+        assert!(!legacy.locked.contains(&ServerKey::WorkflowSkippedRuns));
+        assert!(!legacy.locked.contains(&ServerKey::PromptSuggestions));
+        assert!(!legacy.locked.contains(&ServerKey::AgentFeedback));
     }
 
     #[test]
