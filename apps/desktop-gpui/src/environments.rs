@@ -443,6 +443,13 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                             },
                         );
                     }
+                    publish(
+                        &status,
+                        Status::EnvironmentProviders {
+                            environment: id.clone(),
+                            catalog,
+                        },
+                    );
                     continue;
                 }
                 Status::ArchiveChanged { change, .. } => {

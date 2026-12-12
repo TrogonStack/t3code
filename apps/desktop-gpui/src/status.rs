@@ -46,6 +46,10 @@ pub enum Status {
         environment: String,
         config: Box<crate::settings_tools::EnvironmentToolsConfig>,
     },
+    EnvironmentProviders {
+        environment: String,
+        catalog: Box<Catalog>,
+    },
     ArchiveChanged {
         environment: Option<String>,
         change: crate::settings_archive::Change,
@@ -299,6 +303,7 @@ impl fmt::Display for Status {
             Self::Environment(other) => write!(f, "Environment {}", other.label),
             Self::EnvironmentProjectSettings { .. } => f.write_str("Environment project settings"),
             Self::EnvironmentTools { .. } => f.write_str("Environment Tools settings"),
+            Self::EnvironmentProviders { .. } => f.write_str("Environment provider settings"),
             Self::ArchiveChanged { .. } => f.write_str("Archive changed"),
             Self::Providers(_) => f.write_str("Providers"),
             Self::Thread { id, .. } => write!(f, "Thread {id}"),

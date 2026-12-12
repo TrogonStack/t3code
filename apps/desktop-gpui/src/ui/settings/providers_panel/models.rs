@@ -18,11 +18,19 @@ pub(super) struct Models {
     clear_filter: bool,
     /// A row toggled on its own keeps its group until a bulk toggle or remount, as the web's
     /// `heldPlacements` does, so flipping several switches never moves rows under the cursor.
-    held_placements: HashMap<String, bool>,
+    held_placements: HashMap<Placement, bool>,
     _subscriptions: Vec<Subscription>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Placement {
+    environment: String,
+    instance: String,
+    slug: String,
+}
+
 struct Add {
+    environment: String,
     instance_id: String,
     driver: String,
     input: Entity<InputState>,
@@ -42,6 +50,7 @@ enum SaveKind {
 }
 
 struct Editor {
+    environment: String,
     instance_id: String,
     driver: String,
     slug: String,
@@ -261,22 +270,36 @@ impl Models {
         std::mem::take(&mut self.clear_filter)
     }
 
-    fn hold_placement(&mut self, slug: &str, hidden: bool) {
+    fn hold_placement(&mut self, environment: &str, instance: &str, slug: &str, hidden: bool) {
         self.held_placements
-            .entry(slug.to_owned())
+            .entry(Placement {
+                environment: environment.to_owned(),
+                instance: instance.to_owned(),
+                slug: slug.to_owned(),
+            })
             .or_insert(hidden);
     }
 
     /// The slugs the section groups as hidden: the saved state, except for rows the user toggled
     /// individually, which keep the group they were in when first toggled.
-    fn placed_hidden(&self, models: &[ProviderModel], hidden: &[String]) -> Vec<String> {
+    fn placed_hidden(
+        &self,
+        environment: &str,
+        instance: &str,
+        models: &[ProviderModel],
+        hidden: &[String],
+    ) -> Vec<String> {
         let hidden: HashSet<&str> = hidden.iter().map(String::as_str).collect();
         models
             .iter()
             .filter(|model| !model.is_custom)
             .filter(|model| {
                 self.held_placements
-                    .get(&model.slug)
+                    .get(&Placement {
+                        environment: environment.to_owned(),
+                        instance: instance.to_owned(),
+                        slug: model.slug.clone(),
+                    })
                     .copied()
                     .unwrap_or_else(|| hidden.contains(model.slug.as_str()))
             })
@@ -320,8 +343,11 @@ impl Models {
 }
 
 impl ProvidersPanel {
-    fn instance_config(&self, instance_id: &str) -> Value {
-        self.settings
+    fn instance_config_for(&self, environment: &str, instance_id: &str) -> Value {
+        let Some(settings) = self.environment_settings(environment) else {
+            return json!({});
+        };
+        settings
             .get("providerInstances")
             .and_then(|instances| instances.get(instance_id))
             .and_then(|instance| instance.get("config"))
@@ -329,12 +355,18 @@ impl ProvidersPanel {
             .unwrap_or_else(|| json!({}))
     }
 
-    fn custom_models(&self, instance_id: &str, driver: &str) -> Vec<CustomModel> {
-        logic::custom_models_for(&self.instance_config(instance_id), driver)
+    fn custom_models_for(
+        &self,
+        environment: &str,
+        instance_id: &str,
+        driver: &str,
+    ) -> Vec<CustomModel> {
+        logic::custom_models_for(&self.instance_config_for(environment, instance_id), driver)
     }
 
-    fn model_data(
+    pub(super) fn model_data_for(
         &self,
+        environment: &str,
         instance: &InstanceRow,
     ) -> (
         Vec<ProviderModel>,
@@ -342,15 +374,20 @@ impl ProvidersPanel {
         logic::ModelPreferences,
         Vec<String>,
     ) {
-        let custom = self.custom_models(&instance.id, &instance.driver);
+        let custom = self.custom_models_for(environment, &instance.id, &instance.driver);
         let models = logic::merged_models(&instance.models, &custom);
-        let preferences = logic::preferences(&self.settings, &instance.id);
-        let favorites = logic::favorites(&self.settings, &instance.id);
+        let settings = self
+            .environment_settings(environment)
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let preferences = logic::preferences(&settings, &instance.id);
+        let favorites = logic::favorites(&settings, &instance.id);
         (models, custom, preferences, favorites)
     }
 
-    fn open_model_add(
+    fn open_model_add_for(
         &mut self,
+        environment: &str,
         instance: &InstanceRow,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -375,6 +412,7 @@ impl ProvidersPanel {
             }
         });
         self.models.add = Some(Add {
+            environment: environment.to_owned(),
             instance_id: instance.id.clone(),
             driver: instance.driver.clone(),
             input,
@@ -404,6 +442,7 @@ impl ProvidersPanel {
         if self.models.save.is_some() {
             return;
         }
+        let environment = add.environment.clone();
         let instance_id = add.instance_id.clone();
         let driver = add.driver.clone();
         let typed = add.input.read(cx).value().to_string();
@@ -412,13 +451,13 @@ impl ProvidersPanel {
             return;
         };
         let Some(instance) = self
-            .instances
-            .iter()
-            .find(|instance| instance.id == instance_id)
+            .environment_instances(&environment)
+            .and_then(|instances| instances.iter().find(|instance| instance.id == instance_id))
+            .cloned()
         else {
             return;
         };
-        let (models, custom, _, _) = self.model_data(instance);
+        let (models, custom, _, _) = self.model_data_for(&environment, &instance);
         if models
             .iter()
             .any(|model| !model.is_custom && model.slug == slug)
@@ -440,7 +479,7 @@ impl ProvidersPanel {
             name: slug,
             capabilities: None,
         });
-        let sent = self.write_custom_models(&instance_id, &driver, &next, cx);
+        let sent = self.write_custom_models_for(&environment, &instance_id, &driver, &next, cx);
         match sent {
             Some(token) => {
                 self.models.save = Some(Save {
@@ -463,13 +502,28 @@ impl ProvidersPanel {
         cx.notify();
     }
 
+    #[cfg(test)]
     fn toggle_model_favorite(&mut self, instance_id: &str, slug: &str, cx: &mut Context<Self>) {
-        let favorites = logic::favorites(&self.settings, instance_id);
-        let favorite = !favorites.iter().any(|model| model == slug);
-        let patch = logic::set_model_favorite(instance_id, slug, favorite);
-        self.write_model_patch(patch, cx);
+        self.toggle_model_favorite_for("primary", instance_id, slug, cx);
     }
 
+    pub(super) fn toggle_model_favorite_for(
+        &mut self,
+        environment: &str,
+        instance_id: &str,
+        slug: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = self.environment_settings(environment) else {
+            return;
+        };
+        let favorites = logic::favorites(settings, instance_id);
+        let favorite = !favorites.iter().any(|model| model == slug);
+        let patch = logic::set_model_favorite(instance_id, slug, favorite);
+        self.write_model_patch_for(environment, patch, cx);
+    }
+
+    #[cfg(test)]
     fn set_model_hidden(
         &mut self,
         instance_id: &str,
@@ -477,7 +531,21 @@ impl ProvidersPanel {
         hidden: bool,
         cx: &mut Context<Self>,
     ) {
-        let hidden_now = logic::preferences(&self.settings, instance_id)
+        self.set_model_hidden_for("primary", instance_id, slug, hidden, cx);
+    }
+
+    fn set_model_hidden_for(
+        &mut self,
+        environment: &str,
+        instance_id: &str,
+        slug: &str,
+        hidden: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = self.environment_settings(environment) else {
+            return;
+        };
+        let hidden_now = logic::preferences(settings, instance_id)
             .hidden_models
             .iter()
             .any(|model| model == slug);
@@ -485,17 +553,30 @@ impl ProvidersPanel {
             return;
         }
         let patch = logic::set_models_hidden(instance_id, &[(slug, hidden)]);
-        if self.write_model_patch(patch, cx)
+        if self.write_model_patch_for(environment, patch, cx)
+            && self.scope_environment(cx).as_deref() == Some(environment)
             && self
-                .selected_instance()
+                .selected_instance_for(environment)
                 .is_some_and(|instance| instance.id == instance_id)
         {
-            self.models.hold_placement(slug, hidden_now);
+            self.models
+                .hold_placement(environment, instance_id, slug, hidden_now);
         }
     }
 
+    #[cfg(test)]
     fn set_all_models_hidden(
         &mut self,
+        instance: &InstanceRow,
+        hidden: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        self.set_all_models_hidden_for("primary", instance, hidden, cx);
+    }
+
+    fn set_all_models_hidden_for(
+        &mut self,
+        environment: &str,
         instance: &InstanceRow,
         hidden: &[String],
         cx: &mut Context<Self>,
@@ -513,27 +594,34 @@ impl ProvidersPanel {
                 })
             })
             .collect();
-        if self.write_model_patch(json!({"setModelsHidden": changes}), cx)
+        if self.write_model_patch_for(environment, json!({"setModelsHidden": changes}), cx)
+            && self.scope_environment(cx).as_deref() == Some(environment)
             && self
-                .selected_instance()
+                .selected_instance_for(environment)
                 .is_some_and(|selected| selected.id == instance.id)
         {
-            self.models.held_placements.clear();
+            self.models.held_placements.retain(|placement, _| {
+                placement.environment != environment || placement.instance != instance.id
+            });
         }
     }
 
-    fn move_model(
+    fn move_model_for(
         &mut self,
+        environment: &str,
         instance: &InstanceRow,
         slug: &str,
         direction: isize,
         cx: &mut Context<Self>,
     ) {
-        let (models, _, preferences, favorites) = self.model_data(instance);
+        let (models, _, preferences, favorites) = self.model_data_for(environment, instance);
         let listed = logic::with_unreported_favorites(&models, &favorites);
-        let placed_hidden = self
-            .models
-            .placed_hidden(&listed, &preferences.hidden_models);
+        let placed_hidden = self.models.placed_hidden(
+            environment,
+            &instance.id,
+            &listed,
+            &preferences.hidden_models,
+        );
         let display = logic::grouped_models(
             &listed,
             &favorites,
@@ -564,68 +652,122 @@ impl ProvidersPanel {
         }
         let mut order: Vec<String> = display.iter().map(|model| model.slug.clone()).collect();
         order.swap(index, next_index);
-        self.write_model_patch(logic::set_model_order(&instance.id, &order), cx);
+        self.write_model_patch_for(
+            environment,
+            logic::set_model_order(&instance.id, &order),
+            cx,
+        );
     }
 
-    fn can_write_model_preferences(&self, cx: &App) -> bool {
-        let scope = self.ctx(cx);
-        scope.settings_editable && !scope.in_project
+    pub(super) fn selected_instance_for(&self, environment: &str) -> Option<&InstanceRow> {
+        let instances = self.environment_instances(environment)?;
+        self.selected
+            .as_ref()
+            .and_then(|id| instances.iter().find(|row| &row.id == id))
+            .or_else(|| instances.first())
     }
 
-    fn write_model_patch(&mut self, patch: Value, cx: &mut Context<Self>) -> bool {
-        if !self.can_write_model_preferences(cx) {
+    pub(super) fn write_model_patch_for(
+        &mut self,
+        environment: &str,
+        patch: Value,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.can_write_model_preferences_for(environment, cx) {
             return false;
         }
-        let Some(token) = self.send(Call::UpdateSettings, json!({"patch": patch})) else {
+        let Some(scope) = self.current_scope_key(cx) else {
             return false;
         };
-        let previous = self.settings.clone();
-        logic::apply_settings_patch(&mut self.settings, &patch);
-        self.pending.insert(token, previous);
+        if scope.environment != environment {
+            return false;
+        }
+        let Some(previous) = self.environment_settings(environment).cloned() else {
+            return false;
+        };
+        let Some(sender) = self.sender_for(environment) else {
+            return false;
+        };
+        let token = self.next_token;
+        self.next_token += 1;
+        let action = Action::Call {
+            token,
+            call: Call::UpdateSettings,
+            payload: json!({"patch": patch}),
+        };
+        if sender.try_send(action).is_err() {
+            return false;
+        }
+        if environment == "primary" {
+            logic::apply_settings_patch(&mut self.settings, &patch);
+            self.pending.insert(token, previous);
+        } else if let Some(linked) = self.linked.get_mut(environment) {
+            logic::apply_settings_patch(&mut linked.config.settings, &patch);
+            self.linked_writes
+                .insert(token, LinkedWrite { previous, scope });
+        } else {
+            return false;
+        }
         cx.notify();
         true
     }
 
-    fn write_custom_models(
+    pub(super) fn write_custom_models_for(
         &mut self,
+        environment: &str,
         instance_id: &str,
         driver: &str,
         models: &[CustomModel],
         cx: &mut Context<Self>,
     ) -> Option<u64> {
-        let base = model::base_instance(&self.settings, instance_id, driver);
+        if environment != "primary" && !self.can_manage_custom_models_for(environment, cx) {
+            return None;
+        }
+        let base =
+            model::base_instance(self.environment_settings(environment)?, instance_id, driver);
         let config = base.get("config").cloned().unwrap_or_else(|| json!({}));
         let mut instance = base.as_object().cloned().unwrap_or_default();
         instance.insert("config".into(), logic::with_custom_models(&config, models));
-        self.write(instance_id, Value::Object(instance), cx)
+        let instance = Value::Object(instance);
+        if environment == "primary" {
+            self.write(instance_id, instance, cx)
+        } else {
+            self.write_linked_instance(environment, instance_id, instance, Default::default(), cx)
+        }
     }
 
-    fn remove_custom_model(
+    fn remove_custom_model_for(
         &mut self,
+        environment: &str,
         instance_id: &str,
         driver: &str,
         slug: &str,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .models
-            .editing
-            .as_ref()
-            .is_some_and(|editor| editor.slug == slug)
-        {
+        if self.models.editing.as_ref().is_some_and(|editor| {
+            editor.environment == environment
+                && editor.instance_id == instance_id
+                && editor.slug == slug
+        }) {
             self.models.close_editor();
         }
+        if !self.can_manage_custom_models_for(environment, cx) {
+            return;
+        }
+        let Some(settings) = self.environment_settings(environment).cloned() else {
+            return;
+        };
         let models: Vec<CustomModel> = self
-            .custom_models(instance_id, driver)
+            .custom_models_for(environment, instance_id, driver)
             .into_iter()
             .filter(|model| model.slug != slug)
             .collect();
-        let base = model::base_instance(&self.settings, instance_id, driver);
+        let base = model::base_instance(&settings, instance_id, driver);
         let config = base.get("config").cloned().unwrap_or_else(|| json!({}));
         let mut instance = base.as_object().cloned().unwrap_or_default();
         instance.insert("config".into(), logic::with_custom_models(&config, &models));
         let mut patch = serde_json::Map::new();
-        let preferences = logic::preferences(&self.settings, instance_id);
+        let preferences = logic::preferences(&settings, instance_id);
         if preferences.model_order.iter().any(|model| model == slug) {
             let order: Vec<String> = preferences
                 .model_order
@@ -637,7 +779,7 @@ impl ProvidersPanel {
                 json!({"provider": instance_id, "modelOrder": order}),
             );
         }
-        if logic::favorites(&self.settings, instance_id)
+        if logic::favorites(&settings, instance_id)
             .iter()
             .any(|model| model == slug)
         {
@@ -646,35 +788,95 @@ impl ProvidersPanel {
                 json!([{"provider": instance_id, "model": slug, "favorite": false}]),
             );
         }
-        let previous = self.settings.clone();
-        model::apply_instance(
-            &mut self.settings,
-            instance_id,
-            &Value::Object(instance.clone()),
-        );
-        logic::apply_settings_patch(&mut self.settings, &Value::Object(patch.clone()));
-        let mut payload = model::upsert_payload(instance_id, &Value::Object(instance));
-        if !patch.is_empty() {
-            payload["patch"] = Value::Object(patch);
-        }
-        match self.send(Call::UpdateSettings, payload) {
-            Some(token) => {
-                self.pending.insert(token, previous);
-            }
-            None => self.settings = previous,
+        let instance = Value::Object(instance);
+        if environment == "primary" {
+            self.write_with_patch(instance_id, instance, patch, cx);
+        } else {
+            self.write_linked_instance(environment, instance_id, instance, patch, cx);
         }
         cx.notify();
     }
 
-    fn open_model_editor(
+    fn write_linked_instance(
         &mut self,
+        environment: &str,
+        instance_id: &str,
+        instance: Value,
+        patch: serde_json::Map<String, Value>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        if !self.can_manage_custom_models_for(environment, cx)
+            || (!patch.is_empty() && !self.can_write_model_preferences_for(environment, cx))
+        {
+            return None;
+        }
+        let scope = self.current_scope_key(cx)?;
+        if scope.environment != environment {
+            return None;
+        }
+        let settings = self.environment_settings(environment)?.clone();
+        let row = self
+            .environment_instances(environment)?
+            .iter()
+            .find(|row| row.id == instance_id)?;
+        if let Some(locks) = self
+            .environment_policy(environment)
+            .and_then(|policy| policy.instance_locks(&row.driver))
+        {
+            let saved = model::base_instance(&settings, instance_id, &row.driver);
+            if locks
+                .config_keys
+                .iter()
+                .any(|key| saved["config"].get(key) != instance["config"].get(key))
+                || (locks.whole_environment
+                    && saved.get("environment") != instance.get("environment"))
+                || locks.environment_names.iter().any(|name| {
+                    model::environment_entry(&saved, name)
+                        != model::environment_entry(&instance, name)
+                })
+            {
+                self.reseed = true;
+                cx.notify();
+                return None;
+            }
+        }
+        let previous = settings;
+        let sender = self.sender_for(environment)?;
+        let token = self.next_token;
+        self.next_token += 1;
+        let mut payload = model::upsert_payload(instance_id, &instance);
+        if !patch.is_empty() {
+            payload["patch"] = Value::Object(patch.clone());
+        }
+        let action = Action::Call {
+            token,
+            call: Call::UpdateSettings,
+            payload,
+        };
+        if sender.try_send(action).is_err() {
+            return None;
+        }
+        let linked = self.linked.get_mut(environment)?;
+        model::apply_instance(&mut linked.config.settings, instance_id, &instance);
+        if !patch.is_empty() {
+            logic::apply_settings_patch(&mut linked.config.settings, &Value::Object(patch));
+        }
+        self.linked_writes
+            .insert(token, LinkedWrite { previous, scope });
+        cx.notify();
+        Some(token)
+    }
+
+    fn open_model_editor_for(
+        &mut self,
+        environment: &str,
         instance: &InstanceRow,
         model: &ProviderModel,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let custom = self
-            .custom_models(&instance.id, &instance.driver)
+            .custom_models_for(environment, &instance.id, &instance.driver)
             .into_iter()
             .find(|entry| entry.slug == model.slug);
         let Some(entry) = custom else {
@@ -700,6 +902,7 @@ impl ProvidersPanel {
             descriptors.push(self.make_descriptor(draft, window, cx));
         }
         self.models.editing = Some(Editor {
+            environment: environment.to_owned(),
             instance_id: instance.id.clone(),
             driver: instance.driver.clone(),
             slug: entry.slug,
@@ -784,6 +987,7 @@ impl ProvidersPanel {
         if self.models.save.is_some() {
             return;
         }
+        let environment = editor.environment.clone();
         let instance_id = editor.instance_id.clone();
         let driver = editor.driver.clone();
         let slug = editor.slug.clone();
@@ -805,7 +1009,7 @@ impl ProvidersPanel {
                 "optionDescriptors": drafts.iter().map(DescriptorDraft::to_value).collect::<Vec<_>>()
             })
         });
-        let mut models = self.custom_models(&instance_id, &driver);
+        let mut models = self.custom_models_for(&environment, &instance_id, &driver);
         let Some(entry) = models.iter_mut().find(|entry| entry.slug == slug) else {
             return;
         };
@@ -814,7 +1018,7 @@ impl ProvidersPanel {
             name: if name.is_empty() { slug.clone() } else { name },
             capabilities,
         };
-        let sent = self.write_custom_models(&instance_id, &driver, &models, cx);
+        let sent = self.write_custom_models_for(&environment, &instance_id, &driver, &models, cx);
         match sent {
             Some(token) => {
                 self.models.save = Some(Save {
@@ -856,11 +1060,14 @@ impl ProvidersPanel {
         let Some(editor) = self.models.editing.as_ref() else {
             return;
         };
+        let environment = editor.environment.clone();
         let driver = editor.driver.clone();
         let Some(instance) = self
-            .instances
+            .environment_instances(&environment)
+            .unwrap_or_default()
             .iter()
             .find(|instance| instance.id == instance_id)
+            .cloned()
         else {
             return;
         };
@@ -979,19 +1186,33 @@ impl ProvidersPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.models_section_for("primary", instance, editable, window, cx)
+    }
+
+    pub(super) fn models_section_for(
+        &mut self,
+        environment: &str,
+        instance: &InstanceRow,
+        editable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Tokens::of(cx);
         let view = cx.entity();
-        let can_write_preferences = self.can_write_model_preferences(cx);
+        let can_write_preferences = self.can_write_model_preferences_for(environment, cx);
         if self.models.take_clear_filter() {
             self.models
                 .filter
                 .update(cx, |state, cx| state.set_value(String::new(), window, cx));
         }
-        let (models, _custom, preferences, favorites) = self.model_data(instance);
+        let (models, _custom, preferences, favorites) = self.model_data_for(environment, instance);
         let listed = logic::with_unreported_favorites(&models, &favorites);
-        let placed_hidden = self
-            .models
-            .placed_hidden(&listed, &preferences.hidden_models);
+        let placed_hidden = self.models.placed_hidden(
+            environment,
+            &instance.id,
+            &listed,
+            &preferences.hidden_models,
+        );
         let display = logic::grouped_models(
             &listed,
             &favorites,
@@ -1094,6 +1315,7 @@ impl ProvidersPanel {
             let is_favorite = favorite_set.contains(model.slug.as_str());
             let capability_labels = logic::capability_labels(model, flag_missing_reasoning);
             rows.push(self.model_row(
+                environment,
                 instance,
                 model,
                 capability_labels,
@@ -1108,12 +1330,11 @@ impl ProvidersPanel {
                 window,
                 cx,
             ));
-            if self
-                .models
-                .editing
-                .as_ref()
-                .is_some_and(|editor| editor.slug == model.slug)
-            {
+            if self.models.editing.as_ref().is_some_and(|editor| {
+                editor.environment == environment
+                    && editor.instance_id == instance.id
+                    && editor.slug == model.slug
+            }) {
                 rows.push(self.model_editor(instance, model, editable, window, cx));
             }
         }
@@ -1133,6 +1354,7 @@ impl ProvidersPanel {
         let bulk = (!built_ins.is_empty()).then(|| {
             let hidden = preferences.hidden_models.clone();
             let view = view.clone();
+            let environment = environment.to_owned();
             let instance = instance.clone();
             xs(
                 "provider-models-bulk",
@@ -1148,7 +1370,7 @@ impl ProvidersPanel {
             .on_click(move |_, _, cx| {
                 if can_write_preferences {
                     view.update(cx, |this, cx| {
-                        this.set_all_models_hidden(&instance, &hidden, cx)
+                        this.set_all_models_hidden_for(&environment, &instance, &hidden, cx)
                     });
                 }
             })
@@ -1157,12 +1379,15 @@ impl ProvidersPanel {
         let count = model_count_label(models.len(), favorite_count, hidden_count);
         let add = (editable && instance.driver != "antigravity").then(|| {
             let view = view.clone();
+            let environment = environment.to_owned();
             let instance = instance.clone();
             xs("provider-models-add", Variant::GhostMuted, true, cx)
                 .child(Icon::new(Icons::Plus).size(px(12.)))
                 .child("Add custom model")
                 .on_click(move |_, window, cx| {
-                    view.update(cx, |this, cx| this.open_model_add(&instance, window, cx))
+                    view.update(cx, |this, cx| {
+                        this.open_model_add_for(&environment, &instance, window, cx)
+                    })
                 })
                 .into_any_element()
         });
@@ -1246,6 +1471,7 @@ impl ProvidersPanel {
     #[allow(clippy::too_many_arguments)]
     fn model_row(
         &self,
+        environment: &str,
         instance: &InstanceRow,
         model: &ProviderModel,
         capability_labels: Vec<&'static str>,
@@ -1261,6 +1487,7 @@ impl ProvidersPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Tokens::of(cx);
+        let environment = environment.to_owned();
         let instance_id = instance.id.clone();
         let slug = model.slug.clone();
         let star_color = if is_favorite {
@@ -1270,6 +1497,7 @@ impl ProvidersPanel {
         };
         let star = {
             let view = view.clone();
+            let environment = environment.clone();
             let instance_id = instance_id.clone();
             let slug = slug.clone();
             icon_button(
@@ -1296,7 +1524,7 @@ impl ProvidersPanel {
             .on_click(move |_, _, cx| {
                 if can_write_preferences {
                     view.update(cx, |this, cx| {
-                        this.toggle_model_favorite(&instance_id, &slug, cx)
+                        this.toggle_model_favorite_for(&environment, &instance_id, &slug, cx)
                     });
                 }
             })
@@ -1345,6 +1573,7 @@ impl ProvidersPanel {
         });
         let move_button = |up: bool, enabled: bool| {
             let view = view.clone();
+            let environment = environment.clone();
             let instance = instance.clone();
             let slug = slug.clone();
             icon_button(
@@ -1363,7 +1592,7 @@ impl ProvidersPanel {
                 if can_write_preferences && enabled {
                     let direction = if up { -1 } else { 1 };
                     view.update(cx, |this, cx| {
-                        this.move_model(&instance, &slug, direction, cx)
+                        this.move_model_for(&environment, &instance, &slug, direction, cx)
                     });
                 }
             })
@@ -1377,6 +1606,7 @@ impl ProvidersPanel {
         let custom_actions = model.is_custom.then(|| {
             let edit = {
                 let view = view.clone();
+                let environment = environment.clone();
                 let instance = instance.clone();
                 let model = model.clone();
                 icon_button(
@@ -1391,13 +1621,14 @@ impl ProvidersPanel {
                 .on_click(move |_, window, cx| {
                     if editable {
                         view.update(cx, |this, cx| {
-                            this.open_model_editor(&instance, &model, window, cx)
+                            this.open_model_editor_for(&environment, &instance, &model, window, cx)
                         });
                     }
                 })
             };
             let remove = {
                 let view = view.clone();
+                let environment = environment.clone();
                 let instance_id = instance_id.clone();
                 let driver = instance.driver.clone();
                 let slug = slug.clone();
@@ -1413,7 +1644,13 @@ impl ProvidersPanel {
                 .on_click(move |_, _, cx| {
                     if editable {
                         view.update(cx, |this, cx| {
-                            this.remove_custom_model(&instance_id, &driver, &slug, cx)
+                            this.remove_custom_model_for(
+                                &environment,
+                                &instance_id,
+                                &driver,
+                                &slug,
+                                cx,
+                            )
                         });
                     }
                 })
@@ -1424,6 +1661,7 @@ impl ProvidersPanel {
         let toggle_instance = instance_id.clone();
         let toggle_slug = slug.clone();
         let toggle_view = view.clone();
+        let toggle_environment = environment.clone();
         let is_custom = model.is_custom;
         let toggle = switch(
             switch_id,
@@ -1431,7 +1669,13 @@ impl ProvidersPanel {
             Rc::new(move |_, cx| {
                 if can_write_preferences && !is_custom {
                     toggle_view.update(cx, |this, cx| {
-                        this.set_model_hidden(&toggle_instance, &toggle_slug, !is_hidden, cx)
+                        this.set_model_hidden_for(
+                            &toggle_environment,
+                            &toggle_instance,
+                            &toggle_slug,
+                            !is_hidden,
+                            cx,
+                        )
                     });
                 }
             }),
@@ -2269,7 +2513,7 @@ mod tests {
             let listed = logic::with_unreported_favorites(&instance.models, &favorites);
             panel
                 .models
-                .placed_hidden(&listed, &preferences.hidden_models)
+                .placed_hidden("primary", &instance.id, &listed, &preferences.hidden_models)
         })
     }
 
@@ -2283,9 +2527,12 @@ mod tests {
             let preferences = logic::preferences(&panel.settings, &instance.id);
             let favorites = logic::favorites(&panel.settings, &instance.id);
             let listed = logic::with_unreported_favorites(&instance.models, &favorites);
-            let placed_hidden = panel
-                .models
-                .placed_hidden(&listed, &preferences.hidden_models);
+            let placed_hidden = panel.models.placed_hidden(
+                "primary",
+                &instance.id,
+                &listed,
+                &preferences.hidden_models,
+            );
             logic::grouped_models(
                 &listed,
                 &favorites,
@@ -2402,5 +2649,194 @@ mod tests {
         });
         assert_eq!(displayed_slugs(&panel, cx), ["a", "b", "c"]);
         assert_eq!(placed_hidden_slugs(&panel, cx), ["c"]);
+    }
+
+    #[gpui::test]
+    fn linked_model_writes_stay_on_the_linked_settings_and_sender(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-model-writes";
+        let full = crate::permissions::SessionGrants::from_permissions(vec![
+            crate::permissions::ScopeRequirement::OrchestrationRead
+                .as_str()
+                .to_owned(),
+            crate::permissions::ScopeRequirement::SettingsWrite
+                .as_str()
+                .to_owned(),
+            crate::permissions::ScopeRequirement::ProvidersManage
+                .as_str()
+                .to_owned(),
+        ]);
+        let data = crate::settings_labs::ScopeData {
+            ready: true,
+            environments: vec![
+                crate::settings_labs::Environment {
+                    id: "primary".to_owned(),
+                    label: "Primary".to_owned(),
+                    address: String::new(),
+                    display_url: String::new(),
+                    machine: crate::projects::MachineKind::Desktop,
+                    connected: true,
+                    writable: true,
+                    permission: crate::permissions::PermissionState::granted(
+                        crate::permissions::ScopeRequirement::SettingsWrite,
+                    ),
+                },
+                crate::settings_labs::Environment {
+                    id: linked.to_owned(),
+                    label: "Linked".to_owned(),
+                    address: String::new(),
+                    display_url: String::new(),
+                    machine: crate::projects::MachineKind::Desktop,
+                    connected: true,
+                    writable: false,
+                    permission: crate::permissions::PermissionState::Known(full),
+                },
+            ],
+            projects: Vec::new(),
+        };
+        cx.update(gpui_component::init);
+        let (actions, primary_calls) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut scope = ScopeBar::new(window, cx);
+                scope.set_data(data, cx);
+                scope
+            });
+            let mut panel = ProvidersPanel::new(actions, scope, window, cx);
+            panel.settings = json!({
+                "providerModelPreferences": {
+                    "codex": {"hiddenModels": ["primary-hidden"], "modelOrder": []}
+                }
+            });
+            panel
+        });
+        let primary_settings = cx.update(|_, cx| panel.read(cx).settings.clone());
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let linked_settings = json!({
+            "providerModelPreferences": {
+                "codex": {"hiddenModels": [], "modelOrder": []}
+            }
+        });
+        let catalog = model_catalog(&linked_settings);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_catalog(linked.to_owned(), catalog, cx);
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_scope(
+                        crate::settings_labs::ScopeSearch {
+                            project: None,
+                            machine: Some(linked.to_owned()),
+                        },
+                        cx,
+                    );
+                });
+                panel.scope_changed(cx);
+            });
+        });
+        let instance =
+            cx.update(|_, cx| panel.read(cx).environment_instances(linked).unwrap()[0].clone());
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_model_hidden_for(linked, "codex", "b", true, cx);
+            });
+        });
+        let Ok(Action::Call { call, payload, .. }) = linked_calls.try_recv() else {
+            panic!("visibility write should use the linked sender");
+        };
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(payload["patch"]["setModelsHidden"][0]["model"], "b");
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(
+                logic::preferences(panel.environment_settings(linked).unwrap(), "codex")
+                    .hidden_models,
+                ["b"]
+            );
+            assert_eq!(panel.settings, primary_settings);
+        });
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.move_model_for(linked, &instance, "c", -1, cx);
+            });
+        });
+        let Ok(Action::Call { call, payload, .. }) = linked_calls.try_recv() else {
+            panic!("order write should use the linked sender");
+        };
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["setProviderModelOrder"]["provider"],
+            "codex"
+        );
+        assert!(primary_calls.try_recv().is_err());
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(
+                    panel
+                        .write_custom_models_for(
+                            linked,
+                            "codex",
+                            "codex",
+                            &[CustomModel {
+                                slug: "linked-custom".to_owned(),
+                                name: "Linked Custom".to_owned(),
+                                capabilities: None,
+                            }],
+                            cx,
+                        )
+                        .is_some()
+                );
+            });
+        });
+        let Ok(Action::Call { call, payload, .. }) = linked_calls.try_recv() else {
+            panic!("custom model write should use the linked sender");
+        };
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(
+            payload["providerInstanceMutation"]["instance"]["config"]["customModels"][0]["slug"],
+            "linked-custom"
+        );
+        assert!(primary_calls.try_recv().is_err());
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn held_placements_are_local_to_an_environment_and_instance(cx: &mut gpui::TestAppContext) {
+        let (panel, _, cx) = open_panel(cx);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.models.hold_placement("env-a", "codex", "a", true);
+                panel.models.hold_placement("env-b", "codex", "a", false);
+                panel.models.hold_placement("env-a", "other", "a", false);
+                let listed = [ProviderModel {
+                    slug: "a".to_owned(),
+                    name: "A".to_owned(),
+                    is_custom: false,
+                    capabilities: None,
+                    short_name: None,
+                    sub_provider: None,
+                    legacy: false,
+                    new: false,
+                }];
+                assert_eq!(
+                    panel.models.placed_hidden("env-a", "codex", &listed, &[]),
+                    ["a"]
+                );
+                assert!(
+                    panel
+                        .models
+                        .placed_hidden("env-b", "codex", &listed, &[])
+                        .is_empty()
+                );
+                assert!(
+                    panel
+                        .models
+                        .placed_hidden("env-a", "other", &listed, &[])
+                        .is_empty()
+                );
+            });
+        });
     }
 }
