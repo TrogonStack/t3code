@@ -72,10 +72,11 @@ If you cannot tell why a divergence exists, say so in the PR body and ask rather
 A sync's blast radius is the whole repo, so this is the one workflow where full-suite local verification is expected (matching prior sync PRs):
 
 ```
-vp run -r --concurrency-limit 2 typecheck
+vp run check
 vp run -r test
-vp lint --report-unused-disable-directives
 ```
+
+`vp run check` is the one static pass (format, lint, type errors, and Effect diagnostics). Per-package `typecheck` tasks no longer exist; if a fork-only package still declares one after a sync, drop it.
 
 Fix fallout on the sync branch before opening the PR. If upstream bumped a dependency that has a vendored subtree, confirm `.repos/` was synced in the same change.
 
