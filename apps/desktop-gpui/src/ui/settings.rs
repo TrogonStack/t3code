@@ -6,6 +6,7 @@ mod appearance_panel;
 mod appearance_themes;
 mod appearance_typography;
 mod archive_panel;
+mod broker_sandboxes_panel;
 mod components;
 pub(crate) mod confirm_dialog;
 mod connections_panel;
@@ -1150,6 +1151,12 @@ impl SettingsDialog {
             return;
         }
         if self
+            .sandboxes
+            .update(cx, |panel, cx| panel.close_overlay(cx))
+        {
+            return;
+        }
+        if self
             .maintenance
             .update(cx, |panel, cx| panel.close_overlay(cx))
         {
@@ -1413,6 +1420,9 @@ impl Render for SettingsDialog {
             .maintenance
             .update(cx, |panel, cx| panel.overlay(window, cx));
         let tools = self.tools.update(cx, |panel, cx| panel.overlay(window, cx));
+        let sandboxes = self
+            .sandboxes
+            .update(cx, |panel, cx| panel.overlay(window, cx));
         div()
             .absolute()
             .inset_0()
@@ -1483,6 +1493,7 @@ impl Render for SettingsDialog {
             .children(archive)
             .children(maintenance)
             .children(tools)
+            .children(sandboxes)
             .into_any_element()
     }
 }

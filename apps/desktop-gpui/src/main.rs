@@ -46,6 +46,7 @@ mod server;
 mod settings;
 mod settings_appearance;
 mod settings_archive;
+mod settings_broker_sandboxes;
 mod settings_browser;
 mod settings_devices;
 mod settings_diffs;

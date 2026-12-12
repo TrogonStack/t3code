@@ -14,13 +14,13 @@ use crate::rpc::{
     McpGatewayServerInput, McpGatewayServers, McpGatewaySignInComplete,
     McpGatewaySignInCompleteInput, McpGatewaySignInStart, McpGatewaySignOut,
     OrchestrationDispatchCommand, OrchestrationLaunchThread, PING_FRAME, PreviewClearProfile,
-    ProjectsMutate, ProviderConsumeResetCredit, ReviewGetDiffPreview, ServerCheckSecretSource,
-    ServerDiscoverSourceControl, ServerGetConfig, ServerGetUsageSummary,
-    ServerListOnePasswordAccounts, ServerListTextGeneratorModels, ServerRefreshProviders,
-    ServerRefreshUsageRates, ServerUpdateSettings, Session, ShellOpenInEditor, SubscribeShell,
-    SubscribeThread, SubscribeVcsStatus, TerminalAttach, TerminalClose, TerminalResize,
-    TerminalWrite, ToolsAgentMcpServers, VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus,
-    VcsSwitchRef,
+    ProjectsMutate, ProviderConsumeResetCredit, ReviewGetDiffPreview, SandboxesCreate,
+    SandboxesList, ServerCheckSecretSource, ServerDiscoverSourceControl, ServerGetConfig,
+    ServerGetUsageSummary, ServerListOnePasswordAccounts, ServerListTextGeneratorModels,
+    ServerRefreshProviders, ServerRefreshUsageRates, ServerUpdateSettings, Session,
+    ShellOpenInEditor, SubscribeShell, SubscribeThread, SubscribeVcsStatus, TerminalAttach,
+    TerminalClose, TerminalResize, TerminalWrite, ToolsAgentMcpServers, VcsCreateRef, VcsListRefs,
+    VcsPull, VcsRefreshStatus, VcsSwitchRef,
 };
 use crate::rpc::{
     ProjectCloneStart, ProjectsListIgnoredFiles, ProjectsMutateJson, ProjectsReadFile,
@@ -193,6 +193,8 @@ pub enum Call {
     ListOnePasswordAccounts,
     GetConfig,
     GetSandboxInventory,
+    SandboxesList,
+    SandboxesCreate,
     ListIgnoredFiles,
     ReadFile,
     WriteFile,
@@ -287,6 +289,8 @@ impl Call {
             Self::ListOnePasswordAccounts => "list the 1Password accounts",
             Self::GetConfig => "load the server settings",
             Self::GetSandboxInventory => "load sandbox inventory",
+            Self::SandboxesList => "load E2B sandboxes",
+            Self::SandboxesCreate => "create an E2B sandbox",
             Self::ListIgnoredFiles => "list the ignored files",
             Self::ReadFile => "read the file",
             Self::WriteFile => "write the file",
@@ -370,6 +374,8 @@ impl Call {
             Self::GetSandboxInventory => {
                 session.request::<crate::rpc::ServerGetSandboxInventory>(payload)
             }
+            Self::SandboxesList => session.request::<SandboxesList>(payload),
+            Self::SandboxesCreate => session.request::<SandboxesCreate>(payload),
             Self::ListIgnoredFiles => session.request::<ProjectsListIgnoredFiles>(payload),
             Self::ReadFile => session.request::<ProjectsReadFile>(payload),
             Self::WriteFile => session.request::<ProjectsWriteFile>(payload),
