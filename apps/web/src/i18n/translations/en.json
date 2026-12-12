@@ -4568,6 +4568,20 @@
       }
     ]
   ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Requested a stop for a command",
+        "declined": "Declined to stop a command",
+        "failed": "Failed to stop a command",
+        "inProgress": "Stopping a command",
+        "other": "Stopping a command",
+        "stopped": "Stopped stopping a command"
+      }
+    ]
+  ],
   "9570b80e9d58c1e2": [
     [
       "status",

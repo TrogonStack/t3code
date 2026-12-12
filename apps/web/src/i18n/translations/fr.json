@@ -4700,6 +4700,20 @@
       }
     ]
   ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Arrêt d’une commande demandé",
+        "declined": "Refus d’arrêter une commande",
+        "failed": "Impossible d’arrêter une commande",
+        "inProgress": "Arrêt d’une commande",
+        "other": "Arrêt d’une commande",
+        "stopped": "Interruption de l’arrêt d’une commande"
+      }
+    ]
+  ],
   "9570b80e9d58c1e2": [
     [
       "status",

@@ -2637,7 +2637,7 @@ it.effect(
           ),
           Stream.take(1),
           Stream.runDrain,
-          Effect.forkScoped,
+          Effect.forkScoped({ startImmediately: true }),
         );
         yield* create(threadId);
         yield* create(otherThreadId);

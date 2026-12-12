@@ -4638,6 +4638,20 @@
       }
     ]
   ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Begärde stopp av ett kommando",
+        "declined": "Nekade stopp av ett kommando",
+        "failed": "Kunde inte stoppa ett kommando",
+        "inProgress": "Stoppar ett kommando",
+        "other": "Stoppar ett kommando",
+        "stopped": "Avbröt stopp av ett kommando"
+      }
+    ]
+  ],
   "9570b80e9d58c1e2": [
     [
       "status",

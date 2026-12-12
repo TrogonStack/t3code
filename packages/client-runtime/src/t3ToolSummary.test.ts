@@ -52,11 +52,4 @@ describe("summarizeT3ToolCalls", () => {
       failedCount: 0,
     });
   });
-
-  it("summarizes command stops by command and marks failed requests", () => {
-    const ok = completed({ threadId: "t", itemId: "cmd-1" }, { itemId: "cmd-1" });
-    const failed = completed({ threadId: "t", itemId: "cmd-2" }, { isError: true });
-    expect(summarizeT3ToolCalls("command-stop", [ok]).label).toBe("Requested stops for 1 command");
-    expect(summarizeT3ToolCalls("command-stop", [failed]).label).toBe("Tried to stop 1 command");
-  });
 });

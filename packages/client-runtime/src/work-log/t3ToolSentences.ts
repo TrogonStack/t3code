@@ -717,6 +717,23 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Stop\nStopping\nRequested a stop for\na command",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Stopping a command",
+            completed: "Requested a stop for a command",
+            failed: "Failed to stop a command",
+            declined: "Declined to stop a command",
+            stopped: "Stopped stopping a command",
+            other: "Stopping a command",
+          },
+        )}`,
+    },
+  ],
+  [
     "Update\nUpdating\nUpdated\nbackground waits",
     {
       detail: ({ status }: { status: string }) =>

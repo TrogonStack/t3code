@@ -14141,5 +14141,19 @@
   "a3a91d4ca0a67ab7": "Alerta de tarea inactiva",
   "96932e02fb4ce6e2": "Cuánto tiempo puede una tarea delegada no mostrar progreso antes de considerarse inactiva. Se avisa al hilo principal cuando queda inactiva, luego se le recuerda hasta dos veces más, y la tarea se muestra como inactiva. Desactivado lo desactiva todo.",
   "dd2e3342d392f01b": "Desactivada",
-  "8b063a1aaa4d9386": [["minutes"], " min"]
+  "8b063a1aaa4d9386": [["minutes"], " min"],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Se solicitó detener un comando",
+        "declined": "Se rechazó detener un comando",
+        "failed": "No se pudo detener un comando",
+        "inProgress": "Deteniendo un comando",
+        "other": "Deteniendo un comando",
+        "stopped": "Se canceló la detención de un comando"
+      }
+    ]
+  ]
 }

@@ -4673,6 +4673,20 @@
       }
     ]
   ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Pediu a parada de um comando",
+        "declined": "Recusou-se a parar um comando",
+        "failed": "Falha ao parar um comando",
+        "inProgress": "Parando um comando",
+        "other": "Parando um comando",
+        "stopped": "Desistiu de parar um comando"
+      }
+    ]
+  ],
   "9570b80e9d58c1e2": [
     [
       "status",

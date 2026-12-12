@@ -14175,5 +14175,19 @@
   "a3a91d4ca0a67ab7": "Warnung bei ruhigen Aufgaben",
   "96932e02fb4ce6e2": "Wie lange eine delegierte Aufgabe ohne Fortschritt bleiben darf, bevor sie als ruhig gilt. Der übergeordnete Thread wird benachrichtigt, wenn sie ruhig wird, und danach bis zu zweimal erinnert; die Aufgabe wird als ruhig markiert. Aus deaktiviert alles davon.",
   "dd2e3342d392f01b": "Aus",
-  "8b063a1aaa4d9386": [["minutes"], " Min."]
+  "8b063a1aaa4d9386": [["minutes"], " Min."],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Stopp eines Befehls angefordert",
+        "declined": "Stoppen eines Befehls abgelehnt",
+        "failed": "Stoppen eines Befehls fehlgeschlagen",
+        "inProgress": "Stoppen eines Befehls",
+        "other": "Stoppen eines Befehls",
+        "stopped": "Stoppen eines Befehls abgebrochen"
+      }
+    ]
+  ]
 }

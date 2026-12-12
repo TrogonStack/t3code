@@ -4675,6 +4675,20 @@
       }
     ]
   ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Se solicitó detener un comando",
+        "declined": "Se rechazó detener un comando",
+        "failed": "No se pudo detener un comando",
+        "inProgress": "Deteniendo un comando",
+        "other": "Deteniendo un comando",
+        "stopped": "Se canceló la detención de un comando"
+      }
+    ]
+  ],
   "9570b80e9d58c1e2": [
     [
       "status",

@@ -4732,6 +4732,20 @@
       }
     ]
   ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Stopp eines Befehls angefordert",
+        "declined": "Stoppen eines Befehls abgelehnt",
+        "failed": "Stoppen eines Befehls fehlgeschlagen",
+        "inProgress": "Stoppen eines Befehls",
+        "other": "Stoppen eines Befehls",
+        "stopped": "Stoppen eines Befehls abgebrochen"
+      }
+    ]
+  ],
   "9570b80e9d58c1e2": [
     [
       "status",

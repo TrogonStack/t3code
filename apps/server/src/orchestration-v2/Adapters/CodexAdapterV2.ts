@@ -9311,16 +9311,26 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             nativeItemId,
           }) {
             const nativeThreadId = yield* getNativeThreadId(providerThread);
-            const tracked = [...(yield* Ref.get(runningCommandItemsByTurn)).values()].flatMap(
-              (items) => [...items.values()],
-            );
-            const target = tracked.find((item) => item.id === nativeItemId);
+            // Commands of other native threads in this runtime must not make the lookup ambiguous.
+            // A turn whose context is gone cannot be attributed, so it counts as this thread's.
+            const trackedInThread = Effect.gen(function* () {
+              const active = yield* Ref.get(activeTurns);
+              const settled = yield* Ref.get(settledTurns);
+              const tracked: Array<TrackedRunningCommandItem> = [];
+              for (const [turnId, items] of yield* Ref.get(runningCommandItemsByTurn)) {
+                const owner = (active.get(turnId) ?? settled.get(turnId))?.providerThread
+                  .nativeThreadRef?.nativeId;
+                if (owner === undefined || owner === nativeThreadId)
+                  tracked.push(...items.values());
+              }
+              return tracked;
+            });
+            const target = (yield* trackedInThread).find((item) => item.id === nativeItemId);
             if (target === undefined) return "not-ready" as const;
             let processId = target.processId;
             if (processId === undefined) {
               // Approval-gated commands start without a process id and Codex never sends one while they run.
               // Their terminal is the only live one no tracked command owns; anything else is ambiguous.
-              const claimed = new Set(tracked.flatMap((item) => item.processId ?? []));
               const live = yield* listLiveBackgroundTerminalIds(nativeThreadId).pipe(
                 Effect.mapError(
                   (cause) =>
@@ -9331,13 +9341,21 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 ),
               );
-              const unclaimed = [...live].filter((id) => !claimed.has(id));
-              const unresolved = tracked.filter((item) => item.processId === undefined);
-              const [only] = unclaimed;
-              if (unclaimed.length !== 1 || unresolved.length !== 1 || only === undefined) {
-                return "not-ready" as const;
+              // Tracking moves while the lookup runs, so judge the target against the state after it.
+              const tracked = yield* trackedInThread;
+              const current = tracked.find((item) => item.id === nativeItemId);
+              if (current === undefined) return "not-ready" as const;
+              processId = current.processId;
+              if (processId === undefined) {
+                const claimed = new Set(tracked.flatMap((item) => item.processId ?? []));
+                const unclaimed = [...live].filter((id) => !claimed.has(id));
+                const unresolved = tracked.filter((item) => item.processId === undefined);
+                const [only] = unclaimed;
+                if (unclaimed.length !== 1 || unresolved.length !== 1 || only === undefined) {
+                  return "not-ready" as const;
+                }
+                processId = only;
               }
-              processId = only;
             }
             yield* terminateBackgroundTerminal(nativeThreadId, processId).pipe(
               Effect.mapError(

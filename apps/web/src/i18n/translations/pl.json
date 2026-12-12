@@ -5380,6 +5380,20 @@
       }
     ]
   ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Zażądano zatrzymania polecenia",
+        "declined": "Odmówiono zatrzymania polecenia",
+        "failed": "Nie udało się zatrzymać polecenia",
+        "inProgress": "Zatrzymywanie polecenia",
+        "other": "Zatrzymywanie polecenia",
+        "stopped": "Przerwano zatrzymywanie polecenia"
+      }
+    ]
+  ],
   "9570b80e9d58c1e2": [
     [
       "status",

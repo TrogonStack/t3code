@@ -4121,6 +4121,20 @@
       }
     ]
   ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "已请求停止命令",
+        "declined": "已拒绝停止命令",
+        "failed": "停止命令失败",
+        "inProgress": "正在停止命令",
+        "other": "正在停止命令",
+        "stopped": "已中止停止命令"
+      }
+    ]
+  ],
   "9570b80e9d58c1e2": [
     [
       "status",

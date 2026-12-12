@@ -8058,6 +8058,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             : entry,
         );
         const settleListed = yield* Deferred.make<void>();
+        const terminations: Array<unknown> = [];
         const harness = yield* makeCodexReplayHarness(
           makeCodexReplayTranscript({
             scenario: `codex-stop-command-${startProcessId}-${live.length}`,
@@ -8069,10 +8070,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             ],
           }),
           undefined,
-          (method) =>
+          (method, params) =>
             method === "thread/backgroundTerminals/list"
               ? Deferred.succeed(settleListed, undefined).pipe(Effect.asVoid)
-              : Effect.void,
+              : method === "thread/backgroundTerminals/terminate"
+                ? Effect.sync(() => void terminations.push(params))
+                : Effect.void,
         );
         yield* harness.runtime.startTurn(
           makeCodexTestTurnInput({
@@ -8090,6 +8093,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           nativeItemId: BG_COMMAND_ITEM,
         });
         assert.equal(outcome, stops === null ? "not-ready" : "stopped");
+        assert.deepEqual(
+          terminations,
+          stops === null ? [] : [{ threadId: BG_NATIVE_THREAD, processId: stops }],
+        );
         // Only the one command is targeted; the turn already finished and nothing interrupts it.
         assert.lengthOf(harness.terminalEvents(), 1);
         assert.equal(harness.terminalEvents()[0]!.status, "completed");
