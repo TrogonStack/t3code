@@ -62,6 +62,7 @@ use scoped_panel::{Page, ScopedPanel};
 use secrets_panel::SecretsPanel;
 use snapshot_panel::SnapShotPanel;
 use source_control_panel::SourceControlPanel;
+use std::collections::HashMap;
 use std::rc::Rc;
 use tokens::Tokens;
 use tools_panel::{ToolsEvent, ToolsPanel};
@@ -260,6 +261,16 @@ pub struct SettingsDialog {
     _tools_events: Subscription,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum SettingsEvent {
+    OpenThread {
+        environment: String,
+        thread_id: String,
+    },
+}
+
+impl gpui::EventEmitter<SettingsEvent> for SettingsDialog {}
+
 impl SettingsDialog {
     pub fn new(
         actions: crate::connection::ActionSender,
@@ -267,6 +278,7 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let scope = cx.new(|cx| ScopeBar::new(window, cx));
+        let scroll = ScrollHandle::new();
         let devices = cx.new(|cx| DevicesPanel::new(actions.clone(), scope.clone(), cx));
         let source_control =
             cx.new(|cx| SourceControlPanel::new(actions.clone(), scope.clone(), window, cx));
@@ -311,7 +323,11 @@ impl SettingsDialog {
             )
         });
         let secrets = cx.new(|cx| SecretsPanel::new(actions.clone(), scope.clone(), window, cx));
-        let sandboxes = cx.new(|cx| SandboxesPanel::new(actions.clone(), scope.clone(), cx));
+        let sandboxes = cx.new(|cx| {
+            let mut panel = SandboxesPanel::new(actions.clone(), scope.clone(), cx);
+            panel.set_scroll_handle(scroll.clone());
+            panel
+        });
         let connections = cx.new(|cx| ConnectionsPanel::new(sandboxes.clone(), cx));
         let about = cx.new(|_| about_panel::AboutPanel::new());
         cx.subscribe(&about, |_, _, notice: &Notice, cx| {
@@ -374,6 +390,15 @@ impl SettingsDialog {
             |this, _, event: &SandboxesEvent, window, cx| match event {
                 SandboxesEvent::OpenEnvironments => {
                     this.select_section(Section::Connections, window, cx);
+                }
+                SandboxesEvent::OpenThread {
+                    environment,
+                    thread_id,
+                } => {
+                    cx.emit(SettingsEvent::OpenThread {
+                        environment: environment.clone(),
+                        thread_id: thread_id.clone(),
+                    });
                 }
             },
         );
@@ -441,7 +466,7 @@ impl SettingsDialog {
             scope,
             tools_available: false,
             confirm_restore: false,
-            scroll: ScrollHandle::new(),
+            scroll,
             _search_events: events,
             _labs_events: labs_events,
             _maintenance_events: maintenance_events,
@@ -711,6 +736,15 @@ impl SettingsDialog {
     ) {
         self.scheduled_tasks
             .update(cx, |panel, cx| panel.set_editor_data(data, cx));
+    }
+
+    pub fn set_sandboxes_thread_titles(
+        &mut self,
+        titles: HashMap<String, crate::projects::ThreadTitles>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sandboxes
+            .update(cx, |panel, cx| panel.set_thread_titles(titles, cx));
     }
 
     pub fn reset_scheduled_tasks(&mut self, cx: &mut Context<Self>) {
@@ -2551,5 +2585,172 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(tools, vec!["mcp-servers"]);
         });
+    }
+
+    use crate::connection::Action;
+    use crate::permissions::{PermissionState, ScopeRequirement};
+    use crate::settings_labs::{Environment, ScopeData};
+    use crate::settings_sandboxes::{
+        ConfigurationStatus, Execution, GuestState, SandboxInventory, WorkspaceReservation,
+    };
+
+    fn permission() -> PermissionState {
+        PermissionState::granted(ScopeRequirement::OrchestrationRead)
+    }
+
+    fn environment(id: &str, label: &str) -> Environment {
+        Environment {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            address: String::new(),
+            display_url: String::new(),
+            machine: crate::projects::MachineKind::Desktop,
+            connected: true,
+            writable: false,
+            permission: permission(),
+        }
+    }
+
+    fn scope(environments: Vec<Environment>) -> ScopeData {
+        ScopeData {
+            ready: true,
+            environments,
+            projects: Vec::new(),
+        }
+    }
+
+    fn inventory(workspaces: usize) -> SandboxInventory {
+        SandboxInventory {
+            configured: true,
+            configuration_status: ConfigurationStatus::Ready,
+            projects: Vec::new(),
+            workspaces: (0..workspaces)
+                .map(|index| WorkspaceReservation {
+                    thread_id: format!("thread-{index}"),
+                    project_root: "/work/app".to_owned(),
+                    repository: "example".to_owned(),
+                    branch: "main".to_owned(),
+                    path: None,
+                    execution: Execution::Host,
+                    guest_state: Some(GuestState::Ready),
+                    lease_id: None,
+                    deadline_ms: None,
+                    expired: false,
+                })
+                .collect(),
+        }
+    }
+
+    fn dialog<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        data: ScopeData,
+    ) -> (
+        gpui::Entity<SettingsDialog>,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (dialog, cx) =
+            cx.add_window_view(|window, cx| SettingsDialog::new(actions.clone(), window, cx));
+        cx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog
+                    .scope
+                    .update(cx, |scope, cx| scope.set_data(data, cx));
+                dialog.open(window, cx);
+            });
+        });
+        (dialog, calls, cx)
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn summary_navigation_selects_sandboxes_and_reveals_the_linked_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dialog, _calls, cx) = dialog(
+            cx,
+            scope(vec![
+                environment("primary", "Primary"),
+                environment("linked", "Linked"),
+            ]),
+        );
+        cx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.enter_section(Section::Connections, window, cx);
+                dialog.connections.update(cx, |_, cx| {
+                    cx.emit(ConnectionsEvent::OpenSandboxes("linked".to_owned()));
+                });
+            });
+        });
+        draw(cx);
+
+        let (section, focused) = cx.update(|_, cx| {
+            let dialog = dialog.read(cx);
+            (
+                dialog.section,
+                dialog
+                    .sandboxes
+                    .read(cx)
+                    .focused_environment()
+                    .map(str::to_owned),
+            )
+        });
+        assert_eq!(section, Section::Sandboxes);
+        assert_eq!(focused.as_deref(), Some("linked"));
+    }
+
+    #[gpui::test]
+    fn revealing_an_offscreen_environment_scrolls_its_section_into_view(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (dialog, _calls, cx) = dialog(
+            cx,
+            scope(vec![
+                environment("primary", "Primary"),
+                environment("env-a", "Environment A"),
+                environment("env-b", "Environment B"),
+            ]),
+        );
+        cx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.enter_section(Section::Connections, window, cx);
+            });
+        });
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.sandboxes.update(cx, |panel, cx| {
+                    for environment in ["primary", "env-a", "env-b"] {
+                        panel.seed_environment_for_test(environment, permission(), inventory(8));
+                    }
+                    cx.notify();
+                });
+            });
+        });
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| dialog.read(cx).scroll.offset().y), px(0.));
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.connections.update(cx, |_, cx| {
+                    cx.emit(ConnectionsEvent::OpenSandboxes("env-b".to_owned()));
+                });
+            });
+        });
+        draw(cx);
+        draw(cx);
+        let offset = cx.update(|_, cx| dialog.read(cx).scroll.offset());
+        assert!(
+            offset.y < px(0.),
+            "the linked section should scroll down, got {offset:?}"
+        );
     }
 }

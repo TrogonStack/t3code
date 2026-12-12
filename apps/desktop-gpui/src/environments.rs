@@ -414,7 +414,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 publish(&status, update);
                 continue;
             }
-            let (projects, connected) = match update {
+            let (projects, thread_titles, connected) = match update {
                 Status::ArchiveChanged { change, .. } => {
                     publish(
                         &status,
@@ -427,7 +427,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 }
                 Status::Connected {
                     shell: Some(shell), ..
-                } => (shell.project_entries, true),
+                } => (shell.project_entries, shell.thread_titles, true),
                 Status::Connected { .. } => continue,
                 Status::Failed(message) => {
                     // The connection retries on its own, so the failure is its latest.
@@ -443,9 +443,11 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         state.attempt += 1;
                         state.phase = Phase::Reconnecting;
                     });
-                    (Vec::new(), false)
+                    (Vec::new(), Default::default(), false)
                 }
-                Status::NotConnected | Status::Starting | Status::Connecting => (Vec::new(), false),
+                Status::NotConnected | Status::Starting | Status::Connecting => {
+                    (Vec::new(), Default::default(), false)
+                }
                 _ => continue,
             };
             if connected {
@@ -466,6 +468,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     .map(|machine| *machine)
                     .unwrap_or(MachineKind::Server),
                 projects,
+                thread_titles,
             };
             if last.as_ref() != Some(&next) {
                 publish(&status, Status::Environment(next.clone()));
@@ -501,6 +504,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                             .map(|machine| *machine)
                             .unwrap_or(MachineKind::Server),
                         projects: Vec::new(),
+                        thread_titles: Default::default(),
                     }),
                 );
                 if !resumed(&id).await {

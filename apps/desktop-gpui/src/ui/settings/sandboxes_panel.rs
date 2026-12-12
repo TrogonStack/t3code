@@ -18,8 +18,11 @@ use crate::settings_sandboxes::{
 };
 use crate::status::CallEvent;
 use crate::usage_data::{Zone, format_date_time_medium};
-use gpui::{AnyElement, ElementId, IntoElement, ParentElement, Render, Styled, Subscription, div};
-use std::collections::HashSet;
+use gpui::{
+    AnyElement, ElementId, InteractiveElement, IntoElement, ParentElement, Render, ScrollAnchor,
+    ScrollHandle, Styled, Subscription, div,
+};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Support {
@@ -65,15 +68,22 @@ pub struct SandboxesPanel {
     wide: bool,
     zone: Zone,
     loads: std::collections::HashMap<String, Load>,
+    thread_titles: HashMap<String, crate::projects::ThreadTitles>,
     pools_open: HashSet<String>,
     details_open: HashSet<(String, String)>,
     focused_environment: Option<String>,
+    scroll_anchor: ScrollAnchor,
+    scroll_pending: bool,
     _scope_subscription: Subscription,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SandboxesEvent {
     OpenEnvironments,
+    OpenThread {
+        environment: String,
+        thread_id: String,
+    },
 }
 
 impl gpui::EventEmitter<SandboxesEvent> for SandboxesPanel {}
@@ -88,11 +98,18 @@ impl SandboxesPanel {
             wide: true,
             zone: Zone::detect(),
             loads: std::collections::HashMap::new(),
+            thread_titles: HashMap::new(),
             pools_open: HashSet::new(),
             details_open: HashSet::new(),
             focused_environment: None,
+            scroll_anchor: ScrollAnchor::for_handle(ScrollHandle::new()),
+            scroll_pending: false,
             _scope_subscription: subscription,
         }
+    }
+
+    pub(super) fn set_scroll_handle(&mut self, scroll: ScrollHandle) {
+        self.scroll_anchor = ScrollAnchor::for_handle(scroll);
     }
 
     /// Like Archive, the tab starts reading only while it is on screen.
@@ -105,6 +122,7 @@ impl SandboxesPanel {
         self.pools_open.clear();
         self.details_open.clear();
         self.focused_environment = None;
+        self.scroll_pending = false;
         if active {
             self.sync_environments(cx);
         } else {
@@ -211,9 +229,39 @@ impl SandboxesPanel {
         load.inventory = InventoryState::Ready(inventory);
     }
 
+    #[cfg(test)]
+    pub(super) fn seed_environment_for_test(
+        &mut self,
+        environment: &str,
+        permission: PermissionState,
+        inventory: SandboxInventory,
+    ) {
+        let load = self.loads.entry(environment.to_owned()).or_default();
+        load.permission = permission;
+        load.support = Support::Supported;
+        load.inventory = InventoryState::Ready(inventory);
+    }
+
+    #[cfg(test)]
+    pub(super) fn focused_environment(&self) -> Option<&str> {
+        self.focused_environment.as_deref()
+    }
+
     pub(super) fn reveal_environment(&mut self, environment: &str, cx: &mut Context<Self>) {
         self.focused_environment = Some(environment.to_owned());
+        self.scroll_pending = true;
         cx.notify();
+    }
+
+    pub(super) fn set_thread_titles(
+        &mut self,
+        titles: HashMap<String, crate::projects::ThreadTitles>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.thread_titles != titles {
+            self.thread_titles = titles;
+            cx.notify();
+        }
     }
 
     fn ensure_config(&mut self, environment: &Environment) {
@@ -866,10 +914,7 @@ impl SandboxesPanel {
         zone: &Zone,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let title = match workspace.execution {
-            Execution::DarwinVm => "Sandbox workspace",
-            Execution::Host => "Managed workspace",
-        };
+        let title = self.workspace_title(&environment.id, workspace);
         let mut state = match workspace.guest_state {
             None => "Reserved".to_owned(),
             Some(GuestState::Planned) => "Planned".to_owned(),
@@ -972,6 +1017,33 @@ impl SandboxesPanel {
                     })),
             );
         }
+        let open_thread = {
+            let environment_id = environment.id.clone();
+            let thread_id = workspace.thread_id.clone();
+            let selector = format!(
+                "sandbox-open-thread-{}-{}",
+                environment.id, workspace.thread_id
+            );
+            xs_button(
+                format!(
+                    "sandbox-open-thread-{}-{}",
+                    environment.id, workspace.thread_id
+                ),
+                Variant::Outline,
+                true,
+                cx,
+            )
+            .child("Open thread")
+            .child(Icon::new(Icons::ArrowUpRight).size_3p5())
+            .debug_selector(move || selector.clone())
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(SandboxesEvent::OpenThread {
+                    environment: environment_id.clone(),
+                    thread_id: thread_id.clone(),
+                });
+            }))
+            .into_any_element()
+        };
         row_with_status_preview(
             title,
             format!(
@@ -981,17 +1053,33 @@ impl SandboxesPanel {
                 workspace.execution.label()
             ),
             Some(state.into()),
-            div().into_any_element(),
+            open_thread,
             content.into_any_element(),
             self.wide,
             cx,
         )
         .into_any_element()
     }
+
+    fn workspace_title(&self, environment: &str, workspace: &WorkspaceReservation) -> String {
+        self.thread_titles
+            .get(environment)
+            .and_then(|threads| threads.get(&workspace.thread_id))
+            .map(|title| title.trim())
+            .filter(|title| !title.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                match workspace.execution {
+                    Execution::DarwinVm => "Sandbox workspace",
+                    Execution::Host => "Managed workspace",
+                }
+                .to_owned()
+            })
+    }
 }
 
 impl Render for SandboxesPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let data = self.scope.read(cx).data().clone();
         let environments = data.environments;
         let mut content = vec![
@@ -1056,15 +1144,24 @@ impl Render for SandboxesPanel {
             );
         } else {
             for environment in &environments {
-                let mut section =
-                    v_flex()
-                        .gap_8()
-                        .children(self.render_environment(environment, &self.zone, cx));
+                let section_selector = format!("sandbox-environment-{}", environment.id);
+                let mut section = v_flex()
+                    .id(ElementId::Name(
+                        format!("sandbox-environment-{}", environment.id).into(),
+                    ))
+                    .debug_selector(move || section_selector.clone())
+                    .gap_8()
+                    .children(self.render_environment(environment, &self.zone, cx));
                 if self.focused_environment.as_deref() == Some(environment.id.as_str()) {
                     section = section
                         .rounded(px(12.))
                         .bg(Tokens::of(cx).accent.opacity(0.35))
                         .p_2();
+                    if self.scroll_pending {
+                        section = section.anchor_scroll(Some(self.scroll_anchor.clone()));
+                        self.scroll_anchor.scroll_to(window, cx);
+                        self.scroll_pending = false;
+                    }
                 }
                 content.push(section.into_any_element());
             }
@@ -1468,6 +1565,110 @@ mod tests {
         assert!(
             cx.debug_bounds("sandbox-reservation-details-open-primary-thread-1")
                 .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn reservation_titles_and_open_thread_are_scoped_to_their_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let permission = PermissionState::granted(ScopeRequirement::OrchestrationRead);
+        let environment = |id: &str, label: &str| Environment {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            address: String::new(),
+            display_url: String::new(),
+            machine: MachineKind::Desktop,
+            connected: true,
+            writable: false,
+            permission: permission.clone(),
+        };
+        let data = ScopeData {
+            ready: true,
+            environments: vec![
+                environment("primary", "Primary"),
+                environment("linked", "Linked"),
+            ],
+            projects: Vec::new(),
+        };
+        let (panel, _calls, cx) = panel(cx, data);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .set_inventory_for_test("primary", inventory("thread-primary", "primary-repo"));
+                panel.set_inventory_for_test("linked", inventory("thread-linked", "linked-repo"));
+                for load in panel.loads.values_mut() {
+                    load.permission = permission.clone();
+                }
+                cx.notify();
+            });
+        });
+        let (events, received) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event: &SandboxesEvent, _| {
+                let _ = events.try_send(event.clone());
+            })
+            .detach();
+        });
+        draw(cx);
+
+        let primary = inventory("thread-primary", "primary-repo").workspaces[0].clone();
+        let linked = inventory("thread-linked", "linked-repo").workspaces[0].clone();
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).workspace_title("primary", &primary)),
+            "Sandbox workspace"
+        );
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_thread_titles(
+                    HashMap::from([
+                        (
+                            "primary".to_owned(),
+                            HashMap::from([(
+                                "thread-primary".to_owned(),
+                                "  Primary thread title  ".to_owned(),
+                            )])
+                            .into(),
+                        ),
+                        (
+                            "linked".to_owned(),
+                            HashMap::from([(
+                                "thread-linked".to_owned(),
+                                "Linked thread title".to_owned(),
+                            )])
+                            .into(),
+                        ),
+                    ]),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).workspace_title("primary", &primary)),
+            "Primary thread title"
+        );
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).workspace_title("linked", &linked)),
+            "Linked thread title"
+        );
+
+        click(cx, "sandbox-open-thread-primary-thread-primary");
+        assert_eq!(
+            received.try_recv().expect("primary open thread event"),
+            SandboxesEvent::OpenThread {
+                environment: "primary".to_owned(),
+                thread_id: "thread-primary".to_owned(),
+            }
+        );
+        click(cx, "sandbox-open-thread-linked-thread-linked");
+        assert_eq!(
+            received.try_recv().expect("linked open thread event"),
+            SandboxesEvent::OpenThread {
+                environment: "linked".to_owned(),
+                thread_id: "thread-linked".to_owned(),
+            }
         );
     }
 

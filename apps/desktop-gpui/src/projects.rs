@@ -9,6 +9,7 @@ use crate::wire::generated::RepositoryIdentity;
 use crate::wire::{Project, Thread};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// `[name, light, dark]` as sRGB hex: Tailwind's 600 and 400 shades, in `PROJECT_ICON_COLORS` order.
 pub(crate) const COLORS: [(&str, u32, u32); 18] = [
@@ -69,6 +70,8 @@ pub struct RemoteMember {
     pub machine: MachineKind,
 }
 
+pub type ThreadTitles = Arc<HashMap<String, String>>;
+
 /// A saved environment other than the one this window attaches to, with its projects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnvironmentProjects {
@@ -80,6 +83,8 @@ pub struct EnvironmentProjects {
     pub connected: bool,
     pub machine: MachineKind,
     pub projects: Vec<ProjectEntry>,
+    /// Active thread titles by id from the environment's shell, when its stream is up.
+    pub thread_titles: ThreadTitles,
 }
 
 /// One picker row: a `ProjectGroup` of the web, seen from the attached environment.
@@ -1186,6 +1191,7 @@ mod tests {
                 })],
                 [],
             ),
+            thread_titles: Default::default(),
         };
         let others = [
             other("devbox1", MachineKind::Linux, "host/o/atlas"),
