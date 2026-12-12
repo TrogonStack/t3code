@@ -166,6 +166,7 @@ impl DetailsCard {
         let action = Action::OpenInEditor {
             cwd: props.cwd.clone(),
             editor: editor.to_owned(),
+            token: None,
         };
         if self.actions.try_send(action).is_err() {
             eprintln!("[details] could not ask to open the editor");

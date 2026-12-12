@@ -11,6 +11,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::details;
 use crate::keybinding_rules::{
     self as rules, Row, Source, TOKEN_BASE, command_label, command_options, conflict_labels,
     filter_rows, group_rows, is_mac, pill_parts, record_input, target_payload, upsert_payload,
@@ -108,6 +109,7 @@ struct WhenEdit {
 enum Pending {
     Save { row: Option<String>, adding: bool },
     Remove,
+    OpenFile,
 }
 
 pub struct KeybindingsPanel {
@@ -127,6 +129,8 @@ pub struct KeybindingsPanel {
     menu: Option<String>,
     when_edit: Option<WhenEdit>,
     pending: HashMap<u64, Pending>,
+    installed_editors: Vec<&'static str>,
+    editor: Option<&'static str>,
     error: Option<String>,
     next_token: u64,
     _keys: Option<Subscription>,
@@ -171,6 +175,8 @@ impl KeybindingsPanel {
             menu: None,
             when_edit: None,
             pending: HashMap::new(),
+            installed_editors: Vec::new(),
+            editor: None,
             error: None,
             next_token: TOKEN_BASE,
             _keys: None,
@@ -198,6 +204,14 @@ impl KeybindingsPanel {
         self.key_drafts.retain(|id, _| ids.contains(id));
         self.when_drafts.retain(|id, _| ids.contains(id));
         cx.notify();
+    }
+
+    pub fn set_available_editors(&mut self, available: Vec<String>, cx: &mut Context<Self>) {
+        let installed = details::installed_editors(&available);
+        if self.installed_editors != installed {
+            self.installed_editors = installed;
+            cx.notify();
+        }
     }
 
     pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -259,6 +273,53 @@ impl KeybindingsPanel {
             .any(|e| e.connected)
     }
 
+    fn primary_connected(&self, cx: &App) -> bool {
+        self.scope
+            .read(cx)
+            .data()
+            .environments
+            .iter()
+            .find(|e| e.id == "primary")
+            .is_some_and(|e| e.connected)
+    }
+
+    fn can_open_file(&self, cx: &App) -> bool {
+        self.keybindings.path.is_some()
+            && self.primary_connected(cx)
+            && !self.installed_editors.is_empty()
+    }
+
+    fn open_keybindings_file(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.keybindings.path.clone() else {
+            return;
+        };
+        if !self.primary_connected(cx) {
+            return;
+        }
+        let Some(editor) = details::preferred_editor(self.editor, &self.installed_editors) else {
+            self.error =
+                Some("Unable to open keybindings file: no editor is available.".to_owned());
+            cx.notify();
+            return;
+        };
+        self.editor = Some(editor);
+        self.error = None;
+        let token = self.next_token;
+        self.next_token += 1;
+        let action = Action::OpenInEditor {
+            cwd: path,
+            editor: editor.to_owned(),
+            token: Some(token),
+        };
+        if self.actions.try_send(action).is_ok() {
+            self.pending.insert(token, Pending::OpenFile);
+        } else {
+            self.error =
+                Some("Unable to open keybindings file: could not send the request.".to_owned());
+        }
+        cx.notify();
+    }
+
     fn send(&mut self, call: Call, payload: Value, pending: Pending, cx: &mut Context<Self>) {
         if !self.pending.is_empty() {
             return;
@@ -302,6 +363,10 @@ impl KeybindingsPanel {
                     Some(Pending::Remove) => (
                         "Unable to remove keybinding",
                         "The keybinding was not removed.",
+                    ),
+                    Some(Pending::OpenFile) => (
+                        "Unable to open keybindings file",
+                        "The keybindings file was not opened.",
                     ),
                     _ => ("Unable to save keybinding", "The keybinding was not saved."),
                 };
@@ -1749,12 +1814,14 @@ impl Render for KeybindingsPanel {
         let shown = filter_rows(&all, &query);
         let sections = group_rows(&shown);
 
-        let open_file = self.keybindings.path.clone().map(|path| {
-            icon_button("keybindings-open-file", Variant::Ghost, true, cx)
-                .tooltip(tooltip("Open keybindings.json"))
-                .child(Icon::new(Icons::ExternalLink).size(px(16.)))
-                .on_click(move |_, _, cx| cx.open_url(&format!("file://{path}")))
-        });
+        let can_open = self.can_open_file(cx);
+        let open_file = icon_button("keybindings-open-file", Variant::Outline, can_open, cx)
+            .debug_selector(|| "keybindings-open-file".to_owned())
+            .tooltip(tooltip("Open keybindings.json"))
+            .child(Icon::new(Icons::ExternalLink).size(px(16.)))
+            .when(can_open, |button| {
+                button.on_click(cx.listener(|this, _, _, cx| this.open_keybindings_file(cx)))
+            });
         let toolbar = h_flex()
             .px_4()
             .py_3()
@@ -1775,7 +1842,7 @@ impl Render for KeybindingsPanel {
                         }
                     })),
             )
-            .children(open_file)
+            .child(open_file)
             .into_any_element();
         let mut page = v_flex()
             .gap_8()
@@ -1821,5 +1888,152 @@ impl Render for KeybindingsPanel {
             page = page.child(section(title, group(rows, cx)));
         }
         page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::MachineKind;
+    use crate::settings_labs::{Environment, ScopeData};
+
+    fn scope(connected: bool) -> ScopeData {
+        ScopeData {
+            environments: vec![Environment {
+                id: "primary".to_owned(),
+                label: "Primary".to_owned(),
+                address: String::new(),
+                display_url: String::new(),
+                machine: MachineKind::Desktop,
+                connected,
+                writable: true,
+            }],
+            projects: Vec::new(),
+        }
+    }
+
+    fn panel<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        path: Option<&str>,
+        editors: &[&str],
+    ) -> (
+        gpui::Entity<KeybindingsPanel>,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut bar = ScopeBar::new(window, cx);
+                bar.set_data(scope(true), cx);
+                bar
+            });
+            KeybindingsPanel::new(actions.clone(), scope, window, cx)
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_available_editors(
+                    editors.iter().map(|editor| (*editor).to_owned()).collect(),
+                    cx,
+                );
+                panel.set_data(
+                    Keybindings {
+                        path: path.map(str::to_owned),
+                        ..Keybindings::default()
+                    },
+                    cx,
+                );
+            });
+        });
+        (panel, calls, cx)
+    }
+
+    fn click_open(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        let point = cx
+            .debug_bounds("keybindings-open-file")
+            .expect("open button is painted")
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn open_button_dispatches_the_preferred_editor_and_config_path(cx: &mut gpui::TestAppContext) {
+        let (_panel, calls, cx) = panel(
+            cx,
+            Some("/home/user/.t3/keybindings.json"),
+            &["zed", "cursor"],
+        );
+        click_open(cx);
+
+        let action = calls.try_recv().expect("open action");
+        match action {
+            Action::OpenInEditor { cwd, editor, token } => {
+                assert_eq!(cwd, "/home/user/.t3/keybindings.json");
+                assert_eq!(editor, "cursor");
+                assert!(token.is_some());
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+        assert!(calls.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn open_button_is_inert_without_an_available_editor(cx: &mut gpui::TestAppContext) {
+        let (_panel, calls, cx) = panel(cx, Some("/home/user/.t3/keybindings.json"), &[]);
+        click_open(cx);
+
+        assert!(calls.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn open_button_is_inert_without_a_config_path(cx: &mut gpui::TestAppContext) {
+        let (_panel, calls, cx) = panel(cx, None, &["cursor"]);
+        click_open(cx);
+
+        assert!(calls.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn open_button_uses_the_selected_editor(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = panel(
+            cx,
+            Some("/home/user/.t3/keybindings.json"),
+            &["cursor", "zed"],
+        );
+        cx.update(|_, cx| panel.update(cx, |panel, _| panel.editor = Some("zed")));
+        click_open(cx);
+
+        let action = calls.try_recv().expect("open action");
+        assert!(
+            matches!(action, Action::OpenInEditor { ref editor, .. } if editor == "zed"),
+            "unexpected action: {action:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn open_failure_reports_the_server_message(cx: &mut gpui::TestAppContext) {
+        let (panel, _calls, cx) = panel(cx, Some("/home/user/.t3/keybindings.json"), &["cursor"]);
+        let error = cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.pending.insert(1, Pending::OpenFile);
+                panel.on_call(
+                    1,
+                    CallEvent::Failed("The authenticated token is missing a scope.".to_owned()),
+                    cx,
+                );
+            });
+            panel.read(cx).error.clone()
+        });
+
+        assert_eq!(
+            error.as_deref(),
+            Some("Unable to open keybindings file: The authenticated token is missing a scope.")
+        );
     }
 }
