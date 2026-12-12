@@ -5009,6 +5009,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Solicitó detener ", ["count"], " comando"],
+        "other": ["Solicitó detener ", ["count"], " comandos"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó detener ", ["count"], " comando"],
+        "other": ["Intentó detener ", ["count"], " comandos"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -14167,7 +14187,10 @@
     [
       "count",
       "plural",
-      { "one": [["count"], " en ejecución"], "other": [["count"], " en ejecución"] }
+      {
+        "one": [["count"], " en ejecución"],
+        "other": [["count"], " en ejecución"]
+      }
     ]
   ],
   "ed38905fcb789a13": [
@@ -14207,5 +14230,19 @@
     ")"
   ],
   "c868b348e6b2f4b0": "Quitar de la cola",
-  "a8edc9a3b31cf829": "¿Quitar de la cola?"
+  "a8edc9a3b31cf829": "¿Quitar de la cola?",
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Se solicitó detener un comando",
+        "declined": "Se rechazó detener un comando",
+        "failed": "No se pudo detener un comando",
+        "inProgress": "Deteniendo un comando",
+        "other": "Deteniendo un comando",
+        "stopped": "Se canceló la detención de un comando"
+      }
+    ]
+  ]
 }

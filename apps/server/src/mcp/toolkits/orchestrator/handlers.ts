@@ -75,6 +75,26 @@ const handlers = {
         );
       }),
   ),
+  t3_command_stop: McpToolAccess.writesThreads(
+    (input) => [input.threadId],
+    (input) =>
+      Effect.gen(function* () {
+        const { threads } = yield* readCaller();
+        return yield* threads.stopCommand(input).pipe(
+          Effect.as({}),
+          Effect.mapError(
+            (cause) =>
+              new OrchestratorMcpFailure({
+                code:
+                  cause.reason === "unavailable" || cause.reason === "stop-failed"
+                    ? "orchestration_error"
+                    : "invalid_request",
+                message: cause.message,
+              }),
+          ),
+        );
+      }),
+  ),
   // Claude can start a turn by itself before T3 starts its run, so a live-run check would refuse the mark.
   t3_background_wait: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {

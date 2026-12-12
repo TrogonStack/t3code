@@ -43,6 +43,7 @@ import { workGroupImageGallery } from "./markdownImageGallery";
 import { McpSignInAction } from "./McpSignInAction";
 import { useMcpServerIcon } from "./McpServerIconsContext";
 import { McpSignInCard } from "./McpSignInCard";
+import { StopCommandButton } from "./StopCommandButton";
 import * as DateTime from "effect/DateTime";
 import {
   ChevronRightIcon,
@@ -823,6 +824,9 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               onOpenThread={ctx.onOpenThread}
               onKeyDown={stopRowToggle}
             />
+          ) : null}
+          {item?.type === "command_execution" && ctx.turnItemSource === undefined ? (
+            <StopCommandButton threadRef={ctx.threadRef} item={item} onKeyDown={stopRowToggle} />
           ) : null}
           {showFailedIndicator &&
           !showDestructiveRowStyle &&

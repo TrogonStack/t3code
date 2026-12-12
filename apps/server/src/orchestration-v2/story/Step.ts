@@ -1,9 +1,11 @@
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
+  OrchestrationV2StopCommandError,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as Duration from "effect/Duration";
@@ -26,6 +28,8 @@ import {
 import { type CommandBuilder, Thread } from "./ThreadCommands.ts";
 
 export type RunStatusSpec = OrchestrationV2Run["status"] | `${OrchestrationV2Run["status"]}:held`;
+
+export type StopCommandReason = OrchestrationV2StopCommandError["reason"];
 
 export type RejectionTag = Orchestrator.OrchestratorV2Error["_tag"];
 
@@ -66,6 +70,8 @@ export type Step =
       readonly threadId: ThreadId;
       readonly expected: boolean;
     }
+  | { readonly _tag: "StopCommand"; readonly threadId: ThreadId; readonly itemId: TurnItemId }
+  | { readonly _tag: "StopCommandOutcome"; readonly expected: "stopped" | StopCommandReason }
   | { readonly _tag: "ResumeQueuedRuns" }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
@@ -158,6 +164,19 @@ export const absent = (threadId: ThreadId): Step => ({ _tag: "Absent", threadId 
 export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
   _tag: "BrowserFocus",
   threadId,
+  expected,
+});
+
+/** Starts stopping one command item; its provider call parks, so assert the outcome afterwards. */
+export const stopCommand = (threadId: ThreadId, itemId: TurnItemId): Step => ({
+  _tag: "StopCommand",
+  threadId,
+  itemId,
+});
+
+/** The last `stopCommand` finished with this outcome: "stopped", or the reason it was refused. */
+export const stopCommandOutcome = (expected: "stopped" | StopCommandReason): Step => ({
+  _tag: "StopCommandOutcome",
   expected,
 });
 

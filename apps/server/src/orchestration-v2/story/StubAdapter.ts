@@ -272,6 +272,10 @@ export const make = (input: {
             .pipe(Effect.asVoid),
         stopSubagent: ({ providerThread, nativeTaskId }) =>
           calls.suspend("stopSubagent", { ...threadOf(providerThread), nativeTaskId }),
+        stopCommand: ({ providerThread, nativeItemId }) =>
+          calls
+            .suspend("stopCommand", { ...threadOf(providerThread), nativeItemId })
+            .pipe(Effect.map((outcome) => outcome ?? "stopped")),
         unloadThread: ({ providerThread, archive }) =>
           calls
             .suspend("unloadThread", { ...threadOf(providerThread), archive })

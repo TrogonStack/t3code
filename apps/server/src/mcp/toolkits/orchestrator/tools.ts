@@ -1,6 +1,7 @@
 import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
+  OrchestrationV2StopCommandInput,
   OrchestrationV2StopWorkflowInput,
   OrchestratorMcpEnvironmentLinkInput,
   OrchestratorMcpEnvironmentLinkResult,
@@ -132,6 +133,21 @@ const TaskCancelTool = Tool.make("task_cancel", {
   .annotate(Tool.Title, "Cancel delegated task")
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+const CommandStopTool = Tool.make("t3_command_stop", {
+  description:
+    "Stop one running shell command in a thread. `itemId`: a running command from `t3_thread_read` 'activity'. Ends only that command; the turn continues.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    ...OrchestrationV2StopCommandInput.fields,
+  }),
+  success: Schema.Struct({}),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Stop a command")
+  .annotate(Tool.Destructive, true);
 
 const WorkflowStopTool = Tool.make("t3_workflow_stop", {
   description:
@@ -403,6 +419,7 @@ export const OrchestratorToolkit = Toolkit.make(
   TaskStatusTool,
   TaskCancelTool,
   WorkflowStopTool,
+  CommandStopTool,
   BackgroundWaitTool,
   ScheduleTaskTool,
   ListScheduledTasksTool,

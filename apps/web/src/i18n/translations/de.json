@@ -564,6 +564,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Stopp für ", ["count"], " Befehl angefordert"],
+        "other": ["Stopp für ", ["count"], " Befehle angefordert"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ", ["count"], " Befehl zu stoppen"],
+        "other": ["Versucht, ", ["count"], " Befehle zu stoppen"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -4725,6 +4745,20 @@
         "inProgress": "Workflow wird gestoppt",
         "other": "Workflow wird gestoppt",
         "stopped": "Stoppen eines Workflows abgebrochen"
+      }
+    ]
+  ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Stopp eines Befehls angefordert",
+        "declined": "Stoppen eines Befehls abgelehnt",
+        "failed": "Stoppen eines Befehls fehlgeschlagen",
+        "inProgress": "Stoppen eines Befehls",
+        "other": "Stoppen eines Befehls",
+        "stopped": "Stoppen eines Befehls abgebrochen"
       }
     ]
   ],
@@ -10796,6 +10830,10 @@
   "23fefe40b683dceb": "Barrierefreiheitsdaten",
   "6bf2a0fd092728b2": "Strukturierte Barrierefreiheitselemente wurden einbezogen, haben aber keine lesbaren Namen oder Werte.",
   "2b3277dfb1df94a4": "Die App oder das Aufnahme-Backend hat keine verifizierten Barrierefreiheitsdaten geliefert.",
+  "39ab6740f18057ff": "Der Befehl startet noch. Versuche es gleich noch einmal.",
+  "3814317f8b077a35": "Der Befehl konnte nicht gestoppt werden",
+  "ec8ccedd624be095": "Befehl stoppen",
+  "a7f7d296b6a3fff4": "Diesen Befehl stoppen. Der Agent arbeitet weiter.",
   "89052811c1c99cf6": "inaktiv",
   "912e2ec7f0916961": "ausstehend",
   "ee09132fd00f7052": "läuft",
@@ -11376,6 +11414,7 @@
   "a15d535be88d2ed9": "Der Snapshot ist zu groß zum Kopieren.",
   "dfcaa7a8efd41b6e": "Du",
   "62ded9fcbceb5b7b": [["name"], " (Gast)"],
+  "5738651f092f39b9": "Wartet darauf, dass der Agent dies liest. Er liest Umlenkungen zwischen Schritten, nachdem ein laufender Befehl beendet ist. Stoppe den laufenden Befehl, damit er es früher liest.",
   "2f61fd8d7d7dc60d": "Wartet darauf, dass der Agent dies liest. Er liest Umlenkungen zwischen Schritten, nachdem ein laufender Befehl beendet ist.",
   "90005ecaf617a07c": "Zuerst eingereiht, dann zum Umlenken der aktiven Runde vorgezogen",
   "ad7ed8b0d622f0f2": "Hat die aktive Runde umgelenkt",

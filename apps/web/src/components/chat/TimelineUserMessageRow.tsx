@@ -1,4 +1,5 @@
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
+import { useThreadSupportsCommandStop } from "./StopCommandButton";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
@@ -9,6 +10,7 @@ import {
   isThreadMoveMessage,
   type MessageId,
   type ScheduledTaskId,
+  type ScopedThreadRef,
   type ServerProviderSkill,
   ThreadId,
 } from "@t3tools/contracts";
@@ -428,6 +430,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
         <UserMessageIntentMarker
           intent={row.message.inputIntent}
           unread={row.projectedItem?.item.status === "pending"}
+          threadRef={ctx.threadRef ?? null}
         />
       ) : null}
       <div
@@ -1052,6 +1055,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
         <UserMessageIntentMarker
           intent={row.message.inputIntent}
           unread={row.projectedItem?.item.status === "pending"}
+          threadRef={ctx.threadRef ?? null}
         />
       ) : null}
       {mediaAboveText ? (
@@ -1278,11 +1282,14 @@ const ACTIONS_REVEAL_CLASS_NAME =
 function UserMessageIntentMarker({
   intent,
   unread,
+  threadRef,
 }: {
   readonly intent: "steer" | "promoted_queued_to_steer";
   readonly unread: boolean;
+  readonly threadRef: ScopedThreadRef | null;
 }) {
   const gt = useGT();
+  const canStopCommand = useThreadSupportsCommandStop(threadRef);
   return (
     <SharedTooltipTrigger
       render={
@@ -1293,7 +1300,9 @@ function UserMessageIntentMarker({
       }
       label={
         unread
-          ? gt`Waiting for the agent to read this. It reads steers between steps, after a running command finishes.`
+          ? canStopCommand
+            ? gt`Waiting for the agent to read this. It reads steers between steps, after a running command finishes. Stop the running command to have it read sooner.`
+            : gt`Waiting for the agent to read this. It reads steers between steps, after a running command finishes.`
           : intent === "promoted_queued_to_steer"
             ? gt`Originally queued, then promoted to steer the active turn`
             : gt`Steered the active turn`

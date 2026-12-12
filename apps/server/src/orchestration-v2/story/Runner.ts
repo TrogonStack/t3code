@@ -24,11 +24,14 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 import * as PreviewAgentActivity from "../../preview/PreviewAgentActivity.ts";
+import * as CommandReceiptStore from "../CommandReceiptStore.ts";
 import * as EffectWorker from "../EffectWorker.ts";
 import * as EventSink from "../EventSink.ts";
 import * as Orchestrator from "../Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
+import * as ThreadManagementService from "../ThreadManagementService.ts";
 import * as ProviderRuntimeRecoveryService from "../ProviderRuntimeRecoveryService.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as Calls from "./Calls.ts";
@@ -212,6 +215,23 @@ const run = Effect.fn("Story.run")(function* (
       yield* quiescence.awaitIdle;
       if (workerFailure === undefined && (yield* quiet)) return;
     }
+  });
+
+  let threadsService: ThreadManagementService.ThreadManagementServiceShape | undefined;
+  let stopOutcome: string | undefined;
+  const stops = yield* FiberSet.make<void, never>();
+  const threadManagement = Effect.gen(function* () {
+    threadsService ??= Context.get(
+      yield* Layer.build(
+        ThreadManagementService.layer.pipe(
+          Layer.provideMerge(CommandReceiptStore.layer),
+          Layer.provideMerge(ServerSettings.layerTest()),
+          Layer.provide(Layer.succeedContext(runtime)),
+        ),
+      ).pipe(Effect.orDie),
+      ThreadManagementService.ThreadManagementService,
+    );
+    return threadsService;
   });
 
   let lastOutcome: StepOutcome | undefined;
@@ -400,6 +420,42 @@ const run = Effect.fn("Story.run")(function* (
             label: threadId,
             expected: String(step.expected),
             actual: String(active),
+          });
+        }
+        return;
+      }
+      case "StopCommand": {
+        const threadId = resolve(step.threadId);
+        touched.add(threadId);
+        const threads = yield* threadManagement;
+        stopOutcome = undefined;
+        const handoff = quiescence.tracker.enqueue();
+        yield* FiberSet.run(
+          stops,
+          quiescence.tracker
+            .busy(
+              Effect.sync(handoff).pipe(
+                Effect.andThen(threads.stopCommand({ threadId, itemId: step.itemId })),
+                Effect.match({
+                  onFailure: (error) => {
+                    stopOutcome = error.reason;
+                  },
+                  onSuccess: () => {
+                    stopOutcome = "stopped";
+                  },
+                }),
+              ),
+            )
+            .pipe(Effect.ensuring(Effect.sync(handoff))),
+        );
+        return yield* settle;
+      }
+      case "StopCommandOutcome": {
+        if (stopOutcome !== step.expected) {
+          return yield* new StepFailed({
+            message: "unexpected stop command outcome",
+            expected: step.expected,
+            actual: stopOutcome ?? "not finished",
           });
         }
         return;

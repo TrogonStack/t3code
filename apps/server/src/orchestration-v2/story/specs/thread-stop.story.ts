@@ -1,3 +1,4 @@
+import { TurnItemId } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 
 import { Provider, Story, Thread } from "../Story.ts";
@@ -148,4 +149,36 @@ describe("Spec: Thread Stop & Held Queues", () => {
       }),
     );
   });
+  it.effect(
+    "stops a command only while it is running on its own thread, without interrupting the turn",
+    () => {
+      const t1 = Thread.ref("stop-command");
+      const other = Thread.ref("stop-command-other");
+      const running = TurnItemId.make("item:command-running");
+      const done = TurnItemId.make("item:command-done");
+      return story(
+        Story.runningTurn(t1, "work"),
+        Story.when(Thread.create(other)),
+        Story.emit(Provider.commandItem(t1, { id: running, command: "sleep 1000" })),
+        Story.emit(Provider.commandItem(t1, { id: done, command: "true", status: "completed" })),
+
+        Story.stopCommand(t1, running),
+        Story.call(Provider.stopCommand, { threadId: t1, nativeItemId: `native:${running}` }),
+        Story.succeed(Provider.stopCommand, "stopped"),
+        Story.stopCommandOutcome("stopped"),
+
+        Story.stopCommand(t1, done),
+        Story.stopCommandOutcome("not-running"),
+        Story.stopCommand(other, running),
+        Story.stopCommandOutcome("not-running"),
+
+        Story.stopCommand(t1, running),
+        Story.call(Provider.stopCommand, { threadId: t1, nativeItemId: `native:${running}` }),
+        Story.succeed(Provider.stopCommand, "not-ready"),
+        Story.stopCommandOutcome("not-ready"),
+
+        Story.runs(t1, ["running"]),
+      );
+    },
+  );
 });

@@ -4988,6 +4988,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Stopp für ", ["count"], " Befehl angefordert"],
+        "other": ["Stopp für ", ["count"], " Befehle angefordert"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ", ["count"], " Befehl zu stoppen"],
+        "other": ["Versucht, ", ["count"], " Befehle zu stoppen"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -14198,7 +14218,14 @@
   "8b063a1aaa4d9386": [["minutes"], " Min."],
   "675ace56292fd9f2": "Nach Projekt filtern",
   "7a101aceb8045610": [
-    ["count", "plural", { "one": [["count"], " läuft"], "other": [["count"], " laufen"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " läuft"],
+        "other": [["count"], " laufen"]
+      }
+    ]
   ],
   "ed38905fcb789a13": [
     "Deine Sitzung auf ",
@@ -14237,5 +14264,19 @@
     ")"
   ],
   "c868b348e6b2f4b0": "Aus Warteschlange entfernen",
-  "a8edc9a3b31cf829": "Aus Warteschlange entfernen?"
+  "a8edc9a3b31cf829": "Aus Warteschlange entfernen?",
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Stopp eines Befehls angefordert",
+        "declined": "Stoppen eines Befehls abgelehnt",
+        "failed": "Stoppen eines Befehls fehlgeschlagen",
+        "inProgress": "Stoppen eines Befehls",
+        "other": "Stoppen eines Befehls",
+        "stopped": "Stoppen eines Befehls abgebrochen"
+      }
+    ]
+  ]
 }

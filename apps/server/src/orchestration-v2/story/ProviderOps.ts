@@ -104,6 +104,11 @@ export interface StopSubagentCallView extends CallViewBase {
   readonly nativeTaskId: string;
 }
 
+export interface StopCommandCallView extends CallViewBase {
+  readonly providerThreadId: ProviderThreadId;
+  readonly nativeItemId: string;
+}
+
 export interface UnloadThreadCallView extends CallViewBase {
   readonly providerThreadId: ProviderThreadId;
   readonly archive: boolean | undefined;
@@ -138,6 +143,10 @@ export interface ProviderOpSpec {
   readonly stopSubagent: {
     readonly view: StopSubagentCallView;
     readonly reply: ProviderAdapter.ProviderAdapterV2SubagentOutcome;
+  };
+  readonly stopCommand: {
+    readonly view: StopCommandCallView;
+    readonly reply: "stopped" | "not-ready";
   };
   readonly unloadThread: { readonly view: UnloadThreadCallView; readonly reply: never };
 }
@@ -185,6 +194,7 @@ export const makeProviderOps = (instanceId?: ProviderInstanceId): ProviderOps =>
     applyThreadTitle: op("applyThreadTitle"),
     forkThread: op("forkThread"),
     stopSubagent: op("stopSubagent"),
+    stopCommand: op("stopCommand"),
     unloadThread: op("unloadThread"),
   };
 };

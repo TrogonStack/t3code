@@ -5003,6 +5003,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Pediu a parada de ", ["count"], " comando"],
+        "other": ["Pediu a parada de ", ["count"], " comandos"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou parar ", ["count"], " comando"],
+        "other": ["Tentou parar ", ["count"], " comandos"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -14151,7 +14171,10 @@
     [
       "count",
       "plural",
-      { "one": [["count"], " em execução"], "other": [["count"], " em execução"] }
+      {
+        "one": [["count"], " em execução"],
+        "other": [["count"], " em execução"]
+      }
     ]
   ],
   "ed38905fcb789a13": ["Sua sessão em ", ["targetName"], " não pode criar códigos de pareamento."],
@@ -14187,5 +14210,19 @@
     ")"
   ],
   "c868b348e6b2f4b0": "Remover da fila",
-  "a8edc9a3b31cf829": "Remover da fila?"
+  "a8edc9a3b31cf829": "Remover da fila?",
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Pediu a parada de um comando",
+        "declined": "Recusou-se a parar um comando",
+        "failed": "Falha ao parar um comando",
+        "inProgress": "Parando um comando",
+        "other": "Parando um comando",
+        "stopped": "Desistiu de parar um comando"
+      }
+    ]
+  ]
 }

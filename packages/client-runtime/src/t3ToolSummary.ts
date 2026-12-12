@@ -233,6 +233,29 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "command-stop": {
+      const count = countEntities(entityIds("itemId"));
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Requested stops for ${{ count }} command`,
+                other: part`Requested stops for ${{ count }} commands`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to stop ${{ count }} command`,
+                other: part`Tried to stop ${{ count }} commands`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "task-cancel": {
       const count = countEntities(entityIds("taskId"));
       label = done

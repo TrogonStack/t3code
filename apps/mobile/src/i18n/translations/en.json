@@ -4915,6 +4915,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Requested stops for ", ["count"], " command"],
+        "other": ["Requested stops for ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to stop ", ["count"], " command"],
+        "other": ["Tried to stop ", ["count"], " commands"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -13941,7 +13961,14 @@
   "8b063a1aaa4d9386": [["minutes"], " minutes"],
   "675ace56292fd9f2": "Filter by project",
   "7a101aceb8045610": [
-    ["count", "plural", { "one": [["count"], " running"], "other": [["count"], " running"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " running"],
+        "other": [["count"], " running"]
+      }
+    ]
   ],
   "ed38905fcb789a13": ["Your session on ", ["targetName"], " cannot create pairing codes."],
   "1ea17acfdb86b419": "Use a pairing code instead",
@@ -13976,5 +14003,19 @@
     ")"
   ],
   "c868b348e6b2f4b0": "Remove from queue",
-  "a8edc9a3b31cf829": "Remove from queue?"
+  "a8edc9a3b31cf829": "Remove from queue?",
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Requested a stop for a command",
+        "declined": "Declined to stop a command",
+        "failed": "Failed to stop a command",
+        "inProgress": "Stopping a command",
+        "other": "Stopping a command",
+        "stopped": "Stopped stopping a command"
+      }
+    ]
+  ]
 }

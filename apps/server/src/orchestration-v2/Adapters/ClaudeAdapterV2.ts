@@ -17594,6 +17594,29 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               Effect.onError(() => Effect.sync(() => workflowStopRequestedAt.delete(taskId))),
             );
           }),
+          stopCommand: Effect.fn("ClaudeAdapterV2.stopCommand")(function* ({
+            providerThread,
+            nativeItemId,
+          }) {
+            const liveQuery = yield* liveQueryForThread(providerThread);
+            const taskId = [...(yield* Ref.get(toolUseIdsByTaskId))].find(
+              ([, toolUseId]) => toolUseId === nativeItemId,
+            )?.[0];
+            // The Bash row can render before task_started maps its task; a retry then works.
+            if (taskId === undefined) return "not-ready" as const;
+            yield* liveQuery.query.stopTask(taskId).pipe(
+              Effect.timeout("10 seconds"),
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: "Command stop request failed",
+                    cause,
+                  }),
+              ),
+            );
+            return "stopped" as const;
+          }),
           awaitBackgroundTasks: Effect.fn("ClaudeAdapterV2.awaitBackgroundTasks")(
             function* ({ providerThread, taskIds, awaited, needsUserAction }) {
               const requestedNativeThreadId = providerThread.nativeThreadRef?.nativeId;

@@ -529,6 +529,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Requested stops for ", ["count"], " command"],
+        "other": ["Requested stops for ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to stop ", ["count"], " command"],
+        "other": ["Tried to stop ", ["count"], " commands"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -4561,6 +4581,20 @@
         "inProgress": "Stopping a workflow",
         "other": "Stopping a workflow",
         "stopped": "Stopped stopping a workflow"
+      }
+    ]
+  ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Requested a stop for a command",
+        "declined": "Declined to stop a command",
+        "failed": "Failed to stop a command",
+        "inProgress": "Stopping a command",
+        "other": "Stopping a command",
+        "stopped": "Stopped stopping a command"
       }
     ]
   ],
@@ -10530,6 +10564,10 @@
   "23fefe40b683dceb": "Accessibility data",
   "6bf2a0fd092728b2": "Structured accessibility elements were included, but they have no readable names or values.",
   "2b3277dfb1df94a4": "The app or capture backend did not provide verified accessibility data.",
+  "39ab6740f18057ff": "The command is still starting. Try again in a moment.",
+  "3814317f8b077a35": "Could not stop the command",
+  "ec8ccedd624be095": "Stop command",
+  "a7f7d296b6a3fff4": "Stop this command. The agent keeps going.",
   "89052811c1c99cf6": "idle",
   "912e2ec7f0916961": "pending",
   "ee09132fd00f7052": "running",
@@ -11083,6 +11121,7 @@
   "a15d535be88d2ed9": "The snapshot is too large to copy.",
   "dfcaa7a8efd41b6e": "You",
   "62ded9fcbceb5b7b": [["name"], " (guest)"],
+  "5738651f092f39b9": "Waiting for the agent to read this. It reads steers between steps, after a running command finishes. Stop the running command to have it read sooner.",
   "2f61fd8d7d7dc60d": "Waiting for the agent to read this. It reads steers between steps, after a running command finishes.",
   "90005ecaf617a07c": "Originally queued, then promoted to steer the active turn",
   "ad7ed8b0d622f0f2": "Steered the active turn",

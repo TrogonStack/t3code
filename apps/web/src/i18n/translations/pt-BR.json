@@ -559,6 +559,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Pediu a parada de ", ["count"], " comando"],
+        "other": ["Pediu a parada de ", ["count"], " comandos"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou parar ", ["count"], " comando"],
+        "other": ["Tentou parar ", ["count"], " comandos"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -4666,6 +4686,20 @@
         "inProgress": "Parando um workflow",
         "other": "Parando um workflow",
         "stopped": "Desistiu de parar um workflow"
+      }
+    ]
+  ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Pediu a parada de um comando",
+        "declined": "Recusou-se a parar um comando",
+        "failed": "Falha ao parar um comando",
+        "inProgress": "Parando um comando",
+        "other": "Parando um comando",
+        "stopped": "Desistiu de parar um comando"
       }
     ]
   ],
@@ -10727,6 +10761,10 @@
   "23fefe40b683dceb": "Dados de acessibilidade",
   "6bf2a0fd092728b2": "Elementos de acessibilidade estruturados foram incluídos, mas não têm nomes nem valores legíveis.",
   "2b3277dfb1df94a4": "O app ou o backend de captura não forneceu dados de acessibilidade verificados.",
+  "39ab6740f18057ff": "O comando ainda está iniciando. Tente novamente em instantes.",
+  "3814317f8b077a35": "Não foi possível parar o comando",
+  "ec8ccedd624be095": "Parar comando",
+  "a7f7d296b6a3fff4": "Parar este comando. O agente continua trabalhando.",
   "89052811c1c99cf6": "ocioso",
   "912e2ec7f0916961": "pendente",
   "ee09132fd00f7052": "em execução",
@@ -11283,7 +11321,8 @@
   "a15d535be88d2ed9": "O snapshot é grande demais para copiar.",
   "dfcaa7a8efd41b6e": "Você",
   "62ded9fcbceb5b7b": [["name"], " (convidado)"],
-  "2f61fd8d7d7dc60d": "Aguardando o agente ler isto. Ele lê os direcionamentos entre as etapas, depois que um comando em execução termina.",
+  "5738651f092f39b9": "Aguardando o agente ler isto. Ele lê redirecionamentos entre as etapas, depois que um comando em execução termina. Pare o comando em execução para que ele leia mais cedo.",
+  "2f61fd8d7d7dc60d": "Aguardando o agente ler isto. Ele lê redirecionamentos entre as etapas, depois que um comando em execução termina.",
   "90005ecaf617a07c": "Estava na fila e depois foi promovido para direcionar o turno ativo",
   "ad7ed8b0d622f0f2": "Direcionou o turno ativo",
   "5661986afecc9e5e": "Direcionamento · aguardando leitura",

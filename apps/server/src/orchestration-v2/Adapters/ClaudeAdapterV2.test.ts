@@ -17937,6 +17937,87 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("stops one running command by its task id without interrupting the turn", () =>
+    Effect.gen(function* () {
+      const stoppedTasks: Array<string> = [];
+      let interrupted = false;
+      const harness = yield* makeWakeHarnessWithOptions({
+        stopTask: (taskId) =>
+          Effect.sync(() => {
+            stoppedTasks.push(taskId);
+          }),
+        interrupt: Effect.sync(() => {
+          interrupted = true;
+        }),
+      });
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-command-stop"),
+          text: "Run the slow curl.",
+          attachments: [],
+        }),
+      );
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "assistant",
+          uuid: "00000000-0000-4000-8000-000000015801",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            id: "msg_command_stop_bash",
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-4-6",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu-command-stop-bash",
+                name: "Bash",
+                input: { command: "curl http://127.0.0.1:9/hang" },
+              },
+            ],
+          },
+        }),
+      );
+      const stopCommand = harness.runtime.stopCommand!;
+      // The row can render before task_started maps its task, which is retryable rather than a failure.
+      assert.equal(
+        yield* stopCommand({
+          providerThread: harness.providerThread,
+          nativeItemId: "toolu-command-stop-bash",
+        }),
+        "not-ready",
+      );
+      assert.deepEqual(stoppedTasks, []);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "system",
+          subtype: "task_started",
+          task_id: "task-command-stop-bash",
+          tool_use_id: "toolu-command-stop-bash",
+          description: "Slow curl",
+          is_backgrounded: false,
+          task_type: "local_bash",
+          uuid: "00000000-0000-4000-8000-000000015802",
+          session_id: WAKE_NATIVE_SESSION,
+        }),
+      );
+      assert.equal(
+        yield* stopCommand({
+          providerThread: harness.providerThread,
+          nativeItemId: "toolu-command-stop-bash",
+        }),
+        "stopped",
+      );
+      // The task id, not the tool-use id, is what Claude stops; the turn is left alone.
+      assert.deepEqual(stoppedTasks, ["task-command-stop-bash"]);
+      assert.isFalse(interrupted);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("projects each workflow member as its own subagent thread", () =>
     Effect.gen(function* () {
       const harness = yield* makeWorkflowHarness;

@@ -477,7 +477,11 @@ export const ProviderEvents = {
                 nodeId: turn.rootNodeId,
                 providerThreadId: turn.providerThreadId,
                 providerTurnId: turn.providerTurnId,
-                nativeItemRef: null,
+                nativeItemRef: {
+                  driver: turn.driver,
+                  nativeId: `native:${input.id}`,
+                  strength: "strong",
+                },
                 parentItemId: null,
                 ordinal: 1,
                 type: "command_execution",

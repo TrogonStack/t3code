@@ -944,6 +944,14 @@ export interface ProviderAdapterV2SessionRuntime {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly title: string;
   }) => Effect.Effect<void, ProviderAdapterV2Error>;
+  /**
+   * Ends one running command by its native item id without ending the turn. Absent means unsupported.
+   * "not-ready" means the provider has not yet exposed what it needs to target the command.
+   */
+  readonly stopCommand?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly nativeItemId: string;
+  }) => Effect.Effect<"stopped" | "not-ready", ProviderAdapterV2Error>;
   readonly stopTask?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly taskId: string;

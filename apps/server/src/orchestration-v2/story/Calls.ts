@@ -72,6 +72,7 @@ export const make = (quiescence: QuiescenceTracker) => {
     applyThreadTitle: [],
     forkThread: [],
     stopSubagent: [],
+    stopCommand: [],
     unloadThread: [],
   };
 

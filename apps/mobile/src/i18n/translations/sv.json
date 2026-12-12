@@ -4968,6 +4968,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Begärde stopp för ", ["count"], " kommando"],
+        "other": ["Begärde stopp för ", ["count"], " kommandon"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte stoppa ", ["count"], " kommando"],
+        "other": ["Försökte stoppa ", ["count"], " kommandon"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -14006,7 +14026,14 @@
   "8b063a1aaa4d9386": [["minutes"], " min"],
   "675ace56292fd9f2": "Filtrera efter projekt",
   "7a101aceb8045610": [
-    ["count", "plural", { "one": [["count"], " körs"], "other": [["count"], " körs"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " körs"],
+        "other": [["count"], " körs"]
+      }
+    ]
   ],
   "ed38905fcb789a13": ["Din session på ", ["targetName"], " kan inte skapa parkopplingskoder."],
   "1ea17acfdb86b419": "Använd en parkopplingskod i stället",
@@ -14041,5 +14068,19 @@
     ")"
   ],
   "c868b348e6b2f4b0": "Ta bort från kön",
-  "a8edc9a3b31cf829": "Ta bort från kön?"
+  "a8edc9a3b31cf829": "Ta bort från kön?",
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Begärde stopp av ett kommando",
+        "declined": "Nekade stopp av ett kommando",
+        "failed": "Kunde inte stoppa ett kommando",
+        "inProgress": "Stoppar ett kommando",
+        "other": "Stoppar ett kommando",
+        "stopped": "Avbröt stopp av ett kommando"
+      }
+    ]
+  ]
 }
