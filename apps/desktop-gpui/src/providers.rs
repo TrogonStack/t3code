@@ -416,6 +416,8 @@ pub struct Catalog {
     storage_cleanup_run: bool,
     pub managed_policy: Option<ManagedPolicy>,
     fast_worktree_checkout_supported: bool,
+    /// The Maintenance tab's environment-wide settings, project overrides and policy.
+    maintenance: crate::settings_maintenance::ServerConfig,
     /// The Devices tab's keys.
     devices: crate::settings_devices::DeviceConfig,
     /// The Source control tab's keys.
@@ -534,6 +536,7 @@ impl Catalog {
             providers_restricted: !value["managedPolicy"]["limits"]["providers"]["allowedDrivers"]
                 .is_null(),
         };
+        let maintenance = crate::settings_maintenance::ServerConfig::from_config(&value);
         let Config {
             providers,
             settings,
@@ -549,6 +552,7 @@ impl Catalog {
             source_control,
             secrets,
             managed_policy,
+            maintenance,
             usage_model_aliases: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.usage_model_aliases),
@@ -677,6 +681,17 @@ impl Catalog {
                 })
                 .collect(),
         }
+    }
+
+    /// The Maintenance tab's settings, project overrides, capability and managed policy.
+    pub fn maintenance(&self) -> &crate::settings_maintenance::ServerConfig {
+        &self.maintenance
+    }
+
+    /// The Maintenance tab's flags.
+    #[allow(dead_code)]
+    pub fn maintenance_flags(&self) -> crate::settings_maintenance::ServerFlags {
+        self.maintenance.flags
     }
 
     /// The workspace and permission defaults of a fresh draft in `project`: its override, then the server settings.
@@ -2068,6 +2083,35 @@ mod tests {
         let legacy = catalog(vec![], json!({})).labs_flags();
         assert!(!legacy.fast_worktree_checkout_supported);
         assert!(!legacy.get(ServerKey::Workflows));
+    }
+
+    #[test]
+    fn maintenance_reads_the_server_flags_and_project_overrides() {
+        let config = Catalog::decode(json!({
+            "settings": {
+                "enableProviderUpdateChecks": false,
+                "continueThreadsAfterServerUpdate": false,
+                "keepAwakeWhileAgentsWork": true,
+                "projectSettingsOverrides": {
+                    "p": {"continueThreadsAfterServerUpdate": true}
+                }
+            },
+            "environment": {"capabilities": {"threadRestartContinuation": true}}
+        }))
+        .unwrap();
+        let maintenance = config.maintenance();
+        let flags = config.maintenance_flags();
+        assert!(!flags.enable_provider_update_checks);
+        assert!(!flags.continue_threads_after_server_update);
+        assert!(flags.keep_awake_while_agents_work);
+        assert!(maintenance.thread_restart_continuation);
+        assert_eq!(
+            maintenance.effective(
+                crate::settings_maintenance::ServerKey::ContinueThreadsAfterServerUpdate,
+                &["p".to_owned()]
+            ),
+            (true, true)
+        );
     }
 
     #[test]

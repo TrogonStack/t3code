@@ -13,6 +13,7 @@ mod devices_panel;
 mod diffs_panel;
 mod keybindings_panel;
 mod labs_panel;
+mod maintenance_panel;
 mod model_chips;
 mod projects_panel;
 mod providers_panel;
@@ -48,6 +49,7 @@ use diffs_panel::DiffsPanel;
 use gpui::{ClickEvent, FocusHandle, KeyBinding, KeyDownEvent, ScrollHandle, Subscription};
 use keybindings_panel::KeybindingsPanel;
 use labs_panel::{LabsEvent, LabsPanel};
+use maintenance_panel::MaintenancePanel;
 pub use projects_panel::ProjectsData;
 use projects_panel::ProjectsPanel;
 use providers_panel::ProvidersPanel;
@@ -224,6 +226,7 @@ pub struct SettingsDialog {
     appearance: Entity<AppearancePanel>,
     typography: Entity<AppearanceTypography>,
     labs: Entity<LabsPanel>,
+    maintenance: Entity<MaintenancePanel>,
     devices: Entity<DevicesPanel>,
     source_control: Entity<SourceControlPanel>,
     threads: Entity<ScopedPanel>,
@@ -243,6 +246,7 @@ pub struct SettingsDialog {
     scroll: ScrollHandle,
     _search_events: Subscription,
     _labs_events: Subscription,
+    _maintenance_events: Subscription,
     _text_targets: Subscription,
 }
 
@@ -331,12 +335,20 @@ impl SettingsDialog {
             });
         })
         .detach();
-        let labs = cx.new(|cx| LabsPanel::new(actions, scope.clone(), cx));
+        let labs = cx.new(|cx| LabsPanel::new(actions.clone(), scope.clone(), cx));
+        let maintenance = cx.new(|cx| MaintenancePanel::new(actions, scope.clone(), cx));
         let labs_events =
             cx.subscribe_in(&labs, window, |this, _, event: &LabsEvent, window, cx| {
                 let LabsEvent::OpenSection(section) = event;
                 this.select_section(*section, window, cx);
             });
+        let maintenance_events = cx.subscribe(&maintenance, |_, _, notice: &Notice, cx| {
+            cx.emit(Notice {
+                title: notice.title.clone(),
+                description: notice.description.clone(),
+                error: notice.error,
+            });
+        });
         let text_targets = cx.observe(&providers, |this, providers, cx| {
             let targets = providers.read(cx).text_targets();
             this.threads
@@ -370,6 +382,7 @@ impl SettingsDialog {
             appearance: cx.new(AppearancePanel::new),
             typography: cx.new(|cx| AppearanceTypography::new(window, cx)),
             labs,
+            maintenance,
             devices,
             source_control,
             threads,
@@ -389,6 +402,7 @@ impl SettingsDialog {
             scroll: ScrollHandle::new(),
             _search_events: events,
             _labs_events: labs_events,
+            _maintenance_events: maintenance_events,
             _text_targets: text_targets,
         }
     }
@@ -478,6 +492,23 @@ impl SettingsDialog {
         self.labs.update(cx, |panel, cx| panel.set_flags(None, cx));
     }
 
+    /// The attached environment's Maintenance settings and the project ids behind each scope key.
+    pub fn set_maintenance_data(
+        &mut self,
+        config: Option<crate::settings_maintenance::ServerConfig>,
+        projects: crate::settings_scheduled_tasks::ProjectsByEnvironment,
+        cx: &mut Context<Self>,
+    ) {
+        self.maintenance.update(cx, |panel, cx| {
+            panel.set_projects(projects, cx);
+            panel.set_primary_config(config, cx);
+        });
+    }
+
+    pub fn clear_maintenance(&mut self, cx: &mut Context<Self>) {
+        self.maintenance.update(cx, |panel, cx| panel.clear(cx));
+    }
+
     pub fn on_labs_call(
         &mut self,
         token: u64,
@@ -485,6 +516,16 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         self.labs
+            .update(cx, |panel, cx| panel.on_call(token, event, cx));
+    }
+
+    pub fn on_maintenance_call(
+        &mut self,
+        token: u64,
+        event: crate::status::CallEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.maintenance
             .update(cx, |panel, cx| panel.on_call(token, event, cx));
     }
 
@@ -854,6 +895,9 @@ impl SettingsDialog {
         self.scope.update(cx, |bar, cx| bar.reset(window, cx));
         self.archive.update(cx, |panel, cx| {
             panel.set_active(section == Section::Archived, cx)
+        });
+        self.maintenance.update(cx, |panel, cx| {
+            panel.set_active(section == Section::Maintenance, cx)
         });
         match section {
             Section::Diffs => self.diffs.update(cx, |p, cx| p.reload(cx)),
@@ -1610,6 +1654,10 @@ impl SettingsDialog {
         } else if self.section == Section::Labs {
             self.labs.update(cx, |panel, cx| panel.set_wide(wide, cx));
             vec![self.labs.clone().into_any_element()]
+        } else if self.section == Section::Maintenance {
+            self.maintenance
+                .update(cx, |panel, cx| panel.set_wide(wide, cx));
+            vec![self.maintenance.clone().into_any_element()]
         } else if self.section == Section::Devices {
             self.devices
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));
@@ -1673,6 +1721,7 @@ impl SettingsDialog {
         let scoped = matches!(
             self.section,
             Section::Labs
+                | Section::Maintenance
                 | Section::Devices
                 | Section::SourceControl
                 | Section::Threads

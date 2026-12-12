@@ -921,6 +921,7 @@ pub fn searchable() -> &'static [SearchItem] {
             .chain(crate::settings_browser::BROWSER_ITEMS)
             .chain(crate::settings_snapshot::SNAPSHOT_ITEMS)
             .chain(crate::settings_archive::ITEMS)
+            .chain(crate::settings_maintenance::MAINTENANCE_ITEMS)
             .copied()
             .collect()
     })

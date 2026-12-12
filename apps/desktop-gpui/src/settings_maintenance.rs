@@ -1,0 +1,617 @@
+//! The Maintenance tab's server switches (`MaintenanceSettingsPanel.tsx` in
+//! `SettingsPanels.tsx`): the keys, their contract defaults, the scope rules and the
+//! `server.updateSettings` payloads. The panel only draws this.
+//!
+//! `enableProviderUpdateChecks` and `keepAwakeWhileAgentsWork` are environment-wide. The
+//! contract puts `continueThreadsAfterServerUpdate` in
+//! `PROJECT_SCOPED_SERVER_SETTING_KEYS`, so a project scope writes its override into
+//! `projectSettingsOverrides[projectId]` while the other two stay server-wide.
+
+use crate::settings::{SearchItem, Section};
+use crate::settings_labs::{Scope, ScopeData, ScopeSearch};
+use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
+
+/// Call tokens of the Maintenance tab start here. The range ends below the branch picker's
+/// (`1 << 40`), so a response can only reach this tab.
+pub const TOKEN_BASE: u64 = 1 << 39;
+pub const TOKEN_LIMIT: u64 = 1 << 40;
+
+/// Whether a response token belongs to this tab.
+pub fn owns(token: u64) -> bool {
+    (TOKEN_BASE..TOKEN_LIMIT).contains(&token)
+}
+
+/// Unique across panel instances: a dialog reopened while a request is in flight must not reuse
+/// the old token.
+pub fn next_token() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(TOKEN_BASE);
+    let token = NEXT.fetch_add(1, Ordering::Relaxed);
+    debug_assert!(owns(token), "maintenance token range exhausted");
+    token
+}
+
+/// One of the tab's `server.updateSettings` keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ServerKey {
+    #[default]
+    EnableProviderUpdateChecks,
+    ContinueThreadsAfterServerUpdate,
+    KeepAwakeWhileAgentsWork,
+}
+
+impl ServerKey {
+    pub const ALL: [Self; 3] = [
+        Self::EnableProviderUpdateChecks,
+        Self::ContinueThreadsAfterServerUpdate,
+        Self::KeepAwakeWhileAgentsWork,
+    ];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::EnableProviderUpdateChecks => "enableProviderUpdateChecks",
+            Self::ContinueThreadsAfterServerUpdate => "continueThreadsAfterServerUpdate",
+            Self::KeepAwakeWhileAgentsWork => "keepAwakeWhileAgentsWork",
+        }
+    }
+
+    /// `PROJECT_SCOPED_SERVER_SETTING_KEYS` (contracts settings.ts).
+    pub fn project_scoped(self) -> bool {
+        matches!(self, Self::ContinueThreadsAfterServerUpdate)
+    }
+
+    /// The server's decoding default when the key is absent (contracts settings.ts).
+    pub fn default_value(self) -> bool {
+        true
+    }
+
+    /// The `server.updateSettings` payload for an environment-wide write.
+    pub fn patch(self, enabled: bool) -> Value {
+        json!({ "patch": { self.wire(): enabled } })
+    }
+}
+
+/// The environment-wide values of one environment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServerFlags {
+    pub enable_provider_update_checks: bool,
+    pub continue_threads_after_server_update: bool,
+    pub keep_awake_while_agents_work: bool,
+}
+
+impl Default for ServerFlags {
+    fn default() -> Self {
+        Self {
+            enable_provider_update_checks: true,
+            continue_threads_after_server_update: true,
+            keep_awake_while_agents_work: true,
+        }
+    }
+}
+
+impl ServerFlags {
+    fn from_settings(settings: &Value) -> Self {
+        let flag = |key: ServerKey| {
+            settings
+                .get(key.wire())
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| key.default_value())
+        };
+        Self {
+            enable_provider_update_checks: flag(ServerKey::EnableProviderUpdateChecks),
+            continue_threads_after_server_update: flag(ServerKey::ContinueThreadsAfterServerUpdate),
+            keep_awake_while_agents_work: flag(ServerKey::KeepAwakeWhileAgentsWork),
+        }
+    }
+
+    pub fn get(self, key: ServerKey) -> bool {
+        match key {
+            ServerKey::EnableProviderUpdateChecks => self.enable_provider_update_checks,
+            ServerKey::ContinueThreadsAfterServerUpdate => {
+                self.continue_threads_after_server_update
+            }
+            ServerKey::KeepAwakeWhileAgentsWork => self.keep_awake_while_agents_work,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn set(&mut self, key: ServerKey, enabled: bool) {
+        match key {
+            ServerKey::EnableProviderUpdateChecks => self.enable_provider_update_checks = enabled,
+            ServerKey::ContinueThreadsAfterServerUpdate => {
+                self.continue_threads_after_server_update = enabled
+            }
+            ServerKey::KeepAwakeWhileAgentsWork => self.keep_awake_while_agents_work = enabled,
+        }
+    }
+}
+
+/// One environment's slice of `server.getConfig`, with the policy and capability the rows read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerConfig {
+    pub flags: ServerFlags,
+    pub project_overrides: HashMap<String, Map<String, Value>>,
+    /// `environment.capabilities.threadRestartContinuation`.
+    pub thread_restart_continuation: bool,
+    /// The keys an administrator's policy locks.
+    pub locked: HashSet<ServerKey>,
+    pub organization: String,
+}
+
+impl ServerConfig {
+    pub fn from_config(config: &Value) -> Self {
+        let settings = config.get("settings").unwrap_or(&Value::Null);
+        let mut decoded = Self {
+            flags: ServerFlags::from_settings(settings),
+            project_overrides: Self::overrides(settings),
+            thread_restart_continuation: config
+                .pointer("/environment/capabilities/threadRestartContinuation")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            locked: HashSet::new(),
+            organization: String::new(),
+        };
+        if let Some(policy) = config.get("managedPolicy") {
+            decoded.organization = policy
+                .get("organization")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let locked = policy
+                .get("lockedSettings")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            decoded.locked = ServerKey::ALL
+                .into_iter()
+                .filter(|key| locked.iter().any(|path| path.as_str() == Some(key.wire())))
+                .collect();
+        }
+        decoded
+    }
+
+    fn overrides(settings: &Value) -> HashMap<String, Map<String, Value>> {
+        settings
+            .get("projectSettingsOverrides")
+            .and_then(Value::as_object)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|(id, entry)| {
+                        entry.as_object().cloned().map(|entry| (id.clone(), entry))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Applies the settings a `server.updateSettings` reply carries.
+    pub fn apply_settings(&mut self, settings: &Value) {
+        self.flags = ServerFlags::from_settings(settings);
+        self.project_overrides = Self::overrides(settings);
+    }
+
+    pub fn is_locked(&self, key: ServerKey) -> bool {
+        self.locked.contains(&key)
+    }
+
+    pub fn managed_message(&self) -> String {
+        if self.organization.is_empty() {
+            "This setting is managed by your organization.".to_owned()
+        } else {
+            format!("Managed by {}.", self.organization)
+        }
+    }
+
+    /// `resolveProjectSettings` for one key: the project override, else the environment value.
+    /// Returns the effective value and whether a project override supplied it.
+    pub fn effective(&self, key: ServerKey, project_ids: &[String]) -> (bool, bool) {
+        if key.project_scoped() {
+            for id in project_ids {
+                if let Some(value) = self
+                    .project_overrides
+                    .get(id)
+                    .and_then(|entry| entry.get(key.wire()))
+                    .and_then(Value::as_bool)
+                {
+                    return (value, true);
+                }
+            }
+        }
+        (self.flags.get(key), false)
+    }
+
+    pub fn has_override(&self, key: ServerKey, project_ids: &[String]) -> bool {
+        key.project_scoped()
+            && project_ids.iter().any(|id| {
+                self.project_overrides
+                    .get(id)
+                    .is_some_and(|entry| entry.contains_key(key.wire()))
+            })
+    }
+
+    pub fn project_entries(&self, project_ids: &[String]) -> Vec<(String, Map<String, Value>)> {
+        project_ids
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    self.project_overrides.get(id).cloned().unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+}
+
+const fn item(id: &'static str, title: &'static str, terms: &'static str) -> SearchItem {
+    SearchItem {
+        id,
+        title,
+        section: Section::Maintenance,
+        terms,
+        desktop_only: false,
+    }
+}
+
+/// The Maintenance tab's `searchableSetting` entries (settingsSearch.ts:960-996).
+pub const MAINTENANCE_ITEMS: &[SearchItem] = &[
+    item(
+        "provider-update-checks",
+        "Provider update checks",
+        "installed cli versions newer available codex claude cursor grok fx kiro opencode",
+    ),
+    item(
+        "continue-threads-after-server-update",
+        "Continue threads after restarts",
+        "resume running active interrupted work restart reboot machine crash desktop update automatically",
+    ),
+    item(
+        "keep-awake-while-agents-work",
+        "Keep awake while agents work",
+        "caffeinate sleep prevent stay awake power laptop lid inhibit",
+    ),
+];
+
+/// Why a row's control is inert, or the environments its write reaches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Targets(Vec<String>),
+    Inert(String),
+}
+
+/// Whether at least one connected, writable environment exists in the scope data.
+pub fn has_server_targets(data: &ScopeData) -> bool {
+    data.environments
+        .iter()
+        .any(|environment| environment.connected && environment.writable)
+}
+
+fn writable(data: &ScopeData, ids: &[String]) -> Vec<String> {
+    ids.iter()
+        .filter(|id| {
+            data.environments.iter().any(|environment| {
+                &environment.id == *id && environment.connected && environment.writable
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+/// `planScopedSettingsPatch` for one Maintenance key: all and environment scopes write every
+/// writable connected environment in scope; a project scope writes only keys the contract allows
+/// as project overrides.
+pub fn reach(key: ServerKey, search: &ScopeSearch, data: &ScopeData) -> Reach {
+    match crate::settings_labs::resolve(search, data) {
+        Scope::Unavailable(message) => Reach::Inert(message.to_owned()),
+        Scope::Project(_) if !key.project_scoped() => Reach::Inert(
+            "This setting is environment-wide and cannot be overridden by a project.".to_owned(),
+        ),
+        Scope::Project(ids) => {
+            let targets = writable(data, &ids);
+            if targets.is_empty() {
+                Reach::Inert(
+                    "Connect the selected checkouts, or update their environments, to save a project override."
+                        .to_owned(),
+                )
+            } else {
+                Reach::Targets(targets)
+            }
+        }
+        Scope::Environment(id) => match data.environments.iter().find(|e| e.id == id) {
+            Some(environment) if !environment.connected => Reach::Inert(format!(
+                "Connect {} to save this setting.",
+                environment.label
+            )),
+            Some(environment) if !environment.writable => Reach::Inert(format!(
+                "This connection lacks permission to change settings on {}.",
+                environment.label
+            )),
+            _ => Reach::Targets(vec![id]),
+        },
+        Scope::All => {
+            let targets = writable(
+                data,
+                &data
+                    .environments
+                    .iter()
+                    .map(|environment| environment.id.clone())
+                    .collect::<Vec<_>>(),
+            );
+            if targets.is_empty() {
+                Reach::Inert("Connect an environment to save this setting.".to_owned())
+            } else {
+                Reach::Targets(targets)
+            }
+        }
+    }
+}
+
+/// The `projectSettingsOverrides` patch for one environment's project ids. `value: None` removes
+/// the override (the web's reset-to-inherited); an emptied entry is cleared as `null`.
+pub fn project_patch(
+    entries: &[(String, Map<String, Value>)],
+    key: ServerKey,
+    value: Option<bool>,
+) -> Value {
+    let patches = entries
+        .iter()
+        .map(|(id, entry)| {
+            let mut next = entry.clone();
+            match value {
+                Some(value) => {
+                    next.insert(key.wire().to_owned(), json!(value));
+                }
+                None => {
+                    next.remove(key.wire());
+                }
+            }
+            let entry = if next.is_empty() {
+                Value::Null
+            } else {
+                Value::Object(next)
+            };
+            json!({"patch": {"projectSettingsOverrides": {id: entry}}})
+        })
+        .collect();
+    crate::settings_devices::merge_override_patches(patches)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::{MachineKind, ProjectIcon};
+    use crate::settings_labs::{Environment, Project, ScopeSearch};
+
+    #[test]
+    fn the_token_range_is_closed_at_both_ends() {
+        assert!(!owns(TOKEN_BASE - 1));
+        assert!(owns(TOKEN_BASE));
+        assert!(owns(TOKEN_LIMIT - 1));
+        assert!(!owns(TOKEN_LIMIT));
+        assert_eq!(TOKEN_LIMIT, crate::branch_picker::TOKEN_BASE);
+    }
+
+    #[test]
+    fn keys_match_the_contract_defaults_and_project_scope() {
+        assert!(ServerKey::ContinueThreadsAfterServerUpdate.project_scoped());
+        assert!(!ServerKey::EnableProviderUpdateChecks.project_scoped());
+        assert!(!ServerKey::KeepAwakeWhileAgentsWork.project_scoped());
+        for key in ServerKey::ALL {
+            assert!(key.default_value());
+            assert!(!key.wire().is_empty());
+        }
+    }
+
+    #[test]
+    fn environment_patches_carry_the_key_and_value() {
+        for key in ServerKey::ALL {
+            assert_eq!(key.patch(true), json!({"patch": {key.wire(): true}}));
+            assert_eq!(key.patch(false), json!({"patch": {key.wire(): false}}));
+        }
+    }
+
+    #[test]
+    fn server_config_reads_true_and_false_from_the_settings() {
+        let config = ServerConfig::from_config(&json!({
+            "settings": {
+                "enableProviderUpdateChecks": false,
+                "continueThreadsAfterServerUpdate": false,
+                "keepAwakeWhileAgentsWork": true,
+            }
+        }));
+        assert!(!config.flags.enable_provider_update_checks);
+        assert!(!config.flags.continue_threads_after_server_update);
+        assert!(config.flags.keep_awake_while_agents_work);
+
+        let defaults = ServerConfig::from_config(&json!({"settings": {}}));
+        assert!(defaults.flags.enable_provider_update_checks);
+        assert!(defaults.flags.continue_threads_after_server_update);
+        assert!(defaults.flags.keep_awake_while_agents_work);
+    }
+
+    #[test]
+    fn server_config_reads_capability_and_managed_policy() {
+        let config = ServerConfig::from_config(&json!({
+            "settings": {},
+            "environment": {"capabilities": {"threadRestartContinuation": true}},
+            "managedPolicy": {
+                "organization": "Example Org",
+                "lockedSettings": ["keepAwakeWhileAgentsWork"]
+            }
+        }));
+        assert!(config.thread_restart_continuation);
+        assert!(config.is_locked(ServerKey::KeepAwakeWhileAgentsWork));
+        assert!(!config.is_locked(ServerKey::EnableProviderUpdateChecks));
+        assert_eq!(config.managed_message(), "Managed by Example Org.");
+    }
+
+    #[test]
+    fn project_override_patch_preserves_other_keys_and_clears_empty_entries() {
+        let mut entry = Map::new();
+        entry.insert("enableAgentBrowserAccess".to_owned(), json!(false));
+        let entries = vec![("p1".to_owned(), entry)];
+
+        assert_eq!(
+            project_patch(
+                &entries,
+                ServerKey::ContinueThreadsAfterServerUpdate,
+                Some(false)
+            ),
+            json!({"patch": {"projectSettingsOverrides": {"p1": {
+                "enableAgentBrowserAccess": false,
+                "continueThreadsAfterServerUpdate": false
+            }}}})
+        );
+        assert_eq!(
+            project_patch(&entries, ServerKey::ContinueThreadsAfterServerUpdate, None),
+            json!({"patch": {"projectSettingsOverrides": {"p1": {
+                "enableAgentBrowserAccess": false
+            }}}})
+        );
+
+        let only = vec![("p1".to_owned(), Map::new())];
+        assert_eq!(
+            project_patch(
+                &only,
+                ServerKey::ContinueThreadsAfterServerUpdate,
+                Some(true)
+            ),
+            json!({"patch": {"projectSettingsOverrides": {"p1": {
+                "continueThreadsAfterServerUpdate": true
+            }}}})
+        );
+        let mut only_override = Map::new();
+        only_override.insert("continueThreadsAfterServerUpdate".to_owned(), json!(true));
+        assert_eq!(
+            project_patch(
+                &[("p1".to_owned(), only_override)],
+                ServerKey::ContinueThreadsAfterServerUpdate,
+                None
+            ),
+            json!({"patch": {"projectSettingsOverrides": {"p1": null}}})
+        );
+    }
+
+    #[test]
+    fn effective_values_prefer_the_project_override() {
+        let config = ServerConfig::from_config(&json!({
+            "settings": {
+                "continueThreadsAfterServerUpdate": true,
+                "projectSettingsOverrides": {
+                    "p1": {"continueThreadsAfterServerUpdate": false}
+                }
+            }
+        }));
+        assert_eq!(
+            config.effective(
+                ServerKey::ContinueThreadsAfterServerUpdate,
+                &["p1".to_owned()]
+            ),
+            (false, true)
+        );
+        assert_eq!(
+            config.effective(
+                ServerKey::ContinueThreadsAfterServerUpdate,
+                &["other".to_owned()]
+            ),
+            (true, false)
+        );
+        assert!(config.has_override(
+            ServerKey::ContinueThreadsAfterServerUpdate,
+            &["p1".to_owned()]
+        ));
+        assert!(!config.has_override(
+            ServerKey::ContinueThreadsAfterServerUpdate,
+            &["other".to_owned()]
+        ));
+    }
+
+    fn environment(id: &str, connected: bool, writable: bool) -> Environment {
+        Environment {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            address: id.to_owned(),
+            display_url: String::new(),
+            machine: MachineKind::Desktop,
+            connected,
+            writable,
+        }
+    }
+
+    fn project(key: &str, environments: &[&str]) -> Project {
+        Project {
+            key: key.to_owned(),
+            name: key.to_owned(),
+            root: String::new(),
+            icon: ProjectIcon::for_title(key),
+            archived: false,
+            environments: environments.iter().map(|id| (*id).to_owned()).collect(),
+        }
+    }
+
+    fn data(environments: Vec<Environment>) -> ScopeData {
+        ScopeData {
+            environments,
+            projects: vec![project("project", &["primary"])],
+        }
+    }
+
+    fn search(project: Option<&str>, machine: Option<&str>) -> ScopeSearch {
+        ScopeSearch {
+            project: project.map(str::to_owned),
+            machine: machine.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn all_scope_writes_every_writable_connected_environment() {
+        let data = data(vec![
+            environment("primary", true, true),
+            environment("other", true, true),
+            environment("read-only", true, false),
+            environment("down", false, true),
+        ]);
+        for key in ServerKey::ALL {
+            assert_eq!(
+                reach(key, &ScopeSearch::default(), &data),
+                Reach::Targets(vec!["primary".to_owned(), "other".to_owned()])
+            );
+        }
+    }
+
+    #[test]
+    fn project_scope_allows_only_the_contract_override_key() {
+        let data = data(vec![environment("primary", true, true)]);
+        let search = search(Some("project"), None);
+        assert_eq!(
+            reach(ServerKey::ContinueThreadsAfterServerUpdate, &search, &data),
+            Reach::Targets(vec!["primary".to_owned()])
+        );
+        for key in [
+            ServerKey::EnableProviderUpdateChecks,
+            ServerKey::KeepAwakeWhileAgentsWork,
+        ] {
+            assert!(matches!(
+                reach(key, &search, &data),
+                Reach::Inert(ref message) if message.contains("environment-wide")
+            ));
+        }
+    }
+
+    #[test]
+    fn an_unavailable_environment_cannot_be_written() {
+        let offline = data(vec![environment("other", false, true)]);
+        let search = search(None, Some("other"));
+        assert!(matches!(
+            reach(ServerKey::KeepAwakeWhileAgentsWork, &search, &offline),
+            Reach::Inert(ref message) if message.contains("Connect other")
+        ));
+
+        let read_only = data(vec![environment("other", true, false)]);
+        assert!(matches!(
+            reach(ServerKey::KeepAwakeWhileAgentsWork, &search, &read_only),
+            Reach::Inert(ref message) if message.contains("lacks permission")
+        ));
+    }
+}
