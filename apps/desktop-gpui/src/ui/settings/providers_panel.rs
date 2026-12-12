@@ -250,8 +250,16 @@ impl ProvidersPanel {
             || self.sources != sources
             || self.managed_policy != config.managed_policy
         {
+            let previous_instance = self.selected_instance().map(|instance| instance.id.clone());
             self.settings = config.settings;
             self.instances = instances;
+            if previous_instance.as_deref()
+                != self
+                    .selected_instance()
+                    .map(|instance| instance.id.as_str())
+            {
+                self.models.reset();
+            }
             self.managed_policy = config.managed_policy;
             if self.sources != sources {
                 for row in &self.rows {
@@ -1171,8 +1179,16 @@ impl ProvidersPanel {
     }
 
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.selected.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        let changed = self
+            .selected_instance()
+            .is_none_or(|instance| instance.id != id);
         self.selected = Some(id);
-        self.models.reset();
+        if changed {
+            self.models.reset();
+        }
         cx.notify();
     }
 
