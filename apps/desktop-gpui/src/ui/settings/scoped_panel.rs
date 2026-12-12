@@ -355,6 +355,9 @@ struct Editor {
 struct Line {
     key: Key,
     input: Entity<InputState>,
+    /// The user's uncommitted edit. Focus moves before GPUI dispatches the blur, so render's
+    /// `sync_lines` would otherwise put the setting back before the blur can commit this.
+    draft: Option<String>,
 }
 
 pub struct ScopedPanel {
@@ -401,10 +404,21 @@ impl ScopedPanel {
             subscriptions.push(cx.subscribe_in(
                 &input,
                 window,
-                move |this, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        let value = this
+                            .lines
+                            .iter()
+                            .find(|line| line.key == *key)
+                            .map(|line| line.input.read(cx).value().to_string());
+                        if let Some(line) = this.lines.iter_mut().find(|line| line.key == *key) {
+                            line.draft = value;
+                        }
+                    }
+                    InputEvent::Blur | InputEvent::PressEnter { .. } => {
                         this.commit_line(*key, window, cx);
                     }
+                    InputEvent::Focus => {}
                 },
             ));
             if matches!(key, Key::Field(Field::WorktreesDir)) {
@@ -416,7 +430,7 @@ impl ScopedPanel {
                 subscriptions.push(cx.subscribe_in(
                     &input,
                     window,
-                    move |_, _, event: &InputEvent, window, cx| match event {
+                    move |this, _, event: &InputEvent, window, cx| match event {
                         InputEvent::Focus => {
                             cell.borrow_mut()
                                 .clone_from(&captured.read(cx).value().to_string());
@@ -432,12 +446,23 @@ impl ScopedPanel {
                                 });
                             }
                             cell.borrow_mut().clone_from(&resolved);
+                            if let Some(line) = this
+                                .lines
+                                .iter_mut()
+                                .find(|line| line.key == Key::Field(Field::WorktreesDir))
+                            {
+                                line.draft = Some(resolved);
+                            }
                         }
                         _ => {}
                     },
                 ));
             }
-            lines.push(Line { key: *key, input });
+            lines.push(Line {
+                key: *key,
+                input,
+                draft: None,
+            });
         }
         for (field, placeholder) in Self::area_fields(page) {
             let area = cx.new(|cx| {
@@ -695,6 +720,15 @@ impl ScopedPanel {
         {
             return;
         }
+        for (field, _) in &changes {
+            if let Some(line) = self
+                .lines
+                .iter_mut()
+                .find(|line| line.key == Key::Field(*field))
+            {
+                line.draft = None;
+            }
+        }
         let members = ctx.in_project.then_some(ctx.members.as_slice());
         let patch = self.config.patch(&changes, members);
         let previous = self.config.clone();
@@ -717,10 +751,19 @@ impl ScopedPanel {
     /// Saves a single line field when it lost focus or Enter was pressed and it differs from the
     /// setting. A number that does not parse is dropped, and the field shows the setting again.
     fn commit_line(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(line) = self.lines.iter().find(|line| line.key == key) else {
+        let Some(text) = self
+            .lines
+            .iter_mut()
+            .find(|line| line.key == key)
+            .map(|line| {
+                line.draft
+                    .take()
+                    .map(|draft| draft.trim().to_owned())
+                    .unwrap_or_else(|| line.input.read(cx).value().trim().to_owned())
+            })
+        else {
             return;
         };
-        let text = line.input.read(cx).value().trim().to_owned();
         let ctx = self.ctx(cx);
         match key {
             Key::Rule(rule) => {
@@ -808,13 +851,17 @@ impl ScopedPanel {
     }
 
     /// Puts the setting's text into the unfocused fields, as the web's `key` remount does.
-    fn sync_lines(&self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) {
-        for line in &self.lines {
-            let want = self.line_text(line.key, ctx);
-            let focused = line.input.read(cx).focus_handle(cx).is_focused(window);
-            if !focused && line.input.read(cx).value().as_ref() != want.as_str() {
-                line.input
-                    .update(cx, |state, cx| state.set_value(want, window, cx));
+    fn sync_lines(&mut self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) {
+        for index in 0..self.lines.len() {
+            if self.lines[index].draft.is_some() {
+                continue;
+            }
+            let key = self.lines[index].key;
+            let input = self.lines[index].input.clone();
+            let want = self.line_text(key, ctx);
+            let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            if !focused && input.read(cx).value().as_ref() != want.as_str() {
+                input.update(cx, |state, cx| state.set_value(want, window, cx));
             }
         }
         for (field, area) in &self.areas {
@@ -1184,7 +1231,14 @@ impl ScopedPanel {
             return div().into_any_element();
         };
         let frame = sm_field(&line.input, false, false, disabled, window, cx);
-        div().w(px(width)).child(frame).into_any_element()
+        let frame = div().w(px(width)).child(frame);
+        #[cfg(test)]
+        let frame = frame.debug_selector(|| match key {
+            Key::Field(Field::WorktreesDir) => "settings-worktrees-dir-input".to_owned(),
+            Key::Field(Field::BranchPrefix) => "settings-branch-prefix-input".to_owned(),
+            _ => String::new(),
+        });
+        frame.into_any_element()
     }
 
     /// `Textarea` (textarea.tsx) under a setting: `mt-3 max-w-2xl pb-3.5`.

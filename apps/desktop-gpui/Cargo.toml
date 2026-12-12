@@ -53,11 +53,15 @@ lto = "thin"
 strip = true
 
 [dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 http-body-util = "0.1"
 prettyplease = "0.3.0"
 schemars = "0.8"
 syn = "3.0.9"
 typify = "0.10.0-alpha.3"
+
+[patch.crates-io]
+gpui-pre-bench-metrics = { path = "test-support/gpui-pre-bench-metrics" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7.0"

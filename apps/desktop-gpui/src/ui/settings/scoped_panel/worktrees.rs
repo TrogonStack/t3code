@@ -489,6 +489,10 @@ impl ScopedPanel {
 mod tests {
     use super::*;
     use crate::projects::MachineKind;
+    use crate::providers::Catalog;
+    use crate::settings_labs::ScopeData;
+    use gpui::EntityInputHandler;
+    use serde_json::json;
 
     #[test]
     fn the_primary_catalog_only_applies_to_its_connected_scope() {
@@ -519,5 +523,111 @@ mod tests {
             &Scope::All,
             &[environment("primary", false)],
         ));
+    }
+
+    /// GPUI moves focus before it renders and dispatches the blur, so the render between the
+    /// two used to put the setting back before the blur could save the edited draft.
+    #[gpui::test]
+    fn worktree_location_draft_survives_blur_after_render_sync(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut bar = ScopeBar::new(window, cx);
+                bar.set_data(
+                    ScopeData {
+                        environments: vec![Environment {
+                            id: "primary".to_owned(),
+                            label: "Primary".to_owned(),
+                            address: String::new(),
+                            display_url: String::new(),
+                            machine: MachineKind::Desktop,
+                            connected: true,
+                            writable: true,
+                        }],
+                        projects: Vec::new(),
+                    },
+                    cx,
+                );
+                bar
+            });
+            ScopedPanel::new(Page::Worktrees, 0, actions.clone(), scope, window, cx)
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_catalog(
+                    Some(
+                        Catalog::decode(json!({
+                            "settings": {},
+                            "environment": {
+                                "capabilities": {"worktreesDirectory": true}
+                            }
+                        }))
+                        .expect("catalog decodes"),
+                    ),
+                    cx,
+                );
+            });
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        let location = cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .lines
+                .iter()
+                .find(|line| line.key == Key::Field(Field::WorktreesDir))
+                .expect("worktree location line")
+                .input
+                .clone()
+        });
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let point = cx
+                .debug_bounds(selector)
+                .expect("input is painted")
+                .center();
+            cx.simulate_click(point, gpui::Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+
+        click(cx, "settings-worktrees-dir-input");
+        cx.update(|window, cx| {
+            location.update(cx, |state, cx| {
+                state.replace_text_in_range(None, "~/wt", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            location.update(cx, |state, cx| {
+                state.replace_text_in_range(None, "\"/tmp/my worktrees\"", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| location.read(cx).value().to_string()),
+            "/tmp/my worktrees"
+        );
+
+        click(cx, "settings-branch-prefix-input");
+
+        let mut saved = Vec::new();
+        while let Ok(action) = calls.try_recv() {
+            if let Action::Call {
+                call: Call::UpdateSettings,
+                payload,
+                ..
+            } = action
+            {
+                saved.push(payload);
+            }
+        }
+        assert_eq!(
+            saved,
+            vec![json!({"patch": {"worktreesDirectory": "/tmp/my worktrees"}})]
+        );
     }
 }
