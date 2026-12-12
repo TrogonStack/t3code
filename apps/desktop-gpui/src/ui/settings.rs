@@ -15,6 +15,7 @@ mod keybindings_panel;
 mod labs_panel;
 mod maintenance_panel;
 mod mcp_server_dialog;
+mod mcp_sign_in_dialog;
 mod model_chips;
 mod projects_panel;
 mod providers_panel;

@@ -8,10 +8,11 @@ use crate::keybindings::Keybindings;
 use crate::permissions::{self, PermissionState};
 use crate::projects::MachineKind;
 use crate::providers::Catalog;
-use crate::rpc::McpGatewaySignOut;
 use crate::rpc::{
     AssetsCreateUrl, AttachmentsCreateUploadUrl, AttachmentsDelete, DeviceConfigure,
-    DeviceEasAccount, DeviceList, DeviceTestHost, Event, GitRunStackedAction, McpGatewayServers,
+    DeviceEasAccount, DeviceList, DeviceTestHost, Event, GitRunStackedAction,
+    McpGatewayServerInput, McpGatewayServers, McpGatewaySignInComplete,
+    McpGatewaySignInCompleteInput, McpGatewaySignInStart, McpGatewaySignOut,
     OrchestrationDispatchCommand, OrchestrationLaunchThread, PING_FRAME, PreviewClearProfile,
     ProjectsMutate, ProviderConsumeResetCredit, ReviewGetDiffPreview, ServerCheckSecretSource,
     ServerDiscoverSourceControl, ServerGetConfig, ServerGetUsageSummary,
@@ -139,6 +140,10 @@ pub enum Action {
         call: Call,
         payload: serde_json::Value,
     },
+    CompleteMcpSignIn {
+        token: u64,
+        input: McpGatewaySignInCompleteInput,
+    },
     /// Stops a streaming `Call`; nothing more arrives under `token`.
     EndCall {
         token: u64,
@@ -161,6 +166,7 @@ pub enum Call {
     DispatchCommand,
     UpdateSettings,
     McpGatewayServers,
+    McpGatewaySignInStart,
     McpGatewaySignOut,
     ToolsAgentMcpServers,
     ClearBrowserProfile,
@@ -238,6 +244,7 @@ impl Action {
             Self::TerminalClose { .. } => "close the terminal",
             Self::Upload { .. } => "upload the attachment",
             Self::Call { call, .. } => call.describe(),
+            Self::CompleteMcpSignIn { .. } => "finish the MCP sign-in",
             Self::EndCall { .. } => "end the request",
         }
     }
@@ -255,6 +262,7 @@ impl Call {
             Self::DispatchCommand => "send the command",
             Self::UpdateSettings => "update the settings",
             Self::McpGatewayServers => "load the MCP servers",
+            Self::McpGatewaySignInStart => "start the MCP sign-in",
             Self::McpGatewaySignOut => "sign out of the MCP server",
             Self::ToolsAgentMcpServers => "read the agents' MCP servers",
             Self::ClearBrowserProfile => "clear the browser profile",
@@ -323,7 +331,16 @@ impl Call {
             Self::DispatchCommand => session.request::<OrchestrationDispatchCommand>(payload),
             Self::UpdateSettings => session.request::<ServerUpdateSettings>(payload),
             Self::McpGatewayServers => session.request::<McpGatewayServers>(payload),
-            Self::McpGatewaySignOut => session.request::<McpGatewaySignOut>(payload),
+            Self::McpGatewaySignInStart => {
+                let payload: McpGatewayServerInput =
+                    serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
+                session.request::<McpGatewaySignInStart>(&payload)
+            }
+            Self::McpGatewaySignOut => {
+                let payload: McpGatewayServerInput =
+                    serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
+                session.request::<McpGatewaySignOut>(&payload)
+            }
             Self::ToolsAgentMcpServers => session.request::<ToolsAgentMcpServers>(payload),
             Self::ClearBrowserProfile => session.request::<PreviewClearProfile>(payload),
             Self::UpsertKeybinding => session.request::<ServerUpsertKeybinding>(payload),
@@ -392,6 +409,70 @@ impl Call {
                 session.request::<crate::rpc::OrchestrationGetArchivedShellSnapshot>(&payload)
             }
         }
+    }
+}
+
+/// The MCP gateway's Tools-scoped RPCs over one environment's connection. Constructing this with
+/// the selected environment's sender is the scope authority: no call falls back to the primary
+/// connection, and its tokens stay in the Tools range so `Status::Call` reaches the Tools panel.
+#[derive(Clone)]
+pub struct McpGatewayRpc {
+    actions: ActionSender,
+}
+
+impl From<ActionSender> for McpGatewayRpc {
+    fn from(actions: ActionSender) -> Self {
+        Self::new(actions)
+    }
+}
+
+impl McpGatewayRpc {
+    pub fn new(actions: ActionSender) -> Self {
+        Self { actions }
+    }
+
+    pub fn start(&self, server: &str) -> Result<u64, String> {
+        self.send(
+            Call::McpGatewaySignInStart,
+            serde_json::json!({ "server": server }),
+        )
+    }
+
+    pub fn complete(&self, server: &str, callback_url: &str) -> Result<u64, String> {
+        let token = crate::settings_tools::next_token();
+        self.actions
+            .try_send(Action::CompleteMcpSignIn {
+                token,
+                input: McpGatewaySignInCompleteInput {
+                    server: server.to_owned(),
+                    callback_url: callback_url.to_owned(),
+                },
+            })
+            .map_err(|_| "The environment's connection is unavailable.".to_owned())?;
+        Ok(token)
+    }
+
+    pub fn sign_out(&self, server: &str) -> Result<u64, String> {
+        self.send(
+            Call::McpGatewaySignOut,
+            serde_json::json!({ "server": server }),
+        )
+    }
+
+    pub fn cancel(&self, token: u64) {
+        let _ = self.actions.try_send(Action::EndCall { token });
+    }
+
+    fn send(&self, call: Call, payload: serde_json::Value) -> Result<u64, String> {
+        let token = crate::settings_tools::next_token();
+        self.actions
+            .try_send(Action::Call {
+                token,
+                call,
+                payload,
+            })
+            .map_err(|_| "The environment's connection is unavailable.".to_owned())?;
+        Ok(token)
     }
 }
 
@@ -805,17 +886,24 @@ async fn serve(
                 let Ok(action) = action else {
                     return "window closed".to_owned();
                 };
-                if let Action::Call { token, call, payload } = &action {
-                    match call.request(&mut session, payload) {
+                let call = match &action {
+                    Action::Call { token, call, payload } => Some((*token, call.request(&mut session, payload))),
+                    Action::CompleteMcpSignIn { token, input } => {
+                        Some((*token, session.request::<McpGatewaySignInComplete>(input)))
+                    }
+                    _ => None,
+                };
+                if let Some((token, request)) = call {
+                    match request {
                         Ok((id, frame)) => {
-                            calls.insert(id, *token);
+                            calls.insert(id, token);
                             if let Err(error) = sink.send(Message::text(frame)).await {
                                 return error.to_string();
                             }
                         }
                         Err(error) => publish(
                             status,
-                            Status::Call { token: *token, event: CallEvent::Failed(error) },
+                            Status::Call { token, event: CallEvent::Failed(error) },
                         ),
                     }
                     continue;
@@ -963,7 +1051,7 @@ async fn serve(
                     Action::LoadBranch { root } => session
                         .request::<VcsListRefs>(&refs_query(root))
                         .map(|(id, frame)| (id, frame, Some(root.clone()))),
-                    Action::Call { .. } | Action::EndCall { .. } => continue,
+                    Action::Call { .. } | Action::CompleteMcpSignIn { .. } | Action::EndCall { .. } => continue,
                 };
                 match request {
                     Ok((id, frame, root)) => {
@@ -1683,6 +1771,80 @@ mod tests {
             let catalog = Catalog::decode(projected.clone()).unwrap();
             assert_eq!(catalog.labs_flags().get(ServerKey::McpGateway), enabled);
             assert_eq!(catalog.tools().mcp_gateway_enabled, enabled);
+        }
+    }
+
+    #[test]
+    fn mcp_gateway_rpc_uses_only_the_supplied_connection() {
+        let (primary, primary_calls) = async_channel::unbounded();
+        let (linked, linked_calls) = async_channel::unbounded();
+        let primary = McpGatewayRpc::new(primary);
+        let linked = McpGatewayRpc::new(linked);
+
+        let start = linked.start("linear").expect("start token");
+        assert!(primary_calls.try_recv().is_err());
+        let Action::Call {
+            token,
+            call,
+            payload,
+        } = linked_calls.try_recv().expect("start action")
+        else {
+            panic!("expected a call");
+        };
+        assert_eq!(token, start);
+        assert_eq!(call, Call::McpGatewaySignInStart);
+        assert_eq!(payload, serde_json::json!({"server": "linear"}));
+
+        let complete = linked
+            .complete("linear", "https://localhost/callback?code=test-code")
+            .expect("complete token");
+        let completion = linked_calls.try_recv().expect("complete action");
+        assert!(!format!("{completion:?}").contains("test-code"));
+        let Action::CompleteMcpSignIn { token, input } = completion else {
+            panic!("expected a call");
+        };
+        assert_eq!(token, complete);
+        assert_eq!(input.server, "linear");
+        assert_eq!(
+            input.callback_url,
+            "https://localhost/callback?code=test-code"
+        );
+
+        let sign_out = linked.sign_out("linear").expect("sign-out token");
+        let Action::Call {
+            token,
+            call,
+            payload,
+        } = linked_calls.try_recv().expect("sign-out action")
+        else {
+            panic!("expected a call");
+        };
+        assert_eq!(token, sign_out);
+        assert_eq!(call, Call::McpGatewaySignOut);
+        assert_eq!(payload, serde_json::json!({"server": "linear"}));
+        drop(primary);
+    }
+
+    #[test]
+    fn mcp_gateway_call_variants_name_the_exact_methods() {
+        let mut session = Session::new();
+        let cases = [
+            (
+                Call::McpGatewaySignInStart,
+                "mcpGateway.signIn.start",
+                serde_json::json!({"server": "linear"}),
+            ),
+            (
+                Call::McpGatewaySignOut,
+                "mcpGateway.signOut",
+                serde_json::json!({"server": "linear"}),
+            ),
+        ];
+        for (index, (call, tag, payload)) in cases.into_iter().enumerate() {
+            let (_, frame) = call.request(&mut session, &payload).expect("frame");
+            let frame: serde_json::Value = serde_json::from_str(&frame).expect("json");
+            assert_eq!(frame["tag"], tag);
+            assert_eq!(frame["id"], index.to_string());
         }
     }
 

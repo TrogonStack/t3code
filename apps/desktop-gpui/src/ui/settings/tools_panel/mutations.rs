@@ -1,6 +1,7 @@
 use super::super::confirm_dialog::{ConfirmSpec, confirm_dialog};
 use super::super::mcp_server_dialog::{McpServerDialog, McpServerDialogEvent};
 use super::*;
+use crate::connection::McpGatewayRpc;
 use crate::settings_tools::mcp_server_form::{McpServerFormMode, McpServerSave};
 use crate::settings_tools::{McpServerConfig, McpTransport};
 
@@ -40,19 +41,13 @@ pub(super) struct Mutation {
 }
 
 impl Mutation {
-    fn request(&self) -> (Call, Value) {
-        if self.stage == Stage::SignOut {
-            return (Call::McpGatewaySignOut, json!({ "server": self.name }));
-        }
+    fn settings_patch(&self) -> Value {
         let config = match &self.change {
             Change::Save(save) => json!(save.config),
             Change::Remove => Value::Null,
             Change::SignOut => unreachable!(),
         };
-        (
-            Call::UpdateSettings,
-            json!({ "patch": { "mcpServers": { (&self.name): config } } }),
-        )
+        json!({ "patch": { "mcpServers": { (&self.name): config } } })
     }
 }
 
@@ -324,8 +319,17 @@ impl ToolsPanel {
     }
 
     fn dispatch_mutation(&mut self, mut mutation: Mutation, cx: &mut Context<Self>) {
-        let (call, payload) = mutation.request();
-        if let Some(token) = self.send(&mutation.environment, call, payload) {
+        let token = match mutation.stage {
+            Stage::SignOut => self
+                .rpc_sender(&mutation.environment)
+                .and_then(|sender| McpGatewayRpc::new(sender).sign_out(&mutation.name).ok()),
+            Stage::Update => self.send(
+                &mutation.environment,
+                Call::UpdateSettings,
+                mutation.settings_patch(),
+            ),
+        };
+        if let Some(token) = token {
             mutation.token = token;
             self.mutation = Some(mutation);
         } else {
@@ -388,8 +392,19 @@ impl ToolsPanel {
             }
         }
         match mutation.change {
-            Change::Save(_) => {
+            Change::Save(save) => {
                 self.editor = None;
+                if save.sign_in_after_save
+                    && self.active
+                    && self
+                        .target_environment(cx)
+                        .is_some_and(|target| target.id == mutation.environment)
+                {
+                    self.sign_in_after_save = Some(SignInTarget {
+                        environment: mutation.environment.clone(),
+                        server: mutation.name,
+                    });
+                }
                 self.notice(
                     if mutation.original.is_some() {
                         "MCP server saved"
@@ -437,7 +452,7 @@ impl ToolsPanel {
         cx.notify();
     }
 
-    fn refresh_after_mutation(&mut self, environment: &str, cx: &mut Context<Self>) {
+    pub(super) fn refresh_after_mutation(&mut self, environment: &str, cx: &mut Context<Self>) {
         if self.active
             && self
                 .target_environment(cx)
@@ -458,6 +473,10 @@ impl ToolsPanel {
     }
 
     pub(in crate::ui::settings) fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(sign_in) = &self.sign_in {
+            sign_in.dialog.update(cx, |dialog, cx| dialog.cancel(cx));
+            return true;
+        }
         if self.editor.is_none() && self.removal.is_none() {
             return false;
         }
@@ -470,12 +489,16 @@ impl ToolsPanel {
     }
 
     pub(in crate::ui::settings) fn overlay(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.active {
             return None;
+        }
+        self.open_sign_in_after_save(window, cx);
+        if let Some(sign_in) = &self.sign_in {
+            return Some(sign_in.dialog.clone().into_any_element());
         }
         if let Some(editor) = &self.editor
             && self
