@@ -44,7 +44,7 @@ use components::{
     ghost_button, group, reset_button, row, section, select_menu, select_menu_checked, switch,
 };
 use confirm_dialog::{ConfirmSpec, confirm_dialog};
-use connections_panel::ConnectionsPanel;
+use connections_panel::{ConnectionsEvent, ConnectionsPanel};
 use devices_panel::DevicesPanel;
 use diffs_panel::DiffsPanel;
 use gpui::{ClickEvent, FocusHandle, KeyBinding, KeyDownEvent, ScrollHandle, Subscription};
@@ -54,7 +54,7 @@ use maintenance_panel::MaintenancePanel;
 pub use projects_panel::ProjectsData;
 use projects_panel::ProjectsPanel;
 use providers_panel::ProvidersPanel;
-use sandboxes_panel::SandboxesPanel;
+use sandboxes_panel::{SandboxesEvent, SandboxesPanel};
 use scheduled_tasks_panel::ScheduledTasksPanel;
 use scope_pickers::ScopeBar;
 use scoped_panel::{Page, ScopedPanel};
@@ -250,6 +250,8 @@ pub struct SettingsDialog {
     _search_events: Subscription,
     _labs_events: Subscription,
     _maintenance_events: Subscription,
+    _sandboxes_events: Subscription,
+    _connections_events: Subscription,
     _text_targets: Subscription,
 }
 
@@ -304,7 +306,8 @@ impl SettingsDialog {
             )
         });
         let secrets = cx.new(|cx| SecretsPanel::new(actions.clone(), scope.clone(), window, cx));
-        let connections = cx.new(ConnectionsPanel::new);
+        let sandboxes = cx.new(|cx| SandboxesPanel::new(actions.clone(), scope.clone(), cx));
+        let connections = cx.new(|cx| ConnectionsPanel::new(sandboxes.clone(), cx));
         let about = cx.new(|_| about_panel::AboutPanel::new());
         cx.subscribe(&about, |_, _, notice: &Notice, cx| {
             cx.emit(Notice {
@@ -339,7 +342,6 @@ impl SettingsDialog {
         })
         .detach();
         let labs = cx.new(|cx| LabsPanel::new(actions.clone(), scope.clone(), cx));
-        let sandboxes = cx.new(|cx| SandboxesPanel::new(actions.clone(), scope.clone(), cx));
         let maintenance = cx.new(|cx| MaintenancePanel::new(actions, scope.clone(), cx));
         let labs_events =
             cx.subscribe_in(&labs, window, |this, _, event: &LabsEvent, window, cx| {
@@ -353,6 +355,26 @@ impl SettingsDialog {
                 error: notice.error,
             });
         });
+        let sandboxes_events = cx.subscribe_in(
+            &sandboxes,
+            window,
+            |this, _, event: &SandboxesEvent, window, cx| match event {
+                SandboxesEvent::OpenEnvironments => {
+                    this.select_section(Section::Connections, window, cx);
+                }
+            },
+        );
+        let connections_events = cx.subscribe_in(
+            &connections,
+            window,
+            |this, _, event: &ConnectionsEvent, window, cx| match event {
+                ConnectionsEvent::OpenSandboxes(environment) => {
+                    this.select_section(Section::Sandboxes, window, cx);
+                    this.sandboxes
+                        .update(cx, |panel, cx| panel.reveal_environment(environment, cx));
+                }
+            },
+        );
         let text_targets = cx.observe(&providers, |this, providers, cx| {
             let targets = providers.read(cx).text_targets();
             this.threads
@@ -408,6 +430,8 @@ impl SettingsDialog {
             _search_events: events,
             _labs_events: labs_events,
             _maintenance_events: maintenance_events,
+            _sandboxes_events: sandboxes_events,
+            _connections_events: connections_events,
             _text_targets: text_targets,
         }
     }
@@ -429,7 +453,10 @@ impl SettingsDialog {
             panel.set_active(self.section == Section::Archived, cx)
         });
         self.sandboxes.update(cx, |panel, cx| {
-            panel.set_active(self.section == Section::Sandboxes, cx)
+            panel.set_active(
+                matches!(self.section, Section::Sandboxes | Section::Connections),
+                cx,
+            )
         });
         self.previous_focus = window.focused(cx);
         self.settings = DeviceSettings::load();
@@ -496,6 +523,10 @@ impl SettingsDialog {
     ) {
         self.scope.update(cx, |bar, cx| bar.set_data(data, cx));
         self.labs.update(cx, |panel, cx| panel.set_flags(flags, cx));
+    }
+
+    pub fn mark_scope_ready(&mut self, cx: &mut Context<Self>) {
+        self.scope.update(cx, |bar, cx| bar.mark_ready(cx));
     }
 
     pub fn clear_labs_flags(&mut self, cx: &mut Context<Self>) {
@@ -952,7 +983,10 @@ impl SettingsDialog {
             panel.set_active(section == Section::Archived, cx)
         });
         self.sandboxes.update(cx, |panel, cx| {
-            panel.set_active(section == Section::Sandboxes, cx)
+            panel.set_active(
+                matches!(section, Section::Sandboxes | Section::Connections),
+                cx,
+            )
         });
         self.maintenance.update(cx, |panel, cx| {
             panel.set_active(section == Section::Maintenance, cx)

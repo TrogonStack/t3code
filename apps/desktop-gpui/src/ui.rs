@@ -627,7 +627,13 @@ impl MainView {
                     .map(|s| s.project_entries.clone())
                     .unwrap_or_default(),
             ),
-            _ => return,
+            _ => {
+                if !matches!(self.status, Status::Starting | Status::Connecting) {
+                    self.settings
+                        .update(cx, |settings, cx| settings.mark_scope_ready(cx));
+                }
+                return;
+            }
         };
         let mut data = crate::settings_labs::scope_data(
             &environment_id,

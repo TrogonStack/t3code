@@ -1,8 +1,11 @@
 //! The Sandboxes tab. Each environment's `server.getConfig` capability gates a real
 //! `server.getSandboxInventory` read; the panel only displays the returned inventory.
 
-use super::components::{group, note_row, row, row_with_status, section, section_with_action};
-use super::devices_panel::widgets::{Variant, xs_button};
+use super::components::{
+    card, group, note_row, row, row_with_status, row_with_status_preview, section,
+    section_with_action,
+};
+use super::devices_panel::widgets::{Variant, spinner, xs_button};
 use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
@@ -11,11 +14,11 @@ use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings_labs::Environment;
 use crate::settings_sandboxes::{
     self as sandboxes, ConfigurationStatus, Execution, GuestState, InventoryState,
-    SandboxInventory, WorkspaceReservation,
+    InventorySummary, SandboxInventory, WorkspaceReservation,
 };
 use crate::status::CallEvent;
 use crate::usage_data::{Zone, format_date_time_medium};
-use gpui::{AnyElement, IntoElement, ParentElement, Render, Styled, Subscription, div};
+use gpui::{AnyElement, ElementId, IntoElement, ParentElement, Render, Styled, Subscription, div};
 use std::collections::HashSet;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,6 +27,7 @@ enum Support {
     Unknown,
     Checking,
     Supported,
+    Refreshing,
     Unsupported,
     Denied,
     Failed(String),
@@ -61,8 +65,18 @@ pub struct SandboxesPanel {
     wide: bool,
     zone: Zone,
     loads: std::collections::HashMap<String, Load>,
+    pools_open: HashSet<String>,
+    details_open: HashSet<(String, String)>,
+    focused_environment: Option<String>,
     _scope_subscription: Subscription,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum SandboxesEvent {
+    OpenEnvironments,
+}
+
+impl gpui::EventEmitter<SandboxesEvent> for SandboxesPanel {}
 
 impl SandboxesPanel {
     pub fn new(actions: ActionSender, scope: Entity<ScopeBar>, cx: &mut Context<Self>) -> Self {
@@ -74,6 +88,9 @@ impl SandboxesPanel {
             wide: true,
             zone: Zone::detect(),
             loads: std::collections::HashMap::new(),
+            pools_open: HashSet::new(),
+            details_open: HashSet::new(),
+            focused_environment: None,
             _scope_subscription: subscription,
         }
     }
@@ -85,6 +102,9 @@ impl SandboxesPanel {
         }
         self.active = active;
         self.loads.clear();
+        self.pools_open.clear();
+        self.details_open.clear();
+        self.focused_environment = None;
         if active {
             self.sync_environments(cx);
         } else {
@@ -149,6 +169,53 @@ impl SandboxesPanel {
         cx.notify();
     }
 
+    pub(super) fn environment_summary(
+        &self,
+        environment: &str,
+        cx: &App,
+    ) -> Option<InventorySummary> {
+        let environment = self
+            .scope
+            .read(cx)
+            .data()
+            .environments
+            .iter()
+            .find(|candidate| candidate.id == environment)?;
+        self.environment_summary_for(environment)
+    }
+
+    fn environment_summary_for(&self, environment: &Environment) -> Option<InventorySummary> {
+        if !environment.connected
+            || !environment
+                .permission
+                .grants(ScopeRequirement::OrchestrationRead)
+        {
+            return None;
+        }
+        let load = self.loads.get(&environment.id)?;
+        match self.view(environment, Some(load)) {
+            View::Ready(inventory) if !inventory.summary_hidden() => Some(inventory.summary()),
+            View::Error(_) => Some(InventorySummary::Unavailable),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_inventory_for_test(
+        &mut self,
+        environment: &str,
+        inventory: SandboxInventory,
+    ) {
+        let load = self.loads.entry(environment.to_owned()).or_default();
+        load.support = Support::Supported;
+        load.inventory = InventoryState::Ready(inventory);
+    }
+
+    pub(super) fn reveal_environment(&mut self, environment: &str, cx: &mut Context<Self>) {
+        self.focused_environment = Some(environment.to_owned());
+        cx.notify();
+    }
+
     fn ensure_config(&mut self, environment: &Environment) {
         if !environment
             .permission
@@ -157,7 +224,8 @@ impl SandboxesPanel {
             return;
         }
         if self.loads.get(&environment.id).is_some_and(|load| {
-            load.config_request.is_some() || !matches!(load.support, Support::Unknown)
+            load.config_request.is_some()
+                || !matches!(load.support, Support::Unknown | Support::Refreshing)
         }) {
             return;
         }
@@ -181,7 +249,9 @@ impl SandboxesPanel {
         let load = self.loads.entry(environment.id.clone()).or_default();
         if sender.try_send(action).is_ok() {
             load.config_request = Some(token);
-            load.support = Support::Checking;
+            if load.support != Support::Refreshing {
+                load.support = Support::Checking;
+            }
         } else {
             load.support = Support::Failed("The environment is not connected.".to_owned());
         }
@@ -262,10 +332,19 @@ impl SandboxesPanel {
             return;
         }
         if let Some(load) = self.loads.get_mut(environment) {
+            let keep_inventory = matches!(load.inventory, InventoryState::Ready(_));
             load.config_request = None;
             load.inventory_request = None;
-            load.support = Support::Unknown;
-            load.inventory = InventoryState::Idle;
+            load.support = if keep_inventory
+                || matches!(load.support, Support::Supported | Support::Refreshing)
+            {
+                Support::Refreshing
+            } else {
+                Support::Unknown
+            };
+            if !keep_inventory {
+                load.inventory = InventoryState::Idle;
+            }
         }
         self.sync_environments(cx);
     }
@@ -318,12 +397,15 @@ impl SandboxesPanel {
                     }
                 }
                 CallEvent::Failed(message) => {
-                    load.support = if sandboxes::permission_denied(&message) {
+                    let denied = sandboxes::permission_denied(&message);
+                    load.support = if denied {
                         Support::Denied
                     } else {
                         Support::Failed(message)
                     };
-                    load.inventory = InventoryState::Idle;
+                    if denied || !matches!(load.inventory, InventoryState::Ready(_)) {
+                        load.inventory = InventoryState::Idle;
+                    }
                     load.inventory_request = None;
                 }
                 CallEvent::Progress(_) => {}
@@ -376,19 +458,16 @@ impl SandboxesPanel {
         let Some(load) = load else {
             return View::CheckingAccess;
         };
-        if let InventoryState::Ready(inventory) = &load.inventory {
-            return View::Ready(inventory);
-        }
         match &load.support {
             Support::Denied => View::PermissionRequired,
             Support::Unsupported => View::Unsupported,
+            Support::Unknown | Support::Checking => View::CheckingAccess,
             Support::Failed(message) => View::Error(message),
-            Support::Supported => match &load.inventory {
+            Support::Supported | Support::Refreshing => match &load.inventory {
+                InventoryState::Ready(inventory) => View::Ready(inventory),
                 InventoryState::Failed(message) => View::Error(message),
                 InventoryState::Idle | InventoryState::Loading => View::Loading,
-                InventoryState::Ready(_) => unreachable!("ready inventory returned above"),
             },
-            Support::Unknown | Support::Checking => View::CheckingAccess,
         }
     }
 
@@ -398,26 +477,40 @@ impl SandboxesPanel {
         load: Option<&Load>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !environment.connected {
+        if !environment.connected
+            || !environment
+                .permission
+                .grants(ScopeRequirement::OrchestrationRead)
+        {
+            return None;
+        }
+        if load.is_some_and(|load| {
+            matches!(
+                load.support,
+                Support::Unknown | Support::Checking | Support::Unsupported | Support::Denied
+            )
+        }) {
             return None;
         }
         let pending = load.is_some_and(Load::pending);
-        let enabled = environment
-            .permission
-            .grants(ScopeRequirement::OrchestrationRead)
-            && !pending;
         let id = environment.id.clone();
         let view = cx.entity();
+        let selector = format!("sandbox-refresh-{}", environment.id);
         Some(
             xs_button(
                 format!("sandbox-refresh-{}", environment.id),
                 Variant::GhostMuted,
-                enabled,
+                !pending,
                 cx,
             )
-            .child(Icon::new(Icons::RefreshCw).size_3p5())
-            .child(if pending { "Refreshing" } else { "Refresh" })
-            .when(enabled, |button| {
+            .child(if pending {
+                spinner(12., Tokens::of(cx).muted_foreground)
+            } else {
+                Icon::new(Icons::RefreshCw).size_3p5().into_any_element()
+            })
+            .child("Refresh")
+            .debug_selector(move || selector.clone())
+            .when(!pending, |button| {
                 button.on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.refresh(&id, cx));
                 })
@@ -434,98 +527,138 @@ impl SandboxesPanel {
     ) -> Vec<AnyElement> {
         let load = self.loads.get(&environment.id);
         let view = self.view(environment, load);
-        let refresh = self.refresh_control(environment, load, cx);
-        let mut rows = Vec::new();
-        match view {
-            View::Offline => rows.push(
-                row(
-                    "Environment offline",
-                    "Connect this environment to view its sandbox inventory.",
-                    None,
-                    div().into_any_element(),
-                    self.wide,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            View::CheckingAccess => rows.push(
-                row(
-                    "Checking access…",
-                    "Reading this environment's sandbox capability.",
-                    None,
-                    div().into_any_element(),
-                    self.wide,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            View::PermissionRequired => rows.push(
-                row(
-                    "Permission required",
-                    "Pair this connection with permission to view threads to see its sandboxes.",
-                    None,
-                    div().into_any_element(),
-                    self.wide,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            View::Unsupported => rows.push(
-                row(
-                    "Sandbox inventory unavailable",
-                    "Update T3 Code on this environment to view its sandboxes.",
-                    None,
-                    div().into_any_element(),
-                    self.wide,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            View::Loading => rows.push(
-                row(
-                    "Loading sandboxes…",
-                    "Reading workspace pools and reservations.",
-                    None,
-                    div().into_any_element(),
-                    self.wide,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            View::Error(message) => rows.push(
-                row(
-                    "Could not load sandbox inventory",
-                    message.to_owned(),
-                    None,
-                    div().into_any_element(),
-                    self.wide,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            View::Ready(inventory) => {
-                rows.push(
-                    row(
-                        "Sandbox inventory",
-                        inventory.summary(),
-                        None,
-                        div().into_any_element(),
-                        self.wide,
+        let actions = self.refresh_control(environment, load, cx).map(|refresh| {
+            h_flex()
+                .gap_1()
+                .child(
+                    xs_button(
+                        format!("sandbox-environments-{}", environment.id),
+                        Variant::GhostMuted,
+                        true,
                         cx,
                     )
-                    .into_any_element(),
-                );
-                if inventory.configuration_status == ConfigurationStatus::Error {
-                    rows.push(
-                        row(
-                            "Configuration needs attention",
-                            "The environment could not read its workspace pool configuration. Existing workspace reservations are shown below.",
+                    .child("Environments")
+                    .child(Icon::new(Icons::ArrowUpRight).size_3p5())
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(SandboxesEvent::OpenEnvironments);
+                    })),
+                )
+                .child(refresh)
+                .into_any_element()
+        });
+        let mut rows = Vec::new();
+        match view {
+            View::Offline => {
+                let selector = format!("sandbox-offline-{}", environment.id);
+                rows.push(
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .child(row(
+                            "Environment offline",
+                            "Connect this environment to view its sandbox inventory.",
                             None,
                             div().into_any_element(),
                             self.wide,
                             cx,
-                        )
+                        ))
                         .into_any_element(),
+                );
+            }
+            View::CheckingAccess => {
+                let selector = format!("sandbox-checking-{}", environment.id);
+                rows.push(
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .child(row(
+                            "Checking access…",
+                            "Reading this environment's sandbox capability.",
+                            None,
+                            div().into_any_element(),
+                            self.wide,
+                            cx,
+                        ))
+                        .into_any_element(),
+                );
+            }
+            View::PermissionRequired => {
+                let selector = format!("sandbox-permission-{}", environment.id);
+                rows.push(
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .child(row(
+                            "Permission required",
+                            "Pair this connection with permission to view threads to see its sandboxes.",
+                            None,
+                            div().into_any_element(),
+                            self.wide,
+                            cx,
+                        ))
+                        .into_any_element(),
+                );
+            }
+            View::Unsupported => {
+                let selector = format!("sandbox-unsupported-{}", environment.id);
+                rows.push(
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .child(row(
+                            "Sandbox inventory unavailable",
+                            "Update T3 Code on this environment to view its sandboxes.",
+                            None,
+                            div().into_any_element(),
+                            self.wide,
+                            cx,
+                        ))
+                        .into_any_element(),
+                );
+            }
+            View::Loading => {
+                let selector = format!("sandbox-loading-{}", environment.id);
+                rows.push(
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .child(row(
+                            "Loading sandboxes…",
+                            "Reading workspace pools and reservations.",
+                            None,
+                            div().into_any_element(),
+                            self.wide,
+                            cx,
+                        ))
+                        .into_any_element(),
+                );
+            }
+            View::Error(message) => {
+                let selector = format!("sandbox-inventory-error-{}", environment.id);
+                rows.push(
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .child(row(
+                            "Could not load sandbox inventory",
+                            message.to_owned(),
+                            None,
+                            div().into_any_element(),
+                            self.wide,
+                            cx,
+                        ))
+                        .into_any_element(),
+                );
+            }
+            View::Ready(inventory) => {
+                if inventory.configuration_status == ConfigurationStatus::Error {
+                    let selector = format!("sandbox-configuration-error-{}", environment.id);
+                    rows.push(
+                        div()
+                            .debug_selector(move || selector.clone())
+                            .child(row(
+                                "Configuration needs attention",
+                                "The environment could not read its workspace pool configuration. Existing workspace reservations are shown below.",
+                                None,
+                                div().into_any_element(),
+                                self.wide,
+                                cx,
+                            ))
+                            .into_any_element(),
                     );
                 }
                 if inventory.workspaces.is_empty() {
@@ -536,23 +669,26 @@ impl SandboxesPanel {
                     } else {
                         "Reserved workspaces appear here when a thread uses a workspace pool."
                     };
+                    let selector = format!("sandbox-no-reservations-{}", environment.id);
                     rows.push(
-                        row(
-                            "No workspace reservations.",
-                            description,
-                            None,
-                            div().into_any_element(),
-                            self.wide,
-                            cx,
-                        )
-                        .into_any_element(),
+                        div()
+                            .debug_selector(move || selector.clone())
+                            .child(row(
+                                "No workspace reservations.",
+                                description,
+                                None,
+                                div().into_any_element(),
+                                self.wide,
+                                cx,
+                            ))
+                            .into_any_element(),
                     );
                 } else {
                     rows.extend(
                         inventory
                             .workspaces
                             .iter()
-                            .map(|workspace| self.workspace_row(workspace, zone, cx)),
+                            .map(|workspace| self.workspace_row(environment, workspace, zone, cx)),
                     );
                 }
                 rows.push(
@@ -568,7 +704,7 @@ impl SandboxesPanel {
         let mut sections = vec![
             section_with_action(
                 format!("Managed by {}", environment.label),
-                refresh,
+                actions,
                 group(rows, cx),
             )
             .into_any_element(),
@@ -583,26 +719,44 @@ impl SandboxesPanel {
         &self,
         environment: &Environment,
         inventory: &SandboxInventory,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let open = self.pools_open.contains(&environment.id);
+        let host_selector = format!("sandbox-pool-host-{}", environment.id);
         let mut rows = vec![
-            row(
-                "Host-managed configuration",
-                "Pool configuration is managed on the host. Restart the environment after changing it.",
-                None,
-                div().into_any_element(),
-                self.wide,
-                cx,
-            )
-            .into_any_element(),
+            div()
+                .debug_selector(move || host_selector.clone())
+                .child(row(
+                    "Host-managed configuration",
+                    "Pool configuration is managed on the host. Restart the environment after changing it.",
+                    None,
+                    div().into_any_element(),
+                    self.wide,
+                    cx,
+                ))
+                .into_any_element(),
         ];
         if inventory.configuration_status == ConfigurationStatus::Unsupported {
+            let selector = format!("sandbox-pool-unsupported-{}", environment.id);
             rows.push(
-                note_row("Managed workspaces are unavailable on this host", false, cx)
+                div()
+                    .debug_selector(move || selector.clone())
+                    .child(note_row(
+                        "Managed workspaces are unavailable on this host",
+                        false,
+                        cx,
+                    ))
                     .into_any_element(),
             );
         } else if inventory.projects.is_empty() {
-            rows.push(note_row("No workspace pools configured", false, cx).into_any_element());
+            let selector = format!("sandbox-pool-empty-{}", environment.id);
+            rows.push(
+                div()
+                    .debug_selector(move || selector.clone())
+                    .child(note_row("No workspace pools configured", false, cx))
+                    .into_any_element(),
+            );
         } else {
             for project in &inventory.projects {
                 let mut details = vec![
@@ -612,51 +766,109 @@ impl SandboxesPanel {
                 if let Some(profile) = &project.profile {
                     details.push(format!("Sandbox connection profile: {profile}"));
                 }
-                if let Some(provider) = &project.provider_instance_id {
-                    details.push(format!("Provider: {provider}"));
-                }
+                let selector = format!("sandbox-pool-row-{}-{}", environment.id, rows.len());
                 rows.push(
-                    row_with_status(
-                        project.repository.clone(),
-                        format!(
-                            "{} · {} slot{}",
-                            project.execution.label(),
-                            project.slot_count,
-                            if project.slot_count == 1 { "" } else { "s" }
-                        ),
-                        Some(details.join(" · ").into()),
-                        div().into_any_element(),
-                        self.wide,
-                        cx,
-                    )
-                    .into_any_element(),
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .child(row_with_status(
+                            project.repository.clone(),
+                            format!(
+                                "{} · {} slot{}",
+                                project.execution.label(),
+                                project.slot_count,
+                                if project.slot_count == 1 { "" } else { "s" }
+                            ),
+                            Some(details.join(" · ").into()),
+                            div().into_any_element(),
+                            self.wide,
+                            cx,
+                        ))
+                        .into_any_element(),
                 );
             }
         }
         let count = inventory.pool_count();
-        section_with_action(
-            format!("Workspace pools managed by {}", environment.label),
-            Some(
+        let id = environment.id.clone();
+        let toggle = cx.listener(move |this, _, _, cx| this.toggle_pool(&id, cx));
+        let chevron = Icon::new(Icons::ChevronRight)
+            .size(px(16.))
+            .text_color(theme.muted_foreground);
+        let chevron = if open {
+            chevron.rotate(gpui::percentage(0.25))
+        } else {
+            chevron
+        };
+        let selector = format!("sandbox-pools-toggle-{}", environment.id);
+        let header = h_flex()
+            .id(ElementId::Name(
+                format!("sandbox-pools-{}", environment.id).into(),
+            ))
+            .min_h(px(44.))
+            .items_center()
+            .gap_2()
+            .px_3()
+            .cursor_pointer()
+            .on_click(toggle)
+            .debug_selector(move || selector.clone())
+            .child(chevron)
+            .child(
                 div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("Workspace pools managed by {}", environment.label)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
                     .text_xs()
-                    .text_color(Tokens::of(cx).muted_foreground)
-                    .child(format!("{count} pool{}", if count == 1 { "" } else { "s" }))
-                    .into_any_element(),
-            ),
-            group(rows, cx),
-        )
-        .into_any_element()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{count} pool{}", if count == 1 { "" } else { "s" })),
+            );
+        let divider = theme.border.opacity(0.5);
+        let mut body = v_flex().border_t_1().border_color(divider);
+        for (index, row) in rows.into_iter().enumerate() {
+            if index > 0 {
+                body = body.child(div().h(px(1.)).w_full().bg(divider));
+            }
+            body = body.child(row);
+        }
+        card(cx)
+            .child(header)
+            .when(open, |card| card.child(body))
+            .into_any_element()
     }
 
-    fn workspace_row(&self, workspace: &WorkspaceReservation, zone: &Zone, cx: &App) -> AnyElement {
-        let title = if workspace.repository.trim().is_empty() {
-            match workspace.execution {
-                Execution::DarwinVm => "Sandbox workspace",
-                Execution::Host => "Managed workspace",
-            }
-            .to_owned()
-        } else {
-            workspace.repository.clone()
+    fn toggle_pool(&mut self, environment: &str, cx: &mut Context<Self>) {
+        if !self.pools_open.remove(environment) {
+            self.pools_open.insert(environment.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn toggle_reservation_details(
+        &mut self,
+        environment: &str,
+        thread: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (environment.to_owned(), thread.to_owned());
+        if !self.details_open.remove(&key) {
+            self.details_open.insert(key);
+        }
+        cx.notify();
+    }
+
+    fn workspace_row(
+        &self,
+        environment: &Environment,
+        workspace: &WorkspaceReservation,
+        zone: &Zone,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = match workspace.execution {
+            Execution::DarwinVm => "Sandbox workspace",
+            Execution::Host => "Managed workspace",
         };
         let mut state = match workspace.guest_state {
             None => "Reserved".to_owned(),
@@ -670,30 +882,107 @@ impl SandboxesPanel {
             state.push_str(" · Lease expired");
         }
         state.push_str(" · Execution host: Not reported");
-        let mut details = vec![state, format!("Project: {}", workspace.project_root)];
-        if let Some(path) = &workspace.path {
-            details.push(format!("Path: {path}"));
-        }
-        if let Some(lease) = &workspace.lease_id {
-            details.push(format!("Lease: {lease}"));
-        }
-        if let Some(deadline) = workspace.deadline_ms {
-            let label = i64::try_from(deadline).map_or_else(
+        let key = (environment.id.clone(), workspace.thread_id.clone());
+        let open = self.details_open.contains(&key);
+        let deadline = workspace.deadline_ms.map(|deadline| {
+            i64::try_from(deadline).map_or_else(
                 |_| deadline.to_string(),
                 |deadline| format_date_time_medium(deadline, zone),
+            )
+        });
+        let theme = Tokens::of(cx);
+        let id = environment.id.clone();
+        let thread = workspace.thread_id.clone();
+        let toggle =
+            cx.listener(move |this, _, _, cx| this.toggle_reservation_details(&id, &thread, cx));
+        let chevron = Icon::new(Icons::ChevronRight).size(px(12.));
+        let chevron = if open {
+            chevron.rotate(gpui::percentage(0.25))
+        } else {
+            chevron
+        };
+        let selector = format!(
+            "sandbox-reservation-details-{}-{}",
+            environment.id, workspace.thread_id
+        );
+        let details_button = xs_button(
+            format!(
+                "sandbox-reservation-details-{}-{}",
+                environment.id, workspace.thread_id
+            ),
+            Variant::GhostMuted,
+            true,
+            cx,
+        )
+        .child(chevron)
+        .child("Details")
+        .debug_selector(move || selector.clone())
+        .on_click(toggle);
+        let mut content = v_flex().child(
+            h_flex()
+                .min_h(px(32.))
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .children(deadline.map(|deadline| format!("Lease deadline: {deadline}"))),
+                )
+                .child(details_button),
+        );
+        if open {
+            let mut details = vec![
+                ("Managing environment", environment.label.clone(), false),
+                ("Repository", workspace.repository.clone(), false),
+                ("Project", workspace.project_root.clone(), true),
+            ];
+            if let Some(path) = &workspace.path {
+                details.push(("Workspace", path.clone(), true));
+            }
+            let selector = format!(
+                "sandbox-reservation-details-open-{}-{}",
+                environment.id, workspace.thread_id
             );
-            details.push(format!("Lease deadline: {label}"));
+            content = content.child(
+                v_flex()
+                    .debug_selector(move || selector.clone())
+                    .gap_2()
+                    .pb_3()
+                    .text_xs()
+                    .children(details.into_iter().map(|(label, value, mono)| {
+                        h_flex()
+                            .items_start()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .w(px(152.))
+                                    .flex_shrink_0()
+                                    .text_color(theme.muted_foreground)
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .when(mono, |value| value.font_family("monospace"))
+                                    .child(value),
+                            )
+                    })),
+            );
         }
-        row_with_status(
+        row_with_status_preview(
             title,
             format!(
-                "{} · {} · thread {}",
-                workspace.execution.label(),
+                "{} · {} · {}",
+                workspace.repository,
                 workspace.branch,
-                workspace.thread_id
+                workspace.execution.label()
             ),
-            Some(details.join(" · ").into()),
+            Some(state.into()),
             div().into_any_element(),
+            content.into_any_element(),
             self.wide,
             cx,
         )
@@ -703,7 +992,8 @@ impl SandboxesPanel {
 
 impl Render for SandboxesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let environments = self.scope.read(cx).data().environments.clone();
+        let data = self.scope.read(cx).data().clone();
+        let environments = data.environments;
         let mut content = vec![
             note_row(
                 "Each T3 environment manages its own workspace pools and thread sandboxes. Connecting to a remote environment shows the sandboxes it manages.",
@@ -712,30 +1002,71 @@ impl Render for SandboxesPanel {
             )
             .into_any_element(),
         ];
-        if environments.is_empty() {
+        if !data.ready {
             content.push(
-                section(
-                    "Environments",
-                    group(
-                        vec![
-                            row(
-                                "No environments connected",
-                                "Connect an environment to see its sandboxes.",
-                                None,
-                                div().into_any_element(),
-                                self.wide,
-                                cx,
-                            )
-                            .into_any_element(),
-                        ],
-                        cx,
-                    ),
-                )
-                .into_any_element(),
+                div()
+                    .debug_selector(|| "sandbox-environments-loading".to_owned())
+                    .child(section(
+                        "Environments",
+                        group(
+                            vec![
+                                row(
+                                    "Loading environments…",
+                                    "",
+                                    None,
+                                    div().into_any_element(),
+                                    self.wide,
+                                    cx,
+                                )
+                                .into_any_element(),
+                            ],
+                            cx,
+                        ),
+                    ))
+                    .into_any_element(),
+            );
+        } else if environments.is_empty() {
+            let open = xs_button("sandboxes-open-environments", Variant::Outline, true, cx)
+                .child("Environments")
+                .debug_selector(|| "sandboxes-open-environments".to_owned())
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(SandboxesEvent::OpenEnvironments);
+                }));
+            content.push(
+                div()
+                    .debug_selector(|| "sandbox-environments-empty".to_owned())
+                    .child(section(
+                        "No environments connected",
+                        group(
+                            vec![
+                                row(
+                                    "Connect an environment to see its sandboxes",
+                                    "",
+                                    None,
+                                    open.into_any_element(),
+                                    self.wide,
+                                    cx,
+                                )
+                                .into_any_element(),
+                            ],
+                            cx,
+                        ),
+                    ))
+                    .into_any_element(),
             );
         } else {
             for environment in &environments {
-                content.extend(self.render_environment(environment, &self.zone, cx));
+                let mut section =
+                    v_flex()
+                        .gap_8()
+                        .children(self.render_environment(environment, &self.zone, cx));
+                if self.focused_environment.as_deref() == Some(environment.id.as_str()) {
+                    section = section
+                        .rounded(px(12.))
+                        .bg(Tokens::of(cx).accent.opacity(0.35))
+                        .p_2();
+                }
+                content.push(section.into_any_element());
             }
         }
         v_flex().w_full().gap_8().children(content)
@@ -750,6 +1081,7 @@ mod tests {
 
     fn scope(connected: bool, permission: PermissionState) -> ScopeData {
         ScopeData {
+            ready: true,
             environments: vec![Environment {
                 id: "primary".to_owned(),
                 label: "Primary".to_owned(),
@@ -786,6 +1118,110 @@ mod tests {
             panel.update(cx, |panel, cx| panel.set_active(true, cx));
         });
         (panel, calls, cx)
+    }
+
+    fn config(supported: bool) -> serde_json::Value {
+        serde_json::json!({
+            "environment": {"capabilities": {"sandboxInventory": supported}}
+        })
+    }
+
+    fn inventory_value(thread: &str, repository: &str) -> serde_json::Value {
+        serde_json::json!({
+            "configured": true,
+            "configurationStatus": "ready",
+            "projects": [{
+                "projectRoot": "/work/app",
+                "repository": repository,
+                "poolRoot": "/pools/app",
+                "slotCount": 3,
+                "execution": "darwin_vm",
+                "profile": "sandbox",
+                "providerInstanceId": "codex-1"
+            }],
+            "workspaces": [{
+                "threadId": thread,
+                "projectRoot": "/work/app",
+                "repository": repository,
+                "branch": "feature/sandboxes",
+                "path": "/pools/app/slot-1",
+                "execution": "darwin_vm",
+                "guestState": "ready",
+                "leaseId": "lease-1",
+                "deadlineMs": 1_700_000_000_000u64,
+                "expired": false
+            }]
+        })
+    }
+
+    fn inventory(thread: &str, repository: &str) -> SandboxInventory {
+        SandboxInventory::decode(inventory_value(thread, repository)).expect("inventory")
+    }
+
+    fn expect_config(calls: &async_channel::Receiver<Action>) -> u64 {
+        match calls.try_recv().expect("config call") {
+            Action::Call {
+                token,
+                call: Call::GetConfig,
+                ..
+            } => token,
+            other => panic!("expected server.getConfig, got {other:?}"),
+        }
+    }
+
+    fn expect_inventory(calls: &async_channel::Receiver<Action>) -> u64 {
+        match calls.try_recv().expect("inventory call") {
+            Action::Call {
+                token,
+                call: Call::GetSandboxInventory,
+                ..
+            } => token,
+            other => panic!("expected server.getSandboxInventory, got {other:?}"),
+        }
+    }
+
+    fn settle(
+        panel: &gpui::Entity<SandboxesPanel>,
+        cx: &mut gpui::VisualTestContext,
+        token: u64,
+        event: CallEvent,
+    ) {
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.on_call(token, event, cx)));
+    }
+
+    fn seed(
+        panel: &gpui::Entity<SandboxesPanel>,
+        cx: &mut gpui::VisualTestContext,
+        support: Support,
+        inventory: InventoryState,
+    ) {
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                let load = panel.loads.get_mut("primary").expect("primary load");
+                load.support = support;
+                load.inventory = inventory;
+                cx.notify();
+            });
+        });
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
     }
 
     #[gpui::test]
@@ -868,5 +1304,343 @@ mod tests {
             }
         });
         assert_eq!(view, "offline");
+    }
+
+    #[gpui::test]
+    fn summary_visibility_follows_support_configuration_and_errors(cx: &mut gpui::TestAppContext) {
+        let data = scope(
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        let (panel, _calls, cx) = panel(cx, data);
+
+        seed(
+            &panel,
+            cx,
+            Support::Supported,
+            InventoryState::Ready(SandboxInventory {
+                configured: false,
+                configuration_status: ConfigurationStatus::NotConfigured,
+                projects: Vec::new(),
+                workspaces: Vec::new(),
+            }),
+        );
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).environment_summary("primary", cx)),
+            None
+        );
+
+        seed(
+            &panel,
+            cx,
+            Support::Supported,
+            InventoryState::Ready(SandboxInventory {
+                configured: true,
+                configuration_status: ConfigurationStatus::Error,
+                projects: Vec::new(),
+                workspaces: Vec::new(),
+            }),
+        );
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).environment_summary("primary", cx)),
+            Some(InventorySummary::ConfigurationError)
+        );
+
+        seed(
+            &panel,
+            cx,
+            Support::Supported,
+            InventoryState::Failed("Could not read sandbox workspace reservations.".to_owned()),
+        );
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).environment_summary("primary", cx)),
+            Some(InventorySummary::Unavailable)
+        );
+    }
+
+    #[gpui::test]
+    fn refresh_preserves_ready_rows_and_ignores_the_previous_request(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let data = scope(
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        let (panel, calls, cx) = panel(cx, data);
+        let first_config = expect_config(&calls);
+        settle(&panel, cx, first_config, CallEvent::Done(config(true)));
+        let first_inventory = expect_inventory(&calls);
+        settle(
+            &panel,
+            cx,
+            first_inventory,
+            CallEvent::Done(inventory_value("thread-before", "before")),
+        );
+
+        click(cx, "sandbox-refresh-primary");
+        let second_config = expect_config(&calls);
+        assert_ne!(first_config, second_config);
+        assert!(matches!(
+            cx.update(|_, cx| panel.read(cx).loads["primary"].inventory.clone()),
+            InventoryState::Ready(_)
+        ));
+
+        settle(
+            &panel,
+            cx,
+            first_inventory,
+            CallEvent::Done(inventory_value("stale-thread", "stale")),
+        );
+        assert!(matches!(
+            cx.update(|_, cx| panel.read(cx).loads["primary"].inventory.clone()),
+            InventoryState::Ready(ref inventory) if inventory.workspaces[0].thread_id == "thread-before"
+        ));
+
+        settle(&panel, cx, second_config, CallEvent::Done(config(true)));
+        let second_inventory = expect_inventory(&calls);
+        assert_ne!(first_inventory, second_inventory);
+        settle(
+            &panel,
+            cx,
+            second_inventory,
+            CallEvent::Done(inventory_value("thread-after", "after")),
+        );
+        assert!(matches!(
+            cx.update(|_, cx| panel.read(cx).loads["primary"].inventory.clone()),
+            InventoryState::Ready(ref inventory) if inventory.workspaces[0].thread_id == "thread-after"
+        ));
+
+        click(cx, "sandbox-refresh-primary");
+        let third_config = expect_config(&calls);
+        settle(
+            &panel,
+            cx,
+            third_config,
+            CallEvent::Failed("Could not refresh settings.".to_owned()),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("sandbox-inventory-error-primary").is_some());
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).environment_summary("primary", cx)),
+            Some(InventorySummary::Unavailable)
+        );
+    }
+
+    #[gpui::test]
+    fn folded_pools_and_reservation_details_toggle_from_native_clicks(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let data = scope(
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        let (panel, _calls, cx) = panel(cx, data);
+        seed(
+            &panel,
+            cx,
+            Support::Supported,
+            InventoryState::Ready(inventory("thread-1", "example")),
+        );
+
+        draw(cx);
+        assert!(cx.debug_bounds("sandbox-pools-toggle-primary").is_some());
+        assert!(cx.debug_bounds("sandbox-pool-row-primary-1").is_none());
+        click(cx, "sandbox-pools-toggle-primary");
+        assert!(cx.update(|_, cx| panel.read(cx).pools_open.contains("primary")));
+        assert!(cx.debug_bounds("sandbox-pool-row-primary-1").is_some());
+        assert!(cx.debug_bounds("sandbox-pool-host-primary").is_some());
+        click(cx, "sandbox-pools-toggle-primary");
+        assert!(cx.debug_bounds("sandbox-pool-row-primary-1").is_none());
+
+        assert!(cx.update(|_, cx| panel.read(cx).details_open.is_empty()));
+        click(cx, "sandbox-reservation-details-primary-thread-1");
+        assert!(cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .details_open
+                .contains(&("primary".to_owned(), "thread-1".to_owned()))
+        }));
+        assert!(
+            cx.debug_bounds("sandbox-reservation-details-open-primary-thread-1")
+                .is_some()
+        );
+        click(cx, "sandbox-reservation-details-primary-thread-1");
+        assert!(
+            cx.debug_bounds("sandbox-reservation-details-open-primary-thread-1")
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn unsupported_and_failed_inventory_have_their_own_rows_and_refresh_rules(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let data = scope(
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        let environment = data.environments[0].clone();
+        let (panel, calls, cx) = panel(cx, data);
+        let token = expect_config(&calls);
+        settle(&panel, cx, token, CallEvent::Done(config(false)));
+
+        let (view, refresh) = cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                let load = panel.loads.get("primary");
+                let view = match panel.view(&environment, load) {
+                    View::Unsupported => "unsupported",
+                    _ => "other",
+                };
+                let refresh = panel.refresh_control(&environment, load, cx).is_some();
+                (view, refresh)
+            })
+        });
+        assert_eq!(view, "unsupported");
+        assert!(!refresh);
+
+        seed(
+            &panel,
+            cx,
+            Support::Supported,
+            InventoryState::Failed("Could not read sandbox workspace reservations.".to_owned()),
+        );
+        let (view, refresh) = cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                let load = panel.loads.get("primary");
+                let view = match panel.view(&environment, load) {
+                    View::Error(_) => "error",
+                    _ => "other",
+                };
+                let refresh = panel.refresh_control(&environment, load, cx).is_some();
+                (view, refresh)
+            })
+        });
+        assert_eq!(view, "error");
+        assert!(refresh);
+    }
+
+    #[gpui::test]
+    fn folded_pools_cover_empty_and_unsupported_configuration(cx: &mut gpui::TestAppContext) {
+        let data = scope(
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        let (panel, _calls, cx) = panel(cx, data);
+        seed(
+            &panel,
+            cx,
+            Support::Supported,
+            InventoryState::Ready(SandboxInventory {
+                configured: false,
+                configuration_status: ConfigurationStatus::NotConfigured,
+                projects: Vec::new(),
+                workspaces: Vec::new(),
+            }),
+        );
+        click(cx, "sandbox-pools-toggle-primary");
+        assert!(cx.debug_bounds("sandbox-pool-empty-primary").is_some());
+        assert!(cx.debug_bounds("sandbox-no-reservations-primary").is_some());
+
+        seed(
+            &panel,
+            cx,
+            Support::Supported,
+            InventoryState::Ready(SandboxInventory {
+                configured: true,
+                configuration_status: ConfigurationStatus::Unsupported,
+                projects: Vec::new(),
+                workspaces: Vec::new(),
+            }),
+        );
+        draw(cx);
+        assert!(
+            cx.debug_bounds("sandbox-pool-unsupported-primary")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("sandbox-pool-empty-primary").is_none());
+    }
+
+    #[gpui::test]
+    fn every_gating_and_empty_state_is_rendered(cx: &mut gpui::TestAppContext) {
+        let data = scope(
+            false,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        let (_panel_view, _calls, cx) = panel(cx, data);
+        draw(cx);
+        assert!(cx.debug_bounds("sandbox-offline-primary").is_some());
+
+        let data = scope(
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        let (panel_view, _calls, cx) = panel(cx, data);
+        for (support, inventory, selector) in [
+            (
+                Support::Checking,
+                InventoryState::Idle,
+                "sandbox-checking-primary",
+            ),
+            (
+                Support::Denied,
+                InventoryState::Idle,
+                "sandbox-permission-primary",
+            ),
+            (
+                Support::Unsupported,
+                InventoryState::Idle,
+                "sandbox-unsupported-primary",
+            ),
+            (
+                Support::Supported,
+                InventoryState::Loading,
+                "sandbox-loading-primary",
+            ),
+            (
+                Support::Supported,
+                InventoryState::Failed("no inventory".to_owned()),
+                "sandbox-inventory-error-primary",
+            ),
+        ] {
+            seed(&panel_view, cx, support, inventory);
+            draw(cx);
+            assert!(
+                cx.debug_bounds(selector).is_some(),
+                "{selector} should be painted"
+            );
+        }
+
+        seed(
+            &panel_view,
+            cx,
+            Support::Supported,
+            InventoryState::Ready(SandboxInventory {
+                configured: true,
+                configuration_status: ConfigurationStatus::Error,
+                projects: Vec::new(),
+                workspaces: Vec::new(),
+            }),
+        );
+        draw(cx);
+        assert!(
+            cx.debug_bounds("sandbox-configuration-error-primary")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("sandbox-no-reservations-primary").is_some());
+
+        let (_panel_view, _calls, cx) = panel(cx, ScopeData::default());
+        draw(cx);
+        assert!(cx.debug_bounds("sandbox-environments-loading").is_some());
+
+        let (_panel_view, _calls, cx) = panel(
+            cx,
+            ScopeData {
+                ready: true,
+                environments: Vec::new(),
+                projects: Vec::new(),
+            },
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("sandbox-environments-empty").is_some());
     }
 }

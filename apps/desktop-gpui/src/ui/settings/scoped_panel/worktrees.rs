@@ -568,6 +568,7 @@ mod tests {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(
                     ScopeData {
+                        ready: true,
                         environments: vec![Environment {
                             id: "primary".to_owned(),
                             label: "Primary".to_owned(),
@@ -740,6 +741,7 @@ mod tests {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(
                     ScopeData {
+                        ready: true,
                         environments: vec![Environment {
                             id: "primary".to_owned(),
                             label: "Primary".to_owned(),

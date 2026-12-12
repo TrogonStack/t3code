@@ -200,6 +200,28 @@ pub(super) fn row_with_status(
     row_with(title, description, None, control, None, status, wide, cx)
 }
 
+/// A `SettingsRow` with both `status` and `children`, as the sandbox reservation rows use.
+pub(super) fn row_with_status_preview(
+    title: impl IntoElement,
+    description: impl IntoElement,
+    status: Option<SharedString>,
+    control: AnyElement,
+    preview: AnyElement,
+    wide: bool,
+    cx: &App,
+) -> gpui::Div {
+    row_with(
+        title,
+        description,
+        None,
+        control,
+        Some(preview),
+        status,
+        wide,
+        cx,
+    )
+}
+
 /// A `SettingsRow` with both `status` and `resetAction` (the Continue threads row).
 pub(super) fn row_with_status_reset(
     title: impl IntoElement,

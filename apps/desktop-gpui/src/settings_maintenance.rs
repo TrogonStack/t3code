@@ -597,6 +597,7 @@ mod tests {
 
     fn data(environments: Vec<Environment>) -> ScopeData {
         ScopeData {
+            ready: true,
             environments,
             projects: vec![project("project", &["primary"])],
         }
