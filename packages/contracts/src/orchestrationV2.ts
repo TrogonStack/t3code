@@ -4654,6 +4654,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
+  stopCommand: "orchestration.stopCommand",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
   openProjectCoordinator: "orchestration.openProjectCoordinator",
@@ -5175,6 +5176,35 @@ export class OrchestrationV2ThreadLaunchError extends Schema.TaggedError<Orchest
   },
 ) {}
 
+export const OrchestrationV2StopCommandInput = Schema.Struct({
+  threadId: ThreadId,
+  itemId: TurnItemId,
+});
+export type OrchestrationV2StopCommandInput = typeof OrchestrationV2StopCommandInput.Type;
+
+export class OrchestrationV2StopCommandError extends Schema.TaggedError<OrchestrationV2StopCommandError>()(
+  "OrchestrationV2StopCommandError",
+  {
+    threadId: ThreadId,
+    itemId: TurnItemId,
+    reason: Schema.Literals(["not-running", "unsupported", "unavailable", "stop-failed"]),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "not-running":
+        return "This command is no longer running.";
+      case "unsupported":
+        return "This provider cannot stop a single command.";
+      case "unavailable":
+        return "This command has no live provider process.";
+      case "stop-failed":
+        return "Failed to stop the command.";
+    }
+  }
+}
+
 export const OrchestrationV2StopWorkflowInput = Schema.Struct({
   threadId: ThreadId,
   subagentId: NodeId,
@@ -5495,6 +5525,10 @@ export const OrchestrationV2RpcSchemas = {
   },
   stopWorkflow: {
     input: OrchestrationV2StopWorkflowInput,
+    output: Schema.Void,
+  },
+  stopCommand: {
+    input: OrchestrationV2StopCommandInput,
     output: Schema.Void,
   },
   forceStopThread: {

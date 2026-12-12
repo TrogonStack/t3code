@@ -9303,6 +9303,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ),
             );
           },
+          stopCommand: Effect.fn("CodexAdapterV2.stopCommand")(function* ({
+            providerThread,
+            nativeItemId,
+          }) {
+            const nativeThreadId = yield* getNativeThreadId(providerThread);
+            let processId: string | undefined;
+            for (const items of (yield* Ref.get(runningCommandItemsByTurn)).values()) {
+              processId = items.get(nativeItemId)?.processId ?? processId;
+            }
+            if (processId === undefined) {
+              return yield* toProtocolError("This Codex command has no process to stop yet.");
+            }
+            yield* terminateBackgroundTerminal(nativeThreadId, processId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CODEX_PROVIDER,
+                    detail: "Codex command stop request failed",
+                    cause,
+                  }),
+              ),
+            );
+          }),
           steerTurn: Effect.fn("CodexAdapterV2.steerTurn")(
             function* (turnInput) {
               const threadId = yield* getNativeThreadId(turnInput.providerThread);

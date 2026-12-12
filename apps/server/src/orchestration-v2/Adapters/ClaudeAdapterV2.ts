@@ -16954,6 +16954,32 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               Effect.onError(() => Effect.sync(() => workflowStopRequestedAt.delete(taskId))),
             );
           }),
+          stopCommand: Effect.fn("ClaudeAdapterV2.stopCommand")(function* ({
+            providerThread,
+            nativeItemId,
+          }) {
+            const liveQuery = yield* liveQueryForThread(providerThread);
+            const taskId = [...(yield* Ref.get(toolUseIdsByTaskId))].find(
+              ([, toolUseId]) => toolUseId === nativeItemId,
+            )?.[0];
+            if (taskId === undefined) {
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CLAUDE_PROVIDER,
+                detail: "No running command task belongs to this tool call",
+              });
+            }
+            yield* liveQuery.query.stopTask(taskId).pipe(
+              Effect.timeout("10 seconds"),
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: "Command stop request failed",
+                    cause,
+                  }),
+              ),
+            );
+          }),
           awaitBackgroundTasks: Effect.fn("ClaudeAdapterV2.awaitBackgroundTasks")(
             function* ({ providerThread, taskIds, awaited, needsUserAction }) {
               const requestedNativeThreadId = providerThread.nativeThreadRef?.nativeId;
