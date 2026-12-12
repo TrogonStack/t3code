@@ -92,6 +92,35 @@ pub async fn exchange_dpop_token(
     })
 }
 
+fn get_request(
+    client: &reqwest::Client,
+    http_base: &str,
+    session: &DpopSession,
+    path: &str,
+) -> Result<reqwest::RequestBuilder, AuthError> {
+    let url = format!("{}{path}", http_base.trim_end_matches('/'));
+    Ok(client
+        .get(&url)
+        .header("authorization", format!("DPoP {}", session.access_token))
+        .header(
+            "dpop",
+            proof(&session.key, "GET", &url, Some(&session.access_token))?,
+        ))
+}
+
+/// An authenticated GET on the environment. The proof names the exact URL and
+/// binds the access token, as the WebSocket ticket and relay requests do.
+pub async fn get(
+    client: &reqwest::Client,
+    http_base: &str,
+    session: &DpopSession,
+    path: &str,
+) -> Result<reqwest::Response, AuthError> {
+    Ok(get_request(client, http_base, session, path)?
+        .send()
+        .await?)
+}
+
 /// An RPC ticket bound to the key. A server without the `/:use` route answers 404 and gets the
 /// bare path, which needs its own proof because the proof names the path it signs.
 pub async fn issue_dpop_ws_ticket(
@@ -187,5 +216,43 @@ mod tests {
             connection_method: "relay",
         };
         assert!(!format!("{session:?}").contains("SECRET"));
+    }
+
+    #[test]
+    fn session_get_signs_the_exact_url_without_exposing_the_token() {
+        let session = DpopSession {
+            key: Arc::new(DpopKey::generate().unwrap()),
+            access_token: "SECRET".into(),
+            ws_base: None,
+            connection_method: "relay",
+        };
+        let client = reqwest::Client::new();
+        let request = get_request(
+            &client,
+            "https://env.example/",
+            &session,
+            "/api/auth/session",
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        assert_eq!(
+            request.url().as_str(),
+            "https://env.example/api/auth/session"
+        );
+        assert_eq!(
+            request.headers()["authorization"],
+            "DPoP SECRET",
+            "the request uses the DPoP scheme"
+        );
+        let proof = request.headers()["dpop"].to_str().unwrap();
+        assert!(!proof.contains("SECRET"));
+        let claims = payload(proof);
+        assert_eq!(claims["htm"], "GET");
+        assert_eq!(claims["htu"], "https://env.example/api/auth/session");
+        assert_eq!(
+            claims["ath"],
+            B64.encode(<sha2::Sha256 as sha2::Digest>::digest(b"SECRET"))
+        );
     }
 }

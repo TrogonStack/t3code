@@ -17,6 +17,7 @@ use crate::keybinding_rules::{
     filter_rows, group_rows, is_mac, pill_parts, record_input, target_payload, upsert_payload,
 };
 use crate::keybindings::{Keybindings, When};
+use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::status::CallEvent;
 use gpui::{
     Bounds, ElementId, Keystroke, MouseButton, MouseDownEvent, Subscription, canvas, deferred,
@@ -289,9 +290,23 @@ impl KeybindingsPanel {
             .is_some_and(|e| e.connected)
     }
 
+    fn primary_permission(&self, cx: &App) -> PermissionState {
+        self.scope
+            .read(cx)
+            .data()
+            .environments
+            .iter()
+            .find(|e| e.id == "primary")
+            .map(|e| e.permission.clone())
+            .unwrap_or_default()
+    }
+
     fn can_open_file(&self, cx: &App) -> bool {
         self.keybindings.path.is_some()
             && self.primary_connected(cx)
+            && self
+                .primary_permission(cx)
+                .grants(ScopeRequirement::OrchestrationOperate)
             && !self.installed_editors.is_empty()
     }
 
@@ -300,6 +315,12 @@ impl KeybindingsPanel {
             return;
         };
         if !self.primary_connected(cx) {
+            return;
+        }
+        if !self
+            .primary_permission(cx)
+            .grants(ScopeRequirement::OrchestrationOperate)
+        {
             return;
         }
         let Some(editor) =
@@ -1904,7 +1925,7 @@ mod tests {
     use crate::projects::MachineKind;
     use crate::settings_labs::{Environment, ScopeData};
 
-    fn scope(connected: bool) -> ScopeData {
+    fn scope(connected: bool, permission: PermissionState) -> ScopeData {
         ScopeData {
             environments: vec![Environment {
                 id: "primary".to_owned(),
@@ -1914,6 +1935,7 @@ mod tests {
                 machine: MachineKind::Desktop,
                 connected,
                 writable: true,
+                permission,
             }],
             projects: Vec::new(),
         }
@@ -1928,12 +1950,30 @@ mod tests {
         async_channel::Receiver<Action>,
         &'a mut gpui::VisualTestContext,
     ) {
+        panel_with_permission(
+            cx,
+            path,
+            editors,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        )
+    }
+
+    fn panel_with_permission<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        path: Option<&str>,
+        editors: &[&str],
+        permission: PermissionState,
+    ) -> (
+        gpui::Entity<KeybindingsPanel>,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
         let (panel, cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
-                bar.set_data(scope(true), cx);
+                bar.set_data(scope(true, permission), cx);
                 bar
             });
             KeybindingsPanel::new(actions.clone(), scope, window, cx)
@@ -2002,6 +2042,32 @@ mod tests {
     #[gpui::test]
     fn open_button_is_inert_without_a_config_path(cx: &mut gpui::TestAppContext) {
         let (_panel, calls, cx) = panel(cx, None, &["cursor"]);
+        click_open(cx);
+
+        assert!(calls.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn open_button_is_inert_when_operate_scope_is_denied(cx: &mut gpui::TestAppContext) {
+        let (_panel, calls, cx) = panel_with_permission(
+            cx,
+            Some("/home/user/.t3/keybindings.json"),
+            &["cursor"],
+            PermissionState::denied(),
+        );
+        click_open(cx);
+
+        assert!(calls.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn open_button_waits_while_operate_scope_is_unknown(cx: &mut gpui::TestAppContext) {
+        let (_panel, calls, cx) = panel_with_permission(
+            cx,
+            Some("/home/user/.t3/keybindings.json"),
+            &["cursor"],
+            PermissionState::Unknown,
+        );
         click_open(cx);
 
         assert!(calls.try_recv().is_err());

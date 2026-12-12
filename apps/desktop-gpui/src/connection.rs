@@ -1,10 +1,11 @@
 //! The authenticated RPC WebSocket: connect, keep alive, reconnect.
 
 use crate::asset_fetch::Fetcher;
-use crate::auth::{self, AuthError, Credential};
+use crate::auth::{self, AuthError, ConnectionAuth, Credential};
 use crate::details::VcsStatus;
 use crate::diff;
 use crate::keybindings::Keybindings;
+use crate::permissions::{self, PermissionState};
 use crate::projects::MachineKind;
 use crate::providers::Catalog;
 use crate::rpc::{
@@ -520,9 +521,31 @@ pub async fn run(
     let mut terminal: Vec<Target> = Vec::new();
     let mut backoff = Backoff::new();
     loop {
+        let generation = permissions::next_connection_generation();
+        // Scope state belongs to this socket. A reconnect starts unknown until
+        // this environment's authenticated session answers again.
+        publish(
+            status,
+            Status::Permissions {
+                environment_id: environment.id.clone(),
+                generation,
+                state: PermissionState::Unknown,
+            },
+        );
         publish(status, Status::Connecting);
         let failure = match connect(&client, http_base, credential, &mut bearer).await {
             Ok(socket) => {
+                let permission_task =
+                    ConnectionAuth::for_connection(credential, &bearer).map(|auth| {
+                        tokio::spawn(permissions::follow(
+                            client.clone(),
+                            http_base.to_owned(),
+                            auth,
+                            environment.id.clone(),
+                            generation,
+                            status.clone(),
+                        ))
+                    });
                 publish(
                     status,
                     Status::Connected {
@@ -543,6 +566,9 @@ pub async fn run(
                     status,
                 )
                 .await;
+                if let Some(task) = permission_task {
+                    task.abort();
+                }
                 // The requests died with the socket.
                 publish(
                     status,

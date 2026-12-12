@@ -10,10 +10,14 @@
 //!   `simlockDeviceHostsEnabled`. None is in `PROJECT_SCOPED_SERVER_SETTING_KEYS`, so a project
 //!   scope cannot write them.
 
+use crate::permissions::PermissionState;
 use crate::projects::{MachineKind, ProjectIcon};
 use crate::settings::{SearchItem, Section};
 use serde_json::{Map, Value, json};
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 /// Call tokens of the Labs tab's server writes start here.
 pub const TOKEN_BASE: u64 = 1 << 44;
@@ -328,6 +332,8 @@ pub struct Environment {
     pub connected: bool,
     /// Whether this app holds the connection that can write its server settings.
     pub writable: bool,
+    /// The session's effective permissions on this environment's live connection.
+    pub permission: PermissionState,
 }
 
 /// A project group as the scope bar sees it.
@@ -672,13 +678,22 @@ pub fn search_hits(query: &str) -> Vec<&'static str> {
 /// The scope bar's data from what the status carries: the attached environment (the only one
 /// this app can write) and the other saved ones, whose projects arrive without a connection.
 pub fn scope_data(
+    primary_environment_id: &str,
     primary_label: &str,
     primary_machine: MachineKind,
     primary_url: &str,
     primary: &[crate::projects::ProjectEntry],
     others: &[crate::projects::EnvironmentProjects],
+    permissions: &HashMap<String, PermissionState>,
 ) -> ScopeData {
     const PRIMARY: &str = "primary";
+    let permission = |id: &str, connected: bool| {
+        if connected {
+            permissions.get(id).cloned().unwrap_or_default()
+        } else {
+            PermissionState::Unknown
+        }
+    };
     let mut data = ScopeData::default();
     data.environments.push(Environment {
         id: PRIMARY.to_owned(),
@@ -688,6 +703,7 @@ pub fn scope_data(
         machine: primary_machine,
         connected: true,
         writable: true,
+        permission: permission(primary_environment_id, true),
     });
     let mut add = |env: &str, entries: &[crate::projects::ProjectEntry]| {
         for entry in entries.iter().filter(|e| !e.scratch) {
@@ -723,6 +739,7 @@ pub fn scope_data(
             machine: other.machine,
             connected: other.connected,
             writable: false,
+            permission: permission(&other.id, other.connected),
         });
     }
     data
@@ -759,6 +776,7 @@ pub fn sort_projects(data: &mut ScopeData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::permissions::ScopeRequirement;
 
     fn env(id: &str, label: &str, connected: bool, writable: bool) -> Environment {
         Environment {
@@ -769,6 +787,7 @@ mod tests {
             machine: MachineKind::Laptop,
             connected,
             writable,
+            permission: PermissionState::Unknown,
         }
     }
 
@@ -1103,6 +1122,7 @@ mod tests {
             ],
         };
         let data = scope_data(
+            "env-1",
             "Example Server",
             MachineKind::Server,
             "http://server.example.test:13773",
@@ -1111,6 +1131,7 @@ mod tests {
                 entry("scratch", true, None),
             ],
             &[other],
+            &HashMap::new(),
         );
         assert_eq!(data.environments.len(), 2);
         assert!(data.environments[0].writable && !data.environments[1].writable);
@@ -1127,5 +1148,74 @@ mod tests {
         let names: Vec<_> = data.projects.iter().map(|p| p.key.as_str()).collect();
         assert_eq!(names, ["repo", "only-b"]);
         assert_eq!(data.projects[0].environments, ["primary", "env-2"]);
+    }
+
+    #[test]
+    fn scope_permissions_follow_the_connected_environment_identity() {
+        let other = |id: &str, connected: bool| crate::projects::EnvironmentProjects {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            url: String::new(),
+            connected,
+            machine: MachineKind::Laptop,
+            projects: Vec::new(),
+        };
+        let permissions = HashMap::from([
+            (
+                "env-1".to_owned(),
+                PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+            ),
+            (
+                "env-2".to_owned(),
+                PermissionState::granted(ScopeRequirement::SettingsWrite),
+            ),
+            (
+                "offline".to_owned(),
+                PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            ),
+            // The scope bar's synthetic id must never receive another
+            // environment's grants.
+            (
+                "primary".to_owned(),
+                PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            ),
+        ]);
+        let data = scope_data(
+            "env-1",
+            "Primary",
+            MachineKind::Server,
+            "",
+            &[],
+            &[other("env-2", true), other("offline", false)],
+            &permissions,
+        );
+        let primary = &data.environments[0];
+        assert!(
+            primary
+                .permission
+                .grants(ScopeRequirement::OrchestrationOperate)
+        );
+        assert!(!primary.permission.grants(ScopeRequirement::SettingsWrite));
+        assert!(
+            !primary
+                .permission
+                .grants(ScopeRequirement::OrchestrationRead)
+        );
+
+        let linked = &data.environments[1];
+        assert!(linked.permission.grants(ScopeRequirement::SettingsWrite));
+        assert!(
+            !linked
+                .permission
+                .grants(ScopeRequirement::OrchestrationOperate)
+        );
+
+        let offline = &data.environments[2];
+        assert_eq!(offline.permission, PermissionState::Unknown);
+        assert!(
+            !offline
+                .permission
+                .denied_scope(ScopeRequirement::OrchestrationRead)
+        );
     }
 }

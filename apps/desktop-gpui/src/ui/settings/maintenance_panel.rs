@@ -247,6 +247,9 @@ impl MaintenancePanel {
             Reach::Inert(message) => return Err(message),
             Reach::Targets(ids) => ids,
         };
+        if let Some(message) = maintenance::permission_block(&data, &ids) {
+            return Err(message);
+        }
         let project = search.project.clone();
         let ids: Vec<String> = ids
             .into_iter()

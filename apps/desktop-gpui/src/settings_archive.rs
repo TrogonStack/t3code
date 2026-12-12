@@ -207,6 +207,7 @@ mod tests {
             machine: MachineKind::Desktop,
             connected: true,
             writable: false,
+            permission: Default::default(),
         };
         let snapshot = |date: &str| Snapshot {
             projects: vec![Project {

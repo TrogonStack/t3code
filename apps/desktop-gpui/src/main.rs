@@ -30,6 +30,7 @@ mod mac_permissions;
 mod minimap;
 mod model_picker;
 mod pairing;
+mod permissions;
 mod projects;
 mod providers;
 mod pull_request;

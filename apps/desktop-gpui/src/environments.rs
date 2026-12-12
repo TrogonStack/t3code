@@ -391,6 +391,10 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
     let forward = async {
         let mut last: Option<EnvironmentProjects> = None;
         while let Ok(update) = own_rx.recv().await {
+            if matches!(&update, Status::Permissions { .. }) {
+                publish(&status, update);
+                continue;
+            }
             if matches!(update, Status::Call { .. }) {
                 publish(&status, update);
                 continue;

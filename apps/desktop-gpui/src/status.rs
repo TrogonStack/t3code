@@ -1,6 +1,7 @@
 use crate::details::VcsStatus;
 use crate::diff;
 use crate::keybindings::Keybindings;
+use crate::permissions::PermissionState;
 use crate::projects::{EnvironmentProjects, MachineKind, ProjectEntry};
 use crate::providers::Catalog;
 use crate::slow_requests::SlowRequest;
@@ -17,6 +18,13 @@ pub enum Status {
     NotConnected,
     Starting,
     Connecting,
+    /// This environment's session permissions for the live connection. Unknown
+    /// while connecting, after a reconnect, or when the session cannot answer.
+    Permissions {
+        environment_id: String,
+        generation: u64,
+        state: PermissionState,
+    },
     /// Socket is up. `shell` stays `None` until the first shell snapshot lands.
     Connected {
         label: String,
@@ -252,6 +260,7 @@ impl fmt::Display for Status {
             Self::NotConnected => f.write_str("Not connected"),
             Self::Starting => f.write_str("Starting server..."),
             Self::Connecting => f.write_str("Connecting..."),
+            Self::Permissions { .. } => f.write_str("Permissions"),
             Self::Connected {
                 label, shell: None, ..
             } => write!(f, "Connected to {label}"),
