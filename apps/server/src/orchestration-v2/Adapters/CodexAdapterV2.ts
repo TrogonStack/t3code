@@ -3479,6 +3479,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Effect.timeout("10 seconds"),
         );
 
+        const listLiveBackgroundTerminalIds = Effect.fn(
+          "CodexAdapterV2.listLiveBackgroundTerminalIds",
+        )(function* (nativeThreadId: string) {
+          const liveProcessIds = new Set<string>();
+          let cursor: string | null = null;
+          while (true) {
+            const response: unknown = yield* client.raw.request("thread/backgroundTerminals/list", {
+              threadId: nativeThreadId,
+              ...(cursor === null ? {} : { cursor }),
+            });
+            const page: CodexBackgroundTerminalsListPage =
+              yield* decodeCodexBackgroundTerminalsListResponse(response);
+            for (const terminal of page.data) liveProcessIds.add(terminal.processId);
+            if (page.nextCursor === null) return liveProcessIds;
+            cursor = page.nextCursor;
+          }
+        });
+
         /**
          * Codex can end a turn without item/completed for a command whose shell already
          * exited (openai/codex#53488). Only a live background terminal keeps a command
@@ -3486,22 +3504,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
          */
         const settleExitedCommandItems = Effect.fn("CodexAdapterV2.settleExitedCommandItems")(
           function* (nativeThreadId: string, nativeTurnId: string) {
-            const liveProcessIds = new Set<string>();
-            let cursor: string | null = null;
-            while (true) {
-              const response: unknown = yield* client.raw.request(
-                "thread/backgroundTerminals/list",
-                {
-                  threadId: nativeThreadId,
-                  ...(cursor === null ? {} : { cursor }),
-                },
-              );
-              const page: CodexBackgroundTerminalsListPage =
-                yield* decodeCodexBackgroundTerminalsListResponse(response);
-              for (const terminal of page.data) liveProcessIds.add(terminal.processId);
-              if (page.nextCursor === null) break;
-              cursor = page.nextCursor;
-            }
+            const liveProcessIds = yield* listLiveBackgroundTerminalIds(nativeThreadId);
             yield* turnTerminalizationPermit.withPermits(1)(
               Effect.gen(function* () {
                 const context = (yield* Ref.get(settledTurns)).get(nativeTurnId);
@@ -9308,12 +9311,33 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             nativeItemId,
           }) {
             const nativeThreadId = yield* getNativeThreadId(providerThread);
-            let processId: string | undefined;
-            for (const items of (yield* Ref.get(runningCommandItemsByTurn)).values()) {
-              processId = items.get(nativeItemId)?.processId ?? processId;
-            }
+            const tracked = [...(yield* Ref.get(runningCommandItemsByTurn)).values()].flatMap(
+              (items) => [...items.values()],
+            );
+            const target = tracked.find((item) => item.id === nativeItemId);
+            if (target === undefined) return "not-ready" as const;
+            let processId = target.processId;
             if (processId === undefined) {
-              return yield* toProtocolError("This Codex command has no process to stop yet.");
+              // Approval-gated commands start without a process id and Codex never sends one while they run.
+              // Their terminal is the only live one no tracked command owns; anything else is ambiguous.
+              const claimed = new Set(tracked.flatMap((item) => item.processId ?? []));
+              const live = yield* listLiveBackgroundTerminalIds(nativeThreadId).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CODEX_PROVIDER,
+                      detail: "Codex background terminal lookup failed",
+                      cause,
+                    }),
+                ),
+              );
+              const unclaimed = [...live].filter((id) => !claimed.has(id));
+              const unresolved = tracked.filter((item) => item.processId === undefined);
+              const [only] = unclaimed;
+              if (unclaimed.length !== 1 || unresolved.length !== 1 || only === undefined) {
+                return "not-ready" as const;
+              }
+              processId = only;
             }
             yield* terminateBackgroundTerminal(nativeThreadId, processId).pipe(
               Effect.mapError(
@@ -9325,6 +9349,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   }),
               ),
             );
+            return "stopped" as const;
           }),
           steerTurn: Effect.fn("CodexAdapterV2.steerTurn")(
             function* (turnInput) {

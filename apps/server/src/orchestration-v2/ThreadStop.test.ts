@@ -2501,3 +2501,214 @@ it.effect("Stop reaches the provider while a steer on the same turn is still run
     }).pipe(Effect.provide(layerLive));
   }),
 );
+
+it.effect(
+  "Stopping a command reaches the provider only for a running command of its own thread",
+  () =>
+    Effect.gen(function* () {
+      const cwd = yield* checkpointWorkspace("thread-stop-command");
+      const driver = adapter.driver;
+      const stopRequests: Array<string> = [];
+      const outcome: { current: "stopped" | "not-ready" } = { current: "stopped" };
+      const commandAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+        ...adapter,
+        openSession: (input) =>
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+            return {
+              instanceId,
+              driver,
+              providerSessionId: input.providerSessionId,
+              providerSession: {
+                id: input.providerSessionId,
+                driver,
+                providerInstanceId: instanceId,
+                status: "ready",
+                cwd,
+                model: modelSelection.model,
+                capabilities: CodexProviderCapabilitiesV2,
+                createdAt: now,
+                updatedAt: now,
+                lastError: null,
+              },
+              events: Stream.fromQueue(events),
+              ensureThread: ({ threadId }) =>
+                Effect.succeed({
+                  id: ProviderThreadId.make(
+                    `provider-thread:${input.providerSessionId}:${threadId}`,
+                  ),
+                  driver,
+                  providerInstanceId: instanceId,
+                  providerSessionId: input.providerSessionId,
+                  appThreadId: threadId,
+                  ownerNodeId: null,
+                  nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
+                  nativeConversationHeadRef: null,
+                  status: "idle",
+                  firstRunOrdinal: null,
+                  lastRunOrdinal: null,
+                  handoffIds: [],
+                  forkedFrom: null,
+                  createdAt: now,
+                  updatedAt: now,
+                }),
+              resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+              startTurn: (turn) =>
+                Queue.offer(events, {
+                  type: "provider_turn.updated",
+                  driver,
+                  providerTurn: {
+                    id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+                    providerThreadId: turn.providerThread.id,
+                    nodeId: turn.rootNodeId,
+                    runAttemptId: turn.attemptId,
+                    nativeTurnRef: {
+                      driver,
+                      nativeId: `native:${turn.attemptId}`,
+                      strength: "strong",
+                    },
+                    ordinal: turn.providerTurnOrdinal,
+                    status: "running",
+                    startedAt: now,
+                    completedAt: null,
+                  },
+                }).pipe(Effect.asVoid),
+              steerTurn: () => Effect.die("unused"),
+              stopCommand: ({ nativeItemId }) =>
+                Effect.sync(() => {
+                  stopRequests.push(nativeItemId);
+                  return outcome.current;
+                }),
+              interruptTurn: () => Effect.die("stopping a command must not interrupt the turn"),
+              respondToRuntimeRequest: () => Effect.die("unused"),
+              readThreadSnapshot: () => Effect.die("unused"),
+              rollbackThread: () => Effect.die("unused"),
+              forkThread: () => Effect.die("unused"),
+            };
+          }),
+      };
+      const layerLive = ThreadManagementService.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            layerDatabase,
+            ProjectionStore.layer.pipe(
+              Layer.provide(NodeCrypto.layerDigest),
+              Layer.provide(layerDatabase),
+            ),
+            EventStore.layer.pipe(Layer.provide(layerDatabase)),
+            EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "thread-stop-command" },
+              ProviderAdapterRegistry.layerFromAdapters([commandAdapter]),
+              { databaseLayer: layerDatabase, runEffectWorker: false },
+            ),
+          ),
+        ),
+        Layer.provideMerge(ServerSettings.layerTest()),
+        Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+      );
+
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const create = (threadId: ThreadId) =>
+          orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${threadId}`),
+            threadId,
+            projectId: ProjectId.make("project:thread-stop"),
+            title: threadId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+        const threadId = ThreadId.make("thread:stop-command");
+        const otherThreadId = ThreadId.make("thread:stop-command-other");
+        const runningTurn = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* create(threadId);
+        yield* create(otherThreadId);
+        yield* send(threadId, "work", "start_immediately");
+        yield* worker.drain();
+        yield* Fiber.join(runningTurn);
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const run = projection.runs[0]!;
+        const now = yield* DateTime.now;
+        const commandItem = (id: string, status: "running" | "completed") => ({
+          id: TurnItemId.make(id),
+          type: "command_execution" as const,
+          threadId,
+          runId: run.id,
+          nodeId: run.rootNodeId,
+          providerThreadId: projection.providerThreads[0]!.id,
+          providerTurnId: null,
+          nativeItemRef: { driver, nativeId: `native:${id}`, strength: "strong" as const },
+          parentItemId: null,
+          ordinal: status === "running" ? 1 : 2,
+          status,
+          title: id,
+          input: "sleep 1000",
+          output: "",
+          exitCode: status === "running" ? undefined : 0,
+          startedAt: now,
+          completedAt: status === "running" ? null : now,
+          updatedAt: now,
+        });
+        let sequence = 0;
+        for (const item of [
+          commandItem("item:command-running", "running"),
+          commandItem("item:command-done", "completed"),
+        ]) {
+          yield* projections.apply({
+            id: EventId.make(`event:stop-command:${sequence++}`),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: item,
+          } as OrchestrationV2DomainEvent);
+        }
+
+        yield* threads.stopCommand({ threadId, itemId: TurnItemId.make("item:command-running") });
+        assert.deepEqual(stopRequests, ["native:item:command-running"]);
+
+        const reasonOf = (input: { threadId: ThreadId; itemId: TurnItemId }) =>
+          threads.stopCommand(input).pipe(
+            Effect.flip,
+            Effect.map((error) => error.reason),
+          );
+        assert.equal(
+          yield* reasonOf({ threadId, itemId: TurnItemId.make("item:command-done") }),
+          "not-running",
+        );
+        assert.equal(
+          yield* reasonOf({
+            threadId: otherThreadId,
+            itemId: TurnItemId.make("item:command-running"),
+          }),
+          "not-running",
+        );
+        outcome.current = "not-ready";
+        assert.equal(
+          yield* reasonOf({ threadId, itemId: TurnItemId.make("item:command-running") }),
+          "not-ready",
+        );
+        assert.deepEqual(stopRequests, [
+          "native:item:command-running",
+          "native:item:command-running",
+        ]);
+      }).pipe(Effect.provide(layerLive));
+    }),
+);

@@ -16962,12 +16962,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const taskId = [...(yield* Ref.get(toolUseIdsByTaskId))].find(
               ([, toolUseId]) => toolUseId === nativeItemId,
             )?.[0];
-            if (taskId === undefined) {
-              return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                driver: CLAUDE_PROVIDER,
-                detail: "No running command task belongs to this tool call",
-              });
-            }
+            // The Bash row can render before task_started maps its task; a retry then works.
+            if (taskId === undefined) return "not-ready" as const;
             yield* liveQuery.query.stopTask(taskId).pipe(
               Effect.timeout("10 seconds"),
               Effect.mapError(
@@ -16979,6 +16975,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   }),
               ),
             );
+            return "stopped" as const;
           }),
           awaitBackgroundTasks: Effect.fn("ClaudeAdapterV2.awaitBackgroundTasks")(
             function* ({ providerThread, taskIds, awaited, needsUserAction }) {

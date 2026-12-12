@@ -4877,6 +4877,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Requested stops for ", ["count"], " command"],
+        "other": ["Requested stops for ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to stop ", ["count"], " command"],
+        "other": ["Tried to stop ", ["count"], " commands"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",

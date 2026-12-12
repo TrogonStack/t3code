@@ -1,6 +1,8 @@
 import type { OrchestrationV2TurnItem, ScopedThreadRef } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import { SquareIcon } from "lucide-react";
 import { use, useState, type KeyboardEvent } from "react";
 import { useEnvironmentProviders } from "../../state/environments";
@@ -16,6 +18,16 @@ import { TimelineRowActivityCtx } from "./timelineRowContext";
 // Only these adapters implement `stopCommand`; the rest stay hidden rather than fail on click.
 const COMMAND_STOP_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
 
+/** Whether the thread's provider can stop one command, so callers only offer or mention Stop when it exists. */
+export function useThreadSupportsCommandStop(threadRef: ScopedThreadRef | null): boolean {
+  const shell = useThreadShell(threadRef);
+  const providersByEnvironment = useEnvironmentProviders();
+  const providers =
+    threadRef === null ? undefined : providersByEnvironment.get(threadRef.environmentId);
+  const driver = providers?.find((entry) => entry.instanceId === shell?.providerInstanceId)?.driver;
+  return driver !== undefined && COMMAND_STOP_DRIVERS.has(driver);
+}
+
 export function StopCommandButton({
   threadRef,
   item,
@@ -28,11 +40,7 @@ export function StopCommandButton({
   const gt = useGT();
   const { isWorking, latestRunId } = use(TimelineRowActivityCtx);
   const sameThread = threadRef !== null && item.threadId === threadRef.threadId;
-  const shell = useThreadShell(sameThread ? threadRef : null);
-  const providersByEnvironment = useEnvironmentProviders();
-  const providers =
-    threadRef === null ? undefined : providersByEnvironment.get(threadRef.environmentId);
-  const driver = providers?.find((entry) => entry.instanceId === shell?.providerInstanceId)?.driver;
+  const supportsCommandStop = useThreadSupportsCommandStop(sameThread ? threadRef : null);
   const canOperate = useAtomValue(
     orchestrationEnvironment.stopCommand.permissionAtom(threadRef?.environmentId ?? null),
   );
@@ -47,8 +55,7 @@ export function StopCommandButton({
     !isWorking ||
     item.runId === null ||
     item.runId !== latestRunId ||
-    driver === undefined ||
-    !COMMAND_STOP_DRIVERS.has(driver) ||
+    !supportsCommandStop ||
     !canOperate
   ) {
     return null;
@@ -63,7 +70,15 @@ export function StopCommandButton({
     });
     setStopping(false);
     if (result._tag === "Failure") {
-      toastManager.add({ type: "error", title: gt`Could not stop the command` });
+      const error = Option.getOrUndefined(Cause.findErrorOption(result.cause));
+      const notReady =
+        error?._tag === "OrchestrationV2StopCommandError" && error.reason === "not-ready";
+      toastManager.add({
+        type: notReady ? "warning" : "error",
+        title: notReady
+          ? gt`The command is still starting. Try again in a moment.`
+          : gt`Could not stop the command`,
+      });
     }
   };
 

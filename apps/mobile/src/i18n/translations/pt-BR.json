@@ -4961,6 +4961,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Pediu a parada de ", ["count"], " comando"],
+        "other": ["Pediu a parada de ", ["count"], " comandos"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou parar ", ["count"], " comando"],
+        "other": ["Tentou parar ", ["count"], " comandos"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",

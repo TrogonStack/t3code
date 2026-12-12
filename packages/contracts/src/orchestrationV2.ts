@@ -5187,7 +5187,13 @@ export class OrchestrationV2StopCommandError extends Schema.TaggedError<Orchestr
   {
     threadId: ThreadId,
     itemId: TurnItemId,
-    reason: Schema.Literals(["not-running", "unsupported", "unavailable", "stop-failed"]),
+    reason: Schema.Literals([
+      "not-running",
+      "not-ready",
+      "unsupported",
+      "unavailable",
+      "stop-failed",
+    ]),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -5195,6 +5201,8 @@ export class OrchestrationV2StopCommandError extends Schema.TaggedError<Orchestr
     switch (this.reason) {
       case "not-running":
         return "This command is no longer running.";
+      case "not-ready":
+        return "This command is still starting. Try again in a moment.";
       case "unsupported":
         return "This provider cannot stop a single command.";
       case "unavailable":

@@ -4950,6 +4950,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Stopp für ", ["count"], " Befehl angefordert"],
+        "other": ["Stopp für ", ["count"], " Befehle angefordert"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ", ["count"], " Befehl zu stoppen"],
+        "other": ["Versucht, ", ["count"], " Befehle zu stoppen"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",

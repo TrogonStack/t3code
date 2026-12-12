@@ -4994,6 +4994,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Arrêt demandé pour ", ["count"], " commande"],
+        "other": ["Arrêt demandé pour ", ["count"], " commandes"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative d’arrêt de ", ["count"], " commande"],
+        "other": ["Tentative d’arrêt de ", ["count"], " commandes"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",

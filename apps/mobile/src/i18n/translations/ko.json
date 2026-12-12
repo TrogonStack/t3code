@@ -4789,6 +4789,24 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["명령 ", ["count"], "개 중지 요청함"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["명령 ", ["count"], "개 중지 시도함"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",

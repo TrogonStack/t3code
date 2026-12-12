@@ -5118,6 +5118,30 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Zażądano zatrzymania ", ["count"], " polecenia"],
+        "few": ["Zażądano zatrzymania ", ["count"], " poleceń"],
+        "many": ["Zażądano zatrzymania ", ["count"], " poleceń"],
+        "other": ["Zażądano zatrzymania ", ["count"], " polecenia"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Próbowano zatrzymać ", ["count"], " polecenie"],
+        "few": ["Próbowano zatrzymać ", ["count"], " polecenia"],
+        "many": ["Próbowano zatrzymać ", ["count"], " poleceń"],
+        "other": ["Próbowano zatrzymać ", ["count"], " polecenia"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",

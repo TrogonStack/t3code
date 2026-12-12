@@ -1885,13 +1885,16 @@ const make = Effect.gen(function* () {
         return yield* new OrchestrationV2StopCommandError({ ...input, reason: "unsupported" });
       }
       // Bounded so a provider that never answers cannot hold the thread lock.
-      yield* runtime.value.stopCommand({ providerThread, nativeItemId }).pipe(
+      const outcome = yield* runtime.value.stopCommand({ providerThread, nativeItemId }).pipe(
         Effect.timeout("15 seconds"),
         Effect.mapError(
           (cause) =>
             new OrchestrationV2StopCommandError({ ...input, reason: "stop-failed", cause }),
         ),
       );
+      if (outcome === "not-ready") {
+        return yield* new OrchestrationV2StopCommandError({ ...input, reason: "not-ready" });
+      }
     },
     (effect, input) => effect.pipe((effect) => threadDispatch.withLock(input.threadId, effect)),
   );

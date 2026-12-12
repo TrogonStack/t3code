@@ -4930,6 +4930,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Begärde stopp för ", ["count"], " kommando"],
+        "other": ["Begärde stopp för ", ["count"], " kommandon"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte stoppa ", ["count"], " kommando"],
+        "other": ["Försökte stoppa ", ["count"], " kommandon"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",

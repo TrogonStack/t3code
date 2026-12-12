@@ -7980,6 +7980,132 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     });
   };
 
+  it.effect.each([
+    {
+      title: "its start carried a process id",
+      startProcessId: "4242",
+      live: ["4242"],
+      stops: "4242",
+    },
+    {
+      title: "only its terminal is unclaimed",
+      startProcessId: null,
+      live: ["4242"],
+      stops: "4242",
+    },
+    {
+      title: "more than one terminal is unclaimed",
+      startProcessId: null,
+      live: ["4242", "4243"],
+      stops: null,
+    },
+  ] as const)(
+    "stops one running command without ending the turn when $title",
+    ({ startProcessId, live, stops }) =>
+      Effect.gen(function* () {
+        // Approval-gated commands start without a process id and Codex never sends one while they run.
+        const lookups = startProcessId === null ? 2 : 1;
+        const listLive = (id: number) => [
+          {
+            type: "expect_outbound" as const,
+            frame: {
+              id,
+              method: "thread/backgroundTerminals/list",
+              params: { threadId: BG_NATIVE_THREAD },
+            },
+          },
+          {
+            type: "emit_inbound" as const,
+            frame: {
+              id,
+              result: { data: live.map((processId) => ({ processId })), nextCursor: null },
+            },
+          },
+        ];
+        const terminate = (id: number) =>
+          stops === null
+            ? []
+            : [
+                {
+                  type: "expect_outbound" as const,
+                  label: "terminate-one-command",
+                  frame: {
+                    id,
+                    method: "thread/backgroundTerminals/terminate",
+                    params: { threadId: BG_NATIVE_THREAD, processId: stops },
+                  },
+                },
+                {
+                  type: "emit_inbound" as const,
+                  label: "terminate-one-command",
+                  frame: { id, result: { terminated: true } },
+                },
+              ];
+        const entries = backgroundExecTranscript.entries.slice(0, -1).map((entry) =>
+          entry.type === "emit_inbound" && entry.label === "item/started/command"
+            ? {
+                ...entry,
+                frame: {
+                  method: "item/started",
+                  params: {
+                    item: { ...backgroundCommandItem("inProgress"), processId: startProcessId },
+                    threadId: BG_NATIVE_THREAD,
+                    turnId: BG_NATIVE_TURN,
+                    startedAtMs: 1782622440500,
+                  },
+                },
+              }
+            : entry,
+        );
+        const settleListed = yield* Deferred.make<void>();
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: `codex-stop-command-${startProcessId}-${live.length}`,
+            entries: [
+              ...entries,
+              ...listLive(4),
+              ...(startProcessId === null ? listLive(5) : []),
+              ...terminate(4 + lookups),
+            ],
+          }),
+          undefined,
+          (method) =>
+            method === "thread/backgroundTerminals/list"
+              ? Deferred.succeed(settleListed, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        );
+        yield* harness.runtime.startTurn(
+          makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-codex-stop-command"),
+            text: BG_PROMPT,
+          }),
+        );
+        yield* harness.firstTerminal;
+        yield* Deferred.await(settleListed);
+        const outcome = yield* harness.runtime.stopCommand!({
+          providerThread: harness.providerThread,
+          nativeItemId: BG_COMMAND_ITEM,
+        });
+        assert.equal(outcome, stops === null ? "not-ready" : "stopped");
+        // Only the one command is targeted; the turn already finished and nothing interrupts it.
+        assert.lengthOf(harness.terminalEvents(), 1);
+        assert.equal(harness.terminalEvents()[0]!.status, "completed");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect.each(backgroundStopCases)(
     "stops a command after root completion when termination returns %s",
     (terminated) => {
