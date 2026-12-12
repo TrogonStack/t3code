@@ -7,8 +7,10 @@ use crate::ui::settings::components::{
     HoverHandler, KeyHandler, Menu, PickHandler, SelectTrigger, popup_shell, select_menu,
 };
 use crate::ui::settings::scope_inheritance::{Marker, marker_row_with};
-use gpui::{ElementId, KeyDownEvent};
+use gpui::{Anchor, ElementId, KeyDownEvent};
+use gpui_component::Selectable;
 use gpui_component::input::Textarea;
+use gpui_component::popover::Popover;
 
 const SHORTCUT_FAILURE: &str = "Failed to save action shortcut";
 const WORKSPACES: [(&str, &str); 2] = [("local", "Local"), ("worktree", "New worktree")];
@@ -45,6 +47,118 @@ fn action_icon(icon: &str) -> Icon {
     Icon::empty().path(crate::assets::lucide_path(asset))
 }
 
+#[derive(IntoElement)]
+struct ImportScriptsTrigger {
+    enabled: bool,
+    selected: bool,
+}
+
+impl Selectable for ImportScriptsTrigger {
+    fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.selected
+    }
+}
+
+impl RenderOnce for ImportScriptsTrigger {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = Tokens::of(cx);
+        xs_button("project-action-import", Variant::Ghost, self.enabled, cx)
+            .debug_selector(|| "project-action-import".to_owned())
+            .when(self.selected, |button| button.bg(theme.accent))
+            .child("Import scripts")
+            .child(Icon::new(Icons::ChevronDown).size(px(12.)))
+    }
+}
+
+fn import_scripts_menu(
+    scripts: &Rc<Vec<model::ImportableProjectScript>>,
+    view: Entity<ProjectsPanel>,
+    cx: &App,
+) -> gpui::Div {
+    let theme = Tokens::of(cx);
+    let mono = cx.theme().mono_font_family.clone();
+    let hover = theme.accent;
+    let hover_foreground = theme.accent_foreground;
+    let rows = scripts
+        .iter()
+        .map(|script| {
+            let imported = script.script.clone();
+            let view = view.clone();
+            let name = script.script.name.clone();
+            let command = script.script.command.clone();
+            h_flex()
+                .id(("project-action-import-item", script.source_index))
+                .debug_selector(|| format!("project-action-import-item-{}", script.source_index))
+                .min_h(px(40.))
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover).text_color(hover_foreground))
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.import_script(imported.clone(), cx));
+                })
+                .child(
+                    action_icon(script.script.icon.as_deref().unwrap_or("play"))
+                        .size(px(16.))
+                        .flex_shrink_0()
+                        .text_color(theme.muted_foreground),
+                )
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .font_family(mono.clone())
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(command),
+                        ),
+                )
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+    popup_shell(320., cx)
+        .child(
+            v_flex()
+                .gap_1()
+                .px_2()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.muted_foreground)
+                        .child("Import from t3.json"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Add actions declared by this checkout without editing them first."),
+                ),
+        )
+        .children(rows)
+}
+
 impl ProjectsPanel {
     pub(super) fn member_ids(entry: &ProjectEntry) -> Vec<String> {
         entry.members.iter().map(|m| m.id.clone()).collect()
@@ -65,6 +179,16 @@ impl ProjectsPanel {
         let patch = self.config.patch(&changes, Some(&members));
         let previous = self.config.clone();
         self.config.apply(&changes, Some(&members));
+        self.send_settings_patch(patch, previous, failure, cx)
+    }
+
+    fn send_settings_patch(
+        &mut self,
+        patch: Value,
+        previous: SourceControlConfig,
+        failure: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
         let token = model::next_token();
         let action = Action::Call {
             token,
@@ -81,6 +205,80 @@ impl ProjectsPanel {
         }
         cx.notify();
         sent.then_some(token)
+    }
+
+    fn importable_scripts(&self, entry: &ProjectEntry) -> Vec<model::ImportableProjectScript> {
+        let Some(read) = self.project_file.as_ref() else {
+            return Vec::new();
+        };
+        if read.environment_id != self.environment_id
+            || read.root != entry.root
+            || read.pending.is_some()
+            || read.invalid
+        {
+            return Vec::new();
+        }
+        model::importable_scripts(&read.scripts, &self.representative_scripts(entry))
+    }
+
+    fn can_import_scripts(&self, cx: &App) -> bool {
+        if !self.saves.is_empty() {
+            return false;
+        }
+        let scope = self.scope.read(cx);
+        if !matches!(
+            crate::settings_labs::resolve(scope.search(), scope.data()),
+            crate::settings_labs::Scope::Project(ids) if ids.as_slice() == ["primary"]
+        ) {
+            return false;
+        }
+        scope.data().environments.iter().any(|environment| {
+            environment.id == "primary"
+                && environment.connected
+                && environment.writable
+                && environment
+                    .permission
+                    .grants(crate::permissions::ScopeRequirement::SettingsWrite)
+        })
+    }
+
+    /// Adds one t3.json action directly to every selected checkout, preserving that checkout's
+    /// own sibling actions and the file's icon and close-on-success fields.
+    fn import_script(&mut self, file_script: model::T3ProjectFileScript, cx: &mut Context<Self>) {
+        self.menu = None;
+        let Some(entry) = self.selected(cx).cloned() else {
+            return;
+        };
+        if !self.can_import_scripts(cx)
+            || !self
+                .importable_scripts(&entry)
+                .iter()
+                .any(|candidate| candidate.script == file_script)
+        {
+            cx.notify();
+            return;
+        }
+        let mut form = file_script.into_script();
+        if form.id.is_empty() {
+            form.id = model::next_script_id(&form.name, &self.config.script_ids());
+        }
+        let previous = self.config.clone();
+        let mut patches = Vec::new();
+        let mut writes = Vec::new();
+        for member in &entry.members {
+            let updated = model::saved_scripts(&self.checkout_scripts(&member.id), form.clone());
+            let value = Value::Array(updated.iter().map(model::Script::encode).collect());
+            let changes = vec![(Field::Scripts, Some(value))];
+            let members = std::slice::from_ref(&member.id);
+            patches.push(self.config.patch(&changes, Some(members)));
+            writes.push((member.id.clone(), changes));
+        }
+        for (member, changes) in writes {
+            self.config
+                .apply(&changes, Some(std::slice::from_ref(&member)));
+        }
+        let patch = crate::settings_devices::merge_override_patches(patches);
+        self.send_settings_patch(patch, previous, "Failed to import action", cx);
     }
 
     /// One shortcut write after the settings write that came with it.
@@ -320,6 +518,7 @@ impl ProjectsPanel {
             return;
         };
         match kind {
+            MenuKind::ImportScripts => {}
             MenuKind::Workspace => {
                 let Some((mode, _)) = WORKSPACES.get(index) else {
                     return;
@@ -533,6 +732,48 @@ impl ProjectsPanel {
         ))
     }
 
+    fn import_scripts_control(
+        &self,
+        entry: &ProjectEntry,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let scripts = Rc::new(self.importable_scripts(entry));
+        if scripts.is_empty() {
+            return None;
+        }
+        let view = cx.entity();
+        let open = self.menu == Some((MenuKind::ImportScripts, 0));
+        let trigger = ImportScriptsTrigger {
+            enabled,
+            selected: false,
+        };
+        let content_scripts = scripts.clone();
+        let content_view = view.clone();
+        Some(
+            Popover::new("project-action-import-popover")
+                .anchor(Anchor::TopRight)
+                .offset(px(4.))
+                .open(open)
+                .p_0()
+                .appearance(false)
+                .on_open_change({
+                    let view = view.clone();
+                    move |opened, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.menu = opened.then_some((MenuKind::ImportScripts, 0));
+                            cx.notify();
+                        });
+                    }
+                })
+                .trigger(trigger)
+                .content(move |_, _, cx| {
+                    import_scripts_menu(&content_scripts, content_view.clone(), cx)
+                })
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn actions_section(
         &mut self,
         entry: &ProjectEntry,
@@ -554,10 +795,14 @@ impl ProjectsPanel {
                 )
             })
             .flatten();
+        let mixed = self.actions_mixed(entry);
+        let import =
+            self.import_scripts_control(entry, editable && self.can_import_scripts(cx), cx);
         let add = xs_button("project-action-add", Variant::Outline, editable, cx)
             .child(Icon::new(Icons::Plus).size(px(14.)))
             .child("Add action")
             .on_click(cx.listener(|this, _, window, cx| this.open_editor(None, window, cx)));
+        let controls = h_flex().items_center().gap_2().children(import).child(add);
         let mut rows = vec![
             marker_row_with(
                 "project-actions",
@@ -565,7 +810,7 @@ impl ProjectsPanel {
                 "Commands that run in this project's checkout or its worktree, with optional shortcuts.",
                 Some(marker),
                 reset,
-                add.into_any_element(),
+                controls.into_any_element(),
                 None,
                 self.wide,
                 window,
@@ -573,11 +818,25 @@ impl ProjectsPanel {
             )
             .into_any_element(),
         ];
-        if scripts.is_empty() {
-            rows.push(note_row("No actions configured.", false, cx).into_any_element());
-        }
-        for (index, script) in scripts.iter().enumerate() {
-            rows.push(self.script_row(script, index, cx));
+        if mixed {
+            rows.push(
+                row(
+                    "Different actions across checkouts",
+                    "Narrow the selection above to one checkout to edit its list. Adding an action here adds it to every selected checkout.",
+                    None,
+                    div().into_any_element(),
+                    self.wide,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        } else {
+            if scripts.is_empty() {
+                rows.push(note_row("No actions configured.", false, cx).into_any_element());
+            }
+            for (index, script) in scripts.iter().enumerate() {
+                rows.push(self.script_row(script, index, cx));
+            }
         }
         if self.project_file.as_ref().is_some_and(|read| read.invalid) {
             rows.push(row(

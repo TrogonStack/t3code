@@ -52,6 +52,7 @@ pub struct ProjectsData {
 /// The select that is open, and the checkout it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuKind {
+    ImportScripts,
     Workspace,
     Grouping(usize),
 }
@@ -80,6 +81,7 @@ struct ProjectFileRead {
     root: String,
     pending: Option<u64>,
     invalid: bool,
+    scripts: Vec<model::T3ProjectFileScript>,
 }
 
 const DIALOG_WIDTH: f32 = 512.;
@@ -321,7 +323,34 @@ impl ProjectsPanel {
             root: entry.root.clone(),
             pending: self.actions.try_send(action).is_ok().then_some(token),
             invalid: false,
+            scripts: Vec::new(),
         });
+    }
+
+    /// The selected representative checkout's actions, which decide what the import offers.
+    fn representative_scripts(&self, entry: &ProjectEntry) -> Vec<model::Script> {
+        self.checkout_scripts(&entry.id)
+    }
+
+    fn checkout_scripts(&self, project_id: &String) -> Vec<model::Script> {
+        model::decode_scripts(&self.config.effective(
+            Field::Scripts,
+            std::slice::from_ref(project_id),
+            true,
+        ))
+    }
+
+    /// The web's `Different actions across checkouts` state for the current scope.
+    fn actions_mixed(&self, entry: &ProjectEntry) -> bool {
+        let Some(first) = entry.members.first() else {
+            return false;
+        };
+        let first = self.checkout_scripts(&first.id);
+        entry
+            .members
+            .iter()
+            .skip(1)
+            .any(|member| self.checkout_scripts(&member.id) != first)
     }
 
     fn send(&mut self, project_id: &str, payload: Value, failure: &str) -> Option<u64> {
@@ -366,6 +395,12 @@ impl ProjectsPanel {
             if !matches!(event, CallEvent::Progress(_)) {
                 read.pending = None;
                 read.invalid = matches!(&event, CallEvent::Done(value) if model::project_file_is_invalid(value));
+                read.scripts = match &event {
+                    CallEvent::Done(value) if !read.invalid => {
+                        model::project_file_scripts(value).unwrap_or_default()
+                    }
+                    _ => Vec::new(),
+                };
                 cx.notify();
             }
             return;
@@ -1050,5 +1085,245 @@ impl ChipHost for ProjectsPanel {
 
     fn chip_opened(&mut self) {
         self.menu = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::{Member, ProjectEntry, ProjectIcon};
+    use crate::settings_labs::{Environment, ScopeData};
+    use gpui::{Entity, Modifiers};
+    use serde_json::json;
+
+    const TARGET_ID: &str = "p-target";
+    const OTHER_ID: &str = "p-other";
+
+    fn member(id: &str, root: &str) -> Member {
+        Member {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            root: root.to_owned(),
+            ..Member::default()
+        }
+    }
+
+    fn entry() -> ProjectEntry {
+        ProjectEntry {
+            key: "repo".to_owned(),
+            id: TARGET_ID.to_owned(),
+            member_ids: vec![TARGET_ID.to_owned(), OTHER_ID.to_owned()],
+            title: "Repo".to_owned(),
+            icon: ProjectIcon::for_title("Repo"),
+            pinned: false,
+            scratch: false,
+            root: "/work/target".to_owned(),
+            logical_key: Some("repo".to_owned()),
+            remote: Vec::new(),
+            repository: None,
+            members: vec![
+                member(TARGET_ID, "/work/target"),
+                member(OTHER_ID, "/work/other"),
+            ],
+            archived: false,
+        }
+    }
+
+    fn config() -> SourceControlConfig {
+        SourceControlConfig::from_settings(&json!({
+            "defaultProjectScripts": [],
+            "projectSettingsOverrides": {
+                TARGET_ID: {
+                    "defaultProjectScripts": [{
+                        "id": "build",
+                        "name": "Build",
+                        "command": "make",
+                        "icon": "build",
+                        "runOnWorktreeCreate": false,
+                        "closeOnSuccess": true
+                    }]
+                },
+                OTHER_ID: {
+                    "defaultProjectScripts": [{
+                        "id": "lint",
+                        "name": "Lint",
+                        "command": "lint",
+                        "icon": "lint",
+                        "runOnSettle": true
+                    }]
+                }
+            }
+        }))
+    }
+
+    fn panel<'a>(
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        Entity<ProjectsPanel>,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| ScopeBar::new(window, cx));
+            ProjectsPanel::new(actions.clone(), scope, window, cx)
+        });
+        let entry = entry();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_data(
+                    ProjectsData {
+                        live: vec![entry.clone()],
+                        archived: Vec::new(),
+                        can_organize: true,
+                        environment: "Primary".to_owned(),
+                        environment_id: "primary".to_owned(),
+                        machine: MachineKind::Desktop,
+                        thread_projects: Vec::new(),
+                        config: config(),
+                        catalog: None,
+                        keybindings: Keybindings::default(),
+                    },
+                    cx,
+                );
+            });
+            let scope = panel.read(cx).scope.clone();
+            scope.update(cx, |scope, cx| {
+                scope.set_data(
+                    ScopeData {
+                        environments: vec![Environment {
+                            id: "primary".to_owned(),
+                            label: "Primary".to_owned(),
+                            address: String::new(),
+                            display_url: String::new(),
+                            machine: MachineKind::Desktop,
+                            connected: true,
+                            writable: true,
+                            permission: crate::permissions::PermissionState::granted(
+                                crate::permissions::ScopeRequirement::SettingsWrite,
+                            ),
+                        }],
+                        projects: vec![crate::settings_labs::Project {
+                            key: "repo".to_owned(),
+                            name: "Repo".to_owned(),
+                            root: "/work/target".to_owned(),
+                            icon: ProjectIcon::for_title("Repo"),
+                            archived: false,
+                            environments: vec!["primary".to_owned()],
+                        }],
+                    },
+                    cx,
+                );
+                scope.select_project("repo", cx);
+            });
+        });
+        (panel, calls, cx)
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_click(point, Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn import_menu_reads_the_representative_checkout_and_saves_each_checkout(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = panel(cx);
+        let entry = entry();
+        assert!(cx.update(|_, cx| panel.read(cx).actions_mixed(&entry)));
+
+        draw(cx);
+        let (token, payload) = match calls.try_recv().expect("t3.json read") {
+            Action::Call {
+                token,
+                call: Call::ReadFile,
+                payload,
+            } => (token, payload),
+            other => panic!("unexpected action: {other:?}"),
+        };
+        assert_eq!(
+            payload,
+            json!({"cwd": "/work/target", "relativePath": "t3.json", "allowMissing": true})
+        );
+
+        let contents = r#"{
+            // The first Build is already in the target checkout, and the second shares a command.
+            "scripts": [
+                {"name": "Build", "command": "make release", "icon": "build"},
+                {"name": "Test", "command": "bun test", "icon": "test"},
+                {"name": "Build", "command": "make", "icon": "build"},
+                {"name": "Deploy", "command": "deploy", "icon": "debug", "closeOnSuccess": true}
+            ]
+        }"#;
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(json!({"exists": true, "contents": contents})),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        click(cx, "project-action-import");
+
+        assert!(cx.debug_bounds("project-action-import-item-0").is_none());
+        assert!(cx.debug_bounds("project-action-import-item-1").is_some());
+        assert!(cx.debug_bounds("project-action-import-item-2").is_none());
+        assert!(cx.debug_bounds("project-action-import-item-3").is_some());
+
+        // The visible Deploy row keeps its t3.json index 3, not filtered position 1.
+        click(cx, "project-action-import-item-3");
+        let payload = match calls.try_recv().expect("settings update") {
+            Action::Call {
+                call: Call::UpdateSettings,
+                payload,
+                ..
+            } => payload,
+            other => panic!("unexpected action: {other:?}"),
+        };
+        let overrides = payload["patch"]["projectSettingsOverrides"]
+            .as_object()
+            .expect("project overrides");
+        let target = overrides[TARGET_ID]["defaultProjectScripts"]
+            .as_array()
+            .expect("target scripts");
+        let other = overrides[OTHER_ID]["defaultProjectScripts"]
+            .as_array()
+            .expect("other scripts");
+
+        assert_eq!(target.len(), 2);
+        assert_eq!(target[0]["id"], "build");
+        assert_eq!(target[0]["icon"], "build");
+        assert_eq!(target[0]["closeOnSuccess"], true);
+        assert_eq!(other.len(), 2);
+        assert_eq!(other[0]["id"], "lint");
+        assert_eq!(other[0]["icon"], "lint");
+        assert_eq!(other[0]["runOnSettle"], true);
+
+        assert_eq!(target[1], other[1]);
+        assert_eq!(target[1]["id"], "deploy");
+        assert_eq!(target[1]["name"], "Deploy");
+        assert_eq!(target[1]["icon"], "debug");
+        assert_eq!(target[1]["closeOnSuccess"], true);
+        assert_eq!(target[1].get("previewUrl"), None);
+        assert!(cx.update(|_, cx| panel.read(cx).editor.is_none()));
     }
 }
