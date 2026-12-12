@@ -1903,10 +1903,6 @@ export const make = Effect.gen(function* () {
       );
 
   const simpleActionMutations = {
-    "disable-auto-merge": (pullRequestId: string) =>
-      client
-        .DisablePullRequestAutoMerge({ pullRequestId })
-        .pipe(Effect.map((result) => result.disablePullRequestAutoMerge?.pullRequest)),
     ready: (pullRequestId: string) =>
       client
         .MarkPullRequestReadyForReview({ pullRequestId })
@@ -2349,7 +2345,7 @@ export const make = Effect.gen(function* () {
         path: `repos/${owner}/${name}/stacks?pull_request=${input.number}`,
         decode: decodePullRequestStacksJson,
       }).pipe(
-        // @effect-diagnostics-next-line flatMapConditionalToFilterOrFail:off - the fallback needs a non-null stack, which a predicate that also reads includeDetails cannot refine.
+        // oxlint-disable-next-line effecttsgo/flat-map-conditional-to-filter-or-fail -- the fallback needs a non-null stack, which a predicate that also reads includeDetails cannot refine.
         Effect.flatMap((stack) => {
           if (!input.includeDetails || stack === null) return Effect.succeed(stack);
           return restRead({
@@ -3013,7 +3009,7 @@ export const make = Effect.gen(function* () {
         const { owner, name } = parseRepositorySelector(input.repository);
         // Fresh head and merge-queue state determine the mutation's revision and route.
         const target = { ...input, operation: "runPullRequestAction" };
-        const state = yield* client
+        const repository = yield* client
           .PullRequestActionState({
             owner,
             name,
@@ -3023,9 +3019,23 @@ export const make = Effect.gen(function* () {
           .pipe(
             toleratingMissingPullRef(decodePullRequestActionState),
             graphql({ ...target, allowReserve: true }),
-            Effect.map((result) => result.repository?.pullRequest ?? null),
+            Effect.map((result) => result.repository),
             Effect.flatMap(found(target)),
           );
+        const state = yield* found(target)(repository.pullRequest);
+        if (action === "disable-auto-merge") {
+          return yield* actionSummary(
+            state.isInMergeQueue
+              ? client
+                  .DequeuePullRequest({ pullRequestId: state.id })
+                  .pipe(
+                    Effect.map((result) => result.dequeuePullRequest?.mergeQueueEntry?.pullRequest),
+                  )
+              : client
+                  .DisablePullRequestAutoMerge({ pullRequestId: state.id })
+                  .pipe(Effect.map((result) => result.disablePullRequestAutoMerge?.pullRequest)),
+          ).pipe(graphql(target));
+        }
         if (action === "update-branch") {
           if (state.baseRef?.compare?.behindBy === 0) return;
           return yield* client
@@ -3040,9 +3050,38 @@ export const make = Effect.gen(function* () {
               graphql(target),
             );
         }
+        const refusal = (kind: PullRequestRefusal) =>
+          new GitHubPullRequestMergeRefusedError({
+            command: "gh",
+            cwd: input.cwd,
+            number: input.number,
+            refusal: kind,
+          });
+        if (state.merged) return yield* refusal("already-merged");
+        // Standing the rules down is `gh pr merge --admin`: a direct merge, past the queue too.
+        const bypass = action === "merge" && input.bypassRules === true;
+        const ready = IMMEDIATELY_MERGEABLE.has(state.mergeStateStatus);
+        if (!bypass && state.isMergeQueueEnabled && (ready || !repository.autoMergeAllowed)) {
+          return yield* client
+            .EnqueuePullRequest({
+              input: {
+                pullRequestId: state.id,
+                expectedHeadOid: input.expectedHeadSha ?? state.headRefOid,
+              },
+            })
+            .pipe(
+              Effect.map((result) => result.enqueuePullRequest?.mergeQueueEntry?.pullRequest),
+              actionSummary,
+              graphql(target),
+            );
+        }
         let body: string | undefined;
         let expectedHead: string | undefined;
-        if (input.removeAgentCreditsOnMerge === true && input.mergeMethod !== "rebase") {
+        if (
+          !state.isMergeQueueEnabled &&
+          input.removeAgentCreditsOnMerge === true &&
+          input.mergeMethod !== "rebase"
+        ) {
           const message = yield* client
             .PullRequestMergeMessage({
               owner,
@@ -3064,31 +3103,17 @@ export const make = Effect.gen(function* () {
             }
           }
         }
-        const refusal = (kind: PullRequestRefusal) =>
-          new GitHubPullRequestMergeRefusedError({
-            command: "gh",
-            cwd: input.cwd,
-            number: input.number,
-            refusal: kind,
-          });
-        if (state.merged) return yield* refusal("already-merged");
-        // Standing the rules down is `gh pr merge --admin`: a direct merge, past the queue too.
-        const bypass = action === "merge" && input.bypassRules === true;
         // A merge queue takes a pull request through auto-merge rather than a direct merge, and
         // `--auto` on a pull request that is mergeable right now simply merges it, as `gh` does.
         const auto =
-          !bypass &&
-          (state.isMergeQueueEnabled === true ||
-            (action === "enable-auto-merge" &&
-              !IMMEDIATELY_MERGEABLE.has(state.mergeStateStatus?.toUpperCase() ?? "")));
+          !bypass && (state.isMergeQueueEnabled || (action === "enable-auto-merge" && !ready));
         // GitHub's refusal of a direct merge is explained by the state read just before it.
-        const status = state.mergeStateStatus?.toUpperCase();
         const refusedAs =
           auto || bypass
             ? undefined
-            : status === "DIRTY"
+            : state.mergeStateStatus === "DIRTY"
               ? refusal("merge-conflict")
-              : status === "BLOCKED"
+              : state.mergeStateStatus === "BLOCKED"
                 ? refusal("merge-blocked")
                 : undefined;
         const merge = {

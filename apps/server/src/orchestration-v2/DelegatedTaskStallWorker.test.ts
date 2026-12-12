@@ -89,11 +89,8 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
             return { sequence: 0 } as never;
           }),
       }),
-      Layer.mock(ServerSettings.ServerSettingsService)({
-        getSettings: Effect.succeed({} as never),
-        streamChanges: Stream.never,
-      }),
-      Layer.mock(DelegatedTaskActivity.DelegatedTaskActivity)({
+      ServerSettings.layerTest(),
+      Layer.succeed(DelegatedTaskActivity.DelegatedTaskActivity, {
         evaluate: () => Effect.sync(() => evaluation),
       }),
     );

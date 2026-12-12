@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - only node:perf_hooks exposes the event loop delay histogram, node:os the load average, and node:v8 the heap statistics.
 import * as NodeOS from "node:os";
 import * as NodePerfHooks from "node:perf_hooks";
 import * as NodeV8 from "node:v8";

@@ -177,7 +177,7 @@ describe("ProjectSetupScriptRunner", () => {
   );
 
   it.effect.each([
-    ["/bin/zsh", " vp i && exit\r"],
+    ["/bin/zsh", "\x1b[200~ vp i && exit\x1b[201~\r"],
     ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", " vp i && exit\r"],
     ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", " vp i\r"],
   ] as const)(
@@ -223,6 +223,16 @@ describe("ProjectSetupScriptRunner", () => {
       expect(sentinel).toBeDefined();
       yield* emit({ ...event, type: "output", data: `${sentinel}0\r\n% ` });
       expect(yield* completion).toMatchObject({ exitCode: 0 });
+    }),
+  );
+
+  it.effect("pastes a one-line command so line-editor plugins cannot edit it", () =>
+    Effect.gen(function* () {
+      const { writes, emit } = yield* setup({ command: "skillshare sync -p" });
+      yield* emit({ ...event, type: "output", data: "% \x1b[?2004h" });
+      const submitted = yield* Queue.take(writes);
+      expect(submitted).toContain("skillshare sync -p");
+      expect(submitted.startsWith("\x1b[200~")).toBe(true);
     }),
   );
 

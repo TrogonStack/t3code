@@ -165,3 +165,4 @@ export const RESTORE_BUNDLED_FRONTEND_CHANNEL = "desktop:restore-bundled-fronten
 
 export const GET_CLIENT_STORAGE_CHANNEL = "desktop:get-client-storage";
 export const SET_CLIENT_STORAGE_CHANNEL = "desktop:set-client-storage";
+export const CHOOSE_CUSTOM_FRONTEND_CHANNEL = "desktop:choose-custom-frontend";
