@@ -701,6 +701,17 @@ impl MainView {
         let projects_config = source_control.clone().unwrap_or_default();
         let projects_catalog = self.providers.clone();
         let threads_catalog = self.providers.clone();
+        let mut environment_projects = HashMap::new();
+        environment_projects.insert(
+            "primary".to_owned(),
+            live.iter()
+                .chain(archived.iter())
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        for other in &self.environments {
+            environment_projects.insert(other.id.clone(), other.projects.clone());
+        }
         let secrets = self.providers.as_ref().map(|c| c.secrets().clone());
         let server_browser = self.providers.as_ref().is_some_and(|c| c.server_browser());
         let provider_tab = self.providers.as_ref().map(|c| {
@@ -782,6 +793,7 @@ impl MainView {
                     config: projects_config,
                     catalog: projects_catalog,
                     keybindings,
+                    environment_projects,
                 },
                 cx,
             );
@@ -891,6 +903,16 @@ impl MainView {
                 };
             self.settings.update(cx, |settings, cx| {
                 settings.set_environment_permission(&scope_id, state, cx)
+            });
+            return;
+        }
+        if let Status::EnvironmentProjectSettings {
+            environment,
+            config,
+        } = status
+        {
+            self.settings.update(cx, |settings, cx| {
+                settings.set_linked_project_config(environment, *config, cx)
             });
             return;
         }
