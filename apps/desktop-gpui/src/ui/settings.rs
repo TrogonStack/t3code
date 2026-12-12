@@ -355,6 +355,14 @@ impl SettingsDialog {
         .detach();
         let providers =
             cx.new(|cx| ProvidersPanel::new(actions.clone(), scope.clone(), window, cx));
+        cx.subscribe(&providers, |_, _, notice: &Notice, cx| {
+            cx.emit(Notice {
+                title: notice.title.clone(),
+                description: notice.description.clone(),
+                error: notice.error,
+            });
+        })
+        .detach();
         let projects = cx.new(|cx| ProjectsPanel::new(actions.clone(), scope.clone(), window, cx));
         let keybindings =
             cx.new(|cx| KeybindingsPanel::new(actions.clone(), scope.clone(), window, cx));

@@ -223,6 +223,20 @@ pub fn apply_instance(settings: &mut Value, instance_id: &str, instance: &Value)
     }
 }
 
+/// `ServerProviderUpdateInput`; `targetVersion` is only the recommended-version install.
+pub fn update_payload(driver: &str, instance_id: &str, target_version: Option<&str>) -> Value {
+    let mut payload = json!({"provider": driver, "instanceId": instance_id});
+    if let Some(target_version) = target_version {
+        payload["targetVersion"] = json!(target_version);
+    }
+    payload
+}
+
+/// `AcpRegistryAcceptUrlAuthInput`.
+pub fn accept_url_auth_payload(instance_id: &str, elicitation_id: &str) -> Value {
+    json!({"instanceId": instance_id, "elicitationId": elicitation_id})
+}
+
 /// The instance in the settings, or `{driver}` while the default slot is unconfigured.
 pub fn base_instance(settings: &Value, instance_id: &str, driver: &str) -> Value {
     settings
@@ -1285,6 +1299,29 @@ mod tests {
         let mut settings = json!({"providerInstances": {"codex_work": {"driver": "codex"}}});
         forget_instance(&mut settings, "codex_work");
         assert_eq!(settings["providerInstances"], json!({}));
+    }
+
+    #[test]
+    fn update_and_auth_payloads_match_the_scoped_contracts() {
+        assert_eq!(
+            update_payload("codex", "codex_work", None),
+            json!({"provider": "codex", "instanceId": "codex_work"})
+        );
+        assert_eq!(
+            update_payload("codex", "codex_work", Some("1.5.0")),
+            json!({
+                "provider": "codex",
+                "instanceId": "codex_work",
+                "targetVersion": "1.5.0"
+            })
+        );
+        assert_eq!(
+            accept_url_auth_payload("acpRegistry_antigravity", "google-login-1"),
+            json!({
+                "instanceId": "acpRegistry_antigravity",
+                "elicitationId": "google-login-1"
+            })
+        );
     }
 
     #[test]

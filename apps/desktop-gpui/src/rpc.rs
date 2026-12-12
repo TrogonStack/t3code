@@ -472,6 +472,16 @@ untyped_method!(
     "server.refreshProviders"
 );
 untyped_method!(
+    /// `server.updateProvider`: runs one provider's installer; replies `{providers}`.
+    ServerUpdateProvider,
+    "server.updateProvider"
+);
+untyped_method!(
+    /// `server.acceptAcpRegistryUrlAuth`: consents to the pending ACP browser sign-in.
+    ServerAcceptAcpRegistryUrlAuth,
+    "server.acceptAcpRegistryUrlAuth"
+);
+untyped_method!(
     /// `provider.consumeResetCredit`: spends one reset credit of an instance.
     ProviderConsumeResetCredit,
     "provider.consumeResetCredit"

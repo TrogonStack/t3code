@@ -284,6 +284,22 @@ pub struct Auth {
     pub subscription_sharing: Option<bool>,
     #[serde(default, rename = "type")]
     pub kind: Option<String>,
+    /// `AcpRegistryUrlAuthAction`: the browser step an ACP registry provider needs.
+    #[serde(default)]
+    pub action: Option<UrlAuthAction>,
+}
+
+/// `AcpRegistryUrlAuthAction`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UrlAuthAction {
+    pub elicitation_id: String,
+    pub url: String,
+    pub message: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -642,6 +658,103 @@ pub struct Advisory {
     pub update_command: Option<String>,
 }
 
+/// The one-click action the web's `ProviderVersionUpdateAction` offers for a provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateAction {
+    Update,
+    Reinstall,
+    Install { version: String, label: String },
+}
+
+impl UpdateAction {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Update => "Update now".to_owned(),
+            Self::Reinstall => "Reinstall".to_owned(),
+            Self::Install { label, .. } => format!("Install {label}"),
+        }
+    }
+
+    pub fn target_version(&self) -> Option<&str> {
+        match self {
+            Self::Install { version, .. } => Some(version),
+            _ => None,
+        }
+    }
+}
+
+/// One provider the "Update all" header action updates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateCandidate {
+    pub instance_id: String,
+    pub driver: String,
+}
+
+/// `collectProviderUpdateCandidates` followed by `canOneClickUpdateProviderCandidate`.
+pub fn update_all_candidates(providers: &[InstanceRow]) -> Vec<UpdateCandidate> {
+    let is_candidate = |provider: &InstanceRow| {
+        provider.enabled
+            && !provider.latest_incompatible()
+            && provider.version_advisory.as_ref().is_some_and(|advisory| {
+                advisory.status == "behind_latest" && advisory.latest_version.is_some()
+            })
+    };
+    let mut representatives: Vec<&InstanceRow> = Vec::new();
+    for candidate in providers.iter().filter(|provider| is_candidate(provider)) {
+        match representatives
+            .iter_mut()
+            .find(|current| current.driver == candidate.driver)
+        {
+            None => representatives.push(candidate),
+            Some(current) => {
+                let current_is_default = current.id == current.driver;
+                let candidate_is_default = candidate.id == candidate.driver;
+                if !current_is_default
+                    && (candidate_is_default
+                        || candidate.checked_at.as_deref().unwrap_or("")
+                            >= current.checked_at.as_deref().unwrap_or(""))
+                {
+                    *current = candidate;
+                }
+            }
+        }
+    }
+    representatives
+        .into_iter()
+        .filter(|candidate| {
+            if candidate.update_active()
+                || !candidate
+                    .version_advisory
+                    .as_ref()
+                    .is_some_and(|advisory| advisory.can_update)
+            {
+                return false;
+            }
+            let mut commands = std::collections::HashSet::new();
+            for provider in providers
+                .iter()
+                .filter(|provider| provider.driver == candidate.driver)
+            {
+                if !is_candidate(provider) {
+                    continue;
+                }
+                let Some(advisory) = provider.version_advisory.as_ref() else {
+                    return false;
+                };
+                if !advisory.can_update {
+                    return false;
+                }
+                commands.insert(advisory.update_command.clone());
+            }
+            commands.len() == 1
+        })
+        .map(|candidate| UpdateCandidate {
+            instance_id: candidate.id.clone(),
+            driver: candidate.driver.clone(),
+        })
+        .collect()
+}
+
 impl InstanceRow {
     fn antigravity_sign_in_unchecked(&self) -> bool {
         self.driver == "antigravity"
@@ -786,6 +899,81 @@ impl InstanceRow {
                 .as_ref()
                 .and_then(|advisory| advisory.update_command.as_ref())
                 .is_some()
+    }
+
+    /// `isProviderUpdateActive`.
+    pub fn update_active(&self) -> bool {
+        self.update_state
+            .as_ref()
+            .is_some_and(|update| matches!(update.status.as_str(), "queued" | "running"))
+    }
+
+    fn latest_incompatible(&self) -> bool {
+        self.compatibility_advisory
+            .as_ref()
+            .and_then(|advisory| advisory.latest_version_status.as_deref())
+            .is_some_and(|status| status == "broken" || status == "unsupported")
+    }
+
+    /// `isProviderSettingsUpdateCandidate`.
+    fn settings_update_candidate(&self) -> bool {
+        self.enabled
+            && !self.latest_incompatible()
+            && self
+                .version_advisory
+                .as_ref()
+                .is_some_and(|advisory| advisory.status == "behind_latest" && advisory.can_update)
+    }
+
+    /// The editor's update button, or `None` when the web would not offer one.
+    pub fn update_action(&self) -> Option<UpdateAction> {
+        if let Some(compatibility) = self.compatibility_advisory.as_ref()
+            && matches!(
+                compatibility.status.as_str(),
+                "graceful" | "unsupported" | "broken"
+            )
+            && let Some(target) = compatibility
+                .recommended_version
+                .as_ref()
+                .filter(|version| !version.is_empty())
+        {
+            let can_install = compatibility
+                .message
+                .as_deref()
+                .is_some_and(|message| !message.is_empty())
+                && self
+                    .version_advisory
+                    .as_ref()
+                    .is_some_and(|advisory| advisory.can_install_version == Some(true));
+            return can_install.then(|| UpdateAction::Install {
+                label: self
+                    .version_label_for(target)
+                    .unwrap_or_else(|| target.clone()),
+                version: target.clone(),
+            });
+        }
+        if self.enabled && self.reinstall_needed() {
+            return Some(UpdateAction::Reinstall);
+        }
+        self.settings_update_candidate()
+            .then_some(UpdateAction::Update)
+    }
+
+    /// `updateProgress`/`updateProblem` under the editor's action.
+    pub fn update_status_line(&self) -> Option<(String, bool)> {
+        let update = self.update_state.as_ref()?;
+        if self.update_active() {
+            let message = update
+                .message
+                .as_deref()
+                .filter(|message| !message.is_empty())
+                .unwrap_or("Starting update");
+            return Some((message.to_owned(), false));
+        }
+        matches!(update.status.as_str(), "failed" | "unchanged")
+            .then(|| update.message.clone())
+            .flatten()
+            .map(|message| (message, true))
     }
 
     /// `getProviderVersionAdvisoryPresentation`, or the reinstall advisory.
@@ -984,6 +1172,93 @@ impl Entry<'_> {
     fn available(&self) -> bool {
         self.provider.availability.as_deref() != Some("unavailable")
     }
+}
+
+fn entries_of<'a>(
+    providers: &'a [Provider],
+    settings: &Settings,
+    project: Option<&str>,
+) -> Vec<Entry<'a>> {
+    let mut drivers: Vec<&str> = Vec::new();
+    for provider in providers {
+        if !drivers.contains(&provider.driver.as_str()) {
+            drivers.push(&provider.driver);
+        }
+    }
+    drivers
+        .into_iter()
+        .flat_map(|driver| {
+            let group = || providers.iter().filter(move |p| p.driver == driver);
+            group()
+                .filter(move |p| p.instance_id == driver)
+                .chain(group().filter(move |p| p.instance_id != driver))
+        })
+        .map(|provider| Entry {
+            provider,
+            enabled: instance_enabled(settings, project, provider),
+        })
+        .collect()
+}
+
+fn instance_enabled(settings: &Settings, project: Option<&str>, provider: &Provider) -> bool {
+    if provider.driver == "grok" {
+        return false;
+    }
+    let id = &provider.instance_id;
+    let overridden = project
+        .and_then(|project| settings.project_settings_overrides.get(project))
+        .and_then(|overrides| overrides.provider_instances.get(id))
+        .and_then(|instance| instance.enabled);
+    if let Some(enabled) = overridden {
+        return enabled;
+    }
+    match settings.provider_instances.get(id) {
+        Some(config) => {
+            let driver = config.driver.as_deref().unwrap_or(&provider.driver);
+            config_enabled(config, driver)
+        }
+        None => id == "codex" || id == "claudeAgent",
+    }
+}
+
+fn instance_rows_of(providers: &[Provider], settings: &Settings) -> Vec<InstanceRow> {
+    let entries = entries_of(providers, settings, None);
+    entries
+        .iter()
+        .map(|entry| InstanceRow {
+            id: entry.provider.instance_id.clone(),
+            driver: entry.provider.driver.clone(),
+            mark: mark(&entries, entry),
+            enabled: entry.enabled,
+            installed: entry.provider.installed,
+            status: entry.provider.status.clone(),
+            message: entry.provider.message.clone(),
+            auth: entry.provider.auth.clone(),
+            checked_at: entry.provider.checked_at.clone(),
+            version: entry.provider.version.clone(),
+            installed_version: entry.provider.installed_version.clone(),
+            badge_label: entry.provider.badge_label.clone(),
+            setup: entry.provider.setup.clone(),
+            update_state: entry.provider.update_state.clone(),
+            unavailable_reason: entry.provider.unavailable_reason.clone(),
+            version_advisory: entry.provider.version_advisory.clone(),
+            compatibility_advisory: entry.provider.compatibility_advisory.clone(),
+            runtime_paths: entry.provider.runtime_paths.clone(),
+            models: provider_models(entry.provider, true),
+        })
+        .collect()
+}
+
+/// The Providers tab's rows from an updated provider snapshot (`ServerProviderUpdatedPayload`).
+pub fn instance_rows_from_snapshot(
+    providers: &Value,
+    settings: &Value,
+) -> Result<Vec<InstanceRow>, String> {
+    let providers: Vec<Provider> =
+        serde_json::from_value(providers.clone()).map_err(|error| error.to_string())?;
+    let settings: Settings =
+        serde_json::from_value(settings.clone()).map_err(|error| error.to_string())?;
+    Ok(instance_rows_of(&providers, &settings))
 }
 
 impl Catalog {
@@ -1237,31 +1512,7 @@ impl Catalog {
 
     /// The provider instances the Providers tab lists, in the server's order.
     pub fn instance_rows(&self) -> Vec<InstanceRow> {
-        let entries = self.entries(None);
-        entries
-            .iter()
-            .map(|entry| InstanceRow {
-                id: entry.provider.instance_id.clone(),
-                driver: entry.provider.driver.clone(),
-                mark: mark(&entries, entry),
-                enabled: entry.enabled,
-                installed: entry.provider.installed,
-                status: entry.provider.status.clone(),
-                message: entry.provider.message.clone(),
-                auth: entry.provider.auth.clone(),
-                checked_at: entry.provider.checked_at.clone(),
-                version: entry.provider.version.clone(),
-                installed_version: entry.provider.installed_version.clone(),
-                badge_label: entry.provider.badge_label.clone(),
-                setup: entry.provider.setup.clone(),
-                update_state: entry.provider.update_state.clone(),
-                unavailable_reason: entry.provider.unavailable_reason.clone(),
-                version_advisory: entry.provider.version_advisory.clone(),
-                compatibility_advisory: entry.provider.compatibility_advisory.clone(),
-                runtime_paths: entry.provider.runtime_paths.clone(),
-                models: provider_models(entry.provider, true),
-            })
-            .collect()
+        instance_rows_of(&self.providers, &self.settings)
     }
 
     /// The saved custom models of one instance.
@@ -1497,46 +1748,7 @@ impl Catalog {
     /// Provider instances in the order the web lists them: grouped by driver in first-seen
     /// order, each group's default instance first.
     fn entries(&self, project: Option<&str>) -> Vec<Entry<'_>> {
-        let mut drivers: Vec<&str> = Vec::new();
-        for provider in &self.providers {
-            if !drivers.contains(&provider.driver.as_str()) {
-                drivers.push(&provider.driver);
-            }
-        }
-        drivers
-            .into_iter()
-            .flat_map(|driver| {
-                let group = || self.providers.iter().filter(move |p| p.driver == driver);
-                group()
-                    .filter(move |p| p.instance_id == driver)
-                    .chain(group().filter(move |p| p.instance_id != driver))
-            })
-            .map(|provider| Entry {
-                provider,
-                enabled: self.instance_enabled(project, provider),
-            })
-            .collect()
-    }
-
-    fn instance_enabled(&self, project: Option<&str>, provider: &Provider) -> bool {
-        if provider.driver == "grok" {
-            return false;
-        }
-        let id = &provider.instance_id;
-        let overridden = project
-            .and_then(|project| self.settings.project_settings_overrides.get(project))
-            .and_then(|overrides| overrides.provider_instances.get(id))
-            .and_then(|instance| instance.enabled);
-        if let Some(enabled) = overridden {
-            return enabled;
-        }
-        match self.settings.provider_instances.get(id) {
-            Some(config) => {
-                let driver = config.driver.as_deref().unwrap_or(&provider.driver);
-                config_enabled(config, driver)
-            }
-            None => id == "codex" || id == "claudeAgent",
-        }
+        entries_of(&self.providers, &self.settings, project)
     }
 
     /// The entry a fresh draft starts on, with the stored selection that chose it.
@@ -3444,6 +3656,181 @@ mod tests {
         let advisory = reinstall.advisory().expect("reinstall advisory");
         assert_eq!(advisory.title, "Reinstall needed");
         assert!(advisory.strong);
+    }
+
+    fn update_row(instance: &str, driver: &str, advisory: Value) -> Value {
+        json!({
+            "instanceId": instance,
+            "driver": driver,
+            "status": "ready",
+            "enabled": true,
+            "installed": true,
+            "version": "1.0.0",
+            "versionAdvisory": advisory,
+            "models": []
+        })
+    }
+
+    #[test]
+    fn update_actions_follow_the_web_gating() {
+        let update = catalog(
+            vec![update_row(
+                "codex",
+                "codex",
+                json!({
+                    "status": "behind_latest",
+                    "latestVersion": "2.0.0",
+                    "updateCommand": "npm install -g codex",
+                    "canUpdate": true
+                }),
+            )],
+            json!({}),
+        )
+        .instance_rows()
+        .remove(0);
+        assert_eq!(update.update_action(), Some(UpdateAction::Update));
+
+        let mut reinstall = update_row(
+            "codex",
+            "codex",
+            json!({"status": "unknown", "updateCommand": "npm i -g codex", "canUpdate": true}),
+        );
+        reinstall["status"] = json!("error");
+        reinstall["version"] = Value::Null;
+        reinstall["message"] = json!("Missing optional dependency");
+        let reinstall = catalog(vec![reinstall], json!({}))
+            .instance_rows()
+            .remove(0);
+        assert_eq!(reinstall.update_action(), Some(UpdateAction::Reinstall));
+
+        let mut install = update_row(
+            "codex",
+            "codex",
+            json!({
+                "status": "behind_latest",
+                "latestVersion": "2.0.0",
+                "canUpdate": true,
+                "canInstallVersion": true
+            }),
+        );
+        install["compatibilityAdvisory"] = json!({
+            "status": "broken",
+            "message": "Use v1.5.0 for full support.",
+            "recommendedVersion": "1.5.0"
+        });
+        let install = catalog(vec![install], json!({})).instance_rows().remove(0);
+        assert_eq!(
+            install.update_action(),
+            Some(UpdateAction::Install {
+                version: "1.5.0".to_owned(),
+                label: "v1.5.0".to_owned()
+            })
+        );
+        assert_eq!(install.update_action().unwrap().label(), "Install v1.5.0");
+
+        let mut cannot_install = install.clone();
+        cannot_install
+            .version_advisory
+            .as_mut()
+            .unwrap()
+            .can_install_version = Some(false);
+        assert_eq!(cannot_install.update_action(), None);
+
+        let mut cannot_update = update.clone();
+        cannot_update.version_advisory.as_mut().unwrap().can_update = false;
+        assert_eq!(cannot_update.update_action(), None);
+    }
+
+    #[test]
+    fn update_all_candidates_dedupe_drivers_and_require_one_click() {
+        let candidate = |instance: &str, driver: &str, command: &str| {
+            update_row(
+                instance,
+                driver,
+                json!({
+                    "status": "behind_latest",
+                    "latestVersion": "2.0.0",
+                    "updateCommand": command,
+                    "canUpdate": true
+                }),
+            )
+        };
+        let settings = json!({"providerInstances": {
+            "codex": {"driver": "codex"},
+            "codex_work": {"driver": "codex"},
+            "claudeAgent": {"driver": "claudeAgent"}
+        }});
+        let rows = catalog(
+            vec![
+                candidate("codex", "codex", "npm i -g codex"),
+                candidate("codex_work", "codex", "npm i -g codex"),
+                candidate("claudeAgent", "claudeAgent", "npm i -g claude"),
+            ],
+            settings.clone(),
+        )
+        .instance_rows();
+        let ids: Vec<_> = update_all_candidates(&rows)
+            .into_iter()
+            .map(|candidate| candidate.instance_id)
+            .collect();
+        assert_eq!(ids, ["codex", "claudeAgent"]);
+
+        let mut different = candidate("codex_work", "codex", "npm i -g other");
+        different["checkedAt"] = json!("2026-12-12T00:00:00Z");
+        let rows = catalog(
+            vec![candidate("codex", "codex", "npm i -g codex"), different],
+            settings,
+        )
+        .instance_rows();
+        assert!(update_all_candidates(&rows).is_empty());
+
+        let mut active = candidate("codex", "codex", "npm i -g codex");
+        active["updateState"] = json!({"status": "running", "message": "Updating"});
+        let rows = catalog(vec![active], json!({})).instance_rows();
+        assert!(update_all_candidates(&rows).is_empty());
+    }
+
+    #[test]
+    fn auth_actions_decode_from_the_snapshot() {
+        let mut row = provider("acpRegistry_antigravity", "acpRegistry", "warning", vec![]);
+        row["auth"] = json!({
+            "status": "unauthenticated",
+            "action": {
+                "elicitationId": "google-login-1",
+                "url": "https://accounts.google.com/login",
+                "message": "Continue with Google",
+                "expiresAt": "2026-12-12T00:05:00Z"
+            }
+        });
+        let row = catalog(vec![row], json!({})).instance_rows().remove(0);
+        assert_eq!(
+            row.auth.action,
+            Some(UrlAuthAction {
+                elicitation_id: "google-login-1".to_owned(),
+                url: "https://accounts.google.com/login".to_owned(),
+                message: "Continue with Google".to_owned(),
+                created_at: None,
+                expires_at: Some("2026-12-12T00:05:00Z".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn updated_snapshots_rebuild_rows_without_a_config_envelope() {
+        let settings = json!({"providerInstances": {
+            "codex_work": {"driver": "codex", "enabled": true}
+        }});
+        let mut row = update_row(
+            "codex_work",
+            "codex",
+            json!({"status": "current", "latestVersion": "2.0.0", "canUpdate": true}),
+        );
+        row["updateState"] = json!({"status": "succeeded", "message": "Provider updated."});
+        let rows = instance_rows_from_snapshot(&json!([row]), &settings).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].enabled);
+        assert_eq!(rows[0].id, "codex_work");
+        assert_eq!(rows[0].update_state.as_ref().unwrap().status, "succeeded");
     }
 
     #[test]
