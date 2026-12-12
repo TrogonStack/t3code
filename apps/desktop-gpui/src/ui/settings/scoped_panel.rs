@@ -14,6 +14,7 @@ use super::secret_field::sm_field;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings_labs::{Scope, resolve};
 use crate::settings_source_control::{self as sc, Field, SourceControlConfig};
 use crate::settings_voice::{Grants, VoiceSettings};
@@ -22,7 +23,7 @@ use gpui::{FocusHandle, KeyDownEvent, Subscription};
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 mod browser;
@@ -340,10 +341,31 @@ use ids;
 /// What the scope bar says about the environment the tab inspects.
 struct Ctx {
     in_project: bool,
+    project: Option<String>,
     members: Vec<String>,
     label: String,
     machine: crate::projects::MachineKind,
     connected: bool,
+    /// The environment whose values the Worktrees rows show.
+    worktree_target: Option<String>,
+    /// The selected machines disagree on `worktreesDirectory`.
+    worktree_directory_mixed: bool,
+}
+
+/// One environment's decoded `server.getConfig` for the Worktrees tab.
+#[derive(Clone, Debug, Default)]
+struct WorktreeEnvironmentSettings {
+    config: SourceControlConfig,
+    capabilities: crate::settings_worktrees::Capabilities,
+    config_loaded: bool,
+    capabilities_known: bool,
+}
+
+/// A Worktrees write in flight; the settings to restore when it fails.
+#[derive(Clone, Debug)]
+struct PendingWorktreeWrite {
+    environment: String,
+    previous: WorktreeEnvironmentSettings,
 }
 
 /// Which dictionary an editor changes.
@@ -388,7 +410,10 @@ pub struct ScopedPanel {
     wide: bool,
     page: Page,
     config: SourceControlConfig,
+    /// Defaults shown when a Worktrees scope has no loaded environment config.
+    empty_config: SourceControlConfig,
     projects: crate::settings_devices::ProjectIds,
+    linked_worktree_projects: crate::settings_scheduled_tasks::ProjectsByEnvironment,
     /// Settings writes in flight, with the config to fall back to.
     pending: HashMap<u64, SourceControlConfig>,
     next_token: u64,
@@ -406,6 +431,14 @@ pub struct ScopedPanel {
     chips: Chips,
     snooze: snooze::Snooze,
     browser: browser::State,
+    /// Per-environment settings and capabilities for the Worktrees tab.
+    worktree_environments: HashMap<String, WorktreeEnvironmentSettings>,
+    /// `GetConfig` requests in flight, by token and environment.
+    worktree_config_requests: HashMap<u64, String>,
+    /// Environments whose config read failed, keyed by the permission it failed under.
+    worktree_config_failed: HashMap<String, PermissionState>,
+    /// Worktrees writes in flight; the attached environment's writes use `pending`.
+    worktree_pending: HashMap<u64, PendingWorktreeWrite>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -418,7 +451,10 @@ impl ScopedPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut subscriptions = vec![cx.observe(&scope, |_, _, cx| cx.notify())];
+        let mut subscriptions = vec![cx.observe(&scope, |this, _, cx| {
+            this.sync_worktree_environments(cx);
+            cx.notify();
+        })];
         let mut lines = Vec::new();
         let mut areas = Vec::new();
         for (key, placeholder) in Self::line_fields(page) {
@@ -577,7 +613,9 @@ impl ScopedPanel {
             wide: true,
             page,
             config: SourceControlConfig::default(),
+            empty_config: SourceControlConfig::default(),
             projects: crate::settings_devices::ProjectIds::new(),
+            linked_worktree_projects: crate::settings_scheduled_tasks::ProjectsByEnvironment::new(),
             pending: HashMap::new(),
             next_token: token_base,
             menu: None,
@@ -594,6 +632,10 @@ impl ScopedPanel {
             chips,
             snooze: snooze::Snooze::default(),
             browser: browser::State::new(),
+            worktree_environments: HashMap::new(),
+            worktree_config_requests: HashMap::new(),
+            worktree_config_failed: HashMap::new(),
+            worktree_pending: HashMap::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -618,9 +660,38 @@ impl ScopedPanel {
             self.config = config;
             changed = true;
         }
+        if self.page == Page::Worktrees {
+            self.sync_worktree_environments(cx);
+        }
         if changed {
             cx.notify();
         }
+    }
+
+    pub fn set_worktree_projects(
+        &mut self,
+        mut projects: crate::settings_scheduled_tasks::ProjectsByEnvironment,
+        cx: &mut Context<Self>,
+    ) {
+        projects.remove("primary");
+        if self.linked_worktree_projects != projects {
+            self.linked_worktree_projects = projects;
+            cx.notify();
+        }
+    }
+
+    fn checkout_ids(&self, environment: &str, project: Option<&str>) -> &[String] {
+        let Some(project) = project else {
+            return &[];
+        };
+        let projects = if environment == "primary" {
+            Some(&self.projects)
+        } else {
+            self.linked_worktree_projects.get(environment)
+        };
+        projects
+            .and_then(|projects| projects.get(project))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Closes menus and folds, as the settings page opens.
@@ -639,6 +710,10 @@ impl ScopedPanel {
             for editor in &mut self.editors {
                 editor.alias_for = None;
             }
+        }
+        if self.page == Page::Worktrees {
+            self.worktree_config_failed.clear();
+            self.sync_worktree_environments(cx);
         }
         cx.notify();
     }
@@ -664,6 +739,72 @@ impl ScopedPanel {
 
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
         if matches!(event, CallEvent::Progress(_)) {
+            return;
+        }
+        if let Some(environment) = self.worktree_config_requests.remove(&token) {
+            match event {
+                CallEvent::Done(config) => match crate::providers::Catalog::decode(config) {
+                    Ok(catalog) => {
+                        self.worktree_config_failed.remove(&environment);
+                        self.worktree_environments.insert(
+                            environment,
+                            WorktreeEnvironmentSettings::from_catalog(&catalog),
+                        );
+                    }
+                    Err(_) => {
+                        self.worktree_config_failed.insert(
+                            environment.clone(),
+                            self.scope
+                                .read(cx)
+                                .data()
+                                .environments
+                                .iter()
+                                .find(|candidate| candidate.id == environment)
+                                .map(|candidate| candidate.permission.clone())
+                                .unwrap_or_default(),
+                        );
+                    }
+                },
+                CallEvent::Failed(_) => {
+                    let permission = self
+                        .scope
+                        .read(cx)
+                        .data()
+                        .environments
+                        .iter()
+                        .find(|candidate| candidate.id == environment)
+                        .map(|candidate| candidate.permission.clone())
+                        .unwrap_or_default();
+                    self.worktree_config_failed
+                        .insert(environment.clone(), permission);
+                }
+                CallEvent::Progress(_) => {}
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(pending) = self.worktree_pending.remove(&token) {
+            match event {
+                CallEvent::Done(settings) => {
+                    if let Some(environment) =
+                        self.worktree_environments.get_mut(&pending.environment)
+                    {
+                        environment.config = SourceControlConfig::from_settings(&settings);
+                        if pending.environment == "primary" {
+                            self.config = environment.config.clone();
+                        }
+                    }
+                }
+                CallEvent::Failed(_) => {
+                    if pending.environment == "primary" {
+                        self.config = pending.previous.config.clone();
+                    }
+                    self.worktree_environments
+                        .insert(pending.environment, pending.previous);
+                }
+                CallEvent::Progress(_) => {}
+            }
+            cx.notify();
             return;
         }
         if self.browser_settled(token, &event) {
@@ -694,21 +835,37 @@ impl ScopedPanel {
             Scope::Environment(id) => data.environments.iter().find(|e| &e.id == id),
             _ => None,
         };
+        let connected = match &resolved {
+            Scope::Environment(id) => data
+                .environments
+                .iter()
+                .find(|e| &e.id == id)
+                .is_some_and(|e| e.connected),
+            _ => data.environments.iter().any(|e| e.connected),
+        };
+        let worktree_target = (self.page == Page::Worktrees)
+            .then(|| self.worktree_representative(cx))
+            .flatten();
+        let worktree_directory_mixed =
+            (self.page == Page::Worktrees) && self.worktree_directory_mixed(cx);
         let environment = selected
             .or_else(|| data.environments.iter().find(|e| e.connected && e.writable))
             .or_else(|| data.environments.iter().find(|e| e.connected))
             .or(data.environments.first());
         Ctx {
             in_project: matches!(resolved, Scope::Project(_)),
-            members: search
-                .project
-                .as_ref()
-                .and_then(|key| self.projects.get(key))
-                .cloned()
-                .unwrap_or_default(),
+            project: search.project.clone(),
+            members: self
+                .checkout_ids(
+                    worktree_target.as_deref().unwrap_or("primary"),
+                    search.project.as_deref(),
+                )
+                .to_vec(),
             label: environment.map_or_else(|| "Environment".to_owned(), |e| e.label.clone()),
             machine: environment.map_or(crate::projects::MachineKind::Desktop, |e| e.machine),
-            connected: data.environments.iter().any(|e| e.connected),
+            connected,
+            worktree_target,
+            worktree_directory_mixed,
         }
     }
 
@@ -717,7 +874,11 @@ impl ScopedPanel {
         catalog: Option<crate::providers::Catalog>,
         cx: &mut Context<Self>,
     ) {
-        if self.chips.set_catalog(catalog) {
+        let changed = self.chips.set_catalog(catalog);
+        if self.page == Page::Worktrees {
+            self.sync_worktree_environments(cx);
+        }
+        if changed {
             cx.notify();
         }
     }
@@ -735,14 +896,43 @@ impl ScopedPanel {
     /// Why a control is inert, or `None` when its write reaches the environment.
     fn gate(&self, field: Field, cx: &App) -> Option<String> {
         let scope = self.scope.read(cx);
+        if self.page == Page::Worktrees {
+            let data = self.writable_scope_data(cx);
+            if let Err(why) = sc::reach(field, scope.search(), &data) {
+                return Some(why);
+            }
+            return self.worktree_write_targets(cx).err();
+        }
         sc::reach(field, scope.search(), scope.data()).err()
     }
 
     fn value(&self, field: Field, ctx: &Ctx) -> Value {
-        self.config.effective(field, &ctx.members, ctx.in_project)
+        self.environment_config(ctx)
+            .effective(field, &ctx.members, ctx.in_project)
+    }
+
+    /// The Worktrees rows read the representative environment; other tabs only have the
+    /// attached environment's config.
+    fn environment_config(&self, ctx: &Ctx) -> &SourceControlConfig {
+        if self.page == Page::Worktrees {
+            if let Some(environment) = ctx.worktree_target.as_ref()
+                && let Some(settings) = self.worktree_environments.get(environment)
+                && settings.config_loaded
+            {
+                return &settings.config;
+            }
+            return &self.empty_config;
+        }
+        &self.config
     }
 
     fn text(&self, field: Field, ctx: &Ctx) -> String {
+        if self.page == Page::Worktrees
+            && field == Field::WorktreesDir
+            && ctx.worktree_directory_mixed
+        {
+            return String::new();
+        }
         self.value(field, ctx)
             .as_str()
             .unwrap_or_default()
@@ -752,6 +942,9 @@ impl ScopedPanel {
     /// A project scope writes the entry of every project of the group; anywhere else the
     /// environment's value is written (`None` removes an override, or restores the default).
     fn write(&mut self, changes: Vec<(Field, Option<Value>)>, cx: &mut Context<Self>) {
+        if self.page == Page::Worktrees {
+            return self.write_worktree(changes, None, cx);
+        }
         let ctx = self.ctx(cx);
         if changes
             .iter()
@@ -831,7 +1024,9 @@ impl ScopedPanel {
 
     /// The cleanup rules the scope shows: a project's policy over the machine's rules.
     fn rules(&self, ctx: &Ctx) -> serde_json::Map<String, Value> {
-        let storage = self.config.environment_value(Field::StorageCleanup);
+        let storage = self
+            .environment_config(ctx)
+            .environment_value(Field::StorageCleanup);
         let policy = if ctx.in_project {
             self.value(Field::WorktreeCleanup, ctx)
         } else {
@@ -843,6 +1038,9 @@ impl ScopedPanel {
     /// Saves one cleanup rule: a project's custom policy, or the machine's `storageCleanup`
     /// (written whole, so the artifact and log retention it also holds is carried along).
     fn write_rules(&mut self, key: &'static str, value: Value, ctx: &Ctx, cx: &mut Context<Self>) {
+        if self.page == Page::Worktrees {
+            return self.write_worktree(Vec::new(), Some((key, value)), cx);
+        }
         if ctx.in_project {
             let mut rules = self.rules(ctx);
             rules.insert(key.to_owned(), value);
@@ -1141,6 +1339,16 @@ impl ScopedPanel {
             let input = self.lines[index].input.clone();
             let want = self.line_text(key, ctx);
             let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            if key == Key::Field(Field::WorktreesDir) {
+                let placeholder = if ctx.worktree_directory_mixed {
+                    "Mixed"
+                } else {
+                    "Default"
+                };
+                input.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder, window, cx)
+                });
+            }
             if !focused && input.read(cx).value().as_ref() != want.as_str() {
                 input.update(cx, |state, cx| state.set_value(want, window, cx));
             }
@@ -1178,10 +1386,14 @@ impl ScopedPanel {
             }
             // A project's entry stores whole rules, so Custom starts from the ones in effect, as
             // the web completes its `rules: {}` from `resolveWorktreeCleanup`.
-            Pick::CleanupMode if pick.value(index).is_some_and(|v| v["mode"] == "custom") => {
-                let policy = json!({"mode": "custom", "rules": self.rules(&ctx)});
-                self.write(vec![(Field::WorktreeCleanup, Some(policy))], cx)
-            }
+            Pick::CleanupMode if pick.value(index).is_some_and(|v| v["mode"] == "custom") => self
+                .write(
+                    vec![(
+                        Field::WorktreeCleanup,
+                        Some(json!({"mode": "custom", "rules": {}})),
+                    )],
+                    cx,
+                ),
             _ => self.write(vec![(pick.field(ctx.in_project), pick.value(index))], cx),
         }
         self.close_menu(window, cx);
@@ -1223,25 +1435,20 @@ impl ScopedPanel {
     }
 
     fn marker(&self, ids: Ids, field: Field, ctx: &Ctx) -> Marker {
-        let project = self.config.project_override(field, &ctx.members);
+        let config = self.environment_config(ctx);
+        let project = config.project_override(field, &ctx.members);
         let (state, summary) = sc::inheritance(
             field,
             ctx.in_project,
             project.is_some(),
-            self.config.environment_set(field),
+            config.environment_set(field),
             &ctx.label,
         );
         Marker {
             id: ids.marker,
             state,
             summary,
-            layers: sc::layers(
-                field,
-                &ctx.label,
-                ctx.in_project,
-                project.as_ref(),
-                &self.config,
-            ),
+            layers: sc::layers(field, &ctx.label, ctx.in_project, project.as_ref(), config),
             machine: ctx.machine,
             environment: ctx.label.clone(),
             groups: Vec::new(),
@@ -1250,12 +1457,18 @@ impl ScopedPanel {
 
     /// Whether any of the fields holds a value of its own in the scope.
     fn dirty(&self, fields: &[Field], ctx: &Ctx) -> bool {
+        if self.page == Page::Worktrees
+            && ctx.worktree_directory_mixed
+            && fields.contains(&Field::WorktreesDir)
+        {
+            return true;
+        }
+        let config = self.environment_config(ctx);
         fields.iter().any(|field| {
             if ctx.in_project {
-                field.project_scoped()
-                    && self.config.project_override(*field, &ctx.members).is_some()
+                field.project_scoped() && config.project_override(*field, &ctx.members).is_some()
             } else {
-                self.config.environment_set(*field)
+                config.environment_set(*field)
             }
         })
     }
@@ -1370,6 +1583,37 @@ impl ScopedPanel {
             reset,
             control,
             preview,
+            self.wide,
+            window,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn setting_with_status(
+        &self,
+        ids: Ids,
+        title: &'static str,
+        description: impl IntoElement,
+        status: Option<SharedString>,
+        field: Field,
+        reset: Option<AnyElement>,
+        control: AnyElement,
+        preview: Option<AnyElement>,
+        ctx: &Ctx,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        super::scope_inheritance::marker_row_with_status(
+            ids.row,
+            title,
+            description,
+            Some(self.marker(ids, field, ctx)),
+            reset,
+            control,
+            preview,
+            status,
             self.wide,
             window,
             cx,

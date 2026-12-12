@@ -363,6 +363,36 @@ pub(super) fn marker_row_with(
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
+    marker_row_with_status(
+        id,
+        title,
+        description,
+        marker,
+        reset,
+        control,
+        preview,
+        None,
+        wide,
+        window,
+        cx,
+    )
+}
+
+/// `marker_row_with` with the `status` line `SettingsRow` shows under the description.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn marker_row_with_status(
+    id: &'static str,
+    title: &'static str,
+    description: impl IntoElement,
+    marker: Option<Marker>,
+    reset: Option<AnyElement>,
+    control: AnyElement,
+    preview: Option<AnyElement>,
+    status: Option<SharedString>,
+    wide: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
     let theme = Tokens::of(cx);
     let slot = marker.map(|marker| {
         let always = marker_always_visible(marker.state);
@@ -402,6 +432,14 @@ pub(super) fn marker_row_with(
             .text_color(theme.muted_foreground)
             .child(description),
     );
+    let text = text.children(status.map(|status| {
+        div()
+            .pt(px(2.))
+            .text_xs()
+            .line_height(px(18.))
+            .text_color(theme.muted_foreground)
+            .child(status)
+    }));
     let control = h_flex()
         .min_w_0()
         .flex_shrink_0()

@@ -723,6 +723,7 @@ impl MainView {
             }
             settings.set_about_policy(managed_policy, cx);
             settings.set_scheduled_tasks_projects(task_projects.clone(), cx);
+            settings.set_linked_worktree_projects(task_projects.clone(), cx);
             settings.set_maintenance_data(maintenance, task_projects, cx);
             settings.set_archive_projects(archive_projects, cx);
             settings.set_scheduled_tasks_editor_data(editor_data, cx);

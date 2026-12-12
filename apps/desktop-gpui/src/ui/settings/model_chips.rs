@@ -97,25 +97,9 @@ impl Chips {
         true
     }
 
-    /// Whether the catalog advertises worktree directory support.
-    pub(super) fn worktrees_directory(&self) -> bool {
-        self.catalog
-            .as_ref()
-            .is_some_and(|c| c.worktrees_directory())
-    }
-
-    /// Whether the catalog advertises settled worktree cleanup support.
-    pub(super) fn settled_worktree_cleanup(&self) -> bool {
-        self.catalog
-            .as_ref()
-            .is_some_and(|c| c.settled_worktree_cleanup())
-    }
-
-    /// Whether the catalog advertises storage cleanup run support.
-    pub(super) fn storage_cleanup_run(&self) -> bool {
-        self.catalog
-            .as_ref()
-            .is_some_and(|c| c.storage_cleanup_run())
+    /// The attached environment's catalog, when the connection has one.
+    pub(super) fn catalog(&self) -> Option<&Catalog> {
+        self.catalog.as_ref()
     }
 
     pub(super) fn set_text_targets(&mut self, targets: Vec<PickerInstance>) -> bool {

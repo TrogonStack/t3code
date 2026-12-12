@@ -542,6 +542,15 @@ impl ScopeBar {
         }
     }
 
+    /// Applies a scope chosen outside the pickers, as a `SettingsScopeNotice` does.
+    pub fn set_scope(&mut self, search: ScopeSearch, cx: &mut Context<Self>) {
+        if self.search != search {
+            self.search = search;
+            self.open = None;
+            cx.notify();
+        }
+    }
+
     pub fn set_environment_connected(
         &mut self,
         environment: &str,

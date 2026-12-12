@@ -27,6 +27,21 @@ pub fn sender(environment_id: &str) -> Option<ActionSender> {
     senders().lock().ok()?.get(environment_id).cloned()
 }
 
+/// Registers (or removes) a sender for tests that exercise another environment's writes.
+#[cfg(test)]
+pub fn set_sender_for_test(environment_id: &str, sender: Option<ActionSender>) {
+    if let Ok(mut senders) = senders().lock() {
+        match sender {
+            Some(sender) => {
+                senders.insert(environment_id.to_owned(), sender);
+            }
+            None => {
+                senders.remove(environment_id);
+            }
+        }
+    }
+}
+
 struct Context {
     store: Arc<dyn CredentialStore>,
     status: StatusSender,

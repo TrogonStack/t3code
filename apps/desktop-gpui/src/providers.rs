@@ -367,6 +367,10 @@ struct EnvironmentCapabilities {
     settled_worktree_cleanup: bool,
     #[serde(default, rename = "storageCleanupRun")]
     storage_cleanup_run: bool,
+    #[serde(default, rename = "storageCleanup")]
+    storage_cleanup: bool,
+    #[serde(default, rename = "projectWorktreeCleanup")]
+    project_worktree_cleanup: bool,
 }
 
 #[derive(Deserialize)]
@@ -431,6 +435,10 @@ pub struct Catalog {
     settled_worktree_cleanup: bool,
     /// `environment.capabilities.storageCleanupRun`.
     storage_cleanup_run: bool,
+    /// `environment.capabilities.storageCleanup`.
+    storage_cleanup: bool,
+    /// `environment.capabilities.projectWorktreeCleanup`.
+    project_worktree_cleanup: bool,
     pub managed_policy: Option<ManagedPolicy>,
     fast_worktree_checkout_supported: bool,
     /// The Maintenance tab's environment-wide settings, project overrides and policy.
@@ -592,6 +600,12 @@ impl Catalog {
             storage_cleanup_run: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.storage_cleanup_run),
+            storage_cleanup: environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.storage_cleanup),
+            project_worktree_cleanup: environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.project_worktree_cleanup),
             max_file_upload_bytes: environment
                 .and_then(|environment| environment.capabilities.file_attachments)
                 .map(|files| files.max_upload_bytes),
@@ -677,6 +691,16 @@ impl Catalog {
     /// Whether the attached environment supports storage cleanup run (`capabilities.storageCleanupRun`).
     pub fn storage_cleanup_run(&self) -> bool {
         self.storage_cleanup_run
+    }
+
+    /// Whether the attached environment supports storage cleanup (`capabilities.storageCleanup`).
+    pub fn storage_cleanup(&self) -> bool {
+        self.storage_cleanup
+    }
+
+    /// Whether the attached environment supports project worktree cleanup (`capabilities.projectWorktreeCleanup`).
+    pub fn project_worktree_cleanup(&self) -> bool {
+        self.project_worktree_cleanup
     }
 
     /// The attached environment's secret providers.
