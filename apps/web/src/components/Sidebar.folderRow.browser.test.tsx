@@ -66,7 +66,10 @@ it("pins the project conversation first and offers snooze on an ordinary thread 
   await userEvent.hover(row);
   const settle = row.getByRole("button", { name: "Settle thread" }).element();
   const label = settle.parentElement?.previousElementSibling;
-  await expect.poll(() => label && getComputedStyle(label).pointerEvents).toBe("none");
+  // The hover styles sit behind `(any-hover: hover)`, which some headless runners report as unmatched.
+  if (matchMedia("(any-hover: hover)").matches) {
+    expect(label && getComputedStyle(label).pointerEvents).toBe("none");
+  }
   for (const name of ["Settle thread", "Snooze thread"]) {
     expect(row.getByRole("button", { name }).element().getBoundingClientRect().height).toBe(24);
   }
