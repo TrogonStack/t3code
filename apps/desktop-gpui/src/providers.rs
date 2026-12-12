@@ -395,6 +395,10 @@ struct ManagedPolicyLimits {
 }
 
 impl ManagedPolicy {
+    pub fn locks_exactly(&self, path: &str) -> bool {
+        self.locked_settings.iter().any(|locked| locked == path)
+    }
+
     pub fn telemetry_disabled(&self) -> bool {
         self.limits.as_ref().and_then(|limits| limits.telemetry) == Some(false)
     }

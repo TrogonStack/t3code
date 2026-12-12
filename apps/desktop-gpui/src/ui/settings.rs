@@ -14,6 +14,7 @@ mod diffs_panel;
 mod keybindings_panel;
 mod labs_panel;
 mod maintenance_panel;
+mod mcp_server_dialog;
 mod model_chips;
 mod projects_panel;
 mod providers_panel;
@@ -363,6 +364,14 @@ impl SettingsDialog {
         .detach();
         let labs = cx.new(|cx| LabsPanel::new(actions.clone(), scope.clone(), cx));
         let tools = cx.new(|cx| ToolsPanel::new(scope.clone(), actions.clone(), cx));
+        cx.subscribe(&tools, |_, _, notice: &Notice, cx| {
+            cx.emit(Notice {
+                title: notice.title.clone(),
+                description: notice.description.clone(),
+                error: notice.error,
+            });
+        })
+        .detach();
         let maintenance = cx.new(|cx| MaintenancePanel::new(actions, scope.clone(), window, cx));
         let tools_events = cx.subscribe_in(
             &tools,
@@ -1136,6 +1145,9 @@ impl SettingsDialog {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.update(cx, |panel, cx| panel.close_overlay(cx)) {
+            return;
+        }
         if self
             .maintenance
             .update(cx, |panel, cx| panel.close_overlay(cx))
@@ -1399,6 +1411,7 @@ impl Render for SettingsDialog {
         let maintenance = self
             .maintenance
             .update(cx, |panel, cx| panel.overlay(window, cx));
+        let tools = self.tools.update(cx, |panel, cx| panel.overlay(window, cx));
         div()
             .absolute()
             .inset_0()
@@ -1468,6 +1481,7 @@ impl Render for SettingsDialog {
             .children(snapshot)
             .children(archive)
             .children(maintenance)
+            .children(tools)
             .into_any_element()
     }
 }
