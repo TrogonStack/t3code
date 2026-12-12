@@ -3,7 +3,7 @@
 //! `ChatView.logic.ts`, `ComposerModelEffort.tsx`). Decoded by hand from `server.getConfig`,
 //! which the generated wire types do not cover.
 
-use crate::settings_models::{self, CustomModel, ProviderModel};
+use crate::settings_models::{self, CustomModel, ProviderModel, REASONING_DESCRIPTOR_IDS};
 use crate::strip::Defaults;
 use crate::usage::Limits;
 use crate::usage_limits::Native;
@@ -22,16 +22,6 @@ const DEFAULT_ENABLED_OFF_DRIVERS: &[&str] = &[
     "pi",
     "opencode",
     "antigravity",
-];
-
-const REASONING_IDS: &[&str] = &[
-    "reasoningEffort",
-    "effort",
-    "reasoning",
-    "variant",
-    "reasoning_effort",
-    "thinking_level",
-    "thinking",
 ];
 
 /// Variant words that name a tier of a family, not a model (`modelShortName.ts`).
@@ -2040,9 +2030,9 @@ fn provider_models(provider: &Provider, with_capabilities: bool) -> Vec<Provider
 fn is_reasoning(descriptor: &Descriptor) -> bool {
     match descriptor {
         Descriptor::Select { id, role, .. } => {
-            role.as_deref() == Some("reasoning") || REASONING_IDS.contains(&id.as_str())
+            role.as_deref() == Some("reasoning") || REASONING_DESCRIPTOR_IDS.contains(&id.as_str())
         }
-        Descriptor::Boolean { id, .. } => REASONING_IDS.contains(&id.as_str()),
+        Descriptor::Boolean { id, .. } => REASONING_DESCRIPTOR_IDS.contains(&id.as_str()),
     }
 }
 

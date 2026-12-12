@@ -9,6 +9,21 @@ use std::collections::{HashMap, HashSet};
 pub const MAX_CUSTOM_MODEL_LENGTH: usize = 256;
 pub const FILTER_THRESHOLD: usize = 8;
 
+/// `REASONING_DESCRIPTOR_IDS` from the web's `modelTraits.ts`: the option ids that mean a model
+/// exposes reasoning, plus `thinking`.
+pub(crate) const REASONING_DESCRIPTOR_IDS: &[&str] = &[
+    "reasoningEffort",
+    "effort",
+    "reasoning",
+    "variant",
+    "reasoning_effort",
+    "thinking_level",
+    "thought_level",
+    "thinking",
+];
+
+const PROVIDER_ALIAS_SLUGS: &[&str] = &["default", "auto"];
+
 /// One model row: a provider-reported model or a custom model from the instance config.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderModel {
@@ -395,6 +410,66 @@ pub fn with_unreported_favorites(
     listed
 }
 
+fn capability_descriptors(model: &ProviderModel) -> &[Value] {
+    model
+        .capabilities
+        .as_ref()
+        .and_then(|capabilities| capabilities.get("optionDescriptors"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn is_reasoning_descriptor(descriptor: &Value) -> bool {
+    let id = descriptor.get("id").and_then(Value::as_str).unwrap_or("");
+    let reasoning_role = descriptor.get("type").and_then(Value::as_str) == Some("select")
+        && descriptor.get("role").and_then(Value::as_str) == Some("reasoning");
+    reasoning_role || REASONING_DESCRIPTOR_IDS.contains(&id)
+}
+
+pub fn has_reasoning_control(model: &ProviderModel) -> bool {
+    capability_descriptors(model)
+        .iter()
+        .any(is_reasoning_descriptor)
+}
+
+fn has_fast_mode(descriptor: &Value) -> bool {
+    let id = descriptor.get("id").and_then(Value::as_str).unwrap_or("");
+    if id == "fastMode" {
+        return true;
+    }
+    id == "serviceTier"
+        && descriptor.get("type").and_then(Value::as_str) == Some("select")
+        && descriptor
+            .get("options")
+            .and_then(Value::as_array)
+            .is_some_and(|options| {
+                options.iter().any(|option| {
+                    option.get("id").and_then(Value::as_str) == Some("fast")
+                        || option.get("label").and_then(Value::as_str) == Some("Fast")
+                })
+            })
+}
+
+/// `describeModelCapabilities`: the badges a model row shows beside its name. Reasoning is the
+/// norm, so only its absence is labeled, and only when another model in the list has it.
+pub fn capability_labels(model: &ProviderModel, flag_missing_reasoning: bool) -> Vec<&'static str> {
+    let descriptors = capability_descriptors(model);
+    let mut labels = Vec::new();
+    if descriptors.iter().any(has_fast_mode) {
+        labels.push("Fast mode");
+    }
+    if flag_missing_reasoning
+        && !model.is_custom
+        && model.capabilities.is_some()
+        && !PROVIDER_ALIAS_SLUGS.contains(&model.slug.as_str())
+        && !has_reasoning_control(model)
+    {
+        labels.push("No reasoning");
+    }
+    labels
+}
+
 /// `nextHiddenModelsForBulkToggle`.
 pub fn next_hidden_for_bulk(models: &[ProviderModel], hidden: &[String]) -> Vec<String> {
     let built_in: Vec<&str> = models
@@ -689,6 +764,72 @@ mod tests {
         );
         let slugs: Vec<&str> = grouped.iter().map(|model| model.slug.as_str()).collect();
         assert_eq!(slugs, ["c", "d", "b", "a"]);
+    }
+
+    fn capabilities(descriptors: Value) -> Option<Value> {
+        Some(json!({"optionDescriptors": descriptors}))
+    }
+
+    #[test]
+    fn capability_badges_match_the_web_rows() {
+        let mut fast = model("claude-opus", false);
+        fast.capabilities = capabilities(json!([
+            {"id": "effort", "label": "Effort", "type": "select", "role": "reasoning",
+             "options": []},
+            {"id": "fastMode", "label": "Fast Mode", "type": "boolean", "currentValue": false}
+        ]));
+        assert_eq!(capability_labels(&fast, true), ["Fast mode"]);
+
+        let mut service_tier = model("gpt-6", false);
+        service_tier.capabilities = capabilities(json!([
+            {"id": "reasoningEffort", "label": "Reasoning", "type": "select", "options": []},
+            {"id": "serviceTier", "label": "Speed", "type": "select", "options": [
+                {"id": "standard", "label": "Standard"},
+                {"id": "fast", "label": "Fast"}
+            ]}
+        ]));
+        assert_eq!(capability_labels(&service_tier, true), ["Fast mode"]);
+
+        let mut plain = model("plain", false);
+        plain.capabilities = capabilities(json!([
+            {"id": "contextWindow", "label": "Context", "type": "select", "options": []}
+        ]));
+        assert_eq!(capability_labels(&plain, true), ["No reasoning"]);
+        assert!(capability_labels(&plain, false).is_empty());
+
+        let mut alias = model("default", false);
+        alias.capabilities = plain.capabilities.clone();
+        assert!(capability_labels(&alias, true).is_empty());
+        let mut auto = model("auto", false);
+        auto.capabilities = plain.capabilities.clone();
+        assert!(capability_labels(&auto, true).is_empty());
+
+        let custom = ProviderModel {
+            is_custom: true,
+            ..model("mine", true)
+        };
+        assert!(capability_labels(&custom, true).is_empty());
+        let mut custom_fast = ProviderModel {
+            is_custom: true,
+            ..model("mine-fast", true)
+        };
+        custom_fast.capabilities = capabilities(json!([
+            {"id": "fastMode", "label": "Fast Mode", "type": "boolean"}
+        ]));
+        assert_eq!(capability_labels(&custom_fast, true), ["Fast mode"]);
+        assert!(capability_labels(&model("no-caps", false), true).is_empty());
+
+        for descriptor in [
+            json!({"id": "thought_level", "label": "Thinking", "type": "select", "options": []}),
+            json!({"id": "thinking", "label": "Thinking", "type": "boolean"}),
+            json!({"id": "custom-effort", "label": "Effort", "type": "select",
+                   "role": "reasoning", "options": []}),
+        ] {
+            let mut reasoning = model("reasoning", false);
+            reasoning.capabilities = capabilities(json!([descriptor]));
+            assert!(has_reasoning_control(&reasoning));
+            assert!(capability_labels(&reasoning, true).is_empty());
+        }
     }
 
     #[test]

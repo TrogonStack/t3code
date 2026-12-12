@@ -8,7 +8,7 @@ use crate::settings_models::{self as logic, CustomModel, ProviderModel};
 use gpui::Subscription;
 use gpui_component::input::{InputEvent, InputState};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct Models {
     filter: Entity<InputState>,
@@ -16,6 +16,9 @@ pub(super) struct Models {
     editing: Option<Editor>,
     save: Option<Save>,
     clear_filter: bool,
+    /// A row toggled on its own keeps its group until a bulk toggle or remount, as the web's
+    /// `heldPlacements` does, so flipping several switches never moves rows under the cursor.
+    held_placements: HashMap<String, bool>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -237,6 +240,7 @@ impl Models {
             editing: None,
             save: None,
             clear_filter: false,
+            held_placements: HashMap::new(),
             _subscriptions: vec![subscription],
         }
     }
@@ -246,6 +250,7 @@ impl Models {
         self.editing = None;
         self.save = None;
         self.clear_filter = false;
+        self.held_placements.clear();
     }
 
     pub(super) fn close_editor(&mut self) {
@@ -254,6 +259,29 @@ impl Models {
 
     fn take_clear_filter(&mut self) -> bool {
         std::mem::take(&mut self.clear_filter)
+    }
+
+    fn hold_placement(&mut self, slug: &str, hidden: bool) {
+        self.held_placements
+            .entry(slug.to_owned())
+            .or_insert(hidden);
+    }
+
+    /// The slugs the section groups as hidden: the saved state, except for rows the user toggled
+    /// individually, which keep the group they were in when first toggled.
+    fn placed_hidden(&self, models: &[ProviderModel], hidden: &[String]) -> Vec<String> {
+        let hidden: HashSet<&str> = hidden.iter().map(String::as_str).collect();
+        models
+            .iter()
+            .filter(|model| !model.is_custom)
+            .filter(|model| {
+                self.held_placements
+                    .get(&model.slug)
+                    .copied()
+                    .unwrap_or_else(|| hidden.contains(model.slug.as_str()))
+            })
+            .map(|model| model.slug.clone())
+            .collect()
     }
 
     pub(super) fn on_call(&mut self, token: u64, event: &CallEvent) {
@@ -449,8 +477,21 @@ impl ProvidersPanel {
         hidden: bool,
         cx: &mut Context<Self>,
     ) {
+        let hidden_now = logic::preferences(&self.settings, instance_id)
+            .hidden_models
+            .iter()
+            .any(|model| model == slug);
+        if hidden == hidden_now {
+            return;
+        }
         let patch = logic::set_models_hidden(instance_id, &[(slug, hidden)]);
-        self.write_model_patch(patch, cx);
+        if self.write_model_patch(patch, cx)
+            && self
+                .selected_instance()
+                .is_some_and(|instance| instance.id == instance_id)
+        {
+            self.models.hold_placement(slug, hidden_now);
+        }
     }
 
     fn set_all_models_hidden(
@@ -472,7 +513,13 @@ impl ProvidersPanel {
                 })
             })
             .collect();
-        self.write_model_patch(json!({"setModelsHidden": changes}), cx);
+        if self.write_model_patch(json!({"setModelsHidden": changes}), cx)
+            && self
+                .selected_instance()
+                .is_some_and(|selected| selected.id == instance.id)
+        {
+            self.models.held_placements.clear();
+        }
     }
 
     fn move_model(
@@ -484,18 +531,17 @@ impl ProvidersPanel {
     ) {
         let (models, _, preferences, favorites) = self.model_data(instance);
         let listed = logic::with_unreported_favorites(&models, &favorites);
+        let placed_hidden = self
+            .models
+            .placed_hidden(&listed, &preferences.hidden_models);
         let display = logic::grouped_models(
             &listed,
             &favorites,
-            &preferences.hidden_models,
+            &placed_hidden,
             &preferences.model_order,
         );
         let favorite_set: HashSet<&str> = favorites.iter().map(String::as_str).collect();
-        let hidden_set: HashSet<&str> = preferences
-            .hidden_models
-            .iter()
-            .map(String::as_str)
-            .collect();
+        let hidden_set: HashSet<&str> = placed_hidden.iter().map(String::as_str).collect();
         let group = |model: &ProviderModel| {
             if favorite_set.contains(model.slug.as_str()) {
                 0
@@ -521,16 +567,23 @@ impl ProvidersPanel {
         self.write_model_patch(logic::set_model_order(&instance.id, &order), cx);
     }
 
-    fn write_model_patch(&mut self, patch: Value, cx: &mut Context<Self>) {
+    fn can_write_model_preferences(&self, cx: &App) -> bool {
+        let scope = self.ctx(cx);
+        scope.settings_editable && !scope.in_project
+    }
+
+    fn write_model_patch(&mut self, patch: Value, cx: &mut Context<Self>) -> bool {
+        if !self.can_write_model_preferences(cx) {
+            return false;
+        }
+        let Some(token) = self.send(Call::UpdateSettings, json!({"patch": patch})) else {
+            return false;
+        };
         let previous = self.settings.clone();
         logic::apply_settings_patch(&mut self.settings, &patch);
-        match self.send(Call::UpdateSettings, json!({"patch": patch})) {
-            Some(token) => {
-                self.pending.insert(token, previous);
-            }
-            None => self.settings = previous,
-        }
+        self.pending.insert(token, previous);
         cx.notify();
+        true
     }
 
     fn write_custom_models(
@@ -928,6 +981,7 @@ impl ProvidersPanel {
     ) -> AnyElement {
         let theme = Tokens::of(cx);
         let view = cx.entity();
+        let can_write_preferences = self.can_write_model_preferences(cx);
         if self.models.take_clear_filter() {
             self.models
                 .filter
@@ -935,10 +989,13 @@ impl ProvidersPanel {
         }
         let (models, _custom, preferences, favorites) = self.model_data(instance);
         let listed = logic::with_unreported_favorites(&models, &favorites);
+        let placed_hidden = self
+            .models
+            .placed_hidden(&listed, &preferences.hidden_models);
         let display = logic::grouped_models(
             &listed,
             &favorites,
-            &preferences.hidden_models,
+            &placed_hidden,
             &preferences.model_order,
         );
         let favorite_set: HashSet<&str> = favorites.iter().map(String::as_str).collect();
@@ -947,6 +1004,7 @@ impl ProvidersPanel {
             .iter()
             .map(String::as_str)
             .collect();
+        let placed_hidden_set: HashSet<&str> = placed_hidden.iter().map(String::as_str).collect();
         let favorite_count = display
             .iter()
             .filter(|model| favorite_set.contains(model.slug.as_str()))
@@ -957,6 +1015,7 @@ impl ProvidersPanel {
             .count();
         let built_ins: Vec<&ProviderModel> =
             models.iter().filter(|model| !model.is_custom).collect();
+        let flag_missing_reasoning = models.iter().any(logic::has_reasoning_control);
         let all_hidden = !built_ins.is_empty()
             && built_ins
                 .iter()
@@ -983,7 +1042,7 @@ impl ProvidersPanel {
         let group_of = |model: &ProviderModel| {
             if favorite_set.contains(model.slug.as_str()) {
                 0
-            } else if !model.is_custom && hidden_set.contains(model.slug.as_str()) {
+            } else if !model.is_custom && placed_hidden_set.contains(model.slug.as_str()) {
                 2
             } else {
                 1
@@ -1033,14 +1092,17 @@ impl ProvidersPanel {
                 .is_some_and(|previous| group_of(previous) == group);
             let is_hidden = !model.is_custom && hidden_set.contains(model.slug.as_str());
             let is_favorite = favorite_set.contains(model.slug.as_str());
+            let capability_labels = logic::capability_labels(model, flag_missing_reasoning);
             rows.push(self.model_row(
                 instance,
                 model,
+                capability_labels,
                 is_hidden,
                 is_favorite,
                 !filtering && !is_hidden && previous_same_group,
                 !filtering && !is_hidden && next_same_group,
                 filtering,
+                can_write_preferences,
                 editable,
                 &view,
                 window,
@@ -1072,20 +1134,25 @@ impl ProvidersPanel {
             let hidden = preferences.hidden_models.clone();
             let view = view.clone();
             let instance = instance.clone();
-            xs("provider-models-bulk", Variant::GhostMuted, editable, cx)
-                .child(if all_hidden {
-                    "Enable all"
-                } else {
-                    "Disable all"
-                })
-                .on_click(move |_, _, cx| {
-                    if editable {
-                        view.update(cx, |this, cx| {
-                            this.set_all_models_hidden(&instance, &hidden, cx)
-                        });
-                    }
-                })
-                .into_any_element()
+            xs(
+                "provider-models-bulk",
+                Variant::GhostMuted,
+                can_write_preferences,
+                cx,
+            )
+            .child(if all_hidden {
+                "Enable all"
+            } else {
+                "Disable all"
+            })
+            .on_click(move |_, _, cx| {
+                if can_write_preferences {
+                    view.update(cx, |this, cx| {
+                        this.set_all_models_hidden(&instance, &hidden, cx)
+                    });
+                }
+            })
+            .into_any_element()
         });
         let count = model_count_label(models.len(), favorite_count, hidden_count);
         let add = (editable && instance.driver != "antigravity").then(|| {
@@ -1181,11 +1248,13 @@ impl ProvidersPanel {
         &self,
         instance: &InstanceRow,
         model: &ProviderModel,
+        capability_labels: Vec<&'static str>,
         is_hidden: bool,
         is_favorite: bool,
         can_move_up: bool,
         can_move_down: bool,
         is_filtering: bool,
+        can_write_preferences: bool,
         editable: bool,
         view: &Entity<Self>,
         window: &mut Window,
@@ -1206,7 +1275,7 @@ impl ProvidersPanel {
             icon_button(
                 SharedString::from(format!("model-star-{instance_id}-{slug}")),
                 Variant::GhostMuted,
-                editable,
+                can_write_preferences,
                 cx,
             )
             .size(px(20.))
@@ -1225,7 +1294,7 @@ impl ProvidersPanel {
                 .text_color(star_color),
             )
             .on_click(move |_, _, cx| {
-                if editable {
+                if can_write_preferences {
                     view.update(cx, |this, cx| {
                         this.toggle_model_favorite(&instance_id, &slug, cx)
                     });
@@ -1267,6 +1336,13 @@ impl ProvidersPanel {
                         .child("custom"),
                 )
             });
+        let capabilities = (!capability_labels.is_empty()).then(|| {
+            div()
+                .flex_shrink_0()
+                .text_size(px(10.))
+                .text_color(theme.muted_foreground.opacity(0.7))
+                .child(capability_labels.join(" \u{b7} "))
+        });
         let move_button = |up: bool, enabled: bool| {
             let view = view.clone();
             let instance = instance.clone();
@@ -1277,14 +1353,14 @@ impl ProvidersPanel {
                     if up { "up" } else { "down" }
                 )),
                 Variant::GhostMuted,
-                editable && enabled,
+                can_write_preferences && enabled,
                 cx,
             )
             .size(px(20.))
             .tooltip(tooltip(if up { "Move up" } else { "Move down" }))
             .child(Icon::new(if up { Icons::ArrowUp } else { Icons::ArrowDown }).size(px(12.)))
             .on_click(move |_, _, cx| {
-                if editable && enabled {
+                if can_write_preferences && enabled {
                     let direction = if up { -1 } else { 1 };
                     view.update(cx, |this, cx| {
                         this.move_model(&instance, &slug, direction, cx)
@@ -1353,7 +1429,7 @@ impl ProvidersPanel {
             switch_id,
             !is_hidden,
             Rc::new(move |_, cx| {
-                if editable && !is_custom {
+                if can_write_preferences && !is_custom {
                     toggle_view.update(cx, |this, cx| {
                         this.set_model_hidden(&toggle_instance, &toggle_slug, !is_hidden, cx)
                     });
@@ -1364,7 +1440,9 @@ impl ProvidersPanel {
         );
         let toggle = div()
             .flex_shrink_0()
-            .when(!editable || is_custom, |toggle| toggle.opacity(0.5))
+            .when(!can_write_preferences || is_custom, |toggle| {
+                toggle.opacity(0.5)
+            })
             .child(toggle);
         h_flex()
             .id(SharedString::from(format!(
@@ -1379,6 +1457,7 @@ impl ProvidersPanel {
             .when(is_hidden, |row| row.opacity(0.5))
             .child(star)
             .child(name)
+            .children(capabilities)
             .children(move_controls)
             .children(custom_actions)
             .child(toggle)
@@ -2109,5 +2188,219 @@ mod tests {
             model_count_label(3, 2, 1),
             "3 models \u{b7} 2 favorites \u{b7} 1 hidden"
         );
+    }
+
+    fn model_catalog(settings: &Value) -> crate::providers::Catalog {
+        crate::providers::Catalog::decode(json!({
+            "providers": [{
+                "instanceId": "codex", "driver": "codex", "status": "ready",
+                "enabled": true, "installed": true, "models": [
+                    {"slug": "a", "name": "A", "isCustom": false},
+                    {"slug": "b", "name": "B", "isCustom": false},
+                    {"slug": "c", "name": "C", "isCustom": false}
+                ]
+            }],
+            "settings": settings
+        }))
+        .expect("provider model catalog")
+    }
+
+    fn open_panel(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<ProvidersPanel>,
+        async_channel::Receiver<crate::connection::Action>,
+        &mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut scope = ScopeBar::new(window, cx);
+                scope.set_data(
+                    crate::settings_labs::ScopeData {
+                        ready: true,
+                        environments: vec![crate::settings_labs::Environment {
+                            id: "primary".to_owned(),
+                            label: "Primary".to_owned(),
+                            address: String::new(),
+                            display_url: String::new(),
+                            machine: crate::projects::MachineKind::Desktop,
+                            connected: true,
+                            writable: true,
+                            permission: crate::permissions::PermissionState::granted(
+                                crate::permissions::ScopeRequirement::SettingsWrite,
+                            ),
+                        }],
+                        projects: Vec::new(),
+                    },
+                    cx,
+                );
+                scope
+            });
+            let mut panel = ProvidersPanel::new(actions.clone(), scope, window, cx);
+            panel.settings = json!({
+                "providerModelPreferences": {
+                    "codex": {"hiddenModels": ["c"], "modelOrder": []}
+                }
+            });
+            panel.instances = model_catalog(&panel.settings).instance_rows();
+            panel
+        });
+        (panel, calls, cx)
+    }
+
+    fn hidden_slugs(
+        panel: &Entity<ProvidersPanel>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<String> {
+        cx.update(|_, cx| logic::preferences(&panel.read(cx).settings, "codex").hidden_models)
+    }
+
+    fn placed_hidden_slugs(
+        panel: &Entity<ProvidersPanel>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<String> {
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let instance = &panel.instances[0];
+            let preferences = logic::preferences(&panel.settings, &instance.id);
+            let favorites = logic::favorites(&panel.settings, &instance.id);
+            let listed = logic::with_unreported_favorites(&instance.models, &favorites);
+            panel
+                .models
+                .placed_hidden(&listed, &preferences.hidden_models)
+        })
+    }
+
+    fn displayed_slugs(
+        panel: &Entity<ProvidersPanel>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<String> {
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let instance = &panel.instances[0];
+            let preferences = logic::preferences(&panel.settings, &instance.id);
+            let favorites = logic::favorites(&panel.settings, &instance.id);
+            let listed = logic::with_unreported_favorites(&instance.models, &favorites);
+            let placed_hidden = panel
+                .models
+                .placed_hidden(&listed, &preferences.hidden_models);
+            logic::grouped_models(
+                &listed,
+                &favorites,
+                &placed_hidden,
+                &preferences.model_order,
+            )
+            .into_iter()
+            .map(|model| model.slug)
+            .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn hidden_toggles_keep_their_group_until_a_bulk_toggle(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open_panel(cx);
+        assert_eq!(displayed_slugs(&panel, cx), ["a", "b", "c"]);
+        assert_eq!(placed_hidden_slugs(&panel, cx), ["c"]);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_model_hidden("codex", "b", true, cx)
+            })
+        });
+        assert_eq!(hidden_slugs(&panel, cx), ["c", "b"]);
+        assert_eq!(placed_hidden_slugs(&panel, cx), ["c"]);
+        assert_eq!(displayed_slugs(&panel, cx), ["a", "b", "c"]);
+        let Ok(crate::connection::Action::Call { call, payload, .. }) = calls.try_recv() else {
+            panic!("expected model preference write");
+        };
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"],
+            logic::set_models_hidden("codex", &[("b", true)])
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                let catalog = model_catalog(&panel.settings);
+                let picker = catalog.picker(None);
+                assert_eq!(
+                    picker[0]
+                        .models
+                        .iter()
+                        .map(|model| model.slug.as_str())
+                        .collect::<Vec<_>>(),
+                    ["a"]
+                );
+                panel.select("codex".to_owned(), cx);
+            })
+        });
+        assert_eq!(placed_hidden_slugs(&panel, cx), ["c"]);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_model_hidden("codex", "c", false, cx)
+            })
+        });
+        assert_eq!(hidden_slugs(&panel, cx), ["b"]);
+        assert_eq!(placed_hidden_slugs(&panel, cx), ["c"]);
+        assert_eq!(displayed_slugs(&panel, cx), ["a", "b", "c"]);
+
+        let instance = cx.update(|_, cx| panel.read(cx).instances[0].clone());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_all_models_hidden(&instance, &["b".to_owned()], cx)
+            })
+        });
+        assert_eq!(hidden_slugs(&panel, cx), ["a", "b", "c"]);
+        assert_eq!(placed_hidden_slugs(&panel, cx), ["a", "b", "c"]);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_all_models_hidden(&instance, &["a".into(), "b".into(), "c".into()], cx)
+            })
+        });
+        assert!(hidden_slugs(&panel, cx).is_empty());
+        assert!(placed_hidden_slugs(&panel, cx).is_empty());
+        assert_eq!(displayed_slugs(&panel, cx), ["a", "b", "c"]);
+    }
+
+    #[gpui::test]
+    fn favorites_lead_and_return_to_their_hidden_group(cx: &mut gpui::TestAppContext) {
+        let (panel, _calls, cx) = open_panel(cx);
+        assert_eq!(displayed_slugs(&panel, cx), ["a", "b", "c"]);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.toggle_model_favorite("codex", "c", cx)
+            })
+        });
+        assert_eq!(displayed_slugs(&panel, cx), ["c", "a", "b"]);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.toggle_model_favorite("codex", "c", cx)
+            })
+        });
+        assert_eq!(displayed_slugs(&panel, cx), ["a", "b", "c"]);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_model_hidden("codex", "b", true, cx)
+            })
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.toggle_model_favorite("codex", "b", cx)
+            })
+        });
+        assert_eq!(displayed_slugs(&panel, cx), ["b", "a", "c"]);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.toggle_model_favorite("codex", "b", cx)
+            })
+        });
+        assert_eq!(displayed_slugs(&panel, cx), ["a", "b", "c"]);
+        assert_eq!(placed_hidden_slugs(&panel, cx), ["c"]);
     }
 }
