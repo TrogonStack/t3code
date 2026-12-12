@@ -327,6 +327,26 @@ pub(crate) fn fields(value: &Value) -> Option<&Map<String, Value>> {
     }
 }
 
+fn device_settings_json(
+    existing: Option<&str>,
+    entries: impl IntoIterator<Item = (&'static str, Value)>,
+) -> String {
+    let mut document = existing
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let target = match document.get_mut("settings") {
+        Some(inner) if inner.is_object() => inner,
+        _ => &mut document,
+    };
+    if let Some(map) = target.as_object_mut() {
+        for (key, value) in entries {
+            map.insert(key.to_owned(), value);
+        }
+    }
+    document.to_string()
+}
+
 impl DeviceSettings {
     /// A missing or invalid key falls back to its default; anything but an object is rejected.
     pub fn parse(text: &str) -> Option<Self> {
@@ -427,20 +447,7 @@ impl DeviceSettings {
 
     /// Writes these keys into `existing`, keeping every key this tab does not own.
     pub fn to_json(self, existing: Option<&str>) -> String {
-        let mut document = existing
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}));
-        let target = match document.get_mut("settings") {
-            Some(inner) if inner.is_object() => inner,
-            _ => &mut document,
-        };
-        if let Some(map) = target.as_object_mut() {
-            for (key, value) in self.entries() {
-                map.insert(key.to_owned(), value);
-            }
-        }
-        document.to_string()
+        device_settings_json(existing, self.entries())
     }
 
     /// `sidebarProjectGroupingOverrides`: the grouping rule of single checkouts, by physical key.
@@ -517,6 +524,25 @@ impl DeviceSettings {
     pub fn path() -> Option<PathBuf> {
         let home = std::env::var(crate::config::ENV_HOME).ok()?;
         (!home.trim().is_empty()).then(|| Path::new(&home).join(FILE))
+    }
+
+    pub fn last_editor() -> Option<String> {
+        let text = std::fs::read_to_string(Self::path()?).ok()?;
+        let document: Value = serde_json::from_str(&text).ok()?;
+        fields(&document)?
+            .get("lastEditor")?
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    pub fn remember_editor(editor: &str) {
+        if let Some(path) = Self::path() {
+            let existing = std::fs::read_to_string(&path).ok();
+            let _ = std::fs::write(
+                path,
+                device_settings_json(existing.as_deref(), [("lastEditor", json!(editor))]),
+            );
+        }
     }
 
     pub fn load() -> Self {
@@ -1031,6 +1057,22 @@ mod tests {
             screen_reader_window_title: true,
         };
         assert_eq!(DeviceSettings::parse(&changed.to_json(None)), Some(changed));
+    }
+
+    #[test]
+    fn editor_preference_and_other_client_settings_survive_each_others_writes() {
+        let updated = device_settings_json(
+            Some(r#"{"settings":{"confirmThreadArchive":true},"version":1}"#),
+            [("lastEditor", json!("zed"))],
+        );
+        let mut settings = DeviceSettings::parse(&updated).unwrap();
+        assert!(settings.confirm_archive);
+        settings.confirm_archive = false;
+
+        let saved: Value = serde_json::from_str(&settings.to_json(Some(&updated))).unwrap();
+        assert_eq!(saved["settings"]["lastEditor"], "zed");
+        assert_eq!(saved["settings"]["confirmThreadArchive"], false);
+        assert_eq!(saved["version"], 1);
     }
 
     #[test]

@@ -130,7 +130,7 @@ pub struct KeybindingsPanel {
     when_edit: Option<WhenEdit>,
     pending: HashMap<u64, Pending>,
     installed_editors: Vec<&'static str>,
-    editor: Option<&'static str>,
+    last_editor: Option<String>,
     error: Option<String>,
     next_token: u64,
     _keys: Option<Subscription>,
@@ -176,7 +176,7 @@ impl KeybindingsPanel {
             when_edit: None,
             pending: HashMap::new(),
             installed_editors: Vec::new(),
-            editor: None,
+            last_editor: None,
             error: None,
             next_token: TOKEN_BASE,
             _keys: None,
@@ -206,10 +206,16 @@ impl KeybindingsPanel {
         cx.notify();
     }
 
-    pub fn set_available_editors(&mut self, available: Vec<String>, cx: &mut Context<Self>) {
+    pub fn set_editors(
+        &mut self,
+        available: Vec<String>,
+        last_editor: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let installed = details::installed_editors(&available);
-        if self.installed_editors != installed {
+        if self.installed_editors != installed || self.last_editor != last_editor {
             self.installed_editors = installed;
+            self.last_editor = last_editor;
             cx.notify();
         }
     }
@@ -296,13 +302,14 @@ impl KeybindingsPanel {
         if !self.primary_connected(cx) {
             return;
         }
-        let Some(editor) = details::preferred_editor(self.editor, &self.installed_editors) else {
+        let Some(editor) =
+            details::preferred_editor(self.last_editor.as_deref(), &self.installed_editors)
+        else {
             self.error =
                 Some("Unable to open keybindings file: no editor is available.".to_owned());
             cx.notify();
             return;
         };
-        self.editor = Some(editor);
         self.error = None;
         let token = self.next_token;
         self.next_token += 1;
@@ -1933,8 +1940,9 @@ mod tests {
         });
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
-                panel.set_available_editors(
+                panel.set_editors(
                     editors.iter().map(|editor| (*editor).to_owned()).collect(),
+                    None,
                     cx,
                 );
                 panel.set_data(
@@ -2006,7 +2014,15 @@ mod tests {
             Some("/home/user/.t3/keybindings.json"),
             &["cursor", "zed"],
         );
-        cx.update(|_, cx| panel.update(cx, |panel, _| panel.editor = Some("zed")));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_editors(
+                    vec!["cursor".to_owned(), "zed".to_owned()],
+                    Some("zed".to_owned()),
+                    cx,
+                );
+            });
+        });
         click_open(cx);
 
         let action = calls.try_recv().expect("open action");
