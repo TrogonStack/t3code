@@ -5,7 +5,6 @@ import type {
   OrchestrationV2DelegatedTaskActivityState,
   OrchestrationV2Subagent,
 } from "@t3tools/contracts";
-import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -67,16 +66,29 @@ export function pickDelegatedTaskEvidence(
     : evidence.reduce((a, b) => (recency(b) > recency(a) ? b : a));
 }
 
+// The server records progress at most once a minute from a once-a-minute sweep, so a
+// busy task's timestamp can trail by up to two minutes. Finer copy would read as stalling.
+const RECENT_ACTIVITY_MS = 2 * 60_000;
+
+function formatMinutes(durationMs: number, resolve: M): string {
+  const totalMinutes = Math.floor(durationMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours === 0) return resolve(msg`${{ minutes }}m`);
+  return minutes === 0 ? resolve(msg`${{ hours }}h`) : resolve(msg`${{ hours }}h ${{ minutes }}m`);
+}
+
 /** Ticks with the clock: pass the current time rather than caching the result. */
 export function delegatedTaskRecencyText(
   evidence: DelegatedTaskEvidence,
   nowMs: number,
   resolve: M = mFallback,
 ): string {
-  const ago = formatDuration(
-    Math.max(1_000, nowMs - (evidence.lastProgressAtMs ?? evidence.sinceMs)),
-    resolve,
-  );
+  const elapsedMs = Math.max(0, nowMs - (evidence.lastProgressAtMs ?? evidence.sinceMs));
+  if (evidence.state !== "quiet" && elapsedMs < RECENT_ACTIVITY_MS) {
+    return resolve(msg`Recent activity`);
+  }
+  const ago = formatMinutes(elapsedMs, resolve);
   return evidence.state === "quiet"
     ? resolve(msg`No activity for ${{ ago }}`)
     : resolve(msg`Last activity ${{ ago }} ago`);
