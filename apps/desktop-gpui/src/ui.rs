@@ -926,6 +926,16 @@ impl MainView {
             });
             return;
         }
+        if let Status::EnvironmentProviders {
+            environment,
+            catalog,
+        } = status
+        {
+            self.settings.update(cx, |settings, cx| {
+                settings.set_environment_provider_catalog(environment, *catalog, cx)
+            });
+            return;
+        }
         if let Status::Environment(other) = status {
             if !other.connected {
                 self.session_permissions.remove(&other.id);

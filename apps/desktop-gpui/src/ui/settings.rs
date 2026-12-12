@@ -1015,6 +1015,17 @@ impl SettingsDialog {
         });
     }
 
+    pub fn set_environment_provider_catalog(
+        &mut self,
+        environment: String,
+        catalog: crate::providers::Catalog,
+        cx: &mut Context<Self>,
+    ) {
+        self.providers.update(cx, |panel, cx| {
+            panel.set_environment_catalog(environment, catalog, cx)
+        });
+    }
+
     pub fn set_linked_project_config(
         &mut self,
         environment: String,

@@ -12,8 +12,10 @@ use super::secret_field::{Check, SecretEvent, SecretField, sm_field};
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
-use crate::permissions::ScopeRequirement;
-use crate::providers::{Advisory, InstanceRow, ManagedInstanceLocks, ManagedPolicy, UpdateAction};
+use crate::permissions::{PermissionState, ScopeRequirement};
+use crate::providers::{
+    Advisory, Catalog, InstanceRow, ManagedInstanceLocks, ManagedPolicy, UpdateAction,
+};
 use crate::secret_source::SecretSource;
 use crate::settings_labs::{Scope, resolve};
 use crate::settings_providers::{self as model, Content, Variable};
@@ -69,6 +71,7 @@ struct Confirm {
 
 /// What the scope bar says about the environment the tab manages.
 struct Ctx {
+    environment: String,
     connected: bool,
     editable: bool,
     settings_editable: bool,
@@ -85,6 +88,35 @@ struct PendingProviderUpdate {
 struct PendingUrlAuth {
     instance_id: String,
     url: url::Url,
+}
+
+/// One linked environment's provider catalog and server settings. The primary environment keeps
+/// its existing fields; linked environments are loaded through their own connection.
+#[derive(Clone)]
+struct LinkedProviders {
+    config: Config,
+    instances: Vec<InstanceRow>,
+    last_settled_write: u64,
+    needs_reconcile: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopeKey {
+    environment: String,
+    permission: PermissionState,
+    connected: bool,
+    in_project: bool,
+}
+
+#[derive(Clone)]
+struct LinkedRead {
+    scope: ScopeKey,
+}
+
+#[derive(Clone)]
+struct LinkedWrite {
+    previous: Value,
+    scope: ScopeKey,
 }
 
 pub struct ProvidersPanel {
@@ -137,6 +169,15 @@ pub struct ProvidersPanel {
     /// Checks for runtime and setup secret references.
     config_checks: HashMap<u64, (&'static str, bool)>,
     managed_policy: Option<ManagedPolicy>,
+    /// Linked environments' `server.getConfig` snapshots, keyed by environment id.
+    linked: HashMap<String, LinkedProviders>,
+    /// Linked config reads in flight. A response is usable only while its scope is still current.
+    linked_reads: HashMap<u64, LinkedRead>,
+    /// Linked settings writes in flight, with the settings to restore on failure.
+    linked_writes: HashMap<u64, LinkedWrite>,
+    /// Linked provider refreshes in flight, with the scope that requested them.
+    linked_refreshing: HashMap<u64, LinkedRead>,
+    scope_key: Option<ScopeKey>,
     extras: extras::Extras,
     models: models::Models,
     _runtime_subscriptions: Vec<Subscription>,
@@ -158,7 +199,7 @@ impl ProvidersPanel {
         let extras = extras::Extras::new(window, cx);
         let models = models::Models::new(window, cx);
         let subscriptions = vec![
-            cx.observe(&scope, |_, _, cx| cx.notify()),
+            cx.observe(&scope, |this, _, cx| this.scope_changed(cx)),
             cx.subscribe_in(
                 &add_label,
                 window,
@@ -186,7 +227,7 @@ impl ProvidersPanel {
                 },
             ),
         ];
-        Self {
+        let mut panel = Self {
             actions,
             scope,
             wide: true,
@@ -223,11 +264,18 @@ impl ProvidersPanel {
             setup_fields: Vec::new(),
             config_checks: HashMap::new(),
             managed_policy: None,
+            linked: HashMap::new(),
+            linked_reads: HashMap::new(),
+            linked_writes: HashMap::new(),
+            linked_refreshing: HashMap::new(),
+            scope_key: None,
             extras,
             models,
             _runtime_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
-        }
+        };
+        panel.scope_changed(cx);
+        panel
     }
 
     pub fn set_wide(&mut self, wide: bool, cx: &mut Context<Self>) {
@@ -265,6 +313,49 @@ impl ProvidersPanel {
         if self.pending.is_empty() {
             self.apply_deferred(cx);
         }
+    }
+
+    /// A linked environment's `server.getConfig`, as decoded by the same catalog the primary uses.
+    pub fn set_environment_catalog(
+        &mut self,
+        environment: String,
+        catalog: Catalog,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.linked_readable(&environment, cx) {
+            return;
+        }
+        self.linked_reads
+            .retain(|_, read| read.scope.environment != environment);
+        if self
+            .linked_writes
+            .values()
+            .any(|write| write.scope.environment == environment)
+        {
+            if let Some(linked) = self.linked.get_mut(&environment) {
+                linked.needs_reconcile = true;
+            }
+            return;
+        }
+        self.linked.insert(
+            environment,
+            LinkedProviders {
+                config: catalog.secrets().clone(),
+                instances: catalog.instance_rows(),
+                last_settled_write: 0,
+                needs_reconcile: false,
+            },
+        );
+        cx.notify();
+    }
+
+    fn linked_readable(&self, environment: &str, cx: &App) -> bool {
+        environment != "primary"
+            && self.scope.read(cx).data().environments.iter().any(|entry| {
+                entry.id == environment
+                    && entry.connected
+                    && entry.permission.grants(ScopeRequirement::OrchestrationRead)
+            })
     }
 
     /// Applies the latest config snapshot; writes show their optimistic value until then.
@@ -316,7 +407,209 @@ impl ProvidersPanel {
         self.reseed = true;
         self.extras_reload(cx);
         self.models.reset();
+        self.scope_changed(cx);
+        self.sync_environment_providers();
         cx.notify();
+    }
+
+    fn current_scope_key(&self, cx: &App) -> Option<ScopeKey> {
+        let scope = self.scope.read(cx);
+        let (search, data) = (scope.search(), scope.data());
+        let resolved = resolve(search, data);
+        let environment = match &resolved {
+            Scope::Unavailable(_) => return None,
+            Scope::Environment(id) => id.clone(),
+            Scope::All => "primary".to_owned(),
+            Scope::Project(ids) => ids
+                .iter()
+                .find(|id| id.as_str() == "primary")
+                .or_else(|| ids.first())
+                .cloned()?,
+        };
+        let entry = data
+            .environments
+            .iter()
+            .find(|candidate| candidate.id == environment);
+        Some(ScopeKey {
+            environment: environment.clone(),
+            permission: entry
+                .map(|entry| entry.permission.clone())
+                .unwrap_or_default(),
+            connected: entry
+                .map(|entry| entry.connected)
+                .unwrap_or(environment == "primary"),
+            in_project: matches!(resolved, Scope::Project(_)),
+        })
+    }
+
+    fn scope_changed(&mut self, cx: &mut Context<Self>) {
+        let data = self.scope.read(cx).data();
+        self.linked.retain(|environment, _| {
+            data.environments.iter().any(|entry| {
+                entry.id == *environment
+                    && entry.connected
+                    && entry.permission.grants(ScopeRequirement::OrchestrationRead)
+            })
+        });
+        let next = self.current_scope_key(cx);
+        if self.scope_key == next {
+            return;
+        }
+        let permission_changed = match (&self.scope_key, &next) {
+            (Some(previous), Some(next)) => {
+                previous.environment == next.environment
+                    && (previous.permission != next.permission
+                        || previous.connected != next.connected)
+            }
+            _ => false,
+        };
+        self.scope_key = next;
+        self.linked_reads
+            .retain(|_, read| Some(&read.scope) == self.scope_key.as_ref());
+        self.linked_refreshing
+            .retain(|_, refresh| Some(&refresh.scope) == self.scope_key.as_ref());
+        let stale_writes: Vec<String> = self
+            .linked_writes
+            .values()
+            .filter(|write| Some(&write.scope) != self.scope_key.as_ref())
+            .map(|write| write.scope.environment.clone())
+            .collect();
+        self.linked_writes
+            .retain(|_, write| Some(&write.scope) == self.scope_key.as_ref());
+        for environment in stale_writes {
+            self.linked.remove(&environment);
+        }
+        if permission_changed && let Some(environment) = self.scope_environment(cx) {
+            self.linked.remove(&environment);
+        }
+        self.dialog = None;
+        self.confirm = None;
+        self.creating = None;
+        self.selected = None;
+        self.reseed = true;
+        self.models.reset();
+        self.sync_environment_providers();
+        cx.notify();
+    }
+
+    fn scope_environment(&self, cx: &App) -> Option<String> {
+        self.current_scope_key(cx).map(|key| key.environment)
+    }
+
+    /// Loads the selected linked environment through its own sender. There is deliberately no
+    /// primary fallback: a linked scope only becomes available when that machine answers.
+    fn sync_environment_providers(&mut self) {
+        let Some(key) = self.scope_key.clone() else {
+            return;
+        };
+        if key.environment == "primary"
+            || !key.connected
+            || !key.permission.grants(ScopeRequirement::OrchestrationRead)
+            || self
+                .linked
+                .get(&key.environment)
+                .is_some_and(|linked| !linked.needs_reconcile)
+            || self
+                .linked_reads
+                .values()
+                .any(|read| read.scope.environment == key.environment)
+        {
+            return;
+        }
+        let Some(sender) = crate::environments::sender(&key.environment) else {
+            return;
+        };
+        let token = self.next_token;
+        self.next_token += 1;
+        let action = Action::Call {
+            token,
+            call: Call::GetConfig,
+            payload: json!({}),
+        };
+        if sender.try_send(action).is_ok() {
+            self.linked_reads.insert(token, LinkedRead { scope: key });
+        }
+    }
+
+    fn environment_settings(&self, environment: &str) -> Option<&Value> {
+        if environment == "primary" {
+            Some(&self.settings)
+        } else {
+            self.linked
+                .get(environment)
+                .map(|linked| &linked.config.settings)
+        }
+    }
+
+    fn environment_instances(&self, environment: &str) -> Option<&[InstanceRow]> {
+        if environment == "primary" {
+            Some(&self.instances)
+        } else {
+            self.linked
+                .get(environment)
+                .map(|linked| linked.instances.as_slice())
+        }
+    }
+
+    fn environment_policy(&self, environment: &str) -> Option<&ManagedPolicy> {
+        if environment == "primary" {
+            self.managed_policy.as_ref()
+        } else {
+            self.linked
+                .get(environment)
+                .and_then(|linked| linked.config.managed_policy.as_ref())
+        }
+    }
+
+    fn sender_for(&self, environment: &str) -> Option<ActionSender> {
+        if environment == "primary" {
+            Some(self.actions.clone())
+        } else {
+            crate::environments::sender(environment)
+        }
+    }
+
+    fn scope_allows_write(&self, environment: &str, cx: &App) -> bool {
+        let scope = self.scope.read(cx);
+        match resolve(scope.search(), scope.data()) {
+            Scope::Environment(id) => id == environment,
+            Scope::All => environment == "primary",
+            Scope::Project(_) | Scope::Unavailable(_) => false,
+        }
+    }
+
+    fn can_write_model_preferences_for(&self, environment: &str, cx: &App) -> bool {
+        self.scope_allows_write(environment, cx)
+            && self.environment_settings(environment).is_some()
+            && self
+                .scope
+                .read(cx)
+                .data()
+                .environments
+                .iter()
+                .find(|candidate| candidate.id == environment)
+                .is_some_and(|candidate| {
+                    candidate.connected
+                        && candidate.permission.grants(ScopeRequirement::SettingsWrite)
+                })
+    }
+
+    fn can_manage_custom_models_for(&self, environment: &str, cx: &App) -> bool {
+        self.scope_allows_write(environment, cx)
+            && self.environment_settings(environment).is_some()
+            && self
+                .scope
+                .read(cx)
+                .data()
+                .environments
+                .iter()
+                .find(|candidate| candidate.id == environment)
+                .is_some_and(|candidate| {
+                    candidate.connected
+                        && candidate
+                            .permission
+                            .grants(ScopeRequirement::ProvidersManage)
+                })
     }
 
     /// Closes a source menu; returns whether there was one, so Escape stops there.
@@ -349,25 +642,33 @@ impl ProvidersPanel {
         let scope = self.scope.read(cx);
         let (search, data) = (scope.search(), scope.data());
         let resolved = resolve(search, data);
-        let selected = match &resolved {
-            Scope::Environment(id) => data.environments.iter().find(|e| &e.id == id),
-            _ => None,
+        let environment_id = match &resolved {
+            Scope::Unavailable(_) => None,
+            Scope::Environment(id) => Some(id.clone()),
+            Scope::All => Some("primary".to_owned()),
+            Scope::Project(ids) => ids
+                .iter()
+                .find(|id| id.as_str() == "primary")
+                .or_else(|| ids.first())
+                .cloned(),
         };
-        let catalog_available = match &resolved {
-            Scope::All => true,
-            Scope::Environment(id) => id == "primary",
-            Scope::Project(ids) => ids.iter().any(|id| id == "primary"),
-            Scope::Unavailable(_) => false,
-        };
-        let environment = selected.or_else(|| data.environments.iter().find(|e| e.id == "primary"));
+        let environment = environment_id
+            .as_ref()
+            .and_then(|id| data.environments.iter().find(|entry| &entry.id == id));
+        let catalog_available = environment_id.as_ref().is_some_and(|id| {
+            id == "primary" || (self.linked_readable(id, cx) && self.linked.contains_key(id))
+        });
         let grants = |scope| {
             catalog_available
                 && environment.is_some_and(|e| e.connected && e.permission.grants(scope))
         };
         Ctx {
+            environment: environment_id.clone().unwrap_or_default(),
             connected: environment.is_some_and(|e| e.connected),
-            editable: grants(ScopeRequirement::ProvidersManage),
-            settings_editable: grants(ScopeRequirement::SettingsWrite),
+            editable: environment_id.as_deref() == Some("primary")
+                && grants(ScopeRequirement::ProvidersManage),
+            settings_editable: environment_id.as_deref() == Some("primary")
+                && grants(ScopeRequirement::SettingsWrite),
             in_project: matches!(resolved, Scope::Project(_)),
             catalog_available,
             label: environment.map(|e| e.label.clone()).unwrap_or_default(),
@@ -623,16 +924,57 @@ impl ProvidersPanel {
         }
     }
 
-    fn refresh_providers(&mut self, cx: &mut Context<Self>) {
-        if self.refreshing.is_some() {
+    fn refresh_providers(&mut self, environment: &str, cx: &mut Context<Self>) {
+        let Some(scope) = self.current_scope_key(cx) else {
+            return;
+        };
+        if scope.environment != environment || !scope.connected {
             return;
         }
-        self.refreshing = self.send(Call::RefreshProviders, json!({}));
+        if environment == "primary" {
+            if self.refreshing.is_some() {
+                return;
+            }
+            self.refreshing = self.send(Call::RefreshProviders, json!({}));
+            cx.notify();
+            return;
+        }
+        if !scope.permission.grants(ScopeRequirement::OrchestrationRead)
+            || self
+                .linked_refreshing
+                .values()
+                .any(|refresh| refresh.scope == scope)
+        {
+            return;
+        }
+        let Some(sender) = self.sender_for(environment) else {
+            return;
+        };
+        let token = self.next_token;
+        self.next_token += 1;
+        let action = Action::Call {
+            token,
+            call: Call::RefreshProviders,
+            payload: json!({}),
+        };
+        if sender.try_send(action).is_ok() {
+            self.linked_refreshing.insert(token, LinkedRead { scope });
+        }
         cx.notify();
     }
 
     /// Stores `instance`, showing it at once.
     fn write(&mut self, instance_id: &str, instance: Value, cx: &mut Context<Self>) -> Option<u64> {
+        self.write_with_patch(instance_id, instance, Default::default(), cx)
+    }
+
+    fn write_with_patch(
+        &mut self,
+        instance_id: &str,
+        instance: Value,
+        patch: serde_json::Map<String, Value>,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
         let scope = self.ctx(cx);
         if !scope.editable || scope.in_project {
             return None;
@@ -659,10 +1001,13 @@ impl ProvidersPanel {
         }
         let previous = self.settings.clone();
         model::apply_instance(&mut self.settings, instance_id, &instance);
-        match self.send(
-            Call::UpdateSettings,
-            model::upsert_payload(instance_id, &instance),
-        ) {
+        let mut payload = model::upsert_payload(instance_id, &instance);
+        if !patch.is_empty() {
+            let patch = Value::Object(patch);
+            crate::settings_models::apply_settings_patch(&mut self.settings, &patch);
+            payload["patch"] = patch;
+        }
+        match self.send(Call::UpdateSettings, payload) {
             Some(token) => {
                 self.pending.insert(token, previous);
                 cx.notify();
@@ -681,6 +1026,9 @@ impl ProvidersPanel {
         if matches!(event, CallEvent::Progress(_)) {
             return;
         }
+        if self.scope_key != self.current_scope_key(cx) {
+            self.scope_changed(cx);
+        }
         if let Some(auth) = self.auths.remove(&token) {
             match &event {
                 CallEvent::Done(value) => {
@@ -692,7 +1040,7 @@ impl ProvidersPanel {
                             .is_some_and(|row| self.action_editable(row, cx))
                         {
                             cx.open_url(auth.url.as_str());
-                            self.refresh_providers(cx);
+                            self.refresh_providers("primary", cx);
                         }
                     } else {
                         self.toast(
@@ -763,6 +1111,76 @@ impl ProvidersPanel {
             return;
         }
         self.models.on_call(token, &event);
+        if let Some(read) = self.linked_reads.remove(&token) {
+            if self.current_scope_key(cx).as_ref() == Some(&read.scope)
+                && let CallEvent::Done(value) = event
+                && let Ok(catalog) = Catalog::decode(value)
+            {
+                self.set_environment_catalog(read.scope.environment.clone(), catalog, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(refresh) = self.linked_refreshing.remove(&token) {
+            if self.current_scope_key(cx).as_ref() == Some(&refresh.scope) {
+                match event {
+                    CallEvent::Done(value) => {
+                        if let Some(linked) = self.linked.get_mut(&refresh.scope.environment)
+                            && let Some(providers) = value.get("providers")
+                            && let Ok(rows) = crate::providers::instance_rows_from_snapshot(
+                                providers,
+                                &linked.config.settings,
+                            )
+                        {
+                            linked.instances = rows;
+                        }
+                    }
+                    CallEvent::Failed(message) => {
+                        self.toast(cx, "Could not refresh providers", Some(message), true)
+                    }
+                    CallEvent::Progress(_) => {}
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(write) = self.linked_writes.remove(&token) {
+            let current = self.current_scope_key(cx).as_ref() == Some(&write.scope);
+            let remaining = self
+                .linked_writes
+                .iter()
+                .filter(|(_, pending)| pending.scope.environment == write.scope.environment);
+            let newer_pending = remaining
+                .clone()
+                .any(|(pending_token, _)| *pending_token > token);
+            let has_pending = remaining.count() > 0;
+            if current && let Some(linked) = self.linked.get_mut(&write.scope.environment) {
+                linked.needs_reconcile |= has_pending;
+                if !newer_pending && token > linked.last_settled_write {
+                    linked.last_settled_write = token;
+                    match &event {
+                        CallEvent::Done(settings) if settings.is_object() => {
+                            linked.config.settings = settings.clone();
+                        }
+                        CallEvent::Failed(_) => linked.config.settings = write.previous,
+                        _ => linked.needs_reconcile = true,
+                    }
+                }
+                if !has_pending && linked.needs_reconcile {
+                    self.sync_environment_providers();
+                }
+                if let CallEvent::Failed(message) = event {
+                    self.toast(
+                        cx,
+                        "Could not save provider model settings",
+                        Some(message),
+                        true,
+                    );
+                }
+            }
+            cx.notify();
+            return;
+        }
         if let Some(row) = self.checks.remove(&token) {
             let state = match event {
                 CallEvent::Done(value) if value["_tag"] == "Resolved" => Check::Resolved,
@@ -1023,6 +1441,9 @@ impl ProvidersPanel {
     }
 
     fn check(&mut self, row: u64, provider: &str, reference: &str, cx: &mut Context<Self>) {
+        if !self.scope_allows_write("primary", cx) {
+            return;
+        }
         let payload = crate::secret_source::check_payload(provider, reference);
         match self.send(Call::CheckSecretSource, payload) {
             Some(token) => {
@@ -1347,6 +1768,9 @@ impl ProvidersPanel {
         reference: &str,
         cx: &mut Context<Self>,
     ) {
+        if !self.scope_allows_write("primary", cx) {
+            return;
+        }
         let payload = crate::secret_source::check_payload(provider, reference);
         match self.send(Call::CheckSecretSource, payload) {
             Some(token) => {
@@ -1387,6 +1811,9 @@ impl ProvidersPanel {
     }
 
     fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.scope_allows_write("primary", cx) {
+            return;
+        }
         let Some(driver) = model::DRIVERS
             .iter()
             .copied()
@@ -2021,6 +2448,21 @@ impl ProvidersPanel {
                 },
                 cx,
             ))
+            .into_any_element()
+    }
+
+    fn linked_editor(
+        &mut self,
+        environment: &str,
+        instance: &InstanceRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let editable = self.can_manage_custom_models_for(environment, cx);
+        let models = self.models_section_for(environment, instance, editable, window, cx);
+        v_flex()
+            .gap_6()
+            .child(section("Models", models))
             .into_any_element()
     }
 
@@ -2959,38 +3401,62 @@ impl Render for ProvidersPanel {
             return note_line("Provider settings are unavailable for this scope.")
                 .into_any_element();
         }
+        let environment = ctx.environment.clone();
+        let linked = !environment.is_empty() && environment != "primary";
         let editable = ctx.editable && !ctx.in_project;
         let settings_editable = ctx.settings_editable && !ctx.in_project;
-        if self.instances.is_empty() {
-            let sections = self.sections(editable, settings_editable, window, cx);
+        let instances = if linked {
+            self.environment_instances(&environment)
+                .unwrap_or_default()
+                .to_vec()
+        } else {
+            self.instances.clone()
+        };
+        if instances.is_empty() {
             let empty = div().px_4().child(note("No providers configured.", cx));
+            if linked {
+                return v_flex().gap_8().child(empty).into_any_element();
+            }
+            let sections = self.sections(editable, settings_editable, window, cx);
             return v_flex()
                 .gap_8()
                 .child(empty)
                 .child(sections)
                 .into_any_element();
         }
-        self.ensure_rows(window, cx);
+        if !linked {
+            self.ensure_rows(window, cx);
+        }
         let theme = Tokens::of(cx);
-        let selected = self.selected_instance().cloned();
+        let selected = if linked {
+            self.selected_instance_for(&environment).cloned()
+        } else {
+            self.selected_instance().cloned()
+        };
         let selected_id = selected.as_ref().map(|instance| instance.id.clone());
-        let instances = self.instances.clone();
         let list = v_flex().children(instances.iter().enumerate().map(|(index, instance)| {
             let chosen = selected_id.as_deref() == Some(instance.id.as_str());
             v_flex()
                 .when(index > 0, |item| {
                     item.border_t_1().border_color(theme.border.opacity(0.5))
                 })
-                .child(self.list_row(instance, chosen, editable, window, cx))
+                .child(self.list_row(instance, chosen, editable && !linked, window, cx))
         }));
-        let editor = selected.map(|instance| self.editor(&instance, editable, window, cx));
+        let editor = selected.map(|instance| {
+            if linked {
+                self.linked_editor(&environment, &instance, window, cx)
+            } else {
+                self.editor(&instance, editable, window, cx)
+            }
+        });
         let notice = ctx.in_project.then(|| {
             div().px_4().child(note(
                 "Environment-wide setting. Select an environment to change it.",
                 cx,
             ))
         });
-        let can_add = editable
+        let can_add = !linked
+            && editable
             && model::DRIVERS
                 .iter()
                 .any(|driver| self.driver_allowed(driver));
@@ -3064,9 +3530,14 @@ impl Render for ProvidersPanel {
             .tooltip(tooltip("Add provider".to_owned()))
             .child(Icon::new(Icons::Plus).size(px(16.)))
             .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx)));
-        let busy = self.refreshing.is_some();
-        let checked = self
-            .instances
+        let busy = if linked {
+            self.linked_refreshing
+                .values()
+                .any(|refresh| refresh.scope.environment == environment)
+        } else {
+            self.refreshing.is_some()
+        };
+        let checked = instances
             .iter()
             .filter_map(|instance| instance.checked_at.as_deref())
             .filter_map(crate::usage::parse_timestamp)
@@ -3084,7 +3555,7 @@ impl Render for ProvidersPanel {
         let update_all = {
             let candidates = self.update_all_candidates();
             let updating = self.update_all;
-            (editable && (!candidates.is_empty() || updating)).then(|| {
+            (!linked && editable && (!candidates.is_empty() || updating)).then(|| {
                 let names = candidates
                     .iter()
                     .map(|candidate| self.provider_label(&candidate.instance_id))
@@ -3115,6 +3586,7 @@ impl Render for ProvidersPanel {
                 .into_any_element()
             })
         };
+        let refresh_environment = environment.clone();
         let refresh = button("provider-refresh", Variant::GhostMuted, !busy, cx)
             .h(px(24.))
             .px(px(7.))
@@ -3125,8 +3597,8 @@ impl Render for ProvidersPanel {
             .debug_selector(|| "provider-refresh".to_owned())
             .child(Icon::new(Icons::RefreshCw).size(px(14.)))
             .child(refresh_label)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.refresh_providers(cx);
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.refresh_providers(&refresh_environment, cx);
             }));
         let header_actions = h_flex()
             .items_center()
@@ -3139,8 +3611,8 @@ impl Render for ProvidersPanel {
             .gap_1()
             .child("Providers")
             .children(can_add.then_some(plus));
-        let sections = self.sections(editable, settings_editable, window, cx);
-        let limited = (ctx.connected && !ctx.in_project && !ctx.editable).then(|| {
+        let sections = (!linked).then(|| self.sections(editable, settings_editable, window, cx));
+        let limited = (ctx.connected && !ctx.in_project && !linked && !ctx.editable).then(|| {
             let detail = format!(
                 "This session can view {}'s providers but can't change their settings.",
                 ctx.label
@@ -3172,7 +3644,7 @@ impl Render for ProvidersPanel {
                     .children(limited)
                     .child(section_with_action(title, Some(header_actions), panes)),
             )
-            .child(sections)
+            .children(sections)
             .into_any_element()
     }
 }
@@ -3329,6 +3801,531 @@ mod tests {
         let mut provider = provider(instance, driver, display_name, behind("npm i -g codex"));
         provider["updateState"] = state;
         provider
+    }
+
+    fn permissions(scopes: &[ScopeRequirement]) -> PermissionState {
+        PermissionState::Known(crate::permissions::SessionGrants::from_permissions(
+            scopes
+                .iter()
+                .map(|scope| scope.as_str().to_owned())
+                .collect(),
+        ))
+    }
+
+    fn scope_data(environments: Vec<Environment>) -> ScopeData {
+        ScopeData {
+            ready: true,
+            environments,
+            projects: Vec::new(),
+        }
+    }
+
+    fn provider_config(settings: Value, models: Value) -> Value {
+        json!({
+            "providers": [{
+                "driver": "codex",
+                "instanceId": "codex",
+                "models": models,
+                "enabled": true,
+                "installed": true,
+                "status": "ready"
+            }],
+            "settings": settings
+        })
+    }
+
+    fn select_environment(
+        panel: &Entity<ProvidersPanel>,
+        cx: &mut gpui::VisualTestContext,
+        id: &str,
+    ) {
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_scope(
+                        crate::settings_labs::ScopeSearch {
+                            project: None,
+                            machine: Some(id.to_owned()),
+                        },
+                        cx,
+                    );
+                });
+                panel.scope_changed(cx);
+            });
+        });
+    }
+
+    fn drain(calls: &async_channel::Receiver<crate::connection::Action>) {
+        while calls.try_recv().is_ok() {}
+    }
+
+    #[gpui::test]
+    fn linked_models_read_their_own_catalog_without_primary_fallback(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-models-read";
+        let data = scope_data(vec![
+            environment(
+                "primary",
+                permissions(&[
+                    ScopeRequirement::SettingsWrite,
+                    ScopeRequirement::ProvidersManage,
+                ]),
+            ),
+            environment(linked, permissions(&[ScopeRequirement::OrchestrationRead])),
+        ]);
+        let (panel, primary_calls, cx) = open(cx, data);
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let primary_settings = json!({
+            "providerModelPreferences": {
+                "codex": {"hiddenModels": ["primary-hidden"], "modelOrder": []}
+            }
+        });
+        let primary_catalog = Catalog::decode(provider_config(
+            primary_settings.clone(),
+            json!([{"slug": "primary-model", "name": "Primary", "isCustom": false}]),
+        ))
+        .expect("primary catalog");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.settings = primary_settings.clone();
+                panel.instances = primary_catalog.instance_rows();
+            });
+        });
+
+        select_environment(&panel, cx, linked);
+        let Ok(Action::Call { token, call, .. }) = linked_calls.try_recv() else {
+            panic!("linked config read should use the linked sender");
+        };
+        assert_eq!(call, Call::GetConfig);
+        assert!(primary_calls.try_recv().is_err());
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let ctx = panel.ctx(cx);
+            assert_eq!(ctx.environment, linked);
+            assert!(!ctx.catalog_available);
+            assert!(panel.environment_settings(linked).is_none());
+            assert!(panel.environment_settings("primary").is_some());
+        });
+
+        let linked_settings = json!({
+            "favorites": [{"provider": "codex", "model": "linked-a"}],
+            "providerModelPreferences": {
+                "codex": {"hiddenModels": ["linked-hidden"], "modelOrder": ["linked-b"]}
+            }
+        });
+        let linked_config = provider_config(
+            linked_settings,
+            json!([
+                {"slug": "linked-a", "name": "Linked A", "isCustom": false},
+                {"slug": "linked-b", "name": "Linked B", "isCustom": false}
+            ]),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(linked_config), cx);
+            });
+        });
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let instance = &panel.environment_instances(linked).unwrap()[0];
+            let (_, _, preferences, favorites) = panel.model_data_for(linked, instance);
+            assert_eq!(preferences.hidden_models, ["linked-hidden"]);
+            assert_eq!(preferences.model_order, ["linked-b"]);
+            assert_eq!(favorites, ["linked-a"]);
+            assert_eq!(
+                panel.environment_settings("primary").unwrap(),
+                &primary_settings
+            );
+        });
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn switching_to_linked_models_cannot_dispatch_attached_provider_actions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-models-action-scope";
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, primary_calls, cx) = open(
+            cx,
+            scope_data(vec![
+                environment("primary", grants.clone()),
+                environment(linked, grants),
+            ]),
+        );
+        let providers = json!([provider(
+            "codex",
+            "codex",
+            "Codex",
+            behind("npm i -g codex")
+        )]);
+        seed(&panel, cx, providers.clone(), json!({}), None);
+        draw(cx);
+        assert!(cx.debug_bounds("provider-update-all").is_some());
+
+        select_environment(&panel, cx, linked);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_catalog(
+                    linked.to_owned(),
+                    Catalog::decode(json!({"providers": providers, "settings": {}})).unwrap(),
+                    cx,
+                );
+                assert!(panel.can_manage_custom_models_for(linked, cx));
+                panel.update_all(cx);
+                panel.start_update("codex", None, cx);
+                panel.refresh_providers("primary", cx);
+                assert!(panel.write("codex", json!({}), cx).is_none());
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("provider-update-all").is_none());
+        assert!(primary_calls.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn linked_config_responses_are_ignored_after_scope_or_permission_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let first = "linked-stale-scope";
+        let second = "linked-stale-permission";
+        let data = scope_data(vec![
+            environment("primary", permissions(&[ScopeRequirement::SettingsWrite])),
+            environment(first, permissions(&[ScopeRequirement::OrchestrationRead])),
+            environment(second, permissions(&[ScopeRequirement::OrchestrationRead])),
+        ]);
+        let (panel, _, cx) = open(cx, data);
+        let (first_actions, first_calls) = async_channel::unbounded();
+        let (second_actions, second_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(first, Some(first_actions));
+        crate::environments::set_sender_for_test(second, Some(second_actions));
+
+        select_environment(&panel, cx, first);
+        let Ok(Action::Call { token, .. }) = first_calls.try_recv() else {
+            panic!("first config read");
+        };
+        select_environment(&panel, cx, second);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(provider_config(json!({}), json!([]))),
+                    cx,
+                );
+            });
+        });
+        cx.update(|_, cx| {
+            assert!(!panel.read(cx).linked.contains_key(first));
+        });
+
+        let Ok(Action::Call { token, .. }) = second_calls.try_recv() else {
+            panic!("second config read");
+        };
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_data(
+                        scope_data(vec![
+                            environment("primary", permissions(&[ScopeRequirement::SettingsWrite])),
+                            environment(first, permissions(&[ScopeRequirement::OrchestrationRead])),
+                            environment(second, PermissionState::denied()),
+                        ]),
+                        cx,
+                    );
+                });
+                panel.scope_changed(cx);
+                panel.on_call(
+                    token,
+                    CallEvent::Done(provider_config(json!({}), json!([]))),
+                    cx,
+                );
+            });
+        });
+        cx.update(|_, cx| {
+            assert!(!panel.read(cx).linked.contains_key(second));
+        });
+        crate::environments::set_sender_for_test(first, None);
+        crate::environments::set_sender_for_test(second, None);
+    }
+
+    #[gpui::test]
+    fn linked_model_writes_respect_read_only_permissions(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-model-permissions";
+        let data = scope_data(vec![
+            environment("primary", permissions(&[ScopeRequirement::SettingsWrite])),
+            environment(linked, permissions(&[ScopeRequirement::OrchestrationRead])),
+        ]);
+        let (panel, _, cx) = open(cx, data);
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let catalog = Catalog::decode(provider_config(
+            json!({}),
+            json!([{"slug": "a", "name": "A", "isCustom": false}]),
+        ))
+        .expect("linked catalog");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_catalog(linked.to_owned(), catalog, cx);
+            });
+        });
+        select_environment(&panel, cx, linked);
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert!(!panel.can_write_model_preferences_for(linked, cx));
+            assert!(!panel.can_manage_custom_models_for(linked, cx));
+        });
+        drain(&linked_calls);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_data(
+                        scope_data(vec![
+                            environment("primary", permissions(&[ScopeRequirement::SettingsWrite])),
+                            environment(
+                                linked,
+                                permissions(&[
+                                    ScopeRequirement::OrchestrationRead,
+                                    ScopeRequirement::SettingsWrite,
+                                ]),
+                            ),
+                        ]),
+                        cx,
+                    );
+                });
+                panel.scope_changed(cx);
+            });
+        });
+        let catalog = Catalog::decode(provider_config(
+            json!({}),
+            json!([{"slug": "a", "name": "A", "isCustom": false}]),
+        ))
+        .expect("linked catalog");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_catalog(linked.to_owned(), catalog, cx);
+                assert!(panel.can_write_model_preferences_for(linked, cx));
+                assert!(!panel.can_manage_custom_models_for(linked, cx));
+                drain(&linked_calls);
+                panel.toggle_model_favorite_for(linked, "codex", "a", cx);
+            });
+        });
+        let Ok(Action::Call { call, payload, .. }) = linked_calls.try_recv() else {
+            panic!("settings write should use the linked sender");
+        };
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["setModelFavorites"][0]["provider"],
+            "codex"
+        );
+        drain(&linked_calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(
+                    panel
+                        .write_custom_models_for(
+                            linked,
+                            "codex",
+                            "codex",
+                            &[crate::settings_models::CustomModel {
+                                slug: "mine".to_owned(),
+                                name: "Mine".to_owned(),
+                                capabilities: None,
+                            }],
+                            cx,
+                        )
+                        .is_none()
+                );
+            });
+        });
+        assert!(linked_calls.try_recv().is_err());
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_data(
+                        scope_data(vec![
+                            environment("primary", permissions(&[ScopeRequirement::SettingsWrite])),
+                            environment(
+                                linked,
+                                permissions(&[
+                                    ScopeRequirement::OrchestrationRead,
+                                    ScopeRequirement::ProvidersManage,
+                                ]),
+                            ),
+                        ]),
+                        cx,
+                    );
+                });
+                panel.scope_changed(cx);
+            });
+        });
+        let catalog = Catalog::decode(provider_config(
+            json!({}),
+            json!([{"slug": "a", "name": "A", "isCustom": false}]),
+        ))
+        .expect("linked catalog");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_catalog(linked.to_owned(), catalog, cx);
+                assert!(!panel.can_write_model_preferences_for(linked, cx));
+                assert!(panel.can_manage_custom_models_for(linked, cx));
+                drain(&linked_calls);
+                assert!(
+                    panel
+                        .write_custom_models_for(
+                            linked,
+                            "codex",
+                            "codex",
+                            &[crate::settings_models::CustomModel {
+                                slug: "mine".to_owned(),
+                                name: "Mine".to_owned(),
+                                capabilities: None,
+                            }],
+                            cx,
+                        )
+                        .is_some()
+                );
+            });
+        });
+        let Ok(Action::Call { call, payload, .. }) = linked_calls.try_recv() else {
+            panic!("custom model write should use the linked sender");
+        };
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(payload["providerInstanceMutation"]["instanceId"], "codex");
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn stale_linked_write_responses_do_not_touch_the_current_scope(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-stale-write";
+        let data = scope_data(vec![
+            environment(
+                "primary",
+                permissions(&[
+                    ScopeRequirement::SettingsWrite,
+                    ScopeRequirement::ProvidersManage,
+                ]),
+            ),
+            environment(
+                linked,
+                permissions(&[
+                    ScopeRequirement::OrchestrationRead,
+                    ScopeRequirement::SettingsWrite,
+                    ScopeRequirement::ProvidersManage,
+                ]),
+            ),
+        ]);
+        let (panel, _, cx) = open(cx, data);
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let primary_settings = json!({"favorites": [{"provider": "codex", "model": "primary"}]});
+        let linked_settings = json!({"favorites": [{"provider": "codex", "model": "linked"}]});
+        let catalog = Catalog::decode(provider_config(
+            linked_settings,
+            json!([{"slug": "a", "name": "A", "isCustom": false}]),
+        ))
+        .expect("linked catalog");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.settings = primary_settings.clone();
+                panel.set_environment_catalog(linked.to_owned(), catalog, cx);
+            });
+        });
+        select_environment(&panel, cx, linked);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(panel.write_model_patch_for(
+                    linked,
+                    crate::settings_models::set_model_favorite("codex", "a", true),
+                    cx,
+                ));
+            });
+        });
+        let Ok(Action::Call { token, .. }) = linked_calls.try_recv() else {
+            panic!("linked write");
+        };
+        select_environment(&panel, cx, "primary");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(json!({"favorites": [
+                        {"provider": "codex", "model": "server"}
+                    ]})),
+                    cx,
+                );
+            });
+        });
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert!(!panel.linked.contains_key(linked));
+            assert_eq!(panel.settings, primary_settings);
+        });
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn overlapping_linked_model_writes_reconcile_with_the_owning_server(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-model-overlap";
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, primary_calls, cx) = open(
+            cx,
+            scope_data(vec![
+                environment("primary", grants.clone()),
+                environment(linked, grants),
+            ]),
+        );
+        let (actions, calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(actions));
+        select_environment(&panel, cx, linked);
+        let (read, call, _) = expect_call(&calls);
+        assert_eq!(call, Call::GetConfig);
+        let config = provider_config(json!({}), json!([]));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(read, CallEvent::Done(config.clone()), cx);
+                for slug in ["first", "second"] {
+                    assert!(panel.write_model_patch_for(
+                        linked,
+                        crate::settings_models::set_model_favorite("codex", slug, true),
+                        cx,
+                    ));
+                }
+            });
+        });
+        let (first, first_call, _) = expect_call(&calls);
+        let (second, second_call, _) = expect_call(&calls);
+        assert_eq!(first_call, Call::UpdateSettings);
+        assert_eq!(second_call, Call::UpdateSettings);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(second, CallEvent::Failed("second rejected".into()), cx);
+                assert!(calls.try_recv().is_err());
+                panel.on_call(first, CallEvent::Failed("first rejected".into()), cx);
+            });
+        });
+        let (reload, call, _) = expect_call(&calls);
+        assert_eq!(call, Call::GetConfig);
+        assert!(primary_calls.try_recv().is_err());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(reload, CallEvent::Done(config), cx);
+                assert_eq!(panel.environment_settings(linked), Some(&json!({})));
+            });
+        });
+        crate::environments::set_sender_for_test(linked, None);
     }
 
     #[gpui::test]
