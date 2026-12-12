@@ -522,6 +522,7 @@ pub async fn run(
     let mut backoff = Backoff::new();
     loop {
         let generation = permissions::next_connection_generation();
+        publish(status, Status::Connecting);
         // Scope state belongs to this socket. A reconnect starts unknown until
         // this environment's authenticated session answers again.
         publish(
@@ -532,20 +533,8 @@ pub async fn run(
                 state: PermissionState::Unknown,
             },
         );
-        publish(status, Status::Connecting);
         let failure = match connect(&client, http_base, credential, &mut bearer).await {
             Ok(socket) => {
-                let permission_task =
-                    ConnectionAuth::for_connection(credential, &bearer).map(|auth| {
-                        tokio::spawn(permissions::follow(
-                            client.clone(),
-                            http_base.to_owned(),
-                            auth,
-                            environment.id.clone(),
-                            generation,
-                            status.clone(),
-                        ))
-                    });
                 publish(
                     status,
                     Status::Connected {
@@ -557,18 +546,27 @@ pub async fn run(
                     },
                 );
                 backoff.reset();
-                let failure = serve(
+                let socket = serve(
                     socket,
                     environment,
                     (&uploader, &fetcher),
                     actions,
                     (&mut selected, &mut watched, &mut terminal),
                     status,
-                )
-                .await;
-                if let Some(task) = permission_task {
-                    task.abort();
-                }
+                );
+                let failure = if let Some(auth) =
+                    ConnectionAuth::for_connection(credential, &bearer)
+                {
+                    tokio::pin!(socket);
+                    tokio::select! {
+                        failure = &mut socket => failure,
+                        () = permissions::follow(&client, http_base, &auth, &environment.id, generation, status) => {
+                            socket.await
+                        }
+                    }
+                } else {
+                    socket.await
+                };
                 // The requests died with the socket.
                 publish(
                     status,
@@ -1586,6 +1584,40 @@ fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn connecting_status_precedes_the_new_permission_generation() {
+        let (_actions, requests) = async_channel::unbounded();
+        let (status, events) = async_channel::unbounded();
+        let connection = tokio::spawn(async move {
+            run(
+                "http://",
+                &Credential::Bearer("test session".to_owned()),
+                &Environment {
+                    id: "linked".to_owned(),
+                    label: "Linked environment".to_owned(),
+                    machine: MachineKind::Server,
+                    project_organization: false,
+                },
+                &requests,
+                &status,
+            )
+            .await
+        });
+
+        let connecting = events.recv().await.unwrap();
+        let permission = events.recv().await.unwrap();
+        connection.abort();
+        assert!(matches!(connecting, Status::Connecting));
+        assert!(matches!(
+            permission,
+            Status::Permissions {
+                environment_id,
+                state: PermissionState::Unknown,
+                ..
+            } if environment_id == "linked"
+        ));
+    }
 
     #[test]
     fn config_stream_keeps_model_preferences_and_provider_catalog_current() {

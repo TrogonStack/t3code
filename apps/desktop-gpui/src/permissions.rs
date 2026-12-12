@@ -189,47 +189,51 @@ async fn fetch(
     http_base: &str,
     auth: &ConnectionAuth,
 ) -> Result<SessionGrants, FetchError> {
-    let response = tokio::time::timeout(SESSION_TIMEOUT, auth.get(client, http_base, SESSION_PATH))
-        .await
-        .map_err(|_| FetchError::Unavailable)?
-        .map_err(|_| FetchError::Unavailable)?;
-    let status = response.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-        return Err(FetchError::Rejected);
-    }
-    if !status.is_success() {
-        return Err(FetchError::Unavailable);
-    }
-    let session = response
-        .json::<SessionResponse>()
-        .await
-        .map_err(|_| FetchError::Unavailable)?;
-    Ok(session.into_grants())
+    tokio::time::timeout(SESSION_TIMEOUT, async {
+        let response = auth
+            .get(client, http_base, SESSION_PATH)
+            .await
+            .map_err(|_| FetchError::Unavailable)?;
+        let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(FetchError::Rejected);
+        }
+        if !status.is_success() {
+            return Err(FetchError::Unavailable);
+        }
+        let session = response
+            .json::<SessionResponse>()
+            .await
+            .map_err(|_| FetchError::Unavailable)?;
+        Ok(session.into_grants())
+    })
+    .await
+    .map_err(|_| FetchError::Unavailable)?
 }
 
 /// Keeps this connection's scope state fresh. A rejected session is a known
 /// denial; an unreachable or old server remains unknown and retries with
 /// backoff until the connection ends.
 pub async fn follow(
-    client: reqwest::Client,
-    http_base: String,
-    auth: ConnectionAuth,
-    environment_id: String,
+    client: &reqwest::Client,
+    http_base: &str,
+    auth: &ConnectionAuth,
+    environment_id: &str,
     generation: u64,
-    status: StatusSender,
+    status: &StatusSender,
 ) {
     let mut delay = RETRY_BASE;
     loop {
-        let state = match fetch(&client, &http_base, &auth).await {
+        let state = match fetch(client, http_base, auth).await {
             Ok(grants) => PermissionState::Known(grants),
             Err(FetchError::Rejected) => PermissionState::Known(SessionGrants::unauthenticated()),
             Err(FetchError::Unavailable) => PermissionState::Unknown,
         };
         let known = matches!(state, PermissionState::Known(_));
         publish(
-            &status,
+            status,
             Status::Permissions {
-                environment_id: environment_id.clone(),
+                environment_id: environment_id.to_owned(),
                 generation,
                 state,
             },
