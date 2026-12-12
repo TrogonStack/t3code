@@ -1,6 +1,7 @@
 //! Environment MCP servers and the servers discovered in agent configuration.
 
 mod mutations;
+mod sign_in;
 
 use super::components::{
     Menu, group, note_row, popup_shell, row, section_with_action, select_menu,
@@ -30,6 +31,7 @@ use gpui_component::button::Button as ComponentButton;
 use gpui_component::popover::Popover;
 use mutations::{Editor, Mutation, Removal};
 use serde_json::{Value, json};
+use sign_in::{SignInSession, SignInTarget};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -55,6 +57,8 @@ pub(super) struct ToolsPanel {
     editor: Option<Editor>,
     removal: Option<Removal>,
     mutation: Option<Mutation>,
+    sign_in: Option<SignInSession>,
+    sign_in_after_save: Option<SignInTarget>,
     _scope_subscription: Subscription,
 }
 
@@ -140,6 +144,8 @@ impl ToolsPanel {
             editor: None,
             removal: None,
             mutation: None,
+            sign_in: None,
+            sign_in_after_save: None,
             _scope_subscription: subscription,
         }
     }
@@ -213,12 +219,14 @@ impl ToolsPanel {
         if active {
             self.sync_environment_configs(cx);
         } else {
+            self.discard_sign_in(cx);
             self.close_overlay(cx);
             self.server_menu = None;
         }
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.discard_sign_in(cx);
         self.sync_environment_configs(cx);
         self.mcp_request = None;
         self.mcp = None;
@@ -337,6 +345,7 @@ impl ToolsPanel {
             return;
         }
         self.scope_key = Some(key);
+        self.discard_sign_in(cx);
         self.server_menu = None;
         self.mcp_request = None;
         self.mcp = None;
@@ -436,14 +445,17 @@ impl ToolsPanel {
         self.configs.get(&target.id)
     }
 
+    fn rpc_sender(&self, environment: &str) -> Option<ActionSender> {
+        if environment == "primary" {
+            Some(self.actions.clone())
+        } else {
+            crate::environments::sender(environment)
+        }
+    }
+
     fn send(&mut self, environment: &str, call: Call, payload: Value) -> Option<u64> {
         let token = tools::next_token();
-        let sender = if environment == "primary" {
-            self.actions.clone()
-        } else {
-            crate::environments::sender(environment)?
-        };
-        sender
+        self.rpc_sender(environment)?
             .try_send(Action::Call {
                 token,
                 call,
@@ -515,6 +527,9 @@ impl ToolsPanel {
 
     /// Call from MainView on call result.
     pub(super) fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        if self.on_sign_in_call(token, &event, cx) {
+            return;
+        }
         if matches!(event, CallEvent::Progress(_)) {
             return;
         }
@@ -844,6 +859,26 @@ impl ToolsPanel {
                 .when(enabled, |button| {
                     button.on_click(move |_, _, cx| {
                         view.update(cx, |this, cx| this.sign_out(name.clone(), cx));
+                    })
+                })
+                .into_any_element(),
+            )
+        } else if tools::classify_group(server) == tools::McpServerGroup::NeedsSignIn {
+            let name = name.clone();
+            let view = view.clone();
+            let enabled = self.can_start_sign_in(&name, cx);
+            Some(
+                button(
+                    format!("tools-sign-in-{name}"),
+                    Variant::Primary,
+                    enabled,
+                    cx,
+                )
+                .debug_selector(|| "tools-sign-in".to_owned())
+                .child("Sign in")
+                .when(enabled, |button| {
+                    button.on_click(move |_, window, cx| {
+                        view.update(cx, |this, cx| this.start_sign_in(&name, window, cx));
                     })
                 })
                 .into_any_element(),
@@ -1711,35 +1746,59 @@ mod tests {
         ))
     }
 
-    #[gpui::test]
-    fn tool_editor_saves_from_the_native_overlay_and_retries_a_failed_write(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        struct Host(Entity<ToolsPanel>);
+    struct Host(Entity<ToolsPanel>);
 
-        impl Render for Host {
-            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let overlay = self.0.update(cx, |panel, cx| panel.overlay(window, cx));
-                div()
-                    .relative()
-                    .size_full()
-                    .child(self.0.clone())
-                    .children(overlay)
-            }
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let overlay = self.0.update(cx, |panel, cx| panel.overlay(window, cx));
+            div()
+                .relative()
+                .size_full()
+                .child(self.0.clone())
+                .children(overlay)
         }
+    }
 
+    fn panel_with_overlay(
+        cx: &mut gpui::TestAppContext,
+        data: ScopeData,
+    ) -> (
+        Entity<ToolsPanel>,
+        async_channel::Receiver<Action>,
+        &mut gpui::VisualTestContext,
+    ) {
         cx.update(gpui_component::init);
-        let permission = edit_permissions();
         let (actions, calls) = async_channel::unbounded();
         let (host, cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
-                bar.set_data(scope(permission, false), cx);
+                bar.set_data(data, cx);
                 bar
             });
             Host(cx.new(|cx| ToolsPanel::new(scope, actions, cx)))
         });
         let panel = cx.update(|_, cx| host.read(cx).0.clone());
+        (panel, calls, cx)
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        let point = cx
+            .debug_bounds(selector)
+            .expect("control is painted")
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn tool_editor_saves_from_the_native_overlay_and_retries_a_failed_write(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = panel_with_overlay(cx, scope(edit_permissions(), false));
         activate(&panel, cx);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -1747,18 +1806,6 @@ mod tests {
             });
         });
         drain_calls(&calls);
-        fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
-            cx.update(|window, cx| {
-                window.activate_window();
-                window.draw(cx).clear(cx);
-            });
-            let point = cx
-                .debug_bounds(selector)
-                .expect("control is painted")
-                .center();
-            cx.simulate_click(point, gpui::Modifiers::default());
-            cx.run_until_parked();
-        }
         click(cx, "tools-add-server");
         click(cx, "mcp-server-name");
         cx.simulate_keystrokes("d e m o");
@@ -1815,6 +1862,127 @@ mod tests {
                 );
             })
         });
+    }
+
+    #[gpui::test]
+    fn saving_an_http_import_opens_sign_in_on_the_owning_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-tools-oauth";
+        let (panel, primary_calls, cx) = panel_with_overlay(
+            cx,
+            scope_with(vec![
+                environment("primary", true, edit_permissions()),
+                environment(linked, true, edit_permissions()),
+            ]),
+        );
+        let (actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(actions));
+        activate(&panel, cx);
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_search_for_test(
+                        crate::settings_labs::ScopeSearch {
+                            project: None,
+                            machine: Some(linked.to_owned()),
+                        },
+                        cx,
+                    );
+                });
+                panel.set_environment_config(linked.to_owned(), ToolsConfig::default(), None, cx);
+                panel.open_editor(
+                    McpServerFormMode::Import {
+                        name: "demo".to_owned(),
+                        transport: tools::McpTransport::Http {
+                            url: "https://server.example/mcp".to_owned(),
+                            headers: Vec::new(),
+                            oauth: None,
+                        },
+                        dropped: Vec::new(),
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        drain_calls(&primary_calls);
+        drain_calls(&linked_calls);
+        click(cx, "mcp-server-save");
+        let (saved, call) = next_call(&linked_calls);
+        assert_eq!(call, Call::UpdateSettings);
+        assert!(primary_calls.try_recv().is_err());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    saved,
+                    CallEvent::Done(json!({"mcpServers": {"demo": {
+                        "transport": {"type": "http", "url": "https://server.example/mcp"}
+                    }}})),
+                    cx,
+                );
+            })
+        });
+        let (inventory, call) = next_call(&linked_calls);
+        assert_eq!(call, Call::McpGatewayServers);
+        assert!(
+            linked_calls.try_recv().is_err(),
+            "sign-in waits for fresh inventory"
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(inventory, CallEvent::Done(json!({
+                "enabled": true,
+                "servers": [{
+                    "name": "demo", "signIn": "signed-out", "summary": "https://server.example/mcp"
+                }],
+            })), cx);
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (automatic, call) = next_call(&linked_calls);
+        assert_eq!(call, Call::McpGatewaySignInStart);
+        click(cx, "mcp-sign-in-cancel");
+        assert_eq!(
+            linked_calls.try_recv().unwrap(),
+            Action::EndCall { token: automatic }
+        );
+        click(cx, "tools-sign-in");
+        let (manual, call) = next_call(&linked_calls);
+        assert_eq!(call, Call::McpGatewaySignInStart);
+        assert_ne!(automatic, manual);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_search_for_test(crate::settings_labs::ScopeSearch::default(), cx);
+                });
+            })
+        });
+        assert_eq!(
+            linked_calls.try_recv().unwrap(),
+            Action::EndCall { token: manual }
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    manual,
+                    CallEvent::Done(json!({
+                        "authorizationUrl": "https://identity.example/authorize"
+                    })),
+                    cx,
+                );
+                assert!(
+                    panel.sign_in.is_none(),
+                    "late responses cannot reopen a dismissed dialog"
+                );
+            })
+        });
+        assert!(
+            !drain_calls(&primary_calls)
+                .iter()
+                .any(|&(_, call)| call == Call::McpGatewaySignInStart)
+        );
+        crate::environments::set_sender_for_test(linked, None);
     }
 
     #[gpui::test]

@@ -104,12 +104,75 @@ impl Method for McpGatewayServers {
     type Success = Value;
 }
 
-/// `mcpGateway.signOut`, revokes the environment's saved grant for a server.
+/// `McpGatewayServerInput`: the environment-owned server a gateway call names.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct McpGatewayServerInput {
+    pub server: String,
+}
+
+/// `McpGatewaySignInStartResult`. The URL is shown only through explicit copy/open actions.
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpGatewaySignInStartResult {
+    pub authorization_url: String,
+}
+
+impl std::fmt::Debug for McpGatewaySignInStartResult {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("McpGatewaySignInStartResult(<redacted>)")
+    }
+}
+
+/// `McpGatewaySignInCompleteInput`. The callback can carry an OAuth code, so its debug form is
+/// redacted and it is never retained after the request is sent.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpGatewaySignInCompleteInput {
+    pub server: String,
+    pub callback_url: String,
+}
+
+impl std::fmt::Debug for McpGatewaySignInCompleteInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("McpGatewaySignInCompleteInput")
+            .field("server", &self.server)
+            .field("callback_url", &"<redacted>")
+            .finish()
+    }
+}
+
+/// `ProviderMcpSignInCompleteResult`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderMcpSignInCompleteResult {
+    pub signed_in_at: String,
+}
+
+/// `mcpGateway.signIn.start`: begins T3's OAuth sign-in for an environment-owned server.
+pub struct McpGatewaySignInStart;
+
+impl Method for McpGatewaySignInStart {
+    const TAG: &'static str = "mcpGateway.signIn.start";
+    type Payload = McpGatewayServerInput;
+    type Success = McpGatewaySignInStartResult;
+}
+
+/// `mcpGateway.signIn.complete`: exchanges the pasted callback for the server's sign-in.
+pub struct McpGatewaySignInComplete;
+
+impl Method for McpGatewaySignInComplete {
+    const TAG: &'static str = "mcpGateway.signIn.complete";
+    type Payload = McpGatewaySignInCompleteInput;
+    type Success = ProviderMcpSignInCompleteResult;
+}
+
+/// `mcpGateway.signOut`: forgets T3's sign-in for an environment-owned server.
 pub struct McpGatewaySignOut;
 
 impl Method for McpGatewaySignOut {
     const TAG: &'static str = "mcpGateway.signOut";
-    type Payload = Value;
+    type Payload = McpGatewayServerInput;
     type Success = ();
 }
 
@@ -856,6 +919,65 @@ mod tests {
         );
         let (second, _) = session.request::<SubscribeShell>(&payload).expect("frame");
         assert_eq!(second, "1");
+    }
+
+    #[test]
+    fn mcp_gateway_sign_in_frames_match_the_contract() {
+        let mut session = Session::new();
+
+        let (_, start) = session
+            .request::<McpGatewaySignInStart>(&McpGatewayServerInput {
+                server: "linear".to_owned(),
+            })
+            .expect("start frame");
+        assert_eq!(
+            serde_json::from_str::<Value>(&start).expect("json"),
+            json!({
+                "_tag": "Request",
+                "id": "0",
+                "tag": "mcpGateway.signIn.start",
+                "payload": { "server": "linear" },
+                "headers": [],
+            })
+        );
+
+        let complete = McpGatewaySignInCompleteInput {
+            server: "linear".to_owned(),
+            callback_url: "https://localhost/callback?code=test-code".to_owned(),
+        };
+        assert!(!format!("{complete:?}").contains("test-code"));
+        let (_, complete) = session
+            .request::<McpGatewaySignInComplete>(&complete)
+            .expect("complete frame");
+        assert_eq!(
+            serde_json::from_str::<Value>(&complete).expect("json"),
+            json!({
+                "_tag": "Request",
+                "id": "1",
+                "tag": "mcpGateway.signIn.complete",
+                "payload": {
+                    "server": "linear",
+                    "callbackUrl": "https://localhost/callback?code=test-code",
+                },
+                "headers": [],
+            })
+        );
+
+        let (_, sign_out) = session
+            .request::<McpGatewaySignOut>(&McpGatewayServerInput {
+                server: "linear".to_owned(),
+            })
+            .expect("sign-out frame");
+        assert_eq!(
+            serde_json::from_str::<Value>(&sign_out).expect("json"),
+            json!({
+                "_tag": "Request",
+                "id": "2",
+                "tag": "mcpGateway.signOut",
+                "payload": { "server": "linear" },
+                "headers": [],
+            })
+        );
     }
 
     #[test]
