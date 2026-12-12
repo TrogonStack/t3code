@@ -302,6 +302,15 @@ impl Method for ServerGetConfig {
     type Success = Value;
 }
 
+/// `server.getTraceDiagnostics`, a unary diagnostics read.
+pub struct ServerGetTraceDiagnostics;
+
+impl Method for ServerGetTraceDiagnostics {
+    const TAG: &'static str = "server.getTraceDiagnostics";
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `server.getSandboxInventory`, a unary call. The wire types are not generated; the
 /// Sandboxes tab decodes its contract directly from the JSON.
 pub struct ServerGetSandboxInventory;

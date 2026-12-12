@@ -1135,6 +1135,12 @@ impl MainView {
                 });
                 return;
             }
+            if crate::settings_diagnostics::owns(token) {
+                self.settings.update(cx, |settings, cx| {
+                    settings.on_diagnostics_call(token, event, cx)
+                });
+                return;
+            }
             self.card
                 .update(cx, |card, cx| card.on_call(token, event, cx));
             return;

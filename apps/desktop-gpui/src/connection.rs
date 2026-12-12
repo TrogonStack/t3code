@@ -192,6 +192,7 @@ pub enum Call {
     ListTextGeneratorModels,
     ListOnePasswordAccounts,
     GetConfig,
+    GetTraceDiagnostics,
     GetSandboxInventory,
     SandboxesList,
     SandboxesCreate,
@@ -288,6 +289,7 @@ impl Call {
             Self::ListTextGeneratorModels => "list the text generator models",
             Self::ListOnePasswordAccounts => "list the 1Password accounts",
             Self::GetConfig => "load the server settings",
+            Self::GetTraceDiagnostics => "load trace diagnostics",
             Self::GetSandboxInventory => "load sandbox inventory",
             Self::SandboxesList => "load E2B sandboxes",
             Self::SandboxesCreate => "create an E2B sandbox",
@@ -371,6 +373,9 @@ impl Call {
                 session.request::<ServerListOnePasswordAccounts>(payload)
             }
             Self::GetConfig => session.request::<ServerGetConfig>(payload),
+            Self::GetTraceDiagnostics => {
+                session.request::<crate::rpc::ServerGetTraceDiagnostics>(payload)
+            }
             Self::GetSandboxInventory => {
                 session.request::<crate::rpc::ServerGetSandboxInventory>(payload)
             }
