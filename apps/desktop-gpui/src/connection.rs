@@ -1659,6 +1659,30 @@ mod tests {
     }
 
     #[test]
+    fn gateway_config_updates_keep_labs_and_tools_in_sync() {
+        use crate::settings_labs::ServerKey;
+        use serde_json::json;
+
+        let mut config = None;
+        project_server_config(
+            &mut config,
+            &json!({"type": "snapshot", "config": {"settings": {}}}),
+        );
+        for enabled in [true, false] {
+            let projected = project_server_config(
+                &mut config,
+                &json!({"type": "settingsUpdated", "payload": {
+                    "settings": {"mcpGatewayEnabled": enabled}
+                }}),
+            )
+            .unwrap();
+            let catalog = Catalog::decode(projected.clone()).unwrap();
+            assert_eq!(catalog.labs_flags().get(ServerKey::McpGateway), enabled);
+            assert_eq!(catalog.tools().mcp_gateway_enabled, enabled);
+        }
+    }
+
+    #[test]
     fn backoff_doubles_to_a_cap_and_resets() {
         let mut backoff = Backoff::new();
         let delays: Vec<_> = (0..7).map(|_| backoff.next_delay().as_millis()).collect();

@@ -7,12 +7,13 @@
 //!   `boringSidebarMultilineRows`, `legacySidebarEnabled` (hidden, cleared
 //!   by the boring sidebar switch). A device setting ignores the scope bar.
 //! - Server settings, environment-wide: `guestSharingEnabled`, `linkedEnvironmentsEnabled`,
-//!   `simlockDeviceHostsEnabled`. None is in `PROJECT_SCOPED_SERVER_SETTING_KEYS`, so a project
-//!   scope cannot write them.
+//!   `simlockDeviceHostsEnabled`, `mcpGatewayEnabled`. None is in
+//!   `PROJECT_SCOPED_SERVER_SETTING_KEYS`, so a project scope cannot write them.
 
 use crate::permissions::PermissionState;
 use crate::projects::{MachineKind, ProjectIcon};
 use crate::settings::{SearchItem, Section};
+pub use crate::settings_maintenance::permission_block as settings_write_block;
 use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -120,15 +121,17 @@ pub enum ServerKey {
     GuestSharing,
     LinkedEnvironments,
     SimlockHosts,
+    McpGateway,
     Workflows,
     FastWorktreeCheckout,
 }
 
 impl ServerKey {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::GuestSharing,
         Self::LinkedEnvironments,
         Self::SimlockHosts,
+        Self::McpGateway,
         Self::Workflows,
         Self::FastWorktreeCheckout,
     ];
@@ -138,6 +141,7 @@ impl ServerKey {
             Self::GuestSharing => "guestSharingEnabled",
             Self::LinkedEnvironments => "linkedEnvironmentsEnabled",
             Self::SimlockHosts => "simlockDeviceHostsEnabled",
+            Self::McpGateway => "mcpGatewayEnabled",
             Self::Workflows => "workflowsEnabled",
             Self::FastWorktreeCheckout => "fastWorktreeCheckout",
         }
@@ -159,10 +163,13 @@ pub struct ServerFlags {
     pub guest_sharing: bool,
     pub linked_environments: bool,
     pub simlock_hosts: bool,
+    pub mcp_gateway: bool,
     pub workflows: bool,
     pub fast_worktree_checkout: bool,
     pub fast_worktree_checkout_supported: bool,
     pub locked: HashSet<ServerKey>,
+    /// The organization behind `locked`, for the web's "Managed by <organization>." copy.
+    pub managed_organization: Option<String>,
 }
 
 impl ServerFlags {
@@ -171,6 +178,7 @@ impl ServerFlags {
             ServerKey::GuestSharing => self.guest_sharing,
             ServerKey::LinkedEnvironments => self.linked_environments,
             ServerKey::SimlockHosts => self.simlock_hosts,
+            ServerKey::McpGateway => self.mcp_gateway,
             ServerKey::Workflows => self.workflows,
             ServerKey::FastWorktreeCheckout => self.fast_worktree_checkout,
         }
@@ -181,6 +189,7 @@ impl ServerFlags {
             ServerKey::GuestSharing => self.guest_sharing = enabled,
             ServerKey::LinkedEnvironments => self.linked_environments = enabled,
             ServerKey::SimlockHosts => self.simlock_hosts = enabled,
+            ServerKey::McpGateway => self.mcp_gateway = enabled,
             ServerKey::Workflows => self.workflows = enabled,
             ServerKey::FastWorktreeCheckout => self.fast_worktree_checkout = enabled,
         }
@@ -233,6 +242,11 @@ pub const SIMLOCK_HOSTS: &[Piece] = &[
     Piece::Text(". An alpha that may change or break. T3 Code never installs Simlock."),
 ];
 
+/// `LabsSettingsPanel.tsx`'s MCP gateway row.
+pub const MCP_GATEWAY: &[Piece] = &[Piece::Text(
+    "Agents reach HTTP MCP servers through T3 Code, which signs them in and keeps the sign-in out of the agent's config. Servers signed in elsewhere sign in again here. Open threads switch over when their agent restarts.",
+)];
+
 const fn item(id: &'static str, title: &'static str, terms: &'static str) -> SearchItem {
     SearchItem {
         id,
@@ -274,6 +288,11 @@ pub const LABS_ITEMS: &[SearchItem] = &[
         "linked-environments-beta",
         "Linked environments",
         "beta link another machine vps peer agents work there delegate",
+    ),
+    item(
+        "mcp-gateway-beta",
+        "MCP gateway",
+        "beta mcp server gateway sign in oauth token claude codex connector proxy",
     ),
     item(
         "simlock-hosts",
@@ -953,10 +972,56 @@ mod tests {
             ServerKey::SimlockHosts.patch(true),
             json!({"patch": {"simlockDeviceHostsEnabled": true}})
         );
+        assert_eq!(
+            ServerKey::McpGateway.patch(true),
+            json!({"patch": {"mcpGatewayEnabled": true}})
+        );
         assert!(ServerKey::ALL.iter().all(|k| !k.project_scoped()));
         let mut flags = ServerFlags::default();
         flags.set(ServerKey::LinkedEnvironments, true);
         assert!(flags.get(ServerKey::LinkedEnvironments) && !flags.get(ServerKey::GuestSharing));
+    }
+
+    #[test]
+    fn mcp_gateway_reaches_primary_and_linked_environments_but_not_projects() {
+        let mut d = data();
+        d.environments[1].writable = true;
+        let key = ServerKey::McpGateway;
+        assert_eq!(
+            reach(key, &search(None, None), &d),
+            Reach::Targets(vec!["a".into(), "b".into()])
+        );
+        assert_eq!(
+            reach(key, &search(None, Some("b")), &d),
+            Reach::Targets(vec!["b".into()])
+        );
+        assert_eq!(
+            reach(key, &search(Some("one"), None), &d),
+            Reach::Inert("Environment-wide setting. Select an environment to change it.".into())
+        );
+    }
+
+    #[test]
+    fn mcp_gateway_requires_settings_write_on_every_target() {
+        let mut d = data();
+        d.environments[0].permission =
+            PermissionState::granted(crate::permissions::ScopeRequirement::SettingsWrite);
+        d.environments[1].permission =
+            PermissionState::granted(crate::permissions::ScopeRequirement::SettingsWrite);
+        let targets = vec!["a".to_owned(), "b".to_owned()];
+        assert_eq!(settings_write_block(&d, &targets), None);
+
+        d.environments[1].permission = PermissionState::denied();
+        assert!(
+            settings_write_block(&d, &targets)
+                .is_some_and(|message| message.contains("Example VPS"))
+        );
+
+        d.environments[1].permission = PermissionState::Unknown;
+        assert_eq!(
+            settings_write_block(&d, &targets),
+            Some("Checking permissions…".to_owned())
+        );
     }
 
     #[test]
@@ -1065,6 +1130,7 @@ mod tests {
         assert!(search_hits("zen").is_empty());
         assert_eq!(search_hits("simlock").first(), Some(&"simlock-hosts"));
         assert_eq!(search_hits("guest").first(), Some(&"guest-links"));
+        assert_eq!(search_hits("mcp").first(), Some(&"mcp-gateway-beta"));
         assert!(LABS_ITEMS.iter().all(|i| i.section == Section::Labs));
     }
 
@@ -1174,7 +1240,7 @@ mod tests {
             ),
             (
                 "env-2".to_owned(),
-                PermissionState::granted(ScopeRequirement::SettingsWrite),
+                PermissionState::granted(crate::permissions::ScopeRequirement::SettingsWrite),
             ),
             (
                 "offline".to_owned(),

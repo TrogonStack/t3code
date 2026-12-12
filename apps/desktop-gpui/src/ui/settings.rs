@@ -465,6 +465,9 @@ impl SettingsDialog {
             return;
         }
         self.open = true;
+        self.labs.update(cx, |panel, cx| {
+            panel.set_active(self.section == Section::Labs, cx)
+        });
         self.archive.update(cx, |panel, cx| {
             panel.set_active(self.section == Section::Archived, cx)
         });
@@ -514,6 +517,8 @@ impl SettingsDialog {
             return;
         }
         self.open = false;
+        self.labs
+            .update(cx, |panel, cx| panel.set_active(false, cx));
         self.archive
             .update(cx, |panel, cx| panel.set_active(false, cx));
         self.sandboxes
@@ -1052,6 +1057,9 @@ impl SettingsDialog {
         });
         self.tools.update(cx, |panel, cx| {
             panel.set_active(section == Section::Tools, cx)
+        });
+        self.labs.update(cx, |panel, cx| {
+            panel.set_active(section == Section::Labs, cx)
         });
         match section {
             Section::Diffs => self.diffs.update(cx, |p, cx| p.reload(cx)),

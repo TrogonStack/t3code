@@ -523,9 +523,20 @@ pub(super) fn switch(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let key: ElementId = id.into();
+    scoped_switch(id, Some(checked), on_toggle, window, cx)
+}
+
+/// A scoped switch centers its thumb when the selected machines disagree.
+pub(super) fn scoped_switch(
+    id: impl Into<ElementId>,
+    state: Option<bool>,
+    on_toggle: Toggle,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let key = id.into();
     let handle = tab_stop(&key, window, cx);
-    switch_with_focus(key, checked, on_toggle, handle, window, cx)
+    switch_state_with_focus(key, state, on_toggle, handle, window, cx)
 }
 
 /// `switch` with a caller-owned focus handle, so a row can observe the switch leaving focus.
@@ -537,6 +548,23 @@ pub(super) fn switch_with_focus(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    switch_state_with_focus(key, Some(checked), on_toggle, handle, window, cx)
+}
+
+fn switch_state_with_focus(
+    key: ElementId,
+    state: Option<bool>,
+    on_toggle: Toggle,
+    handle: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let checked = state == Some(true);
+    let offset = match state {
+        Some(true) => 12.,
+        Some(false) => 0.,
+        None => 6.,
+    };
     let visible = focus_visible(&handle, window);
     let theme = Tokens::of(cx);
     let track = if checked { theme.primary } else { theme.input };
@@ -570,7 +598,8 @@ pub(super) fn switch_with_focus(
                 .size(px(14.))
                 .rounded_full()
                 .bg(thumb)
-                .ml(px(if checked { 12. } else { 0. }))
+                .ml(px(offset))
+                .when(state.is_none(), |thumb| thumb.opacity(0.7))
                 .shadow(vec![BoxShadow {
                     color: gpui::black().opacity(0.05),
                     offset: point(px(0.), px(1.)),
