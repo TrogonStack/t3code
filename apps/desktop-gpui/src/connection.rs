@@ -1867,6 +1867,31 @@ mod tests {
     }
 
     #[test]
+    fn labs_config_updates_keep_skipped_runs_prompt_suggestions_and_agent_feedback() {
+        use crate::settings_labs::{AgentFeedbackMode, ServerKey};
+        use serde_json::json;
+
+        let mut config = None;
+        project_server_config(
+            &mut config,
+            &json!({"type": "snapshot", "config": {"settings": {}}}),
+        );
+        let projected = project_server_config(
+            &mut config,
+            &json!({"type": "settingsUpdated", "payload": {"settings": {
+                "workflowSkippedRunsKept": 12,
+                "promptSuggestionsEnabled": true,
+                "agentFeedback": {"mode": "on-request"}
+            }}}),
+        )
+        .unwrap();
+        let flags = Catalog::decode(projected.clone()).unwrap().labs_flags();
+        assert_eq!(flags.workflow_skipped_runs_kept, 12);
+        assert!(flags.get(ServerKey::PromptSuggestions));
+        assert_eq!(flags.agent_feedback_mode, AgentFeedbackMode::OnRequest);
+    }
+
+    #[test]
     fn backoff_doubles_to_a_cap_and_resets() {
         let mut backoff = Backoff::new();
         let delays: Vec<_> = (0..7).map(|_| backoff.next_delay().as_millis()).collect();

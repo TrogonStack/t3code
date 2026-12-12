@@ -7,7 +7,9 @@
 //!   `boringSidebarMultilineRows`, `legacySidebarEnabled` (hidden, cleared
 //!   by the boring sidebar switch). A device setting ignores the scope bar.
 //! - Server settings, environment-wide: `guestSharingEnabled`, `linkedEnvironmentsEnabled`,
-//!   `simlockDeviceHostsEnabled`, `mcpGatewayEnabled`. None is in
+//!   `simlockDeviceHostsEnabled`, `mcpGatewayEnabled`, `workflowsEnabled`,
+//!   `fastWorktreeCheckout`, `workflowSkippedRunsKept`, `promptSuggestionsEnabled`,
+//!   `agentFeedback`. None is in
 //!   `PROJECT_SCOPED_SERVER_SETTING_KEYS`, so a project scope cannot write them.
 
 use crate::permissions::PermissionState;
@@ -27,6 +29,86 @@ pub fn next_token() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(TOKEN_BASE);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// `DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT` and `MAX_WORKFLOW_SKIPPED_RUNS_KEPT` from the contracts.
+pub const DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT: u32 = 500;
+pub const MAX_WORKFLOW_SKIPPED_RUNS_KEPT: u32 = 10_000;
+
+/// `AgentFeedbackMode` from the contracts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AgentFeedbackMode {
+    #[default]
+    Off,
+    OnRequest,
+    Auto,
+}
+
+impl AgentFeedbackMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::OnRequest, Self::Auto];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::OnRequest => "on-request",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::OnRequest => "When I ask",
+            Self::Auto => "Automatic",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Off => "Agents send no feedback to the T3 team.",
+            Self::OnRequest => {
+                "When you ask, agents show you a short report about T3 Code and send it to the T3 team if you approve."
+            }
+            Self::Auto => {
+                "Agents also report T3 Code problems they hit on their own, such as a T3 tool that failed."
+            }
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.wire() == value)
+    }
+}
+
+/// A Labs server value. Most rows are switches; skipped runs and agent feedback are not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerValue {
+    Bool(bool),
+    Count(u32),
+    Feedback(AgentFeedbackMode),
+}
+
+impl ServerValue {
+    pub fn as_bool(self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_count(self) -> Option<u32> {
+        match self {
+            Self::Count(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn as_feedback(self) -> Option<AgentFeedbackMode> {
+        match self {
+            Self::Feedback(value) => Some(value),
+            _ => None,
+        }
+    }
 }
 
 /// The Labs keys of `ClientSettingsSchema`, with the schema's defaults.
@@ -115,7 +197,7 @@ impl LabsSettings {
     }
 }
 
-/// The environment-wide server switches in Labs.
+/// The environment-wide server settings in Labs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ServerKey {
     GuestSharing,
@@ -124,16 +206,22 @@ pub enum ServerKey {
     McpGateway,
     Workflows,
     FastWorktreeCheckout,
+    WorkflowSkippedRuns,
+    PromptSuggestions,
+    AgentFeedback,
 }
 
 impl ServerKey {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::GuestSharing,
         Self::LinkedEnvironments,
         Self::SimlockHosts,
         Self::McpGateway,
         Self::Workflows,
         Self::FastWorktreeCheckout,
+        Self::WorkflowSkippedRuns,
+        Self::PromptSuggestions,
+        Self::AgentFeedback,
     ];
 
     pub fn wire(self) -> &'static str {
@@ -144,21 +232,35 @@ impl ServerKey {
             Self::McpGateway => "mcpGatewayEnabled",
             Self::Workflows => "workflowsEnabled",
             Self::FastWorktreeCheckout => "fastWorktreeCheckout",
+            Self::WorkflowSkippedRuns => "workflowSkippedRunsKept",
+            Self::PromptSuggestions => "promptSuggestionsEnabled",
+            Self::AgentFeedback => "agentFeedback",
         }
     }
 
-    /// The `settings.update` payload: `{"patch": {key: enabled}}`.
-    pub fn patch(self, enabled: bool) -> Value {
-        json!({ "patch": { self.wire(): enabled } })
+    /// The `settings.update` payload: `{"patch": {key: value}}`.
+    pub fn patch(self, value: impl serde::Serialize) -> Value {
+        json!({ "patch": { self.wire(): value } })
     }
 
     /// Nothing is project-scoped here, so a project scope can never write it.
     pub fn project_scoped(self) -> bool {
         false
     }
+
+    /// The keys whose reads and writes cover every connected environment in scope.
+    pub fn is_multi_environment(self) -> bool {
+        matches!(
+            self,
+            Self::McpGateway
+                | Self::WorkflowSkippedRuns
+                | Self::PromptSuggestions
+                | Self::AgentFeedback
+        )
+    }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerFlags {
     pub guest_sharing: bool,
     pub linked_environments: bool,
@@ -167,9 +269,34 @@ pub struct ServerFlags {
     pub workflows: bool,
     pub fast_worktree_checkout: bool,
     pub fast_worktree_checkout_supported: bool,
+    pub workflow_skipped_runs_kept: u32,
+    pub prompt_suggestions: bool,
+    pub agent_feedback_mode: AgentFeedbackMode,
+    /// `environment.capabilities.agentFeedback`: older servers drop the setting.
+    pub agent_feedback_supported: bool,
     pub locked: HashSet<ServerKey>,
     /// The organization behind `locked`, for the web's "Managed by <organization>." copy.
     pub managed_organization: Option<String>,
+}
+
+impl Default for ServerFlags {
+    fn default() -> Self {
+        Self {
+            guest_sharing: false,
+            linked_environments: false,
+            simlock_hosts: false,
+            mcp_gateway: false,
+            workflows: false,
+            fast_worktree_checkout: false,
+            fast_worktree_checkout_supported: false,
+            workflow_skipped_runs_kept: DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+            prompt_suggestions: false,
+            agent_feedback_mode: AgentFeedbackMode::Off,
+            agent_feedback_supported: false,
+            locked: HashSet::new(),
+            managed_organization: None,
+        }
+    }
 }
 
 impl ServerFlags {
@@ -181,6 +308,8 @@ impl ServerFlags {
             ServerKey::McpGateway => self.mcp_gateway,
             ServerKey::Workflows => self.workflows,
             ServerKey::FastWorktreeCheckout => self.fast_worktree_checkout,
+            ServerKey::PromptSuggestions => self.prompt_suggestions,
+            ServerKey::WorkflowSkippedRuns | ServerKey::AgentFeedback => false,
         }
     }
 
@@ -192,6 +321,57 @@ impl ServerFlags {
             ServerKey::McpGateway => self.mcp_gateway = enabled,
             ServerKey::Workflows => self.workflows = enabled,
             ServerKey::FastWorktreeCheckout => self.fast_worktree_checkout = enabled,
+            ServerKey::PromptSuggestions => self.prompt_suggestions = enabled,
+            ServerKey::WorkflowSkippedRuns | ServerKey::AgentFeedback => {}
+        }
+    }
+
+    pub fn value(&self, key: ServerKey) -> ServerValue {
+        match key {
+            ServerKey::GuestSharing => ServerValue::Bool(self.guest_sharing),
+            ServerKey::LinkedEnvironments => ServerValue::Bool(self.linked_environments),
+            ServerKey::SimlockHosts => ServerValue::Bool(self.simlock_hosts),
+            ServerKey::McpGateway => ServerValue::Bool(self.mcp_gateway),
+            ServerKey::Workflows => ServerValue::Bool(self.workflows),
+            ServerKey::FastWorktreeCheckout => ServerValue::Bool(self.fast_worktree_checkout),
+            ServerKey::WorkflowSkippedRuns => ServerValue::Count(self.workflow_skipped_runs_kept),
+            ServerKey::PromptSuggestions => ServerValue::Bool(self.prompt_suggestions),
+            ServerKey::AgentFeedback => ServerValue::Feedback(self.agent_feedback_mode),
+        }
+    }
+
+    /// Applies the settings the server returned after a write. A missing value keeps the
+    /// optimistic request, matching the old boolean switches.
+    pub fn apply_settings(&mut self, key: ServerKey, settings: &Value, requested: ServerValue) {
+        match key {
+            ServerKey::WorkflowSkippedRuns => {
+                let returned = settings
+                    .get(key.wire())
+                    .and_then(Value::as_u64)
+                    .and_then(|value| u32::try_from(value).ok());
+                let fallback = requested
+                    .as_count()
+                    .unwrap_or(self.workflow_skipped_runs_kept);
+                self.workflow_skipped_runs_kept = returned.unwrap_or(fallback);
+            }
+            ServerKey::AgentFeedback => {
+                let returned = settings
+                    .get(key.wire())
+                    .and_then(|value| value.get("mode"))
+                    .and_then(Value::as_str)
+                    .and_then(AgentFeedbackMode::parse);
+                self.agent_feedback_mode = returned
+                    .or_else(|| requested.as_feedback())
+                    .unwrap_or(self.agent_feedback_mode);
+            }
+            _ => {
+                let requested = requested.as_bool().unwrap_or_else(|| self.get(key));
+                let value = settings
+                    .get(key.wire())
+                    .and_then(Value::as_bool)
+                    .unwrap_or(requested);
+                self.set(key, value);
+            }
         }
     }
 }
@@ -265,6 +445,16 @@ pub const LABS_ITEMS: &[SearchItem] = &[
         "run multi-step workflow automation",
     ),
     item(
+        "workflow-skipped-runs",
+        "Skipped runs kept",
+        "workflow history retention delete old skipped runs webhook",
+    ),
+    item(
+        "prompt-suggestions-beta",
+        "Suggest next prompt",
+        "beta tab autocomplete predict next message claude codex ghost text",
+    ),
+    item(
         "worktree-fast-checkout",
         "Fast worktree checkout",
         "clone cache mac",
@@ -298,6 +488,11 @@ pub const LABS_ITEMS: &[SearchItem] = &[
         "simlock-hosts",
         "Simlock device hosts (alpha)",
         "beta alpha simlock callstack simulator emulator ios android pool lease gateway",
+    ),
+    item(
+        "agent-feedback",
+        "Agent feedback",
+        "report bug problem t3 team send feedback agents tools automatic when i ask",
     ),
 ];
 
@@ -976,10 +1171,49 @@ mod tests {
             ServerKey::McpGateway.patch(true),
             json!({"patch": {"mcpGatewayEnabled": true}})
         );
+        assert_eq!(
+            ServerKey::WorkflowSkippedRuns.patch(42),
+            json!({"patch": {"workflowSkippedRunsKept": 42}})
+        );
+        assert_eq!(
+            ServerKey::PromptSuggestions.patch(true),
+            json!({"patch": {"promptSuggestionsEnabled": true}})
+        );
+        assert_eq!(
+            ServerKey::AgentFeedback.patch(json!({"mode": "auto"})),
+            json!({"patch": {"agentFeedback": {"mode": "auto"}}})
+        );
         assert!(ServerKey::ALL.iter().all(|k| !k.project_scoped()));
         let mut flags = ServerFlags::default();
         flags.set(ServerKey::LinkedEnvironments, true);
         assert!(flags.get(ServerKey::LinkedEnvironments) && !flags.get(ServerKey::GuestSharing));
+        assert_eq!(
+            flags.value(ServerKey::WorkflowSkippedRuns),
+            ServerValue::Count(DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT)
+        );
+        assert_eq!(
+            flags.value(ServerKey::AgentFeedback),
+            ServerValue::Feedback(AgentFeedbackMode::Off)
+        );
+        flags.workflow_skipped_runs_kept = 25;
+        flags.agent_feedback_mode = AgentFeedbackMode::Auto;
+        assert_eq!(flags.workflow_skipped_runs_kept, 25);
+        assert_eq!(flags.agent_feedback_mode, AgentFeedbackMode::Auto);
+    }
+
+    #[test]
+    fn agent_feedback_modes_match_the_contract_copy() {
+        assert_eq!(AgentFeedbackMode::ALL.len(), 3);
+        for mode in AgentFeedbackMode::ALL {
+            assert_eq!(AgentFeedbackMode::parse(mode.wire()), Some(mode));
+        }
+        assert_eq!(AgentFeedbackMode::parse("bogus"), None);
+        assert_eq!(AgentFeedbackMode::OnRequest.label(), "When I ask");
+        assert_eq!(
+            AgentFeedbackMode::Auto.description(),
+            "Agents also report T3 Code problems they hit on their own, such as a T3 tool that failed."
+        );
+        assert_eq!(ServerFlags::default().workflow_skipped_runs_kept, 500);
     }
 
     #[test]
@@ -999,6 +1233,22 @@ mod tests {
             reach(key, &search(Some("one"), None), &d),
             Reach::Inert("Environment-wide setting. Select an environment to change it.".into())
         );
+    }
+
+    #[test]
+    fn new_labs_rows_are_environment_wide() {
+        for key in [
+            ServerKey::WorkflowSkippedRuns,
+            ServerKey::PromptSuggestions,
+            ServerKey::AgentFeedback,
+        ] {
+            assert_eq!(
+                reach(key, &search(Some("one"), None), &data()),
+                Reach::Inert(
+                    "Environment-wide setting. Select an environment to change it.".into()
+                )
+            );
+        }
     }
 
     #[test]
@@ -1131,6 +1381,16 @@ mod tests {
         assert_eq!(search_hits("simlock").first(), Some(&"simlock-hosts"));
         assert_eq!(search_hits("guest").first(), Some(&"guest-links"));
         assert_eq!(search_hits("mcp").first(), Some(&"mcp-gateway-beta"));
+        assert_eq!(search_hits("workflow").first(), Some(&"workflows-beta"));
+        assert_eq!(
+            search_hits("skipped runs").first(),
+            Some(&"workflow-skipped-runs")
+        );
+        assert_eq!(
+            search_hits("autocomplete").first(),
+            Some(&"prompt-suggestions-beta")
+        );
+        assert_eq!(search_hits("feedback").first(), Some(&"agent-feedback"));
         assert!(LABS_ITEMS.iter().all(|i| i.section == Section::Labs));
     }
 

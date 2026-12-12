@@ -377,7 +377,7 @@ impl SettingsDialog {
             });
         })
         .detach();
-        let labs = cx.new(|cx| LabsPanel::new(actions.clone(), scope.clone(), cx));
+        let labs = cx.new(|cx| LabsPanel::new(actions.clone(), scope.clone(), window, cx));
         let tools = cx.new(|cx| ToolsPanel::new(scope.clone(), actions.clone(), cx));
         cx.subscribe(&tools, |_, _, notice: &Notice, cx| {
             cx.emit(Notice {
