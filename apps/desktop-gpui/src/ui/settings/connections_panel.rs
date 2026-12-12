@@ -12,6 +12,7 @@ use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
 use super::devices_panel::widgets::{
     Variant, button, icon_button, menu_item, note, problem, xs_button,
 };
+use super::sandboxes_panel::SandboxesPanel;
 use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::tokens::Tokens;
 use super::*;
@@ -75,6 +76,7 @@ enum Confirm {
 }
 
 pub struct ConnectionsPanel {
+    sandboxes: Entity<SandboxesPanel>,
     cloud: CloudState,
     wide: bool,
     envs: Vec<EnvState>,
@@ -90,12 +92,20 @@ pub struct ConnectionsPanel {
     balancing_open: bool,
     sharing_open: bool,
     add: Option<add::AddDialog>,
+    _sandboxes_subscription: Subscription,
 }
 
 impl gpui::EventEmitter<Notice> for ConnectionsPanel {}
+impl gpui::EventEmitter<ConnectionsEvent> for ConnectionsPanel {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ConnectionsEvent {
+    OpenSandboxes(String),
+}
 
 impl ConnectionsPanel {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(sandboxes: Entity<SandboxesPanel>, cx: &mut Context<Self>) -> Self {
+        let sandboxes_subscription = cx.observe(&sandboxes, |_, _, cx| cx.notify());
         let mut changes = cloud::service().subscribe();
         let state = changes.borrow_and_update().clone();
         cx.spawn(async move |this, cx| {
@@ -153,6 +163,8 @@ impl ConnectionsPanel {
             balancing_open: false,
             sharing_open: false,
             add: None,
+            sandboxes,
+            _sandboxes_subscription: sandboxes_subscription,
         }
     }
 
@@ -401,14 +413,18 @@ impl ConnectionsPanel {
                 cx,
             )
         };
-        h_flex()
+        let row = h_flex()
             .items_center()
             .justify_between()
             .gap_4()
             .px_4()
             .py(px(12.))
             .child(note(description, cx).flex_1().min_w_0())
-            .child(toggle)
+            .child(toggle);
+        let summary = self.sandbox_summary("primary", cx);
+        v_flex()
+            .child(row)
+            .children(summary.map(|summary| div().px_4().pb_3().child(summary)))
             .into_any_element()
     }
 
@@ -598,11 +614,13 @@ impl ConnectionsPanel {
                     .children(summary),
             )
             .child(h_flex().items_center().gap_1().child(toggle).child(menu));
+        let summary = self.sandbox_summary(&id, cx);
         let _ = status;
         v_flex()
             .px_3()
             .py(px(10.))
             .child(top)
+            .children(summary)
             .when(
                 expanded.details || expanded.routes || expanded.permissions,
                 |row| row.child(div().ml(px(ICON_SIZE + 12.)).child(detail)),
@@ -1039,6 +1057,46 @@ impl ConnectionsPanel {
                 items.into_any_element()
             },
             view,
+        )
+    }
+
+    /// `EnvironmentSandboxSummary`: the native inventory's count line below an environment,
+    /// hidden until the environment is connected, supported and readable.
+    fn sandbox_summary(&self, environment: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let summary = self
+            .sandboxes
+            .read(cx)
+            .environment_summary(environment, cx)?;
+        let theme = Tokens::of(cx);
+        let label = summary.label();
+        let pools = summary.pools_label();
+        let target = environment.to_owned();
+        let view = cx.entity();
+        let selector = format!("environment-sandbox-summary-{environment}");
+        let link = small_link(
+            eid("environment-sandbox-summary", environment),
+            label,
+            None,
+            cx,
+        )
+        .debug_selector(move || selector.clone())
+        .on_click(move |_, _, cx| {
+            let target = target.clone();
+            view.update(cx, |_, cx| {
+                cx.emit(ConnectionsEvent::OpenSandboxes(target));
+            });
+        });
+        Some(
+            h_flex()
+                .pt_1()
+                .items_center()
+                .gap(px(6.))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(Icons::Box).size(px(12.)))
+                .child(link)
+                .children(pools.map(|pools| div().child(format!("· {pools}"))))
+                .into_any_element(),
         )
     }
 
@@ -1558,3 +1616,87 @@ const SCOPES: [&str; 16] = [
     "View relay",
     "Manage relay",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permissions::ScopeRequirement;
+    use crate::settings_labs::ScopeData;
+    use crate::settings_sandboxes::{ConfigurationStatus, SandboxInventory};
+
+    fn inventory() -> SandboxInventory {
+        SandboxInventory {
+            configured: true,
+            configuration_status: ConfigurationStatus::Ready,
+            projects: Vec::new(),
+            workspaces: Vec::new(),
+        }
+    }
+
+    #[gpui::test]
+    fn environment_summary_is_rendered_and_opens_the_sandbox_section(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, _calls) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut bar = ScopeBar::new(window, cx);
+                bar.set_data(
+                    ScopeData {
+                        ready: true,
+                        environments: vec![crate::settings_labs::Environment {
+                            id: "primary".to_owned(),
+                            label: "Primary".to_owned(),
+                            address: String::new(),
+                            display_url: String::new(),
+                            machine: MachineKind::Desktop,
+                            connected: true,
+                            writable: true,
+                            permission: PermissionState::granted(
+                                ScopeRequirement::OrchestrationRead,
+                            ),
+                        }],
+                        projects: Vec::new(),
+                    },
+                    cx,
+                );
+                bar
+            });
+            let sandboxes = cx.new(|cx| {
+                let mut panel = SandboxesPanel::new(actions.clone(), scope, cx);
+                panel.set_active(true, cx);
+                panel.set_inventory_for_test("primary", inventory());
+                panel
+            });
+            ConnectionsPanel::new(sandboxes, cx)
+        });
+        let (events, received) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event: &ConnectionsEvent, _| {
+                let _ = events.try_send(event.clone());
+            })
+            .detach();
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("environment-sandbox-summary-primary")
+                .is_some()
+        );
+
+        let point = cx
+            .debug_bounds("environment-sandbox-summary-primary")
+            .expect("summary link is painted")
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            received.try_recv().expect("sandbox navigation event"),
+            ConnectionsEvent::OpenSandboxes("primary".to_owned())
+        );
+    }
+}

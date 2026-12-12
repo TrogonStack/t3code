@@ -534,6 +534,14 @@ impl ScopeBar {
         }
     }
 
+    /// The environment store has finished its first lookup, even if no server is connected.
+    pub fn mark_ready(&mut self, cx: &mut Context<Self>) {
+        if !self.data.ready {
+            self.data.ready = true;
+            cx.notify();
+        }
+    }
+
     pub fn set_environment_connected(
         &mut self,
         environment: &str,

@@ -350,6 +350,8 @@ pub struct Project {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScopeData {
+    /// Whether the environment store has produced its first snapshot.
+    pub ready: bool,
     pub environments: Vec<Environment>,
     pub projects: Vec<Project>,
 }
@@ -694,7 +696,10 @@ pub fn scope_data(
             PermissionState::Unknown
         }
     };
-    let mut data = ScopeData::default();
+    let mut data = ScopeData {
+        ready: true,
+        ..ScopeData::default()
+    };
     data.environments.push(Environment {
         id: PRIMARY.to_owned(),
         label: primary_label.to_owned(),
@@ -804,6 +809,7 @@ mod tests {
 
     fn data() -> ScopeData {
         ScopeData {
+            ready: true,
             environments: vec![
                 env("a", "Example Mac", true, true),
                 env("b", "Example VPS", true, false),
@@ -819,6 +825,7 @@ mod tests {
     #[test]
     fn projects_sort_by_name_ignoring_case() {
         let mut data = ScopeData {
+            ready: true,
             environments: Vec::new(),
             projects: vec![
                 project("c", "charlie", &["a"]),

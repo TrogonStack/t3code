@@ -1927,6 +1927,7 @@ mod tests {
 
     fn scope(connected: bool, permission: PermissionState) -> ScopeData {
         ScopeData {
+            ready: true,
             environments: vec![Environment {
                 id: "primary".to_owned(),
                 label: "Primary".to_owned(),

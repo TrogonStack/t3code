@@ -1192,6 +1192,7 @@ mod tests {
             scope.update(cx, |scope, cx| {
                 scope.set_data(
                     ScopeData {
+                        ready: true,
                         environments: vec![Environment {
                             id: "primary".to_owned(),
                             label: "Primary".to_owned(),
