@@ -12,6 +12,7 @@ use crate::git_actions::{
 };
 use crate::ref_picker::RefMenu;
 use crate::refs::Page;
+use crate::settings::DeviceSettings;
 use crate::status::CallEvent;
 use crate::usage::{self, Limits, Tone};
 use gpui::{
@@ -119,7 +120,7 @@ impl DetailsCard {
         Self {
             actions,
             props: None,
-            pick: None,
+            pick: DeviceSettings::last_editor(),
             editor_open: false,
             ref_open: false,
             git_open: false,
@@ -160,9 +161,16 @@ impl DetailsCard {
         details::preferred_editor(self.pick.as_deref(), &props.editors)
     }
 
+    pub fn last_editor(&self) -> Option<&str> {
+        self.pick.as_deref()
+    }
+
     fn open_in_editor(&mut self, editor: &'static str, cx: &mut Context<Self>) {
         let Some(props) = &self.props else { return };
-        self.pick = Some(editor.to_owned());
+        if self.pick.as_deref() != Some(editor) {
+            DeviceSettings::remember_editor(editor);
+            self.pick = Some(editor.to_owned());
+        }
         let action = Action::OpenInEditor {
             cwd: props.cwd.clone(),
             editor: editor.to_owned(),
