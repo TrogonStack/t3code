@@ -698,6 +698,7 @@ impl MainView {
                 settings.set_threads_data(config.clone(), project_ids.clone(), cx);
                 settings.set_threads_catalog(threads_catalog.clone(), cx);
                 settings.set_worktrees_data(config.clone(), project_ids.clone(), cx);
+                settings.set_worktrees_catalog(threads_catalog.clone(), cx);
                 settings.set_voice_data(config.clone(), project_ids.clone(), cx);
                 settings.set_browser_data(config.clone(), project_ids.clone(), server_browser, cx);
                 settings.set_source_control_data(config, project_ids, cx);
