@@ -609,6 +609,17 @@ impl SettingsDialog {
         });
     }
 
+    pub fn set_environment_permission(
+        &mut self,
+        environment: &str,
+        permission: crate::permissions::PermissionState,
+        cx: &mut Context<Self>,
+    ) {
+        self.scope.update(cx, |scope, cx| {
+            scope.set_environment_permission(environment, permission, cx)
+        });
+    }
+
     pub fn set_scheduled_tasks_editor_data(
         &mut self,
         data: crate::settings_scheduled_task_editor::EditorData,

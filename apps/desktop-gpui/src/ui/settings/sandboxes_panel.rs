@@ -7,6 +7,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings_labs::Environment;
 use crate::settings_sandboxes::{
     self as sandboxes, ConfigurationStatus, Execution, GuestState, InventoryState,
@@ -34,6 +35,7 @@ struct Load {
     inventory_request: Option<u64>,
     support: Support,
     inventory: InventoryState,
+    permission: PermissionState,
 }
 
 impl Load {
@@ -120,12 +122,40 @@ impl SandboxesPanel {
                 self.loads.insert(environment.id.clone(), Load::default());
                 continue;
             }
-            self.ensure_config(environment);
+            let mut check_capability = false;
+            {
+                let load = self.loads.entry(environment.id.clone()).or_default();
+                if load.permission != environment.permission {
+                    *load = Load {
+                        permission: environment.permission.clone(),
+                        ..Load::default()
+                    };
+                }
+                match &environment.permission {
+                    PermissionState::Unknown => {}
+                    PermissionState::Known(grants) => {
+                        if grants.grants(ScopeRequirement::OrchestrationRead) {
+                            check_capability = true;
+                        } else {
+                            load.support = Support::Denied;
+                        }
+                    }
+                }
+            }
+            if check_capability {
+                self.ensure_config(environment);
+            }
         }
         cx.notify();
     }
 
     fn ensure_config(&mut self, environment: &Environment) {
+        if !environment
+            .permission
+            .grants(ScopeRequirement::OrchestrationRead)
+        {
+            return;
+        }
         if self.loads.get(&environment.id).is_some_and(|load| {
             load.config_request.is_some() || !matches!(load.support, Support::Unknown)
         }) {
@@ -136,6 +166,7 @@ impl SandboxesPanel {
                 environment.id.clone(),
                 Load {
                     support: Support::Failed("The environment is not connected.".to_owned()),
+                    permission: environment.permission.clone(),
                     ..Load::default()
                 },
             );
@@ -156,11 +187,32 @@ impl SandboxesPanel {
         }
     }
 
-    fn request_inventory(&mut self, environment: &str) {
+    fn request_inventory(&mut self, environment: &str, cx: &App) {
+        let allowed = self
+            .scope
+            .read(cx)
+            .data()
+            .environments
+            .iter()
+            .find(|candidate| candidate.id == environment)
+            .is_some_and(|candidate| {
+                candidate
+                    .permission
+                    .grants(ScopeRequirement::OrchestrationRead)
+            });
         let Some(load) = self.loads.get(environment) else {
             return;
         };
         if load.inventory_request.is_some() {
+            return;
+        }
+        if !allowed {
+            let load = self
+                .loads
+                .get_mut(environment)
+                .expect("the inventory load was checked above");
+            load.support = Support::Denied;
+            load.inventory = InventoryState::Idle;
             return;
         }
         let sender = self.sender(environment);
@@ -191,14 +243,22 @@ impl SandboxesPanel {
     }
 
     fn refresh(&mut self, environment: &str, cx: &mut Context<Self>) {
-        let connected = self
+        let Some(permission) = self
             .scope
             .read(cx)
             .data()
             .environments
             .iter()
-            .any(|candidate| candidate.id == environment && candidate.connected);
-        if !self.active || !connected {
+            .find(|candidate| candidate.id == environment)
+            .map(|candidate| (candidate.connected, candidate.permission.clone()))
+        else {
+            return;
+        };
+        if !self.active || !permission.0 {
+            return;
+        }
+        if !permission.1.grants(ScopeRequirement::OrchestrationRead) {
+            self.sync_environments(cx);
             return;
         }
         if let Some(load) = self.loads.get_mut(environment) {
@@ -270,7 +330,7 @@ impl SandboxesPanel {
             }
         }
         if read_inventory {
-            self.request_inventory(environment);
+            self.request_inventory(environment, cx);
         }
         cx.notify();
     }
@@ -342,18 +402,22 @@ impl SandboxesPanel {
             return None;
         }
         let pending = load.is_some_and(Load::pending);
+        let enabled = environment
+            .permission
+            .grants(ScopeRequirement::OrchestrationRead)
+            && !pending;
         let id = environment.id.clone();
         let view = cx.entity();
         Some(
             xs_button(
                 format!("sandbox-refresh-{}", environment.id),
                 Variant::GhostMuted,
-                !pending,
+                enabled,
                 cx,
             )
             .child(Icon::new(Icons::RefreshCw).size_3p5())
             .child(if pending { "Refreshing" } else { "Refresh" })
-            .when(!pending, |button| {
+            .when(enabled, |button| {
                 button.on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.refresh(&id, cx));
                 })
@@ -675,5 +739,134 @@ impl Render for SandboxesPanel {
             }
         }
         v_flex().w_full().gap_8().children(content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::MachineKind;
+    use crate::settings_labs::ScopeData;
+
+    fn scope(connected: bool, permission: PermissionState) -> ScopeData {
+        ScopeData {
+            environments: vec![Environment {
+                id: "primary".to_owned(),
+                label: "Primary".to_owned(),
+                address: String::new(),
+                display_url: String::new(),
+                machine: MachineKind::Desktop,
+                connected,
+                writable: true,
+                permission,
+            }],
+            projects: Vec::new(),
+        }
+    }
+
+    fn panel<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        data: ScopeData,
+    ) -> (
+        gpui::Entity<SandboxesPanel>,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut bar = ScopeBar::new(window, cx);
+                bar.set_data(data, cx);
+                bar
+            });
+            SandboxesPanel::new(actions.clone(), scope, cx)
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| panel.set_active(true, cx));
+        });
+        (panel, calls, cx)
+    }
+
+    #[gpui::test]
+    fn inventory_queries_start_with_known_read_scope(cx: &mut gpui::TestAppContext) {
+        let data = scope(
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        let (panel, calls, cx) = panel(cx, data);
+
+        assert!(matches!(
+            calls.try_recv(),
+            Ok(Action::Call {
+                call: Call::GetConfig,
+                ..
+            })
+        ));
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).loads["primary"].support.clone()),
+            Support::Checking
+        );
+    }
+
+    #[gpui::test]
+    fn inventory_waits_while_read_scope_is_unknown(cx: &mut gpui::TestAppContext) {
+        let data = scope(true, PermissionState::Unknown);
+        let environment = data.environments[0].clone();
+        let (panel, calls, cx) = panel(cx, data);
+
+        assert!(calls.try_recv().is_err());
+        let support = cx.update(|_, cx| panel.read(cx).loads["primary"].support.clone());
+        assert_eq!(support, Support::Unknown);
+        let view = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let load = panel.loads.get("primary");
+            match panel.view(&environment, load) {
+                View::CheckingAccess => "checking",
+                _ => "other",
+            }
+        });
+        assert_eq!(view, "checking");
+    }
+
+    #[gpui::test]
+    fn inventory_shows_denial_only_for_a_known_missing_scope(cx: &mut gpui::TestAppContext) {
+        let data = scope(true, PermissionState::denied());
+        let environment = data.environments[0].clone();
+        let (panel, calls, cx) = panel(cx, data);
+
+        assert!(calls.try_recv().is_err());
+        let support = cx.update(|_, cx| panel.read(cx).loads["primary"].support.clone());
+        assert_eq!(support, Support::Denied);
+        let view = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let load = panel.loads.get("primary");
+            match panel.view(&environment, load) {
+                View::PermissionRequired => "denied",
+                _ => "other",
+            }
+        });
+        assert_eq!(view, "denied");
+    }
+
+    #[gpui::test]
+    fn inventory_is_offline_before_permission_is_considered(cx: &mut gpui::TestAppContext) {
+        let data = scope(
+            false,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        let environment = data.environments[0].clone();
+        let (panel, calls, cx) = panel(cx, data);
+
+        assert!(calls.try_recv().is_err());
+        let view = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let load = panel.loads.get("primary");
+            match panel.view(&environment, load) {
+                View::Offline => "offline",
+                _ => "other",
+            }
+        });
+        assert_eq!(view, "offline");
     }
 }

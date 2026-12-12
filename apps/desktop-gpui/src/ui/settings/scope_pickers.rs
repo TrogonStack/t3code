@@ -552,6 +552,24 @@ impl ScopeBar {
         }
     }
 
+    pub fn set_environment_permission(
+        &mut self,
+        environment: &str,
+        permission: crate::permissions::PermissionState,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = self
+            .data
+            .environments
+            .iter_mut()
+            .find(|entry| entry.id == environment)
+            && entry.permission != permission
+        {
+            entry.permission = permission;
+            cx.notify();
+        }
+    }
+
     /// Closes an open picker; returns whether there was one, so Escape stops there.
     pub fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
         let was = self.open.take().is_some();

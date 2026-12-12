@@ -706,6 +706,7 @@ mod tests {
             machine: MachineKind::Desktop,
             connected,
             writable: id == "primary",
+            permission: Default::default(),
         };
         let environments = [environment("primary", true), environment("linked", true)];
         assert!(!scope_has_primary_catalog(&Scope::All, &environments));
@@ -746,6 +747,7 @@ mod tests {
                             machine: MachineKind::Desktop,
                             connected: true,
                             writable: true,
+                            permission: Default::default(),
                         }],
                         projects: Vec::new(),
                     },

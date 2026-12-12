@@ -108,6 +108,52 @@ impl Credential {
     }
 }
 
+/// The live credential a connection uses for authenticated HTTP requests.
+/// Cloning keeps it in memory only for as long as that connection lives.
+#[derive(Clone)]
+pub enum ConnectionAuth {
+    Bearer(String),
+    Dpop(crate::auth_dpop::DpopSession),
+}
+
+impl std::fmt::Debug for ConnectionAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bearer(_) => f.write_str("ConnectionAuth::Bearer(<redacted>)"),
+            Self::Dpop(session) => f
+                .debug_tuple("ConnectionAuth::Dpop")
+                .field(session)
+                .finish(),
+        }
+    }
+}
+
+impl ConnectionAuth {
+    pub fn for_connection(credential: &Credential, bearer: &Option<String>) -> Option<Self> {
+        match credential {
+            Credential::Dpop(session) => Some(Self::Dpop(session.clone())),
+            _ => bearer.clone().map(Self::Bearer),
+        }
+    }
+
+    pub async fn get(
+        &self,
+        client: &reqwest::Client,
+        http_base: &str,
+        path: &str,
+    ) -> Result<reqwest::Response, AuthError> {
+        match self {
+            Self::Bearer(token) => client
+                .get(format!("{}{path}", http_base.trim_end_matches('/')))
+                .bearer_auth(token)
+                .send()
+                .await
+                .map_err(AuthError::from),
+            Self::Dpop(session) => crate::auth_dpop::get(client, http_base, session, path).await,
+        }
+    }
+}
+
 /// The token from what a user pastes: a bare token, or the `/pair#token=...` link `t3` prints.
 pub fn pairing_token(input: &str) -> String {
     let input = input.trim();
@@ -264,5 +310,11 @@ mod tests {
         let first = generate_secret().expect("secret");
         assert_eq!(first.len(), 64);
         assert_ne!(first, generate_secret().expect("secret"));
+    }
+
+    #[test]
+    fn connection_auth_never_debugs_its_token() {
+        let auth = ConnectionAuth::Bearer("SECRET".to_owned());
+        assert!(!format!("{auth:?}").contains("SECRET"));
     }
 }

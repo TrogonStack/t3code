@@ -7,6 +7,7 @@
 //! `PROJECT_SCOPED_SERVER_SETTING_KEYS`, so a project scope writes its override into
 //! `projectSettingsOverrides[projectId]` while the other two stay server-wide.
 
+use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings::{SearchItem, Section};
 use crate::settings_labs::{Scope, ScopeData, ScopeSearch};
 use serde_json::{Map, Value, json};
@@ -287,6 +288,42 @@ pub fn has_server_targets(data: &ScopeData) -> bool {
         .any(|environment| environment.connected && environment.writable)
 }
 
+/// The write gate for every selected target. An unknown session keeps the
+/// control in its checking state; a denial is shown only once all targets that
+/// are going to write have answered.
+pub fn permission_block(data: &ScopeData, ids: &[String]) -> Option<String> {
+    let mut checking = false;
+    let mut denied = Vec::new();
+    for id in ids {
+        let Some(environment) = data
+            .environments
+            .iter()
+            .find(|environment| &environment.id == id)
+        else {
+            continue;
+        };
+        match &environment.permission {
+            PermissionState::Unknown => checking = true,
+            PermissionState::Known(grants) => {
+                if !grants.grants(ScopeRequirement::SettingsWrite) {
+                    denied.push(environment.label.clone());
+                }
+            }
+        }
+    }
+    if checking {
+        return Some("Checking permissions…".to_owned());
+    }
+    if denied.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "This connection lacks permission to change settings on {}.",
+            denied.join(", ")
+        ))
+    }
+}
+
 fn writable(data: &ScopeData, ids: &[String]) -> Vec<String> {
     ids.iter()
         .filter(|id| {
@@ -536,6 +573,14 @@ mod tests {
             machine: MachineKind::Desktop,
             connected,
             writable,
+            permission: PermissionState::Unknown,
+        }
+    }
+
+    fn environment_with_permission(id: &str, permission: PermissionState) -> Environment {
+        Environment {
+            permission,
+            ..environment(id, true, true)
         }
     }
 
@@ -613,5 +658,42 @@ mod tests {
             reach(ServerKey::KeepAwakeWhileAgentsWork, &search, &read_only),
             Reach::Inert(ref message) if message.contains("lacks permission")
         ));
+    }
+
+    #[test]
+    fn selected_writes_require_known_settings_write_on_every_target() {
+        let allowed = data(vec![
+            environment_with_permission(
+                "primary",
+                PermissionState::granted(ScopeRequirement::SettingsWrite),
+            ),
+            environment_with_permission(
+                "other",
+                PermissionState::granted(ScopeRequirement::SettingsWrite),
+            ),
+        ]);
+        let ids = vec!["primary".to_owned(), "other".to_owned()];
+        assert_eq!(permission_block(&allowed, &ids), None);
+
+        let denied = data(vec![
+            environment_with_permission(
+                "primary",
+                PermissionState::granted(ScopeRequirement::SettingsWrite),
+            ),
+            environment_with_permission("other", PermissionState::denied()),
+        ]);
+        assert!(
+            permission_block(&denied, &ids)
+                .is_some_and(|message| message.contains("lacks permission"))
+        );
+
+        let checking = data(vec![
+            environment_with_permission("other", PermissionState::denied()),
+            environment_with_permission("primary", PermissionState::Unknown),
+        ]);
+        assert_eq!(
+            permission_block(&checking, &ids).as_deref(),
+            Some("Checking permissions…")
+        );
     }
 }

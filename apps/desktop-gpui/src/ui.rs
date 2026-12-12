@@ -7,6 +7,7 @@ use crate::details_card::{DetailsCard, OpenDiff, Props};
 use crate::history::History;
 use crate::minimap;
 use crate::model_picker;
+use crate::permissions::PermissionState;
 use crate::projects::{self, EnvironmentProjects, MachineKind, NewProject, ProjectEntry};
 use crate::providers::{self, Catalog, Mark, Pick, Trigger};
 use crate::send::{self, Primary};
@@ -271,6 +272,11 @@ pub struct MainView {
     picker_order: Option<Vec<String>>,
     /// The other saved environments, by id.
     environments: Vec<EnvironmentProjects>,
+    /// Effective session permissions by the server's environment id, never by
+    /// the scope bar's synthetic `primary` id.
+    session_permissions: HashMap<String, PermissionState>,
+    session_permission_generations: HashMap<String, u64>,
+    primary_environment_id: Option<String>,
     providers: Option<Catalog>,
     keybindings: crate::keybindings::Keybindings,
     /// The branch per workspace root; `None` for a root that is not a repository.
@@ -501,6 +507,9 @@ impl MainView {
             picker_trigger: Rc::default(),
             picker_order: None,
             environments: Vec::new(),
+            session_permissions: HashMap::new(),
+            session_permission_generations: HashMap::new(),
+            primary_environment_id: None,
             providers: None,
             keybindings: Default::default(),
             branches: HashMap::new(),
@@ -621,11 +630,13 @@ impl MainView {
             _ => return,
         };
         let mut data = crate::settings_labs::scope_data(
+            &environment_id,
             &label,
             machine,
             &crate::config::primary_url(),
             &entries,
             &self.environments,
+            &self.session_permissions,
         );
         let (archived, thread_projects) = match &self.status {
             Status::Connected {
@@ -754,10 +765,59 @@ impl MainView {
             self.sync_slow_toast(&label, &requests, cx);
             return;
         }
+        if let Status::Permissions {
+            environment_id,
+            generation,
+            state,
+        } = &status
+        {
+            let environment_id = environment_id.clone();
+            let generation = *generation;
+            let state = state.clone();
+            let current = self
+                .session_permission_generations
+                .get(&environment_id)
+                .copied();
+            let accepted = match &state {
+                PermissionState::Unknown => {
+                    if current.is_none_or(|current| generation >= current) {
+                        self.session_permission_generations
+                            .insert(environment_id.clone(), generation);
+                        self.session_permissions.remove(&environment_id);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                PermissionState::Known(_) if current == Some(generation) => {
+                    self.session_permissions
+                        .insert(environment_id.clone(), state.clone());
+                    true
+                }
+                // A response from a socket that has already been replaced.
+                PermissionState::Known(_) => false,
+            };
+            if !accepted {
+                return;
+            }
+            let scope_id =
+                if self.primary_environment_id.as_deref() == Some(environment_id.as_str()) {
+                    "primary".to_owned()
+                } else {
+                    environment_id
+                };
+            self.settings.update(cx, |settings, cx| {
+                settings.set_environment_permission(&scope_id, state, cx)
+            });
+            return;
+        }
         if let Status::Environment(other) = status {
             if !other.connected {
+                self.session_permissions.remove(&other.id);
+                self.session_permission_generations.remove(&other.id);
                 self.settings.update(cx, |settings, cx| {
                     settings.set_environment_connected(&other.id, false, cx);
+                    settings.set_environment_permission(&other.id, PermissionState::Unknown, cx);
                     settings.archive_disconnected(&other.id, cx);
                 });
             }
@@ -960,8 +1020,12 @@ impl MainView {
             return;
         }
         if matches!(status, Status::Connecting | Status::Failed(_)) {
+            if let Some(environment_id) = &self.primary_environment_id {
+                self.session_permissions.remove(environment_id);
+            }
             self.settings.update(cx, |settings, cx| {
                 settings.set_environment_connected("primary", false, cx);
+                settings.set_environment_permission("primary", PermissionState::Unknown, cx);
                 settings.archive_disconnected("primary", cx);
                 settings.set_about_policy(None, cx);
                 settings.clear_labs_flags(cx);
@@ -1001,6 +1065,9 @@ impl MainView {
         let projects_changed = status.projects_changed(&self.status);
         let archive_reconnected = matches!(status, Status::Connected { shell: Some(_), .. })
             && !matches!(self.status, Status::Connected { shell: Some(_), .. });
+        if let Status::Connected { environment_id, .. } = &status {
+            self.primary_environment_id = Some(environment_id.clone());
+        }
         self.status = status;
         if projects_changed {
             self.sync_labs(cx);
