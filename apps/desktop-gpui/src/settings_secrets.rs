@@ -18,6 +18,8 @@ pub struct Config {
     /// `serverConfig.managedPolicy.limits.providers.allowedDrivers` is set: the server drops text
     /// generators.
     pub providers_restricted: bool,
+    /// The policy this environment enforces, for locked provider controls.
+    pub managed_policy: Option<crate::providers::ManagedPolicy>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

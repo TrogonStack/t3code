@@ -52,6 +52,7 @@ pub(in crate::ui::settings) struct SecretField {
     /// A plain literal: no source select and a visible value.
     plain: bool,
     mono: bool,
+    placeholder: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -163,8 +164,14 @@ impl SecretField {
             disabled: false,
             plain: false,
             mono: false,
+            placeholder: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// A placeholder for the Value input, as a provider's dedicated field names one.
+    pub(in crate::ui::settings) fn set_placeholder(&mut self, placeholder: &str) {
+        self.placeholder = Some(placeholder.to_owned());
     }
 
     pub(in crate::ui::settings) fn set_sources(
@@ -320,13 +327,15 @@ impl SecretField {
     }
 
     fn sync_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = if self.plain {
-            "value"
-        } else if self.configured {
-            "Stored secret, enter a new value to replace"
-        } else {
-            "Not set"
-        };
+        let placeholder = self.placeholder.clone().unwrap_or_else(|| {
+            if self.plain {
+                "value".to_owned()
+            } else if self.configured {
+                "Stored secret, enter a new value to replace".to_owned()
+            } else {
+                "Not set".to_owned()
+            }
+        });
         let text = self
             .committed
             .as_ref()
