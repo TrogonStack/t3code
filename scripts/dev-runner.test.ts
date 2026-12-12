@@ -92,6 +92,41 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           assert.equal(env.VITE_DEV_SERVER_URL, "http://127.0.0.1:5733");
         }),
     );
+    it.effect("hands the gpui app its server port, home and entry without web URLs", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const input = {
+          mode: "dev:desktop-gpui",
+          baseEnv: {
+            VITE_HTTP_URL: "http://localhost:1",
+            VITE_WS_URL: "ws://localhost:1",
+            T3CODE_PORT: "1",
+            T3CODE_HOME: "/ambient/home",
+          },
+          serverOffset: 3,
+          webOffset: 3,
+          t3Home: "/tmp/worktree/.t3",
+          browser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        } as const;
+        const env = yield* createDevRunnerEnv(input);
+        const fallback = yield* createDevRunnerEnv({ ...input, t3Home: undefined });
+
+        assert.equal(env.T3CODE_GPUI_SERVER_PORT, String(13_773 + 3));
+        assert.equal(env.T3CODE_GPUI_HOME, path.resolve("/tmp/worktree/.t3"));
+        assert.isTrue(path.isAbsolute(env.T3CODE_GPUI_SERVER_ENTRY ?? ""));
+        assert.isTrue(env.T3CODE_GPUI_SERVER_ENTRY?.endsWith(path.join("apps/server/src/bin.ts")));
+        assert.equal(env.VITE_HTTP_URL, undefined);
+        assert.equal(env.VITE_WS_URL, undefined);
+        assert.equal(env.T3CODE_PORT, undefined);
+        assert.notEqual(fallback.T3CODE_GPUI_HOME, path.join(NodeOS.homedir(), ".t3"));
+      }),
+    );
+
     it.effect("keeps the desktop profile inside an isolated home only", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;

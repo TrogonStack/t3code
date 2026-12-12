@@ -614,6 +614,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     "packages/issue-tracker-linear",
     "packages/source-control-github",
   ].filter((dir) => files.some((file) => file.startsWith(`${dir}/`)));
+  // CI's Lint job also checks the RPC JSON Schema that the GPUI desktop generates its wire types from.
+  const rpcSchema = files.some((file) => file.startsWith("packages/contracts/"));
   // CI's Lint job checks the GT catalogs, which gt generates from these apps and the
   // packages they depend on.
   const runI18n = ["@t3tools/desktop", "@t3tools/mobile", "@t3tools/web"].some((app) =>
@@ -635,6 +637,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...graphql.map((dir) =>
       command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),
     ),
+    ...(rpcSchema
+      ? [command("rpc schema", ["run", "--filter", "@t3tools/contracts", "generate", "--check"])]
+      : []),
     ...(runI18n ? [command("i18n", ["run", "i18n:check"])] : []),
     ...(affected.length > 0
       ? [

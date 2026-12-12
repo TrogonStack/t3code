@@ -41,6 +41,8 @@ artifacts/mobile-behavior/
 scripts/.e2e/
 .github/pr-assets/
 native/**/target/
+apps/desktop-gpui/target
+apps/mobile-gpui/target
 node_modules/
 .alchemy/
 *.log
