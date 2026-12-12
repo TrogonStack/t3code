@@ -794,6 +794,15 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.set_data(config, projects, cx));
     }
 
+    pub fn set_linked_worktree_projects(
+        &mut self,
+        projects: crate::settings_scheduled_tasks::ProjectsByEnvironment,
+        cx: &mut Context<Self>,
+    ) {
+        self.worktrees
+            .update(cx, |panel, cx| panel.set_worktree_projects(projects, cx));
+    }
+
     pub fn set_worktrees_catalog(
         &mut self,
         catalog: Option<crate::providers::Catalog>,

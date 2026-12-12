@@ -4,6 +4,7 @@
 //! project override over the environment's value. The panel only draws this.
 
 use crate::settings::{SearchItem, Section};
+use crate::settings_labs::{Scope, ScopeData, ScopeSearch, resolve};
 use serde_json::{Map, Value, json};
 
 /// Call tokens of the Worktrees tab's requests start here.
@@ -12,6 +13,49 @@ pub const TOKEN_BASE: u64 = 1 << 56;
 /// What the retention switch writes when turned on.
 pub const RETENTION_DEFAULT_DAYS: u32 = 8;
 pub const RETENTION_MAX_DAYS: u32 = 3650;
+
+/// The `environment.capabilities` values the Worktrees rows read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    pub storage_cleanup: bool,
+    pub storage_cleanup_run: bool,
+    pub project_worktree_cleanup: bool,
+    pub settled_worktree_cleanup: bool,
+    pub worktrees_directory: bool,
+}
+
+impl Capabilities {
+    #[cfg(test)]
+    pub fn from_config(config: &Value) -> Self {
+        let capability = |key: &str| {
+            config
+                .pointer(&format!("/environment/capabilities/{key}"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        Self {
+            storage_cleanup: capability("storageCleanup"),
+            storage_cleanup_run: capability("storageCleanupRun"),
+            project_worktree_cleanup: capability("projectWorktreeCleanup"),
+            settled_worktree_cleanup: capability("settledWorktreeCleanup"),
+            worktrees_directory: capability("worktreesDirectory"),
+        }
+    }
+}
+
+/// The environments a scope selects, in scope order.
+pub fn scope_environment_ids(search: &ScopeSearch, data: &ScopeData) -> Vec<String> {
+    match resolve(search, data) {
+        Scope::All => data
+            .environments
+            .iter()
+            .map(|environment| environment.id.clone())
+            .collect(),
+        Scope::Environment(id) => vec![id],
+        Scope::Project(ids) => ids,
+        Scope::Unavailable(_) => Vec::new(),
+    }
+}
 
 const fn item(id: &'static str, title: &'static str, terms: &'static str) -> SearchItem {
     SearchItem {
@@ -317,5 +361,32 @@ mod tests {
         assert_eq!(clamp_days("2.6", 1), Some(3));
         assert_eq!(clamp_days("", 1), None);
         assert_eq!(clamp_days("soon", 1), None);
+    }
+
+    #[test]
+    fn capabilities_read_the_environment_config() {
+        let capabilities = Capabilities::from_config(&json!({
+            "environment": {"capabilities": {
+                "storageCleanup": true,
+                "storageCleanupRun": true,
+                "projectWorktreeCleanup": true,
+                "settledWorktreeCleanup": true,
+                "worktreesDirectory": true
+            }}
+        }));
+        assert_eq!(
+            capabilities,
+            Capabilities {
+                storage_cleanup: true,
+                storage_cleanup_run: true,
+                project_worktree_cleanup: true,
+                settled_worktree_cleanup: true,
+                worktrees_directory: true,
+            }
+        );
+        assert_eq!(
+            Capabilities::from_config(&json!({})),
+            Capabilities::default()
+        );
     }
 }
