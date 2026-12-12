@@ -14,8 +14,8 @@ use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::providers::ManagedPolicy;
 use crate::settings_labs::{self as labs, Scope};
 use crate::settings_tools::{
-    self as tools, AgentMcpServer, AgentMcpServerSource, AgentMcpServers, GatewayOffImpact,
-    McpGatewayServer, McpGatewayServers, McpNoteTone, McpServerNote, ToolsConfig,
+    self as tools, AgentMcpServer, AgentMcpServerSource, AgentMcpServers, EnvironmentToolsConfig,
+    GatewayOffImpact, McpGatewayServer, McpGatewayServers, McpNoteTone, McpServerNote, ToolsConfig,
 };
 use crate::status::CallEvent;
 use base64::Engine as _;
@@ -34,8 +34,10 @@ use std::sync::Arc;
 pub(super) struct ToolsPanel {
     scope: Entity<ScopeBar>,
     actions: ActionSender,
-    config: ToolsConfig,
-    managed_policy: Option<ManagedPolicy>,
+    /// Every connected authorized environment's Tools settings and managed policy.
+    configs: HashMap<String, EnvironmentToolsConfig>,
+    /// `server.getConfig` requests in flight, by token and environment.
+    config_requests: HashMap<u64, String>,
     wide: bool,
     active: bool,
     scope_key: Option<ScopeKey>,
@@ -115,8 +117,8 @@ impl ToolsPanel {
         Self {
             scope,
             actions,
-            config: ToolsConfig::default(),
-            managed_policy: None,
+            configs: HashMap::new(),
+            config_requests: HashMap::new(),
             wide: true,
             active: false,
             scope_key: None,
@@ -144,16 +146,32 @@ impl ToolsPanel {
         managed_policy: Option<ManagedPolicy>,
         cx: &mut Context<Self>,
     ) {
-        if self.config == config && self.managed_policy == managed_policy {
+        self.set_environment_config("primary".to_owned(), config, managed_policy, cx);
+    }
+
+    pub(super) fn set_environment_config(
+        &mut self,
+        environment: String,
+        config: ToolsConfig,
+        managed_policy: Option<ManagedPolicy>,
+        cx: &mut Context<Self>,
+    ) {
+        let next = EnvironmentToolsConfig {
+            tools: config,
+            managed_policy,
+        };
+        if self.configs.get(&environment) == Some(&next) {
             return;
         }
-        let refresh_inventory = self.config != config
-            && self
-                .target_environment(cx)
-                .is_some_and(|environment| environment.id == "primary");
-        self.config = config;
-        self.managed_policy = managed_policy;
-        if self.active && refresh_inventory {
+        let config_changed = self
+            .configs
+            .get(&environment)
+            .is_none_or(|current| current.tools != next.tools);
+        self.configs.insert(environment.clone(), next);
+        let selected = self
+            .target_environment(cx)
+            .is_some_and(|target| target.id == environment);
+        if self.active && selected && config_changed {
             self.mcp = None;
             self.mcp_request = None;
             self.refresh(cx);
@@ -161,14 +179,32 @@ impl ToolsPanel {
         cx.notify();
     }
 
-    pub fn set_active(&mut self, active: bool, _cx: &mut Context<Self>) {
+    pub(super) fn set_streamed_config(
+        &mut self,
+        environment: String,
+        config: EnvironmentToolsConfig,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.environment_is_eligible(&environment, cx) {
+            return;
+        }
+        self.config_requests
+            .retain(|_, requested| requested != &environment);
+        self.set_environment_config(environment, config.tools, config.managed_policy, cx);
+    }
+
+    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active == active {
             return;
         }
         self.active = active;
+        if active {
+            self.sync_environment_configs(cx);
+        }
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.sync_environment_configs(cx);
         self.mcp_request = None;
         self.mcp = None;
         self.agents_request = None;
@@ -197,7 +233,88 @@ impl ToolsPanel {
         }
     }
 
+    /// Any connected environment whose session may read its config and whose Labs MCP gateway
+    /// is on. The attached environment counts before the scope bar has data.
+    pub fn any_gateway_enabled(&self, cx: &App) -> bool {
+        self.configs.iter().any(|(id, config)| {
+            config.tools.mcp_gateway_enabled && self.environment_is_eligible(id, cx)
+        })
+    }
+
+    fn environment_is_eligible(&self, id: &str, cx: &App) -> bool {
+        let data = self.scope.read(cx).data();
+        match data
+            .environments
+            .iter()
+            .find(|environment| environment.id == id)
+        {
+            Some(environment) => {
+                environment.connected && (id == "primary" || Self::authorized(environment))
+            }
+            None => id == "primary",
+        }
+    }
+
+    fn authorized(environment: &labs::Environment) -> bool {
+        environment.connected
+            && environment
+                .permission
+                .grants(ScopeRequirement::OrchestrationRead)
+    }
+
+    /// Loads `server.getConfig` for every connected environment this session can read, so the
+    /// Tools nav gate and the selected environment's rows use that server's own settings.
+    fn sync_environment_configs(&mut self, cx: &mut Context<Self>) {
+        let data = self.scope.read(cx).data().clone();
+        let eligible: HashSet<String> = data
+            .environments
+            .iter()
+            .filter(|environment| Self::authorized(environment))
+            .map(|environment| environment.id.clone())
+            .collect();
+        let primary_connected = data
+            .environments
+            .iter()
+            .find(|environment| environment.id == "primary")
+            .is_none_or(|environment| environment.connected);
+        let keep = |id: &str| {
+            if id == "primary" {
+                primary_connected
+            } else {
+                eligible.contains(id)
+            }
+        };
+        self.configs.retain(|id, _| keep(id));
+        self.config_requests.retain(|_, id| keep(id));
+        for environment in &data.environments {
+            if environment.id == "primary" || !Self::authorized(environment) {
+                continue;
+            }
+            if self.configs.contains_key(&environment.id)
+                || self
+                    .config_requests
+                    .values()
+                    .any(|id| id == &environment.id)
+            {
+                continue;
+            }
+            let Some(sender) = crate::environments::sender(&environment.id) else {
+                continue;
+            };
+            let token = tools::next_token();
+            let action = Action::Call {
+                token,
+                call: Call::GetConfig,
+                payload: json!({}),
+            };
+            if sender.try_send(action).is_ok() {
+                self.config_requests.insert(token, environment.id.clone());
+            }
+        }
+    }
+
     fn scope_changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_environment_configs(cx);
         let key = self.current_scope_key(cx);
         if self.scope_key.as_ref() == Some(&key) {
             return;
@@ -290,18 +407,15 @@ impl ToolsPanel {
     }
 
     fn managed_reason(&self, server: &str, cx: &App) -> Option<String> {
-        let target = self.target_environment(cx)?;
-        if target.id != "primary" {
-            return None;
-        }
-        let policy = self.managed_policy.as_ref()?;
+        let policy = self.selected_config(cx)?.managed_policy.as_ref()?;
         policy
             .locks(&format!("mcpServers.{server}"))
             .then(|| policy.managed_message())
     }
 
-    fn attached_config(&self) -> Option<&ToolsConfig> {
-        (self.scope_key.as_ref()?.environment.as_deref() == Some("primary")).then_some(&self.config)
+    fn selected_config(&self, cx: &App) -> Option<&EnvironmentToolsConfig> {
+        let target = self.target_environment(cx)?;
+        self.configs.get(&target.id)
     }
 
     fn send(&mut self, environment: &str, call: Call, payload: Value) -> Option<u64> {
@@ -369,7 +483,14 @@ impl ToolsPanel {
         if matches!(event, CallEvent::Progress(_)) {
             return;
         }
-        if self.mcp_request == Some(token) {
+        if let Some(environment) = self.config_requests.remove(&token) {
+            if self.environment_is_eligible(&environment, cx)
+                && let CallEvent::Done(value) = event
+            {
+                let config = EnvironmentToolsConfig::from_config(&value);
+                self.set_environment_config(environment, config.tools, config.managed_policy, cx);
+            }
+        } else if self.mcp_request == Some(token) {
             self.mcp_request = None;
             self.mcp = Some(match event {
                 CallEvent::Done(value) => serde_json::from_value::<McpGatewayServers>(value)
@@ -413,7 +534,7 @@ impl ToolsPanel {
             .then_some(filter)
     }
 
-    fn visible_agent_indices(&self) -> Vec<usize> {
+    fn visible_agent_indices(&self, cx: &App) -> Vec<usize> {
         let Some(Ok(inventory)) = &self.agents else {
             return Vec::new();
         };
@@ -429,7 +550,9 @@ impl ToolsPanel {
             })
             .map(|(index, _)| index)
             .collect();
-        let configs = self.attached_config().map(|config| &config.mcp_servers);
+        let configs = self
+            .selected_config(cx)
+            .map(|config| &config.tools.mcp_servers);
         let rank = |server: &AgentMcpServer| {
             if server.transport.is_none() {
                 2
@@ -575,8 +698,8 @@ impl ToolsPanel {
         cx: &App,
     ) -> AnyElement {
         let config = self
-            .attached_config()
-            .and_then(|config| config.mcp_servers.get(&server.name));
+            .selected_config(cx)
+            .and_then(|config| config.tools.mcp_servers.get(&server.name));
         let note = tools::mcp_server_note(server, config);
         let command = config.is_some_and(|config| config.transport.is_stdio());
         let dimmed = server.unavailable == Some(tools::McpUnavailable::TurnedOff);
@@ -958,9 +1081,9 @@ impl ToolsPanel {
         cx: &App,
     ) -> AnyElement {
         let theme = Tokens::of(cx);
-        let added = self
-            .attached_config()
-            .is_some_and(|config| tools::is_agent_mcp_server_in_t3(server, &config.mcp_servers));
+        let added = self.selected_config(cx).is_some_and(|config| {
+            tools::is_agent_mcp_server_in_t3(server, &config.tools.mcp_servers)
+        });
         let unsupported = server.transport.is_none();
         let quiet = added || unsupported;
         let title = self.title_row(
@@ -1119,7 +1242,7 @@ impl ToolsPanel {
                 .into_any_element(),
             );
         } else if let Some(Ok(inventory)) = &self.agents {
-            let indices = self.visible_agent_indices();
+            let indices = self.visible_agent_indices(cx);
             if indices.is_empty() {
                 rows.push(
                     row(
@@ -1256,6 +1379,19 @@ mod tests {
         async_channel::Receiver<Action>,
         &'a mut gpui::VisualTestContext,
     ) {
+        let (panel, _actions, calls, cx) = panel_with_actions(cx, data);
+        (panel, calls, cx)
+    }
+
+    fn panel_with_actions<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        data: ScopeData,
+    ) -> (
+        Entity<ToolsPanel>,
+        ActionSender,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
         let (panel, cx) = cx.add_window_view(|window, cx| {
@@ -1266,7 +1402,32 @@ mod tests {
             });
             ToolsPanel::new(scope, actions.clone(), cx)
         });
-        (panel, calls, cx)
+        (panel, actions, calls, cx)
+    }
+
+    fn environment(
+        id: &str,
+        connected: bool,
+        permission: PermissionState,
+    ) -> crate::settings_labs::Environment {
+        crate::settings_labs::Environment {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            address: String::new(),
+            display_url: String::new(),
+            machine: MachineKind::Laptop,
+            connected,
+            writable: false,
+            permission,
+        }
+    }
+
+    fn scope_with(environments: Vec<crate::settings_labs::Environment>) -> ScopeData {
+        ScopeData {
+            ready: true,
+            environments,
+            projects: Vec::new(),
+        }
     }
 
     fn activate(panel: &Entity<ToolsPanel>, cx: &mut gpui::VisualTestContext) {
@@ -1283,6 +1444,22 @@ mod tests {
             Ok(Action::Call { token, call, .. }) => (token, call),
             other => panic!("expected a call, got {other:?}"),
         }
+    }
+
+    fn drain_calls(calls: &async_channel::Receiver<Action>) -> Vec<(u64, Call)> {
+        let mut drained = Vec::new();
+        while let Ok(Action::Call { token, call, .. }) = calls.try_recv() {
+            drained.push((token, call));
+        }
+        drained
+    }
+
+    fn token_of(calls: &[(u64, Call)], wanted: Call) -> u64 {
+        calls
+            .iter()
+            .find(|(_, call)| *call == wanted)
+            .map(|(token, _)| *token)
+            .unwrap_or_else(|| panic!("expected {wanted:?} in {calls:?}"))
     }
 
     fn read_and(scope: ScopeRequirement) -> PermissionState {
@@ -1431,10 +1608,10 @@ mod tests {
         });
 
         cx.update(|_, cx| {
-            panel.update(cx, |panel, _| {
-                assert_eq!(panel.visible_agent_indices().len(), 2);
+            panel.update(cx, |panel, cx| {
+                assert_eq!(panel.visible_agent_indices(cx).len(), 2);
                 panel.agent_filter = Some("codex".to_owned());
-                let visible = panel.visible_agent_indices();
+                let visible = panel.visible_agent_indices(cx);
                 assert_eq!(visible.len(), 1);
                 let inventory = panel.agents.as_ref().unwrap().as_ref().unwrap();
                 assert_eq!(inventory.servers[visible[0]].name, "filesystem");
@@ -1549,5 +1726,405 @@ mod tests {
                 assert!(panel.mcp.as_ref().unwrap().as_ref().unwrap().enabled);
             });
         });
+    }
+
+    #[gpui::test]
+    fn a_linked_environment_can_enable_tools_on_its_own(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-gateway-enable";
+        let data = scope_with(vec![
+            environment(
+                "primary",
+                true,
+                PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            ),
+            environment(
+                linked,
+                true,
+                PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            ),
+        ]);
+        let (panel, actions, calls, cx) = panel_with_actions(cx, data);
+        crate::environments::set_sender_for_test(linked, Some(actions));
+        activate(&panel, cx);
+        let config_token = token_of(&drain_calls(&calls), Call::GetConfig);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_config(ToolsConfig::default(), None, cx);
+                assert!(!panel.any_gateway_enabled(cx));
+                panel.on_call(
+                    config_token,
+                    CallEvent::Done(json!({
+                        "settings": {"mcpGatewayEnabled": true, "mcpServers": {}}
+                    })),
+                    cx,
+                );
+                assert!(panel.any_gateway_enabled(cx));
+            });
+        });
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn the_selected_linked_server_supplies_notes_locks_and_added_state(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-selected-settings";
+        let data = scope_with(vec![
+            environment("primary", true, read_and(ScopeRequirement::ProvidersManage)),
+            environment(linked, true, read_and(ScopeRequirement::ProvidersManage)),
+        ]);
+        let (panel, actions, calls, cx) = panel_with_actions(cx, data);
+        crate::environments::set_sender_for_test(linked, Some(actions));
+        activate(&panel, cx);
+        let config_token = token_of(&drain_calls(&calls), Call::GetConfig);
+
+        let primary_policy: ManagedPolicy = serde_json::from_value(json!({
+            "organization": "Primary Org",
+            "lockedSettings": ["mcpServers.alpha"]
+        }))
+        .expect("primary policy");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_config(
+                    ToolsConfig::from_settings(&json!({
+                        "mcpGatewayEnabled": true,
+                        "mcpServers": {
+                            "alpha": {"transport": {"type": "http", "url": "https://primary.example/mcp"}}
+                        }
+                    })),
+                    Some(primary_policy),
+                    cx,
+                );
+                panel.on_call(
+                    config_token,
+                    CallEvent::Done(json!({
+                        "settings": {
+                            "mcpGatewayEnabled": true,
+                            "mcpServers": {
+                                "zeta": {"transport": {
+                                    "type": "http",
+                                    "url": "https://linked.example/mcp",
+                                    "headers": [{"name": "Authorization", "value": "x", "sensitive": true}]
+                                }},
+                                "linked-only": {"transport": {"type": "stdio", "command": "npx", "args": ["linked"]}}
+                            }
+                        },
+                        "managedPolicy": {
+                            "organization": "Linked Org",
+                            "lockedSettings": ["mcpServers.zeta"]
+                        }
+                    })),
+                    cx,
+                );
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_search_for_test(
+                        crate::settings_labs::ScopeSearch {
+                            project: None,
+                            machine: Some(linked.to_owned()),
+                        },
+                        cx,
+                    );
+                });
+            });
+        });
+
+        let linked_calls = drain_calls(&calls);
+        let mcp_token = token_of(&linked_calls, Call::McpGatewayServers);
+        let agents_token = token_of(&linked_calls, Call::ToolsAgentMcpServers);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    mcp_token,
+                    CallEvent::Done(json!({
+                        "enabled": true,
+                        "servers": [
+                            {"name": "zeta", "summary": "https://linked.example/mcp", "signIn": "no-sign-in"},
+                            {"name": "linked-only", "summary": "npx linked", "signIn": "no-sign-in"}
+                        ]
+                    })),
+                    cx,
+                );
+                panel.on_call(
+                    agents_token,
+                    CallEvent::Done(json!({
+                        "servers": [
+                            {
+                                "name": "alpha",
+                                "transport": {"type": "http", "url": "https://primary.example/mcp"},
+                                "valuesToEnter": [],
+                                "dropped": [],
+                                "sources": [{"agent": "Claude", "driver": "claudeAgent", "file": "~/.claude.json"}]
+                            },
+                            {
+                                "name": "zeta",
+                                "transport": {
+                                    "type": "http",
+                                    "url": "https://linked.example/mcp",
+                                    "headers": [{"name": "Authorization", "value": "x", "sensitive": true}]
+                                },
+                                "valuesToEnter": [],
+                                "dropped": [],
+                                "sources": [{"agent": "Claude", "driver": "claudeAgent", "file": "~/.claude.json"}]
+                            }
+                        ]
+                    })),
+                    cx,
+                );
+            });
+        });
+
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let selected = panel.selected_config(cx).expect("linked config");
+            assert!(selected.tools.mcp_servers.contains_key("linked-only"));
+            assert!(!selected.tools.mcp_servers.contains_key("alpha"));
+
+            let zeta = tools::McpGatewayServer {
+                name: "zeta".to_owned(),
+                summary: "https://linked.example/mcp".to_owned(),
+                unavailable: None,
+                icon: None,
+                sign_in: tools::McpSignIn::NoSignIn,
+            };
+            let note = tools::mcp_server_note(&zeta, Some(&selected.tools.mcp_servers["zeta"]));
+            assert_eq!(
+                note.map(|note| note.kind),
+                Some(tools::McpNoteKind::Headers)
+            );
+            assert_eq!(
+                panel.managed_reason("zeta", cx).as_deref(),
+                Some("Managed by Linked Org.")
+            );
+            assert_eq!(panel.managed_reason("alpha", cx), None);
+
+            let inventory = panel.agents.as_ref().unwrap().as_ref().unwrap();
+            let names: Vec<&str> = panel
+                .visible_agent_indices(cx)
+                .into_iter()
+                .map(|index| inventory.servers[index].name.as_str())
+                .collect();
+            assert_eq!(names, vec!["alpha", "zeta"]);
+        });
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn refreshing_the_selected_linked_config_refetches_inventory(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-config-refresh";
+        let data = scope_with(vec![
+            environment(
+                "primary",
+                true,
+                PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            ),
+            environment(
+                linked,
+                true,
+                PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            ),
+        ]);
+        let (panel, actions, calls, cx) = panel_with_actions(cx, data);
+        crate::environments::set_sender_for_test(linked, Some(actions));
+        activate(&panel, cx);
+        let config_token = token_of(&drain_calls(&calls), Call::GetConfig);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_streamed_config(
+                    linked.to_owned(),
+                    EnvironmentToolsConfig::from_config(&json!({
+                        "settings": {
+                            "mcpGatewayEnabled": true,
+                            "mcpServers": {
+                                "alpha": {"transport": {"type": "http", "url": "https://alpha.example/mcp"}}
+                            }
+                        }
+                    })),
+                    cx,
+                );
+                panel.on_call(
+                    config_token,
+                    CallEvent::Done(json!({"settings": {"mcpGatewayEnabled": false}})),
+                    cx,
+                );
+                assert!(panel.any_gateway_enabled(cx));
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_search_for_test(
+                        crate::settings_labs::ScopeSearch {
+                            project: None,
+                            machine: Some(linked.to_owned()),
+                        },
+                        cx,
+                    );
+                });
+            });
+        });
+        let first_mcp = token_of(&drain_calls(&calls), Call::McpGatewayServers);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    first_mcp,
+                    CallEvent::Done(json!({"enabled": true, "servers": []})),
+                    cx,
+                );
+                panel.set_streamed_config(
+                    linked.to_owned(),
+                    EnvironmentToolsConfig::from_config(&json!({
+                        "settings": {
+                            "mcpGatewayEnabled": true,
+                            "mcpServers": {
+                                "beta": {"transport": {"type": "http", "url": "https://beta.example/mcp"}}
+                            }
+                        },
+                    })),
+                    cx,
+                );
+            });
+        });
+
+        let second_mcp = token_of(&drain_calls(&calls), Call::McpGatewayServers);
+        assert_ne!(first_mcp, second_mcp);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    first_mcp,
+                    CallEvent::Done(json!({
+                        "enabled": true,
+                        "servers": [{"name": "stale", "summary": "https://stale.example", "signIn": "signed-in"}]
+                    })),
+                    cx,
+                );
+                assert!(panel.mcp.is_none());
+                panel.on_call(
+                    second_mcp,
+                    CallEvent::Done(json!({
+                        "enabled": true,
+                        "servers": [{"name": "beta", "summary": "https://beta.example/mcp", "signIn": "signed-in"}]
+                    })),
+                    cx,
+                );
+                let inventory = panel.mcp.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(inventory.servers[0].name, "beta");
+            });
+        });
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn disconnect_drops_the_linked_config_and_its_late_response(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-disconnect";
+        let data = scope_with(vec![
+            environment(
+                "primary",
+                true,
+                PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            ),
+            environment(
+                linked,
+                true,
+                PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            ),
+        ]);
+        let (panel, actions, calls, cx) = panel_with_actions(cx, data);
+        crate::environments::set_sender_for_test(linked, Some(actions));
+        activate(&panel, cx);
+        let config_token = token_of(&drain_calls(&calls), Call::GetConfig);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_data(
+                        scope_with(vec![
+                            environment(
+                                "primary",
+                                true,
+                                PermissionState::granted(ScopeRequirement::OrchestrationRead),
+                            ),
+                            environment(linked, false, PermissionState::Unknown),
+                        ]),
+                        cx,
+                    );
+                });
+                panel.on_call(
+                    config_token,
+                    CallEvent::Done(json!({
+                        "settings": {"mcpGatewayEnabled": true, "mcpServers": {}}
+                    })),
+                    cx,
+                );
+                assert!(!panel.configs.contains_key(linked));
+                assert!(!panel.any_gateway_enabled(cx));
+            });
+        });
+        assert!(
+            !drain_calls(&calls)
+                .iter()
+                .any(|(_, call)| *call == Call::GetConfig),
+            "a disconnected environment is not asked again"
+        );
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn a_stale_inventory_response_is_ignored_after_a_scope_switch(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-stale-inventory";
+        let data = scope_with(vec![
+            environment(
+                "primary",
+                true,
+                PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            ),
+            environment(
+                linked,
+                true,
+                PermissionState::granted(ScopeRequirement::OrchestrationRead),
+            ),
+        ]);
+        let (panel, actions, calls, cx) = panel_with_actions(cx, data);
+        crate::environments::set_sender_for_test(linked, Some(actions));
+        activate(&panel, cx);
+        let primary_mcp = token_of(&drain_calls(&calls), Call::McpGatewayServers);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_search_for_test(
+                        crate::settings_labs::ScopeSearch {
+                            project: None,
+                            machine: Some(linked.to_owned()),
+                        },
+                        cx,
+                    );
+                });
+            });
+        });
+        let linked_calls = drain_calls(&calls);
+        let linked_mcp = token_of(&linked_calls, Call::McpGatewayServers);
+        assert_ne!(primary_mcp, linked_mcp);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    primary_mcp,
+                    CallEvent::Done(json!({
+                        "enabled": true,
+                        "servers": [{"name": "stale", "summary": "https://stale.example", "signIn": "signed-in"}]
+                    })),
+                    cx,
+                );
+                assert!(panel.mcp.is_none());
+                panel.on_call(
+                    linked_mcp,
+                    CallEvent::Done(json!({
+                        "enabled": true,
+                        "servers": [{"name": "fresh", "summary": "https://fresh.example", "signIn": "signed-in"}]
+                    })),
+                    cx,
+                );
+                let inventory = panel.mcp.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(inventory.servers[0].name, "fresh");
+            });
+        });
+        crate::environments::set_sender_for_test(linked, None);
     }
 }

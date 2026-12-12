@@ -405,6 +405,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
     environment_state::put(initial);
     let forward = async {
         let mut last: Option<EnvironmentProjects> = None;
+        let mut last_tools = None;
         while let Ok(update) = own_rx.recv().await {
             if matches!(&update, Status::Permissions { .. }) {
                 publish(&status, update);
@@ -415,6 +416,23 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 continue;
             }
             let (projects, thread_titles, connected) = match update {
+                Status::Providers(catalog) => {
+                    let config = crate::settings_tools::EnvironmentToolsConfig {
+                        tools: catalog.tools().clone(),
+                        managed_policy: catalog.managed_policy.clone(),
+                    };
+                    if last_tools.as_ref() != Some(&config) {
+                        last_tools = Some(config.clone());
+                        publish(
+                            &status,
+                            Status::EnvironmentTools {
+                                environment: id.clone(),
+                                config: Box::new(config),
+                            },
+                        );
+                    }
+                    continue;
+                }
                 Status::ArchiveChanged { change, .. } => {
                     publish(
                         &status,
@@ -457,6 +475,8 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     state.attempt = 0;
                     state.retry_at_ms = None;
                 });
+            } else {
+                last_tools = None;
             }
             let next = EnvironmentProjects {
                 id: id.clone(),
