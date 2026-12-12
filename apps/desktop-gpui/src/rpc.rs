@@ -104,6 +104,15 @@ impl Method for McpGatewayServers {
     type Success = Value;
 }
 
+/// `mcpGateway.signOut`, revokes the environment's saved grant for a server.
+pub struct McpGatewaySignOut;
+
+impl Method for McpGatewaySignOut {
+    const TAG: &'static str = "mcpGateway.signOut";
+    type Payload = Value;
+    type Success = ();
+}
+
 /// `tools.agentMcpServers`, the servers the environment's agents configure themselves.
 pub struct ToolsAgentMcpServers;
 

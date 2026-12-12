@@ -1,10 +1,10 @@
-//! The Tools settings section: MCP server inventory from the gateway RPC.
-//!
-//! The web's `ToolsSettingsPanel.tsx`, read-only for now: environment-owned servers grouped as
-//! Signed in / Needs sign-in / Other servers, the gateway-off notice, and the servers agents
-//! configure themselves. Add/edit and sign-in mutations arrive in the next slice.
+//! Environment MCP servers and the servers discovered in agent configuration.
 
-use super::components::{Menu, group, note_row, row, section_with_action, select_menu};
+mod mutations;
+
+use super::components::{
+    Menu, group, note_row, popup_shell, row, section_with_action, select_menu,
+};
 use super::devices_panel::widgets::{Variant, button, spinner, warning};
 use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
@@ -13,6 +13,7 @@ use crate::connection::{Action, ActionSender, Call};
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::providers::ManagedPolicy;
 use crate::settings_labs::{self as labs, Scope};
+use crate::settings_tools::mcp_server_form::McpServerFormMode;
 use crate::settings_tools::{
     self as tools, AgentMcpServer, AgentMcpServerSource, AgentMcpServers, EnvironmentToolsConfig,
     GatewayOffImpact, McpGatewayServer, McpGatewayServers, McpNoteTone, McpServerNote, ToolsConfig,
@@ -24,8 +25,10 @@ use gpui::{
     Anchor, AnyElement, Entity, EventEmitter, Image, ImageFormat, ImageSource, SharedString,
     Subscription,
 };
+use gpui_component::Disableable as _;
 use gpui_component::button::Button as ComponentButton;
 use gpui_component::popover::Popover;
+use mutations::{Editor, Mutation, Removal};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -48,6 +51,10 @@ pub(super) struct ToolsPanel {
     /// `None` is All agents.
     agent_filter: Option<String>,
     agent_menu_open: bool,
+    server_menu: Option<String>,
+    editor: Option<Editor>,
+    removal: Option<Removal>,
+    mutation: Option<Mutation>,
     _scope_subscription: Subscription,
 }
 
@@ -110,6 +117,7 @@ pub(super) enum ToolsEvent {
 }
 
 impl EventEmitter<ToolsEvent> for ToolsPanel {}
+impl EventEmitter<Notice> for ToolsPanel {}
 
 impl ToolsPanel {
     pub fn new(scope: Entity<ScopeBar>, actions: ActionSender, cx: &mut Context<Self>) -> Self {
@@ -128,6 +136,10 @@ impl ToolsPanel {
             agents: None,
             agent_filter: None,
             agent_menu_open: false,
+            server_menu: None,
+            editor: None,
+            removal: None,
+            mutation: None,
             _scope_subscription: subscription,
         }
     }
@@ -200,6 +212,9 @@ impl ToolsPanel {
         self.active = active;
         if active {
             self.sync_environment_configs(cx);
+        } else {
+            self.close_overlay(cx);
+            self.server_menu = None;
         }
     }
 
@@ -211,6 +226,7 @@ impl ToolsPanel {
         self.agents = None;
         self.agent_filter = None;
         self.agent_menu_open = false;
+        self.server_menu = None;
         self.scope_key = Some(self.current_scope_key(cx));
         if self.active {
             self.refresh(cx);
@@ -316,10 +332,12 @@ impl ToolsPanel {
     fn scope_changed(&mut self, cx: &mut Context<Self>) {
         self.sync_environment_configs(cx);
         let key = self.current_scope_key(cx);
+        self.settle_disconnected_mutation(cx);
         if self.scope_key.as_ref() == Some(&key) {
             return;
         }
         self.scope_key = Some(key);
+        self.server_menu = None;
         self.mcp_request = None;
         self.mcp = None;
         self.agents_request = None;
@@ -470,6 +488,23 @@ impl ToolsPanel {
         self.refresh(cx);
     }
 
+    fn check_again(&mut self, cx: &mut Context<Self>) {
+        if self.mcp_request.is_some() || !self.can_manage(cx) {
+            return;
+        }
+        let Some(target) = self
+            .target_environment(cx)
+            .filter(|target| target.connected)
+        else {
+            return;
+        };
+        self.mcp_request = self.send(&target.id, Call::McpGatewayServers, json!({}));
+        if self.mcp_request.is_none() {
+            self.mcp = Some(Err("The connection is unavailable.".to_owned()));
+        }
+        cx.notify();
+    }
+
     fn retry_agents(&mut self, cx: &mut Context<Self>) {
         if self.agents_request.is_some() {
             return;
@@ -481,6 +516,9 @@ impl ToolsPanel {
     /// Call from MainView on call result.
     pub(super) fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
         if matches!(event, CallEvent::Progress(_)) {
+            return;
+        }
+        if self.mutation_completed(token, &event, cx) {
             return;
         }
         if let Some(environment) = self.config_requests.remove(&token) {
@@ -695,7 +733,7 @@ impl ToolsPanel {
         &self,
         server: &McpGatewayServer,
         icon: Option<&Arc<Image>>,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let config = self
             .selected_config(cx)
@@ -711,6 +749,7 @@ impl ToolsPanel {
             cx,
         );
         let address = Self::address(format!("tools-server-{}", server.name), &server.summary, cx);
+        let controls = self.server_controls(server, config.is_some(), note, cx);
         let note =
             note.map(|note| Self::note_badge(format!("tools-note-{}", server.name), note, cx));
         if self.wide {
@@ -725,6 +764,7 @@ impl ToolsPanel {
                 .child(div().w(px(208.)).flex_shrink_0().child(title))
                 .child(div().flex_1().min_w_0().child(address))
                 .child(div().w(px(150.)).flex_shrink_0().children(note))
+                .children(controls)
                 .into_any_element()
         } else {
             v_flex()
@@ -739,11 +779,176 @@ impl ToolsPanel {
                         .justify_between()
                         .gap_3()
                         .child(div().min_w_0().child(title))
-                        .children(note),
+                        .children(note)
+                        .children(controls),
                 )
                 .child(address)
                 .into_any_element()
         }
+    }
+
+    fn add_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.can_manage(cx) {
+            return None;
+        }
+        let reason = self
+            .add_lock(cx)
+            .or_else(|| self.scope_notice(cx).map(str::to_owned));
+        let enabled = self.can_edit(cx) && reason.is_none() && self.mutation.is_none();
+        let view = cx.entity();
+        Some(
+            button("tools-add-server", Variant::Outline, enabled, cx)
+                .debug_selector(|| "tools-add-server".to_owned())
+                .child(Icon::new(Icons::Plus).size(px(14.)))
+                .child("Add server")
+                .when_some(reason, |button, reason| button.tooltip(tooltip(reason)))
+                .when(enabled, |button| {
+                    button.on_click(move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.open_editor(McpServerFormMode::Add, window, cx)
+                        });
+                    })
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn server_controls(
+        &self,
+        server: &McpGatewayServer,
+        configured: bool,
+        note: Option<McpServerNote>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.can_manage(cx) {
+            return None;
+        }
+        let view = cx.entity();
+        let name = &server.name;
+        let control = if server.sign_in == tools::McpSignIn::SignedIn {
+            let name = name.clone();
+            let view = view.clone();
+            let enabled = self.mutation.is_none();
+            Some(
+                button(
+                    format!("tools-sign-out-{name}"),
+                    Variant::Outline,
+                    enabled,
+                    cx,
+                )
+                .child(if self.signing_out(&name) {
+                    "Signing out…"
+                } else {
+                    "Sign out"
+                })
+                .when(enabled, |button| {
+                    button.on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| this.sign_out(name.clone(), cx));
+                    })
+                })
+                .into_any_element(),
+            )
+        } else if note.is_some_and(|note| note.kind == tools::McpNoteKind::Unreachable) {
+            let view = view.clone();
+            let checking = self.mcp_request.is_some();
+            Some(
+                button(
+                    format!("tools-check-again-{name}"),
+                    Variant::Outline,
+                    !checking,
+                    cx,
+                )
+                .child(if checking {
+                    "Checking…"
+                } else {
+                    "Check again"
+                })
+                .when(!checking, |button| {
+                    button.on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| this.check_again(cx));
+                    })
+                })
+                .into_any_element(),
+            )
+        } else {
+            None
+        };
+        let reason = self
+            .managed_reason(name, cx)
+            .or_else(|| self.scope_notice(cx).map(str::to_owned));
+        let enabled = self.can_edit(cx) && reason.is_none() && self.mutation.is_none();
+        let id = format!("tools-server-more-{name}");
+        let more = ComponentButton::new(id.clone())
+            .ghost()
+            .with_size(gpui_component::Size::Small)
+            .disabled(!enabled)
+            .tooltip(reason.unwrap_or_else(|| format!("More for {name}")))
+            .child(Icon::new(Icons::Ellipsis).size(px(16.)));
+        let menu = configured.then(|| {
+            let name = name.clone();
+            let menu_view = view.clone();
+            let menu_name = name.clone();
+            Popover::new(id)
+                .anchor(Anchor::TopRight)
+                .offset(px(4.))
+                .open(enabled && self.server_menu.as_deref() == Some(&name))
+                .p_0()
+                .appearance(false)
+                .trigger(more)
+                .on_open_change(move |opened, _, cx| {
+                    view.update(cx, |this, cx| {
+                        if *opened && enabled {
+                            this.server_menu = Some(name.clone());
+                        } else if this.server_menu.as_deref() == Some(&name) {
+                            this.server_menu = None;
+                        }
+                        cx.notify();
+                    });
+                })
+                .content(move |_, _, cx| {
+                    let edit = menu_view.clone();
+                    let remove = edit.clone();
+                    let edit_name = menu_name.clone();
+                    let remove_name = menu_name.clone();
+                    popup_shell(144., cx)
+                        .child(
+                            button("tools-server-edit", Variant::Ghost, true, cx)
+                                .debug_selector(|| "tools-server-edit".to_owned())
+                                .justify_start()
+                                .child("Edit")
+                                .on_click(move |_, window, cx| {
+                                    edit.update(cx, |this, cx| {
+                                        this.server_menu = None;
+                                        this.edit_server(edit_name.clone(), window, cx);
+                                        cx.notify();
+                                    })
+                                }),
+                        )
+                        .child(
+                            button("tools-server-remove", Variant::GhostDestructive, true, cx)
+                                .debug_selector(|| "tools-server-remove".to_owned())
+                                .justify_start()
+                                .child("Remove")
+                                .on_click(move |_, _, cx| {
+                                    remove.update(cx, |this, cx| {
+                                        this.server_menu = None;
+                                        this.confirm_removal(remove_name.clone(), cx);
+                                        cx.notify();
+                                    })
+                                }),
+                        )
+                        .into_any_element()
+                })
+                .into_any_element()
+        });
+        Some(
+            h_flex()
+                .flex_shrink_0()
+                .gap_1()
+                .children(control)
+                .children(menu)
+                .into_any_element(),
+        )
     }
 
     fn mcp_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -751,6 +956,7 @@ impl ToolsPanel {
         let target = self.target_environment(cx);
         let notice = self.scope_notice(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
+        let add = self.add_button(cx);
 
         if target.is_none() {
             let scope = self.scope.read(cx);
@@ -759,7 +965,7 @@ impl ToolsPanel {
                 _ => "No environment is available.",
             };
             rows.push(note_row(message, true, cx).into_any_element());
-            return section_with_action("MCP servers", None, group(rows, cx)).into_any_element();
+            return section_with_action("MCP servers", add, group(rows, cx)).into_any_element();
         }
 
         if let Some(target) = &target
@@ -776,7 +982,7 @@ impl ToolsPanel {
                 )
                 .into_any_element(),
             );
-            return section_with_action("MCP servers", None, group(rows, cx)).into_any_element();
+            return section_with_action("MCP servers", add, group(rows, cx)).into_any_element();
         }
 
         if let Some(target) = &target
@@ -791,7 +997,7 @@ impl ToolsPanel {
                 }
             };
             rows.push(note_row(message, true, cx).into_any_element());
-            return section_with_action("MCP servers", None, group(rows, cx)).into_any_element();
+            return section_with_action("MCP servers", add, group(rows, cx)).into_any_element();
         }
 
         if self.mcp_request.is_some() && self.mcp.is_none() {
@@ -957,7 +1163,7 @@ impl ToolsPanel {
             );
         }
 
-        section_with_action("MCP servers", None, group(rows, cx)).into_any_element()
+        section_with_action("MCP servers", add, group(rows, cx)).into_any_element()
     }
 
     fn agent_filter(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1078,7 +1284,7 @@ impl ToolsPanel {
         index: usize,
         server: &AgentMcpServer,
         icon: Option<&Arc<Image>>,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Tokens::of(cx);
         let added = self.selected_config(cx).is_some_and(|config| {
@@ -1163,7 +1369,31 @@ impl ToolsPanel {
                     .into_any_element(),
             )
         } else {
-            None
+            let reason = self
+                .add_lock(cx)
+                .or_else(|| self.scope_notice(cx).map(str::to_owned));
+            let enabled = self.can_edit(cx) && reason.is_none();
+            let server = server.clone();
+            let view = cx.entity();
+            Some(
+                button(
+                    format!("tools-agent-import-{index}"),
+                    Variant::Outline,
+                    enabled,
+                    cx,
+                )
+                .debug_selector(move || format!("tools-agent-import-{index}"))
+                .tooltip(tooltip(
+                    reason.unwrap_or_else(|| format!("Add {} to T3 Code", server.name)),
+                ))
+                .child("Add to T3 Code")
+                .when(enabled, |button| {
+                    button.on_click(move |_, window, cx| {
+                        view.update(cx, |this, cx| this.import_server(&server, window, cx));
+                    })
+                })
+                .into_any_element(),
+            )
         };
         if self.wide {
             h_flex()
@@ -1177,7 +1407,7 @@ impl ToolsPanel {
                 .child(div().w(px(208.)).flex_shrink_0().child(title))
                 .child(div().flex_1().min_w_0().child(summary))
                 .child(div().w(px(176.)).flex_shrink_0().child(sources))
-                .child(div().w(px(100.)).flex_shrink_0().children(status))
+                .child(div().min_w(px(100.)).flex_shrink_0().children(status))
                 .into_any_element()
         } else {
             v_flex()
@@ -1467,6 +1697,198 @@ mod tests {
             ScopeRequirement::OrchestrationRead.as_str().to_owned(),
             scope.as_str().to_owned(),
         ]))
+    }
+
+    fn edit_permissions() -> PermissionState {
+        PermissionState::Known(crate::permissions::SessionGrants::from_permissions(
+            [
+                ScopeRequirement::OrchestrationRead,
+                ScopeRequirement::ProvidersManage,
+                ScopeRequirement::SettingsWrite,
+            ]
+            .map(|permission| permission.as_str().to_owned())
+            .to_vec(),
+        ))
+    }
+
+    #[gpui::test]
+    fn tool_editor_saves_from_the_native_overlay_and_retries_a_failed_write(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Host(Entity<ToolsPanel>);
+
+        impl Render for Host {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let overlay = self.0.update(cx, |panel, cx| panel.overlay(window, cx));
+                div()
+                    .relative()
+                    .size_full()
+                    .child(self.0.clone())
+                    .children(overlay)
+            }
+        }
+
+        cx.update(gpui_component::init);
+        let permission = edit_permissions();
+        let (actions, calls) = async_channel::unbounded();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut bar = ScopeBar::new(window, cx);
+                bar.set_data(scope(permission, false), cx);
+                bar
+            });
+            Host(cx.new(|cx| ToolsPanel::new(scope, actions, cx)))
+        });
+        let panel = cx.update(|_, cx| host.read(cx).0.clone());
+        activate(&panel, cx);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_config(ToolsConfig::default(), None, cx)
+            });
+        });
+        drain_calls(&calls);
+        fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+            cx.update(|window, cx| {
+                window.activate_window();
+                window.draw(cx).clear(cx);
+            });
+            let point = cx
+                .debug_bounds(selector)
+                .expect("control is painted")
+                .center();
+            cx.simulate_click(point, gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
+        click(cx, "tools-add-server");
+        click(cx, "mcp-server-name");
+        cx.simulate_keystrokes("d e m o");
+        click(cx, "mcp-server-command");
+        cx.simulate_keystrokes("n p x");
+        click(cx, "mcp-server-save");
+        let Ok(Action::Call {
+            token,
+            call,
+            payload,
+        }) = calls.try_recv()
+        else {
+            panic!("expected settings write");
+        };
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["mcpServers"]["demo"]["transport"]["command"],
+            "npx"
+        );
+        click(cx, "mcp-server-save");
+        assert!(
+            calls.try_recv().is_err(),
+            "the editor permits one write at a time"
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Failed("example failure".into()), cx);
+                assert!(panel.editor.is_some());
+            })
+        });
+        drain_calls(&calls);
+        click(cx, "mcp-server-save");
+        let Ok(Action::Call {
+            token,
+            call,
+            payload: retry,
+        }) = calls.try_recv()
+        else {
+            panic!("expected retry");
+        };
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(retry, payload);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(payload["patch"].clone()), cx);
+                assert!(panel.editor.is_none());
+                assert!(
+                    panel
+                        .selected_config(cx)
+                        .unwrap()
+                        .tools
+                        .mcp_servers
+                        .contains_key("demo")
+                );
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn removing_an_http_server_requires_sign_out_before_the_settings_write(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = panel(cx, scope(edit_permissions(), false));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_config(
+                    ToolsConfig::from_settings(&json!({"mcpServers": {"demo": {
+                        "transport": {"type": "http", "url": "https://example.test/mcp"}
+                    }}})),
+                    None,
+                    cx,
+                );
+                panel.confirm_removal("demo".to_owned(), cx);
+                panel.remove_server(cx);
+            })
+        });
+        let (first, call) = next_call(&calls);
+        assert_eq!(call, Call::McpGatewaySignOut);
+        assert!(calls.try_recv().is_err());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(first, CallEvent::Failed("sign-out denied".to_owned()), cx);
+                assert!(
+                    panel
+                        .selected_config(cx)
+                        .unwrap()
+                        .tools
+                        .mcp_servers
+                        .contains_key("demo")
+                );
+            })
+        });
+        assert!(calls.try_recv().is_err());
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.confirm_removal("demo".to_owned(), cx);
+                panel.remove_server(cx);
+            })
+        });
+        let (retry, call) = next_call(&calls);
+        assert_eq!(call, Call::McpGatewaySignOut);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(retry, CallEvent::Done(Value::Null), cx);
+            })
+        });
+        let Ok(Action::Call {
+            token,
+            call,
+            payload,
+        }) = calls.try_recv()
+        else {
+            panic!("expected removal");
+        };
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(payload, json!({"patch": {"mcpServers": {"demo": null}}}));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(json!({"mcpServers": {}})), cx);
+                assert!(
+                    panel
+                        .selected_config(cx)
+                        .unwrap()
+                        .tools
+                        .mcp_servers
+                        .is_empty()
+                );
+            })
+        });
     }
 
     #[gpui::test]

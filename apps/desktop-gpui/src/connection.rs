@@ -8,6 +8,7 @@ use crate::keybindings::Keybindings;
 use crate::permissions::{self, PermissionState};
 use crate::projects::MachineKind;
 use crate::providers::Catalog;
+use crate::rpc::McpGatewaySignOut;
 use crate::rpc::{
     AssetsCreateUrl, AttachmentsCreateUploadUrl, AttachmentsDelete, DeviceConfigure,
     DeviceEasAccount, DeviceList, DeviceTestHost, Event, GitRunStackedAction, McpGatewayServers,
@@ -160,6 +161,7 @@ pub enum Call {
     DispatchCommand,
     UpdateSettings,
     McpGatewayServers,
+    McpGatewaySignOut,
     ToolsAgentMcpServers,
     ClearBrowserProfile,
     UpsertKeybinding,
@@ -253,6 +255,7 @@ impl Call {
             Self::DispatchCommand => "send the command",
             Self::UpdateSettings => "update the settings",
             Self::McpGatewayServers => "load the MCP servers",
+            Self::McpGatewaySignOut => "sign out of the MCP server",
             Self::ToolsAgentMcpServers => "read the agents' MCP servers",
             Self::ClearBrowserProfile => "clear the browser profile",
             Self::UpsertKeybinding => "save the keybinding",
@@ -320,6 +323,7 @@ impl Call {
             Self::DispatchCommand => session.request::<OrchestrationDispatchCommand>(payload),
             Self::UpdateSettings => session.request::<ServerUpdateSettings>(payload),
             Self::McpGatewayServers => session.request::<McpGatewayServers>(payload),
+            Self::McpGatewaySignOut => session.request::<McpGatewaySignOut>(payload),
             Self::ToolsAgentMcpServers => session.request::<ToolsAgentMcpServers>(payload),
             Self::ClearBrowserProfile => session.request::<PreviewClearProfile>(payload),
             Self::UpsertKeybinding => session.request::<ServerUpsertKeybinding>(payload),

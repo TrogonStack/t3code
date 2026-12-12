@@ -1,13 +1,12 @@
 //! The Tools tab's data: the MCP gateway inventory, the servers agents configure themselves,
 //! and the web's grouping, notes and discovery rules (`toolsSettings.logic.ts`).
-//!
-//! Everything here is read-only. Mutations (add, edit, sign-in, sign-out) arrive in the next
-//! slice; the RPCs are the existing `mcpGateway.servers` and `tools.agentMcpServers`.
 
 use crate::settings::{SearchItem, Section};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+
+pub mod mcp_server_form;
 
 /// Call tokens of the Tools tab start here. The next bit is free above every other tab.
 pub const TOKEN_BASE: u64 = 1 << 62;
@@ -87,7 +86,7 @@ impl EnvironmentToolsConfig {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct McpVariable {
     pub name: String,
@@ -95,11 +94,52 @@ pub struct McpVariable {
     pub value: String,
     #[serde(default)]
     pub sensitive: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub value_redacted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_as: Option<McpVariableStoredAs>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpVariableStoredAs {
+    pub server: String,
+    pub variable: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpOAuthSecretStoredAs {
+    pub server: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpOAuthSecret {
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub sensitive: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub value_redacted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_as: Option<McpOAuthSecretStoredAs>,
+}
+
+/// A client the user registered with an MCP server's OAuth provider.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpOAuth {
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<McpOAuthSecret>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type")]
 pub enum McpTransport {
     #[serde(rename = "stdio")]
@@ -115,6 +155,8 @@ pub enum McpTransport {
         url: String,
         #[serde(default)]
         headers: Vec<McpVariable>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oauth: Option<McpOAuth>,
     },
 }
 
@@ -131,11 +173,15 @@ impl McpTransport {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct McpServerConfig {
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
     pub transport: McpTransport,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 const fn enabled_by_default() -> bool {
@@ -497,6 +543,19 @@ fn numbered_mcp_server_name(base: &str, suffix: u64) -> String {
     format!("{}-{suffix}", base.chars().take(keep).collect::<String>())
 }
 
+pub fn suggested_mcp_server_name(name: &str, servers: &HashMap<String, McpServerConfig>) -> String {
+    let base = mcp_server_name_base(name);
+    let available =
+        |name: &str| !RESERVED_MCP_SERVER_NAMES.contains(&name) && !servers.contains_key(name);
+    if available(&base) {
+        return base;
+    }
+    (2..)
+        .map(|suffix| numbered_mcp_server_name(&base, suffix))
+        .find(|name| available(name))
+        .expect("finite server names")
+}
+
 /// `isSuggestedMcpServerName`: whether an import could pick `candidate` for `name`.
 pub fn is_suggested_mcp_server_name(name: &str, candidate: &str) -> bool {
     if RESERVED_MCP_SERVER_NAMES.contains(&candidate) {
@@ -735,7 +794,9 @@ mod tests {
                     value: String::new(),
                     sensitive: true,
                     value_redacted: true,
+                    stored_as: None,
                 }],
+                oauth: None,
             },
         };
         let no_sign_in = server("headers", McpSignIn::NoSignIn, None);
@@ -812,6 +873,7 @@ mod tests {
         let http = McpTransport::Http {
             url: "https://mcp.linear.app/mcp".to_owned(),
             headers: Vec::new(),
+            oauth: None,
         };
         let configs = HashMap::from([(
             "linear".to_owned(),
@@ -839,7 +901,9 @@ mod tests {
                 value: "${LINEAR_KEY}".to_owned(),
                 sensitive: true,
                 value_redacted: false,
+                stored_as: None,
             }],
+            oauth: None,
         };
         let mut configs = HashMap::from([(
             "linear".to_owned(),
@@ -852,7 +916,9 @@ mod tests {
                         value: "a written secret".to_owned(),
                         sensitive: true,
                         value_redacted: false,
+                        stored_as: None,
                     }],
+                    oauth: None,
                 },
             },
         )]);
@@ -867,6 +933,7 @@ mod tests {
                 transport: McpTransport::Http {
                     url: "https://other.example/mcp".to_owned(),
                     headers: Vec::new(),
+                    oauth: None,
                 },
             },
         );
