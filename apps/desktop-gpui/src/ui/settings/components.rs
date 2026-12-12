@@ -501,6 +501,18 @@ pub(super) fn switch(
 ) -> AnyElement {
     let key: ElementId = id.into();
     let handle = tab_stop(&key, window, cx);
+    switch_with_focus(key, checked, on_toggle, handle, window, cx)
+}
+
+/// `switch` with a caller-owned focus handle, so a row can observe the switch leaving focus.
+pub(super) fn switch_with_focus(
+    key: ElementId,
+    checked: bool,
+    on_toggle: Toggle,
+    handle: FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let visible = focus_visible(&handle, window);
     let theme = Tokens::of(cx);
     let track = if checked { theme.primary } else { theme.input };
