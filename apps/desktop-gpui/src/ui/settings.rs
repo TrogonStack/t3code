@@ -630,6 +630,15 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.set_data(config, projects, cx));
     }
 
+    pub fn set_worktrees_catalog(
+        &mut self,
+        catalog: Option<crate::providers::Catalog>,
+        cx: &mut Context<Self>,
+    ) {
+        self.worktrees
+            .update(cx, |panel, cx| panel.set_catalog(catalog, cx));
+    }
+
     pub fn on_worktrees_call(
         &mut self,
         token: u64,
