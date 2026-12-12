@@ -21,6 +21,7 @@ use crate::status::CallEvent;
 use gpui::{FocusHandle, KeyDownEvent, Subscription};
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -406,6 +407,36 @@ impl ScopedPanel {
                     }
                 },
             ));
+            if matches!(key, Key::Field(Field::WorktreesDir)) {
+                // `resolvePastedPath` normalizes a pasted path the way the web does: the
+                // draft is the last value seen, so a paste replaces it rather than typing
+                // next to it.
+                let cell = Rc::new(RefCell::new(String::new()));
+                let captured = input.clone();
+                subscriptions.push(cx.subscribe_in(
+                    &input,
+                    window,
+                    move |_, _, event: &InputEvent, window, cx| match event {
+                        InputEvent::Focus => {
+                            cell.borrow_mut()
+                                .clone_from(&captured.read(cx).value().to_string());
+                        }
+                        InputEvent::Change => {
+                            let typed = captured.read(cx).value().to_string();
+                            let previous = cell.borrow().clone();
+                            let resolved =
+                                crate::clone_flow::resolve_pasted_path(&previous, &typed);
+                            if resolved != typed {
+                                captured.update(cx, |state, cx| {
+                                    state.set_value(resolved.clone(), window, cx)
+                                });
+                            }
+                            cell.borrow_mut().clone_from(&resolved);
+                        }
+                        _ => {}
+                    },
+                ));
+            }
             lines.push(Line { key: *key, input });
         }
         for (field, placeholder) in Self::area_fields(page) {
