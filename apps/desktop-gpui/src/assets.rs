@@ -106,7 +106,9 @@ gpui_kit_assets::icon_assets!(
         EllipsisVertical,
         Sun,
         Moon,
-        Paintbrush
+        Paintbrush,
+        Plug,
+        Building2
     ]
 );
 
