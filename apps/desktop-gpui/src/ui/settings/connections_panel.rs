@@ -22,6 +22,7 @@ use crate::environment_prefs::{self, Prefs, Sharing};
 use crate::environment_presentation::{self as presentation, Tone};
 use crate::environment_state::{self, EnvState, Phase};
 use crate::projects::MachineKind;
+use crate::settings_broker_sandboxes::EnvironmentSummary as BrokerEnvironmentSummary;
 use crate::settings_load_balancing::{LoadBalancing, Preference, summarize};
 use crate::ui::add_to_machine::Notice;
 use gpui::{Anchor, ClipboardItem, ElementId};
@@ -1060,44 +1061,92 @@ impl ConnectionsPanel {
         )
     }
 
-    /// `EnvironmentSandboxSummary`: the native inventory's count line below an environment,
-    /// hidden until the environment is connected, supported and readable.
+    /// `EnvironmentSandboxSummary`: the native and broker count lines below an environment,
+    /// hidden until their capabilities are known and readable.
     fn sandbox_summary(&self, environment: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let summary = self
+        let native = self
             .sandboxes
             .read(cx)
-            .environment_summary(environment, cx)?;
-        let theme = Tokens::of(cx);
-        let label = summary.label();
-        let pools = summary.pools_label();
-        let target = environment.to_owned();
-        let view = cx.entity();
-        let selector = format!("environment-sandbox-summary-{environment}");
-        let link = small_link(
-            eid("environment-sandbox-summary", environment),
-            label,
-            None,
-            cx,
-        )
-        .debug_selector(move || selector.clone())
-        .on_click(move |_, _, cx| {
-            let target = target.clone();
-            view.update(cx, |_, cx| {
-                cx.emit(ConnectionsEvent::OpenSandboxes(target));
+            .environment_summary(environment, cx)
+            .map(|summary| {
+                let details = summary.pools_label().into_iter().collect();
+                self.sandbox_summary_line(
+                    environment,
+                    "environment-sandbox-summary",
+                    summary.label(),
+                    details,
+                    cx,
+                )
             });
-        });
+        let broker = self
+            .sandboxes
+            .read(cx)
+            .broker_environment_summary(environment, cx)
+            .map(|summary| {
+                let details = match &summary {
+                    BrokerEnvironmentSummary::Available(summary) => {
+                        let mut details = vec![summary.running_label()];
+                        if let Some(unknown) = summary.unknown_label() {
+                            details.push(unknown);
+                        }
+                        details
+                    }
+                    BrokerEnvironmentSummary::Unavailable => Vec::new(),
+                };
+                self.sandbox_summary_line(
+                    environment,
+                    "environment-broker-summary",
+                    summary.label(),
+                    details,
+                    cx,
+                )
+            });
+        if native.is_none() && broker.is_none() {
+            return None;
+        }
         Some(
-            h_flex()
-                .pt_1()
-                .items_center()
-                .gap(px(6.))
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(Icon::new(Icons::Box).size(px(12.)))
-                .child(link)
-                .children(pools.map(|pools| div().child(format!("· {pools}"))))
+            v_flex()
+                .gap_1()
+                .children(native)
+                .children(broker)
                 .into_any_element(),
         )
+    }
+
+    fn sandbox_summary_line(
+        &self,
+        environment: &str,
+        id: &str,
+        label: String,
+        details: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let target = environment.to_owned();
+        let view = cx.entity();
+        let selector = format!("{id}-{environment}");
+        let link = small_link(eid(id, environment), label, None, cx)
+            .debug_selector(move || selector.clone())
+            .on_click(move |_, _, cx| {
+                let target = target.clone();
+                view.update(cx, |_, cx| {
+                    cx.emit(ConnectionsEvent::OpenSandboxes(target));
+                });
+            });
+        h_flex()
+            .pt_1()
+            .items_center()
+            .gap(px(6.))
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(Icon::new(Icons::Box).size(px(12.)))
+            .child(link)
+            .children(
+                details
+                    .into_iter()
+                    .map(|detail| div().child(format!("· {detail}"))),
+            )
+            .into_any_element()
     }
 
     /// `FoldedSettingsSection`: a closed-by-default card with a title, a summary and an optional
@@ -1621,6 +1670,9 @@ const SCOPES: [&str; 16] = [
 mod tests {
     use super::*;
     use crate::permissions::ScopeRequirement;
+    use crate::settings_broker_sandboxes::{
+        BrokerSandboxList, BrokerSandboxResource, ResourceState,
+    };
     use crate::settings_labs::ScopeData;
     use crate::settings_sandboxes::{ConfigurationStatus, SandboxInventory};
 
@@ -1697,6 +1749,78 @@ mod tests {
         assert_eq!(
             received.try_recv().expect("sandbox navigation event"),
             ConnectionsEvent::OpenSandboxes("primary".to_owned())
+        );
+    }
+
+    #[gpui::test]
+    fn broker_summary_is_rendered_beside_the_native_environment_summary(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, _calls) = async_channel::unbounded();
+        let (_panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut bar = ScopeBar::new(window, cx);
+                bar.set_data(
+                    ScopeData {
+                        ready: true,
+                        environments: vec![crate::settings_labs::Environment {
+                            id: "primary".to_owned(),
+                            label: "Primary".to_owned(),
+                            address: String::new(),
+                            display_url: String::new(),
+                            machine: MachineKind::Desktop,
+                            connected: true,
+                            writable: true,
+                            permission: PermissionState::granted(
+                                ScopeRequirement::OrchestrationRead,
+                            ),
+                        }],
+                        projects: Vec::new(),
+                    },
+                    cx,
+                );
+                bar
+            });
+            let sandboxes = cx.new(|cx| {
+                let mut panel = SandboxesPanel::new(actions.clone(), scope, cx);
+                panel.set_active(true, cx);
+                panel.set_inventory_for_test("primary", inventory());
+                panel.set_broker_for_test(
+                    "primary",
+                    BrokerSandboxList {
+                        configured: true,
+                        conversation_configured: Some(true),
+                        resources: vec![BrokerSandboxResource {
+                            id: "resource-1".to_owned(),
+                            name: "review-sandbox".to_owned(),
+                            provider: "e2b".to_owned(),
+                            lease_id: Some("lease-1".to_owned()),
+                            state: ResourceState::Running,
+                            deadline_ms: Some(2_000),
+                            created_at_ms: 1_000,
+                            observed_at_ms: Some(1_500),
+                            conversation_count: 0,
+                        }],
+                    },
+                    cx,
+                );
+                panel
+            });
+            ConnectionsPanel::new(sandboxes, cx)
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("environment-sandbox-summary-primary")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("environment-broker-summary-primary")
+                .is_some()
         );
     }
 }

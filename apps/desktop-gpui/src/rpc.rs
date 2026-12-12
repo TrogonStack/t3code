@@ -312,6 +312,24 @@ impl Method for ServerGetSandboxInventory {
     type Success = Value;
 }
 
+/// `sandboxes.list`, the broker-managed resources this environment owns.
+pub struct SandboxesList;
+
+impl Method for SandboxesList {
+    const TAG: &'static str = "sandboxes.list";
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `sandboxes.create`, which creates one broker-managed resource.
+pub struct SandboxesCreate;
+
+impl Method for SandboxesCreate {
+    const TAG: &'static str = "sandboxes.create";
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `vcs.listRefs`, a unary call. The wire types are not generated; `strip::Branch` decodes it.
 pub struct VcsListRefs;
 
@@ -978,6 +996,29 @@ mod tests {
                 "headers": [],
             })
         );
+    }
+
+    #[test]
+    fn broker_sandbox_methods_use_the_existing_contract_tags() {
+        let mut session = Session::new();
+        let (_, frame) = session
+            .request::<SandboxesList>(&json!({}))
+            .expect("list frame");
+        let value: Value = serde_json::from_str(&frame).expect("json");
+        assert_eq!(value["tag"], "sandboxes.list");
+        assert_eq!(value["payload"], json!({}));
+
+        let payload = json!({
+            "requestId": "command-1",
+            "name": "review-sandbox",
+            "timeoutMs": 900_000
+        });
+        let (_, frame) = session
+            .request::<SandboxesCreate>(&payload)
+            .expect("create frame");
+        let value: Value = serde_json::from_str(&frame).expect("json");
+        assert_eq!(value["tag"], "sandboxes.create");
+        assert_eq!(value["payload"], payload);
     }
 
     #[test]

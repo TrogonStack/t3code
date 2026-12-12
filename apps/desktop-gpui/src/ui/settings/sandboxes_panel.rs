@@ -1,6 +1,7 @@
 //! The Sandboxes tab. Each environment's `server.getConfig` capability gates a real
 //! `server.getSandboxInventory` read; the panel only displays the returned inventory.
 
+use super::broker_sandboxes_panel::BrokerSandboxesPanel;
 use super::components::{
     card, group, note_row, row, row_with_status, row_with_status_preview, section,
     section_with_action,
@@ -11,6 +12,7 @@ use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
 use crate::permissions::{PermissionState, ScopeRequirement};
+use crate::settings_broker_sandboxes::EnvironmentSummary as BrokerEnvironmentSummary;
 use crate::settings_labs::Environment;
 use crate::settings_sandboxes::{
     self as sandboxes, ConfigurationStatus, Execution, GuestState, InventoryState,
@@ -23,6 +25,7 @@ use gpui::{
     ScrollHandle, Styled, Subscription, div,
 };
 use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Support {
@@ -63,6 +66,7 @@ enum View<'a> {
 
 pub struct SandboxesPanel {
     actions: ActionSender,
+    broker: Entity<BrokerSandboxesPanel>,
     scope: Entity<ScopeBar>,
     active: bool,
     wide: bool,
@@ -91,8 +95,10 @@ impl gpui::EventEmitter<SandboxesEvent> for SandboxesPanel {}
 impl SandboxesPanel {
     pub fn new(actions: ActionSender, scope: Entity<ScopeBar>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&scope, |this, _, cx| this.sync_environments(cx));
+        let broker = cx.new(|cx| BrokerSandboxesPanel::new(actions.clone(), cx));
         Self {
             actions,
+            broker,
             scope,
             active: false,
             wide: true,
@@ -118,6 +124,8 @@ impl SandboxesPanel {
             return;
         }
         self.active = active;
+        self.broker
+            .update(cx, |broker, cx| broker.set_active(active, cx));
         self.loads.clear();
         self.pools_open.clear();
         self.details_open.clear();
@@ -184,6 +192,16 @@ impl SandboxesPanel {
                 self.ensure_config(environment);
             }
         }
+        let senders = environments
+            .iter()
+            .filter_map(|environment| {
+                self.sender(&environment.id)
+                    .map(|sender| (environment.id.clone(), sender))
+            })
+            .collect();
+        self.broker.update(cx, |broker, cx| {
+            broker.sync_environments(&environments, senders, cx);
+        });
         cx.notify();
     }
 
@@ -247,6 +265,18 @@ impl SandboxesPanel {
         self.focused_environment.as_deref()
     }
 
+    #[cfg(test)]
+    pub(super) fn set_broker_for_test(
+        &mut self,
+        environment: &str,
+        list: crate::settings_broker_sandboxes::BrokerSandboxList,
+        cx: &mut Context<Self>,
+    ) {
+        self.broker.update(cx, |broker, cx| {
+            broker.set_inventory_for_test(environment, list, cx);
+        });
+    }
+
     pub(super) fn reveal_environment(&mut self, environment: &str, cx: &mut Context<Self>) {
         self.focused_environment = Some(environment.to_owned());
         self.scroll_pending = true;
@@ -262,6 +292,26 @@ impl SandboxesPanel {
             self.thread_titles = titles;
             cx.notify();
         }
+    }
+
+    pub(super) fn broker_environment_summary(
+        &self,
+        environment: &str,
+        cx: &App,
+    ) -> Option<BrokerEnvironmentSummary> {
+        let environment = self
+            .scope
+            .read(cx)
+            .data()
+            .environments
+            .iter()
+            .find(|candidate| candidate.id == environment)?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64);
+        self.broker
+            .read(cx)
+            .environment_summary(environment, now, cx)
     }
 
     fn ensure_config(&mut self, environment: &Environment) {
@@ -398,6 +448,12 @@ impl SandboxesPanel {
     }
 
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        if self
+            .broker
+            .update(cx, |broker, cx| broker.on_call(token, event.clone(), cx))
+        {
+            return;
+        }
         if let Some(environment) = self
             .loads
             .iter()
@@ -424,6 +480,12 @@ impl SandboxesPanel {
         event: CallEvent,
         cx: &mut Context<Self>,
     ) {
+        let broker_capability = match &event {
+            CallEvent::Done(config) => Some(
+                crate::settings_broker_sandboxes::supports_broker_sandboxes(config),
+            ),
+            _ => None,
+        };
         if matches!(event, CallEvent::Progress(_)) {
             if let Some(load) = self.loads.get_mut(environment) {
                 load.config_request = Some(token);
@@ -461,6 +523,21 @@ impl SandboxesPanel {
         }
         if read_inventory {
             self.request_inventory(environment, cx);
+        }
+        if let Some(supported) = broker_capability {
+            let environment = self
+                .scope
+                .read(cx)
+                .data()
+                .environments
+                .iter()
+                .find(|candidate| candidate.id == environment)
+                .cloned();
+            if let Some(environment) = environment {
+                self.broker.update(cx, |broker, cx| {
+                    broker.set_supported(&environment, supported, cx);
+                });
+            }
         }
         cx.notify();
     }
@@ -749,18 +826,31 @@ impl SandboxesPanel {
                 );
             }
         }
-        let mut sections = vec![
+        let mut sections = self.broker.update(cx, |broker, cx| {
+            broker.render_environment(environment, self.wide, cx)
+        });
+        sections.push(
             section_with_action(
                 format!("Managed by {}", environment.label),
                 actions,
                 group(rows, cx),
             )
             .into_any_element(),
-        ];
+        );
         if let View::Ready(inventory) = view {
             sections.push(self.pools_section(environment, inventory, cx));
         }
         sections
+    }
+
+    pub fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.broker
+            .update(cx, |broker, cx| broker.overlay(window, cx))
+    }
+
+    pub fn close_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        self.broker
+            .update(cx, |broker, cx| broker.close_overlay(cx))
     }
 
     fn pools_section(
@@ -1223,6 +1313,33 @@ mod tests {
         })
     }
 
+    fn config_with_broker(broker_sandboxes: bool) -> serde_json::Value {
+        serde_json::json!({
+            "environment": {"capabilities": {
+                "sandboxInventory": true,
+                "brokerSandboxes": broker_sandboxes
+            }}
+        })
+    }
+
+    fn broker_list_value() -> serde_json::Value {
+        serde_json::json!({
+            "configured": true,
+            "conversationConfigured": true,
+            "resources": [{
+                "id": "resource-1",
+                "name": "review-sandbox",
+                "provider": "e2b",
+                "leaseId": "lease-1",
+                "state": "running",
+                "deadlineMs": null,
+                "createdAtMs": 1_000,
+                "observedAtMs": 1_500,
+                "conversationCount": 0
+            }]
+        })
+    }
+
     fn inventory_value(thread: &str, repository: &str) -> serde_json::Value {
         serde_json::json!({
             "configured": true,
@@ -1274,6 +1391,20 @@ mod tests {
                 ..
             } => token,
             other => panic!("expected server.getSandboxInventory, got {other:?}"),
+        }
+    }
+
+    fn expect_broker_list(calls: &async_channel::Receiver<Action>) -> u64 {
+        match calls.try_recv().expect("sandboxes.list call") {
+            Action::Call {
+                token,
+                call: Call::SandboxesList,
+                payload,
+            } => {
+                assert_eq!(payload, serde_json::json!({}));
+                token
+            }
+            other => panic!("expected sandboxes.list, got {other:?}"),
         }
     }
 
@@ -1843,5 +1974,41 @@ mod tests {
         );
         draw(cx);
         assert!(cx.debug_bounds("sandbox-environments-empty").is_some());
+    }
+
+    #[gpui::test]
+    fn broker_capability_starts_a_scoped_list_and_renders_the_e2b_section(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let data = scope(
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        let (panel, calls, cx) = panel(cx, data);
+        let config_token = expect_config(&calls);
+        settle(
+            &panel,
+            cx,
+            config_token,
+            CallEvent::Done(config_with_broker(true)),
+        );
+        let _native = expect_inventory(&calls);
+        let broker = expect_broker_list(&calls);
+        settle(&panel, cx, broker, CallEvent::Done(broker_list_value()));
+
+        draw(cx);
+        assert!(cx.debug_bounds("broker-summary-primary").is_some());
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).broker_environment_summary("primary", cx)),
+            Some(
+                crate::settings_broker_sandboxes::EnvironmentSummary::Available(
+                    crate::settings_broker_sandboxes::BrokerSummary {
+                        count: 1,
+                        running: 1,
+                        unknown: 0,
+                    }
+                )
+            )
+        );
     }
 }
