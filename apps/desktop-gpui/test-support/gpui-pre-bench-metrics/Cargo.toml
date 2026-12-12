@@ -1,0 +1,14 @@
+# gpui-pre 0.3.14 pins its optional bench-metrics package to an unpublished 0.3.14.
+# The test-support feature only needs the package to resolve, so satisfy the pin locally.
+[package]
+name = "gpui-pre-bench-metrics"
+version = "0.3.14"
+edition = "2024"
+publish = false
+
+[features]
+bench-support = []
+test-support = []
+
+[lib]
+path = "src/lib.rs"
