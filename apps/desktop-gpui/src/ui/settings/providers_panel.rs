@@ -1,9 +1,10 @@
 //! The Providers tab's instance list and scoped editor for setup, runtime, and model settings.
 
+use super::add_to_machine::Notice;
 use super::components::{card, flat_group, row, section, section_with_action, switch};
 use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
 use super::devices_panel::widgets::{
-    Variant, button, dialog_of, field, icon_button, labeled, note, problem,
+    Variant, button, dialog_of, field, icon_button, labeled, note, problem, spinner,
 };
 use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::scope_pickers::ScopeBar;
@@ -12,13 +13,13 @@ use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
 use crate::permissions::ScopeRequirement;
-use crate::providers::{Advisory, InstanceRow, ManagedInstanceLocks, ManagedPolicy};
+use crate::providers::{Advisory, InstanceRow, ManagedInstanceLocks, ManagedPolicy, UpdateAction};
 use crate::secret_source::SecretSource;
 use crate::settings_labs::{Scope, resolve};
 use crate::settings_providers::{self as model, Content, Variable};
 use crate::settings_secrets::Config;
 use crate::status::CallEvent;
-use gpui::{Anchor, ClipboardItem, Subscription};
+use gpui::{Anchor, ClipboardItem, EventEmitter, Subscription};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::popover::Popover;
 use serde_json::{Value, json};
@@ -76,6 +77,16 @@ struct Ctx {
     label: String,
 }
 
+struct PendingProviderUpdate {
+    instance_id: String,
+    batched: bool,
+}
+
+struct PendingUrlAuth {
+    instance_id: String,
+    url: url::Url,
+}
+
 pub struct ProvidersPanel {
     actions: ActionSender,
     scope: Entity<ScopeBar>,
@@ -90,6 +101,15 @@ pub struct ProvidersPanel {
     selected: Option<String>,
     /// Settings writes in flight, with the settings to fall back to.
     pending: HashMap<u64, Value>,
+    /// Provider updates in flight, by token, with the instance each updates.
+    updates: HashMap<u64, PendingProviderUpdate>,
+    /// Whether the header's "Update all" is still waiting on its updates.
+    update_all: bool,
+    /// Failures collected while "Update all" runs, for its summary toast.
+    update_all_failures: Vec<String>,
+    update_all_total: usize,
+    /// ACP browser-auth consent in flight, by token, with the instance it authenticates.
+    auths: HashMap<u64, PendingUrlAuth>,
     /// Secret checks in flight, with the row that asked.
     checks: HashMap<u64, u64>,
     next_token: u64,
@@ -122,6 +142,8 @@ pub struct ProvidersPanel {
     _runtime_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<Notice> for ProvidersPanel {}
 
 impl ProvidersPanel {
     pub fn new(
@@ -176,6 +198,11 @@ impl ProvidersPanel {
             deferred: None,
             selected: None,
             pending: HashMap::new(),
+            updates: HashMap::new(),
+            update_all: false,
+            update_all_failures: Vec::new(),
+            update_all_total: 0,
+            auths: HashMap::new(),
             checks: HashMap::new(),
             next_token: model::TOKEN_BASE,
             next_row: 0,
@@ -365,6 +392,245 @@ impl ProvidersPanel {
         self.actions.try_send(action).ok().map(|()| token)
     }
 
+    fn toast(
+        &self,
+        cx: &mut Context<Self>,
+        title: impl Into<String>,
+        description: Option<String>,
+        error: bool,
+    ) {
+        cx.emit(Notice {
+            title: title.into(),
+            description,
+            error,
+        });
+    }
+
+    fn provider_label(&self, instance_id: &str) -> String {
+        self.instances
+            .iter()
+            .find(|instance| instance.id == instance_id)
+            .map(|instance| instance.mark.display_name.clone())
+            .unwrap_or_else(|| instance_id.to_owned())
+    }
+
+    fn action_editable(&self, instance: &InstanceRow, cx: &App) -> bool {
+        let ctx = self.ctx(cx);
+        ctx.editable && !ctx.in_project && self.driver_allowed(&instance.driver)
+    }
+
+    fn update_pending(&self, instance_id: &str) -> bool {
+        self.updates
+            .values()
+            .any(|request| request.instance_id == instance_id)
+    }
+
+    fn auth_pending(&self, instance_id: &str) -> bool {
+        self.auths
+            .values()
+            .any(|request| request.instance_id == instance_id)
+    }
+
+    fn start_update(
+        &mut self,
+        instance_id: &str,
+        expected_action: Option<&UpdateAction>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(instance) = self.instances.iter().find(|row| row.id == instance_id) else {
+            return;
+        };
+        if !self.action_editable(instance, cx)
+            || instance.update_active()
+            || self.update_pending(instance_id)
+            || expected_action
+                .is_some_and(|action| instance.update_action().as_ref() != Some(action))
+        {
+            return;
+        }
+        let batched = expected_action.is_none();
+        let target_version = expected_action.and_then(UpdateAction::target_version);
+        let payload = model::update_payload(&instance.driver, instance_id, target_version);
+        if let Some(token) = self.send(Call::UpdateProvider, payload) {
+            self.updates.insert(
+                token,
+                PendingProviderUpdate {
+                    instance_id: instance_id.to_owned(),
+                    batched,
+                },
+            );
+        } else {
+            self.report_update_failure(
+                &self.provider_label(instance_id),
+                "The provider update command could not be started.",
+                batched,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    fn update_all_candidates(&self) -> Vec<crate::providers::UpdateCandidate> {
+        crate::providers::update_all_candidates(&self.instances)
+            .into_iter()
+            .filter(|candidate| {
+                self.driver_allowed(&candidate.driver)
+                    && !self.update_pending(&candidate.instance_id)
+            })
+            .collect()
+    }
+
+    fn update_all(&mut self, cx: &mut Context<Self>) {
+        let ctx = self.ctx(cx);
+        if !ctx.editable || ctx.in_project || self.update_all {
+            return;
+        }
+        let candidates = self.update_all_candidates();
+        if candidates.is_empty() {
+            return;
+        }
+        self.update_all = true;
+        self.update_all_failures.clear();
+        self.update_all_total = candidates.len();
+        for candidate in candidates {
+            self.start_update(&candidate.instance_id, None, cx);
+        }
+        self.finish_update_all(cx);
+        cx.notify();
+    }
+
+    fn continue_auth(&mut self, instance_id: &str, elicitation_id: &str, cx: &mut Context<Self>) {
+        let Some(instance) = self.instances.iter().find(|row| row.id == instance_id) else {
+            return;
+        };
+        if !self.action_editable(instance, cx) || self.auth_pending(instance_id) {
+            return;
+        }
+        let Some(action) = instance
+            .auth
+            .action
+            .as_ref()
+            .filter(|a| a.elicitation_id == elicitation_id)
+        else {
+            return;
+        };
+        let url = url::Url::parse(&action.url).ok().filter(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+        });
+        let Some(url) = url else {
+            self.toast(
+                cx,
+                "Could not continue authentication",
+                Some("The provider returned an invalid sign-in link.".to_owned()),
+                true,
+            );
+            return;
+        };
+        let payload = model::accept_url_auth_payload(instance_id, elicitation_id);
+        match self.send(Call::AcceptUrlAuth, payload) {
+            Some(token) => {
+                self.auths.insert(
+                    token,
+                    PendingUrlAuth {
+                        instance_id: instance_id.to_owned(),
+                        url,
+                    },
+                );
+            }
+            None => {
+                self.toast(
+                    cx,
+                    "Could not continue authentication",
+                    Some("The authentication request could not be sent.".to_owned()),
+                    true,
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    fn report_update_failure(
+        &mut self,
+        label: &str,
+        message: &str,
+        batched: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if batched {
+            self.update_all_failures.push(format!("{label}: {message}"));
+        } else {
+            self.toast(
+                cx,
+                format!("Could not update {label}"),
+                Some(message.to_owned()),
+                true,
+            );
+        }
+    }
+
+    fn finish_update_all(&mut self, cx: &mut Context<Self>) {
+        if !self.update_all || self.updates.values().any(|request| request.batched) {
+            return;
+        }
+        self.update_all = false;
+        let total = self.update_all_total;
+        let failures = std::mem::take(&mut self.update_all_failures);
+        if failures.is_empty() {
+            self.toast(
+                cx,
+                if total == 1 {
+                    "Provider updated".to_owned()
+                } else {
+                    format!("{total} providers updated")
+                },
+                Some(if total == 1 {
+                    "New sessions will use the updated provider.".to_owned()
+                } else {
+                    "New sessions will use the updated providers.".to_owned()
+                }),
+                false,
+            );
+        } else {
+            let title = if failures.len() < total {
+                format!("{} of {total} provider updates failed", failures.len())
+            } else if total == 1 {
+                "Provider update failed".to_owned()
+            } else {
+                "Provider updates failed".to_owned()
+            };
+            self.toast(cx, title, Some(failures.join("\n")), true);
+        }
+    }
+
+    /// Applies `ServerProviderUpdatedPayload` so an action's final state shows at once.
+    fn apply_provider_snapshot(&mut self, value: &Value, cx: &mut Context<Self>) {
+        let Some(providers) = value.get("providers") else {
+            return;
+        };
+        if let Ok(instances) =
+            crate::providers::instance_rows_from_snapshot(providers, &self.settings)
+        {
+            self.instances = instances;
+            if let Some(selected) = self.selected.as_ref()
+                && !self.instances.iter().any(|row| &row.id == selected)
+            {
+                self.selected = self.instances.first().map(|row| row.id.clone());
+            }
+            cx.notify();
+        }
+    }
+
+    fn refresh_providers(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing.is_some() {
+            return;
+        }
+        self.refreshing = self.send(Call::RefreshProviders, json!({}));
+        cx.notify();
+    }
+
     /// Stores `instance`, showing it at once.
     fn write(&mut self, instance_id: &str, instance: Value, cx: &mut Context<Self>) -> Option<u64> {
         let scope = self.ctx(cx);
@@ -415,8 +681,81 @@ impl ProvidersPanel {
         if matches!(event, CallEvent::Progress(_)) {
             return;
         }
+        if let Some(auth) = self.auths.remove(&token) {
+            match &event {
+                CallEvent::Done(value) => {
+                    if value["accepted"].as_bool() == Some(true) {
+                        if self
+                            .instances
+                            .iter()
+                            .find(|row| row.id == auth.instance_id)
+                            .is_some_and(|row| self.action_editable(row, cx))
+                        {
+                            cx.open_url(auth.url.as_str());
+                            self.refresh_providers(cx);
+                        }
+                    } else {
+                        self.toast(
+                            cx,
+                            "Authentication request expired",
+                            Some(
+                                "Refresh the provider and start the authentication flow again."
+                                    .to_owned(),
+                            ),
+                            false,
+                        );
+                    }
+                }
+                CallEvent::Failed(message) => self.toast(
+                    cx,
+                    "Could not continue authentication",
+                    Some(message.clone()),
+                    true,
+                ),
+                CallEvent::Progress(_) => {}
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(pending) = self.updates.remove(&token) {
+            let label = self.provider_label(&pending.instance_id);
+            let failure = match event {
+                CallEvent::Done(value) => {
+                    self.apply_provider_snapshot(&value, cx);
+                    self.instances
+                        .iter()
+                        .find(|instance| instance.id == pending.instance_id)
+                        .and_then(|instance| instance.update_state.as_ref())
+                        .filter(|update| matches!(update.status.as_str(), "failed" | "unchanged"))
+                        .map(|update| {
+                            update
+                                .message
+                                .clone()
+                                .unwrap_or_else(|| "Provider update did not finish.".to_owned())
+                        })
+                }
+                CallEvent::Failed(message) => Some(message),
+                CallEvent::Progress(_) => None,
+            };
+            if let Some(message) = failure {
+                self.report_update_failure(&label, &message, pending.batched, cx);
+            }
+            self.finish_update_all(cx);
+            cx.notify();
+            return;
+        }
         if self.refreshing == Some(token) {
             self.refreshing = None;
+            match &event {
+                CallEvent::Done(value) => self.apply_provider_snapshot(value, cx),
+                CallEvent::Failed(message) => self.toast(
+                    cx,
+                    "Could not refresh providers",
+                    Some(message.clone()),
+                    true,
+                ),
+                CallEvent::Progress(_) => {}
+            }
             cx.notify();
             return;
         }
@@ -1388,6 +1727,35 @@ impl ProvidersPanel {
             .as_ref()
             .map(|advisory| Self::advisory_chip(advisory, cx));
         let status_color = Self::status_color(instance);
+        let update_control = (editable
+            && self.driver_allowed(&instance.driver)
+            && !instance.update_active()
+            && !self.update_pending(&instance.id))
+        .then(|| instance.update_action())
+        .flatten()
+        .map(|action| {
+            let view = cx.entity();
+            let instance_id = instance.id.clone();
+            icon_button(
+                SharedString::from(format!("provider-row-update-{}", instance.id)),
+                Variant::GhostMuted,
+                true,
+                cx,
+            )
+            .size(px(20.))
+            .tooltip(tooltip(action.label()))
+            .debug_selector({
+                let id = instance.id.clone();
+                move || format!("provider-row-update-{id}")
+            })
+            .child(Icon::new(Icons::CircleArrowUp).size(px(12.)))
+            .on_click(move |_, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.start_update(&instance_id, Some(&action), cx)
+                });
+            })
+            .into_any_element()
+        });
         h_flex()
             .id(SharedString::from(format!("provider-row-{id}")))
             .min_h(px(72.))
@@ -1460,7 +1828,13 @@ impl ProvidersPanel {
                             ),
                     ),
             )
-            .child(control)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .children(update_control)
+                    .child(control),
+            )
             .into_any_element()
     }
 
@@ -1702,6 +2076,98 @@ impl ProvidersPanel {
                 )
                 .into_any_element(),
             );
+        }
+        let action_editable = editable && self.driver_allowed(&instance.driver);
+        let updating = self.update_pending(&instance.id);
+        if action_editable && let Some(action) = instance.update_action() {
+            let active = updating || instance.update_active();
+            let detail = if active {
+                instance
+                    .update_status_line()
+                    .map(|(message, _)| message)
+                    .unwrap_or_else(|| "Starting update".to_owned())
+            } else {
+                instance
+                    .update_status_line()
+                    .map(|(message, _)| message)
+                    .unwrap_or_default()
+            };
+            let view = cx.entity();
+            let instance_id = instance.id.clone();
+            let label = if active {
+                "Updating".to_owned()
+            } else {
+                action.label()
+            };
+            let control = button(
+                SharedString::from(format!("provider-update-{}", instance.id)),
+                Variant::Outline,
+                !active,
+                cx,
+            )
+            .h(px(24.))
+            .px(px(7.))
+            .gap(px(6.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .when(active, |button| {
+                button.child(spinner(12., theme.muted_foreground))
+            })
+            .when(!active, |button| {
+                button.child(Icon::new(Icons::CircleArrowUp).size(px(12.)))
+            })
+            .child(label)
+            .debug_selector({
+                let id = instance.id.clone();
+                move || format!("provider-update-{id}")
+            })
+            .on_click(move |_, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.start_update(&instance_id, Some(&action), cx)
+                });
+            })
+            .into_any_element();
+            identity.push(row("Update", detail, None, control, wide, cx).into_any_element());
+        }
+        if action_editable && let Some(action) = instance.auth.action.clone() {
+            let authenticating = self.auth_pending(&instance.id);
+            let detail = if action.message.is_empty() {
+                action.url.clone()
+            } else {
+                format!("{}\n{}", action.message, action.url)
+            };
+            let view = cx.entity();
+            let instance_id = instance.id.clone();
+            let elicitation_id = action.elicitation_id;
+            let control = button(
+                SharedString::from(format!("provider-auth-{}", instance.id)),
+                Variant::Outline,
+                action_editable && !authenticating,
+                cx,
+            )
+            .h(px(24.))
+            .px(px(7.))
+            .gap(px(6.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .child(Icon::new(Icons::ExternalLink).size(px(12.)))
+            .child(if authenticating {
+                "Continuing…"
+            } else {
+                "Continue authentication"
+            })
+            .debug_selector({
+                let id = instance.id.clone();
+                move || format!("provider-auth-{id}")
+            })
+            .on_click(move |_, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.continue_auth(&instance_id, &elicitation_id, cx)
+                });
+            })
+            .into_any_element();
+            identity
+                .push(row("Authentication", detail, None, control, wide, cx).into_any_element());
         }
         if let Some(reason) = self.enable_lock(instance) {
             identity.push(
@@ -2615,6 +3081,40 @@ impl Render for ProvidersPanel {
         } else {
             "Refresh providers".to_owned()
         };
+        let update_all = {
+            let candidates = self.update_all_candidates();
+            let updating = self.update_all;
+            (editable && (!candidates.is_empty() || updating)).then(|| {
+                let names = candidates
+                    .iter()
+                    .map(|candidate| self.provider_label(&candidate.instance_id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                button(
+                    "provider-update-all",
+                    Variant::GhostMuted,
+                    !updating && editable,
+                    cx,
+                )
+                .h(px(24.))
+                .px(px(7.))
+                .gap(px(6.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .when(!names.is_empty(), |button| {
+                    button.tooltip(tooltip(format!("Update {names}")))
+                })
+                .child(Icon::new(Icons::CircleArrowUp).size(px(14.)))
+                .child(if updating {
+                    "Updating…"
+                } else {
+                    "Update all"
+                })
+                .debug_selector(|| "provider-update-all".to_owned())
+                .on_click(cx.listener(|this, _, _, cx| this.update_all(cx)))
+                .into_any_element()
+            })
+        };
         let refresh = button("provider-refresh", Variant::GhostMuted, !busy, cx)
             .h(px(24.))
             .px(px(7.))
@@ -2622,12 +3122,18 @@ impl Render for ProvidersPanel {
             .text_size(px(12.))
             .line_height(px(16.))
             .tooltip(tooltip("Refresh provider status".to_owned()))
+            .debug_selector(|| "provider-refresh".to_owned())
             .child(Icon::new(Icons::RefreshCw).size(px(14.)))
             .child(refresh_label)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.refreshing = this.send(Call::RefreshProviders, json!({}));
-                cx.notify();
+                this.refresh_providers(cx);
             }));
+        let header_actions = h_flex()
+            .items_center()
+            .gap_1()
+            .children(update_all)
+            .child(refresh)
+            .into_any_element();
         let title = h_flex()
             .items_center()
             .gap_1()
@@ -2664,11 +3170,7 @@ impl Render for ProvidersPanel {
                     .gap_4()
                     .children(notice)
                     .children(limited)
-                    .child(section_with_action(
-                        title,
-                        Some(refresh.into_any_element()),
-                        panes,
-                    )),
+                    .child(section_with_action(title, Some(header_actions), panes)),
             )
             .child(sections)
             .into_any_element()
@@ -2682,6 +3184,152 @@ mod tests {
     use crate::projects::MachineKind;
     use crate::providers::Catalog;
     use crate::settings_labs::{Environment, ScopeData};
+    use gpui::{Entity, VisualTestContext};
+
+    fn environment(id: &str, permission: PermissionState) -> Environment {
+        Environment {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            address: String::new(),
+            display_url: String::new(),
+            machine: MachineKind::Desktop,
+            connected: true,
+            writable: true,
+            permission,
+        }
+    }
+
+    fn scope(permission: PermissionState) -> ScopeData {
+        ScopeData {
+            ready: true,
+            environments: vec![environment("primary", permission)],
+            projects: Vec::new(),
+        }
+    }
+
+    fn open(
+        cx: &mut gpui::TestAppContext,
+        data: ScopeData,
+    ) -> (
+        Entity<ProvidersPanel>,
+        async_channel::Receiver<Action>,
+        &mut VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut scope = ScopeBar::new(window, cx);
+                scope.set_data(data, cx);
+                scope
+            });
+            ProvidersPanel::new(actions, scope, window, cx)
+        });
+        (panel, calls, cx)
+    }
+
+    fn seed(
+        panel: &Entity<ProvidersPanel>,
+        cx: &mut VisualTestContext,
+        providers: Value,
+        settings: Value,
+        managed_policy: Option<Value>,
+    ) {
+        let catalog = Catalog::decode(json!({
+            "providers": providers,
+            "settings": settings,
+            "managedPolicy": managed_policy,
+        }))
+        .expect("provider config");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.settings = settings;
+                panel.instances = catalog.instance_rows();
+                panel.managed_policy = catalog.managed_policy;
+                panel.selected = panel.instances.first().map(|row| row.id.clone());
+                cx.notify();
+            });
+        });
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn expect_call(calls: &async_channel::Receiver<Action>) -> (u64, Call, Value) {
+        match calls.try_recv() {
+            Ok(Action::Call {
+                token,
+                call,
+                payload,
+            }) => (token, call, payload),
+            other => panic!("expected a call, got {other:?}"),
+        }
+    }
+
+    fn notices(
+        panel: &Entity<ProvidersPanel>,
+        cx: &mut VisualTestContext,
+    ) -> async_channel::Receiver<(String, Option<String>, bool)> {
+        let (sender, receiver) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            cx.subscribe(panel, move |_, notice: &Notice, _| {
+                sender
+                    .send_blocking((
+                        notice.title.clone(),
+                        notice.description.clone(),
+                        notice.error,
+                    ))
+                    .ok();
+            })
+            .detach();
+        });
+        receiver
+    }
+
+    fn provider(instance: &str, driver: &str, display_name: &str, advisory: Value) -> Value {
+        json!({
+            "instanceId": instance,
+            "driver": driver,
+            "displayName": display_name,
+            "status": "ready",
+            "enabled": true,
+            "installed": true,
+            "version": "1.0.0",
+            "versionAdvisory": advisory,
+            "models": []
+        })
+    }
+
+    fn behind(command: &str) -> Value {
+        json!({
+            "status": "behind_latest",
+            "latestVersion": "2.0.0",
+            "updateCommand": command,
+            "canUpdate": true
+        })
+    }
+
+    fn updated(instance: &str, driver: &str, display_name: &str, state: Value) -> Value {
+        let mut provider = provider(instance, driver, display_name, behind("npm i -g codex"));
+        provider["updateState"] = state;
+        provider
+    }
 
     #[gpui::test]
     fn writes_check_the_owning_environment_and_managed_fields(cx: &mut gpui::TestAppContext) {
@@ -2761,5 +3409,342 @@ mod tests {
             payload["providerInstanceMutation"]["instance"]["config"]["binaryPath"],
             "/managed/kiro"
         );
+    }
+
+    #[gpui::test]
+    fn update_all_sends_scoped_updates_and_applies_replies(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open(
+            cx,
+            scope(PermissionState::granted(ScopeRequirement::ProvidersManage)),
+        );
+        let settings = json!({"providerInstances": {
+            "codex": {"driver": "codex"},
+            "claudeAgent": {"driver": "claudeAgent"}
+        }});
+        seed(
+            &panel,
+            cx,
+            json!([
+                provider("codex", "codex", "Codex", behind("npm i -g codex")),
+                provider(
+                    "claudeAgent",
+                    "claudeAgent",
+                    "Claude",
+                    behind("npm i -g claude")
+                ),
+            ]),
+            settings,
+            None,
+        );
+        let notices = notices(&panel, cx);
+        draw(cx);
+        click(cx, "provider-update-all");
+
+        let (codex_token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::UpdateProvider);
+        assert_eq!(payload, json!({"provider": "codex", "instanceId": "codex"}));
+        let (claude_token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::UpdateProvider);
+        assert_eq!(
+            payload,
+            json!({"provider": "claudeAgent", "instanceId": "claudeAgent"})
+        );
+        assert_eq!(cx.update(|_, cx| panel.read(cx).updates.len()), 2);
+
+        let codex_done = updated(
+            "codex",
+            "codex",
+            "Codex",
+            json!({"status": "succeeded", "message": "Provider updated."}),
+        );
+        let claude_running = provider(
+            "claudeAgent",
+            "claudeAgent",
+            "Claude",
+            behind("npm i -g claude"),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    codex_token,
+                    CallEvent::Done(json!({"providers": [codex_done, claude_running]})),
+                    cx,
+                );
+            });
+        });
+        assert_eq!(cx.update(|_, cx| panel.read(cx).updates.len()), 1);
+        assert!(cx.update(|_, cx| panel.read(cx).update_all));
+
+        let claude_done = updated(
+            "claudeAgent",
+            "claudeAgent",
+            "Claude",
+            json!({"status": "succeeded", "message": "Provider updated."}),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    claude_token,
+                    CallEvent::Done(json!({"providers": [codex_done, claude_done]})),
+                    cx,
+                );
+            });
+        });
+        assert!(cx.update(|_, cx| panel.read(cx).updates.is_empty()));
+        assert!(!cx.update(|_, cx| panel.read(cx).update_all));
+        let (title, _, error) = notices.try_recv().expect("summary toast");
+        assert_eq!(title, "2 providers updated");
+        assert!(!error);
+    }
+
+    #[gpui::test]
+    fn update_all_counts_only_its_own_requests(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open(
+            cx,
+            scope(PermissionState::granted(ScopeRequirement::ProvidersManage)),
+        );
+        seed(
+            &panel,
+            cx,
+            json!([
+                provider("codex", "codex", "Codex", behind("npm i -g codex")),
+                provider(
+                    "claudeAgent",
+                    "claudeAgent",
+                    "Claude",
+                    behind("npm i -g claude")
+                ),
+            ]),
+            json!({"providerInstances": {
+                "codex": {"driver": "codex"},
+                "claudeAgent": {"driver": "claudeAgent"},
+            }}),
+            None,
+        );
+        let notices = notices(&panel, cx);
+        click(cx, "provider-update-codex");
+        let (single, _, _) = expect_call(&calls);
+        click(cx, "provider-update-all");
+        let (batch, _, payload) = expect_call(&calls);
+        assert_eq!(payload["instanceId"], "claudeAgent");
+        assert!(calls.try_recv().is_err());
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(batch, CallEvent::Failed("Batch failure".to_owned()), cx);
+            });
+        });
+        assert!(!cx.update(|_, cx| panel.read(cx).update_all));
+        assert!(cx.update(|_, cx| panel.read(cx).update_pending("codex")));
+        let (title, details, error) = notices.try_recv().expect("update-all result");
+        assert_eq!(title, "Provider update failed");
+        assert_eq!(details.as_deref(), Some("Claude: Batch failure"));
+        assert!(error);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(single, CallEvent::Failed("Single failure".to_owned()), cx);
+            });
+        });
+        let (title, details, error) = notices.try_recv().expect("individual result");
+        assert_eq!(title, "Could not update Codex");
+        assert_eq!(details.as_deref(), Some("Single failure"));
+        assert!(error);
+    }
+
+    #[gpui::test]
+    fn editor_updates_show_errors_and_recommended_installs(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open(
+            cx,
+            scope(PermissionState::granted(ScopeRequirement::ProvidersManage)),
+        );
+        seed(
+            &panel,
+            cx,
+            json!([provider(
+                "codex",
+                "codex",
+                "Codex",
+                behind("npm i -g codex")
+            )]),
+            json!({"providerInstances": {"codex": {"driver": "codex"}}}),
+            None,
+        );
+        let notices = notices(&panel, cx);
+        click(cx, "provider-update-codex");
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::UpdateProvider);
+        assert_eq!(payload, json!({"provider": "codex", "instanceId": "codex"}));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Failed("npm exploded".to_owned()), cx);
+            });
+        });
+        let (title, description, error) = notices.try_recv().expect("error toast");
+        assert_eq!(title, "Could not update Codex");
+        assert_eq!(description.as_deref(), Some("npm exploded"));
+        assert!(error);
+
+        let mut recommended = provider(
+            "codex",
+            "codex",
+            "Codex",
+            json!({
+                "status": "behind_latest",
+                "latestVersion": "2.0.0",
+                "canUpdate": true,
+                "canInstallVersion": true
+            }),
+        );
+        recommended["compatibilityAdvisory"] = json!({
+            "status": "broken",
+            "message": "Use v1.5.0 for full support.",
+            "recommendedVersion": "1.5.0"
+        });
+        seed(
+            &panel,
+            cx,
+            json!([recommended]),
+            json!({"providerInstances": {"codex": {"driver": "codex"}}}),
+            None,
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("provider-update-codex").is_some());
+        click(cx, "provider-update-codex");
+        let (_, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::UpdateProvider);
+        assert_eq!(
+            payload,
+            json!({
+                "provider": "codex",
+                "instanceId": "codex",
+                "targetVersion": "1.5.0"
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn continue_authentication_sends_consent_and_refreshes(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open(
+            cx,
+            scope(PermissionState::granted(ScopeRequirement::ProvidersManage)),
+        );
+        let mut acp = provider(
+            "acpRegistry_antigravity",
+            "acpRegistry",
+            "Antigravity",
+            json!({"status": "unknown"}),
+        );
+        acp["auth"] = json!({
+            "status": "unauthenticated",
+            "action": {
+                "elicitationId": "google-login-1",
+                "url": "https://accounts.google.com/login",
+                "message": "Continue with Google"
+            }
+        });
+        seed(
+            &panel,
+            cx,
+            json!([acp]),
+            json!({"providerInstances": {
+                "acpRegistry_antigravity": {"driver": "acpRegistry", "enabled": true}
+            }}),
+            None,
+        );
+        let notices = notices(&panel, cx);
+        draw(cx);
+        assert!(
+            cx.debug_bounds("provider-auth-acpRegistry_antigravity")
+                .is_some()
+        );
+        click(cx, "provider-auth-acpRegistry_antigravity");
+        assert!(
+            cx.opened_url().is_none(),
+            "browser waits for server consent"
+        );
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::AcceptUrlAuth);
+        assert_eq!(
+            payload,
+            json!({
+                "instanceId": "acpRegistry_antigravity",
+                "elicitationId": "google-login-1"
+            })
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(json!({"accepted": false})), cx);
+            });
+        });
+        let (title, _, error) = notices.try_recv().expect("expired notice");
+        assert_eq!(title, "Authentication request expired");
+        assert!(!error);
+
+        assert!(
+            cx.opened_url().is_none(),
+            "expired requests do not open the browser"
+        );
+        click(cx, "provider-auth-acpRegistry_antigravity");
+        let (token, call, _) = expect_call(&calls);
+        assert_eq!(call, Call::AcceptUrlAuth);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(json!({"accepted": true})), cx);
+            });
+        });
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://accounts.google.com/login")
+        );
+        let (_, call, _) = expect_call(&calls);
+        assert_eq!(call, Call::RefreshProviders);
+        assert!(cx.update(|_, cx| panel.read(cx).refreshing.is_some()));
+    }
+
+    #[gpui::test]
+    fn managed_policy_and_permissions_hide_update_actions(cx: &mut gpui::TestAppContext) {
+        let (panel, _calls, cx) = open(
+            cx,
+            scope(PermissionState::granted(ScopeRequirement::ProvidersManage)),
+        );
+        seed(
+            &panel,
+            cx,
+            json!([provider(
+                "claudeAgent",
+                "claudeAgent",
+                "Claude",
+                behind("npm i -g claude")
+            )]),
+            json!({"providerInstances": {"claudeAgent": {"driver": "claudeAgent"}}}),
+            Some(json!({
+                "organization": "Example",
+                "limits": {"providers": {"allowedDrivers": ["codex"]}}
+            })),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("provider-update-all").is_none());
+        assert!(cx.debug_bounds("provider-update-claudeAgent").is_none());
+
+        let (panel, _calls, cx) = open(
+            cx,
+            scope(PermissionState::granted(ScopeRequirement::SettingsWrite)),
+        );
+        seed(
+            &panel,
+            cx,
+            json!([provider(
+                "codex",
+                "codex",
+                "Codex",
+                behind("npm i -g codex")
+            )]),
+            json!({"providerInstances": {"codex": {"driver": "codex"}}}),
+            None,
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("provider-update-all").is_none());
+        assert!(cx.debug_bounds("provider-update-codex").is_none());
     }
 }
