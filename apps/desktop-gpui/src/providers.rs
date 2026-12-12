@@ -314,7 +314,7 @@ struct Settings {
     usage_price_overrides: Option<BTreeMap<String, Price>>,
     #[serde(default, deserialize_with = "lenient_option")]
     usage_model_aliases: Option<BTreeMap<String, String>>,
-    /// The Labs tab's environment-wide flags (contracts settings.ts:1329, 1355, 1360).
+    /// The Labs tab's environment-wide flags (contracts settings.ts).
     #[serde(default)]
     simlock_device_hosts_enabled: bool,
     #[serde(default)]
@@ -714,15 +714,20 @@ impl Catalog {
             guest_sharing: self.settings.guest_sharing_enabled,
             linked_environments: self.settings.linked_environments_enabled,
             simlock_hosts: self.settings.simlock_device_hosts_enabled,
+            mcp_gateway: self.tools.mcp_gateway_enabled,
             workflows: self.settings.workflows_enabled,
             fast_worktree_checkout: self.settings.fast_worktree_checkout,
             fast_worktree_checkout_supported: self.fast_worktree_checkout_supported,
+            managed_organization: self
+                .managed_policy
+                .as_ref()
+                .map(|policy| policy.organization.clone()),
             locked: crate::settings_labs::ServerKey::ALL
                 .into_iter()
                 .filter(|key| {
-                    self.managed_policy.as_ref().is_some_and(|policy| {
-                        policy.locked_settings.iter().any(|name| name == key.wire())
-                    })
+                    self.managed_policy
+                        .as_ref()
+                        .is_some_and(|policy| policy.locks(key.wire()))
                 })
                 .collect(),
         }
@@ -2133,6 +2138,28 @@ mod tests {
         let legacy = catalog(vec![], json!({})).labs_flags();
         assert!(!legacy.fast_worktree_checkout_supported);
         assert!(!legacy.get(ServerKey::Workflows));
+    }
+
+    #[test]
+    fn labs_reads_the_mcp_gateway_switch_and_its_managed_lock() {
+        use crate::settings_labs::ServerKey;
+
+        let config = Catalog::decode(json!({
+            "settings": {"mcpGatewayEnabled": true},
+            "managedPolicy": {
+                "organization": "Example",
+                "lockedSettings": ["mcpGatewayEnabled"]
+            }
+        }))
+        .unwrap();
+        let flags = config.labs_flags();
+        assert!(flags.get(ServerKey::McpGateway));
+        assert!(flags.locked.contains(&ServerKey::McpGateway));
+        assert_eq!(flags.managed_organization.as_deref(), Some("Example"));
+
+        let legacy = catalog(vec![], json!({})).labs_flags();
+        assert!(!legacy.get(ServerKey::McpGateway));
+        assert!(!legacy.locked.contains(&ServerKey::McpGateway));
     }
 
     #[test]
