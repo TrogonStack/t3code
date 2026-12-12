@@ -66,7 +66,7 @@ it("pins the project conversation first and offers snooze on an ordinary thread 
   await userEvent.hover(row);
   const settle = row.getByRole("button", { name: "Settle thread" }).element();
   const label = settle.parentElement?.previousElementSibling;
-  expect(label && getComputedStyle(label).pointerEvents).toBe("none");
+  await expect.poll(() => label && getComputedStyle(label).pointerEvents).toBe("none");
   for (const name of ["Settle thread", "Snooze thread"]) {
     expect(row.getByRole("button", { name }).element().getBoundingClientRect().height).toBe(24);
   }
