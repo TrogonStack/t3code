@@ -197,6 +197,7 @@ pub enum Call {
     GetConfig,
     GetTraceDiagnostics,
     GetSandboxInventory,
+    SubscribeAuthAccess,
     SandboxesList,
     SandboxesCreate,
     ListIgnoredFiles,
@@ -296,6 +297,7 @@ impl Call {
             Self::GetConfig => "load the server settings",
             Self::GetTraceDiagnostics => "load trace diagnostics",
             Self::GetSandboxInventory => "load sandbox inventory",
+            Self::SubscribeAuthAccess => "load authorized clients",
             Self::SandboxesList => "load E2B sandboxes",
             Self::SandboxesCreate => "create an E2B sandbox",
             Self::ListIgnoredFiles => "list the ignored files",
@@ -385,6 +387,9 @@ impl Call {
             }
             Self::GetSandboxInventory => {
                 session.request::<crate::rpc::ServerGetSandboxInventory>(payload)
+            }
+            Self::SubscribeAuthAccess => {
+                session.request::<crate::rpc::SubscribeAuthAccess>(payload)
             }
             Self::SandboxesList => session.request::<SandboxesList>(payload),
             Self::SandboxesCreate => session.request::<SandboxesCreate>(payload),

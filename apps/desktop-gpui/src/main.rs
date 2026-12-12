@@ -44,6 +44,7 @@ mod secret_store;
 mod send;
 mod server;
 mod settings;
+mod settings_access;
 mod settings_appearance;
 mod settings_archive;
 mod settings_broker_sandboxes;
