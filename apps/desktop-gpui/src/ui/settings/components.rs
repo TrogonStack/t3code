@@ -394,6 +394,7 @@ pub(super) fn info_tip(
     let hovered_tip = tip.clone();
     div()
         .id(key)
+        .debug_selector(|| id.to_owned())
         .track_focus(&handle)
         .relative()
         .size(px(20.))
@@ -467,6 +468,7 @@ pub(super) fn reset_button_labeled(
     let (hovered_tip, clicked_tip) = (tip.clone(), tip.clone());
     div()
         .id(key)
+        .debug_selector(|| id.to_owned())
         .track_focus(&handle)
         .relative()
         .size(px(20.))
@@ -594,6 +596,7 @@ pub(super) struct SelectTrigger {
     leading: Option<AnyElement>,
     content: Option<AnyElement>,
     auto_width: bool,
+    debug_id: Option<&'static str>,
 }
 
 impl SelectTrigger {
@@ -606,6 +609,11 @@ impl SelectTrigger {
     /// `w-auto`: the trigger is as wide as its label instead of `width`.
     pub(super) fn auto_width(mut self) -> Self {
         self.auto_width = true;
+        self
+    }
+
+    pub(super) fn debug_id(mut self, id: &'static str) -> Self {
+        self.debug_id = Some(id);
         self
     }
 
@@ -633,6 +641,7 @@ impl SelectTrigger {
             leading: None,
             content: None,
             auto_width: false,
+            debug_id: None,
         }
     }
 }
@@ -666,6 +675,7 @@ impl RenderOnce for SelectTrigger {
             theme.background
         };
         let on_key = self.on_key;
+        let debug_id = self.debug_id;
         // `focus-visible:border-ring focus-visible:ring-[3px] ring-ring/24 ring-inset`, and
         // `shadow-none` while focused or pressed.
         let focus_visible = !self.open && focus_visible(&self.handle, window);
@@ -688,7 +698,7 @@ impl RenderOnce for SelectTrigger {
                 inset: false,
             }]
         };
-        h_flex()
+        let trigger = h_flex()
             .id(self.id)
             .track_focus(&self.handle)
             .when(!self.auto_width, |trigger| trigger.w(px(self.width)))
@@ -728,7 +738,11 @@ impl RenderOnce for SelectTrigger {
                     .opacity(0.7)
                     .text_color(theme.muted_foreground)
                     .child(Icon::new(Icons::ChevronDown).size(px(14.))),
-            )
+            );
+        match debug_id {
+            Some(id) => trigger.debug_selector(|| id.to_owned()),
+            None => trigger,
+        }
     }
 }
 
@@ -751,13 +765,21 @@ pub(super) struct Menu {
 }
 
 pub(super) fn select_menu(menu: &Menu, cx: &App) -> gpui::Div {
-    menu_items(menu, false, cx)
+    menu_items(menu, false, None, cx)
+}
+
+pub(super) fn select_menu_with_disabled(
+    menu: &Menu,
+    disabled: Option<usize>,
+    cx: &App,
+) -> gpui::Div {
+    menu_items(menu, false, disabled, cx)
 }
 
 /// `select_menu` with a trailing check on the chosen item (the send shortcut items,
 /// SettingsPanels.tsx Chat tab).
 pub(super) fn select_menu_checked(menu: &Menu, cx: &App) -> gpui::Div {
-    menu_items(menu, true, cx)
+    menu_items(menu, true, None, cx)
 }
 
 /// The shell shared by the select popup and the Thread details menu: `rounded-lg border p-1`
@@ -785,7 +807,7 @@ pub(super) fn popup_shell(width: f32, cx: &App) -> gpui::Div {
         }])
 }
 
-fn menu_items(menu: &Menu, check: bool, cx: &App) -> gpui::Div {
+fn menu_items(menu: &Menu, check: bool, disabled: Option<usize>, cx: &App) -> gpui::Div {
     let Menu {
         id,
         labels,
@@ -865,6 +887,7 @@ fn menu_items(menu: &Menu, check: bool, cx: &App) -> gpui::Div {
         items.push(
             div()
                 .id((id, index))
+                .debug_selector(|| format!("{id}-{index}"))
                 .min_h(px(28.))
                 .flex()
                 .items_center()
@@ -872,17 +895,20 @@ fn menu_items(menu: &Menu, check: bool, cx: &App) -> gpui::Div {
                 .py_1()
                 .rounded(px(4.))
                 .text_sm()
-                .cursor_pointer()
                 .when(index == selected, |item| item.bg(chosen))
-                .when(index == highlighted, |item| {
+                .when(index == highlighted && disabled != Some(index), |item| {
                     item.bg(accent).text_color(accent_foreground)
                 })
-                .on_hover(move |entered, _, cx| {
-                    if *entered {
-                        hover(index, cx);
-                    }
+                .when(disabled == Some(index), |item| item.opacity(0.5))
+                .when(disabled != Some(index), |item| {
+                    item.cursor_pointer()
+                        .on_hover(move |entered, _, cx| {
+                            if *entered {
+                                hover(index, cx);
+                            }
+                        })
+                        .on_click(move |_, window, cx| pick(index, window, cx))
                 })
-                .on_click(move |_, window, cx| pick(index, window, cx))
                 .when(check, |item| item.justify_between().gap_4())
                 .child(content)
                 .when(check && index == selected, |item| {
