@@ -17,6 +17,7 @@ import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { preloadThreadTerminalDrawer } from "../PersistentThreadTerminals";
+import { ShortcutHint } from "../ShortcutHint";
 
 /** Matches the right inset of `ThreadPanelHeaderControl`. */
 const THREAD_PANEL_HEADER_INSET_PX = 12;
@@ -72,6 +73,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       size="sm"
     >
       <SquareMenuIcon className="size-4" />
+      <ShortcutHint command="threadPanel.toggle" />
     </Toggle>
   );
   const threadPanelControl = (
@@ -122,6 +124,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
             disabled={!terminalAvailable}
           >
             <PanelBottomIcon className="size-4" />
+            <ShortcutHint command="terminal.toggle" />
           </Toggle>
         </SharedTooltipTrigger>
       ) : null}
@@ -160,6 +163,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
             disabled={!rightPanelAvailable}
           >
             <PanelRightIcon className="size-4" />
+            <ShortcutHint command="rightPanel.toggle" />
           </Toggle>
         </SharedTooltipTrigger>
       ) : null}
@@ -195,6 +199,7 @@ export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl
           size="sm"
         >
           {maximized ? <Minimize2Icon className="size-4" /> : <Maximize2Icon className="size-4" />}
+          <ShortcutHint command="rightPanel.toggleMaximized" />
         </Toggle>
       }
       label={tooltipLabel}

@@ -1,6 +1,6 @@
 # Keybindings
 
-Customize keyboard shortcuts in **Settings → Keybindings** on web and desktop. That page lists every available command ID and default binding.
+Customize keyboard shortcuts in **Settings → Keybindings** on web and desktop. That page lists every available command ID and default binding. Press `mod+/` anywhere outside a terminal to show each control's shortcut next to it; press it again or `Esc` to hide them.
 
 To free a default shortcut, choose **Unassign** from its row menu (**Reset to default** restores it).
 

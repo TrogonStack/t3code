@@ -12,6 +12,11 @@ import { toggleThemeEditorForTheme } from "../components/settings/themeEditorSto
 import { toastManager } from "../components/ui/toast";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
 import { m } from "../i18n/messages";
+import {
+  setShortcutHintsVisible,
+  toggleShortcutHints,
+  useShortcutHintsStore,
+} from "../shortcutHintsStore";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -60,6 +65,8 @@ export function installCommandPaletteCommands(
       onKeyDown: (event) => {
         if (event.key !== "Escape") return false;
         const { open, mode } = useCommandPaletteStore.getState();
+        // Hiding hints must not swallow Escape, so popovers and dialogs still close on the same press.
+        if (!open && useShortcutHintsStore.getState().visible) setShortcutHintsVisible(false);
         if (!open || mode === "command") return false;
         consume(event);
         if (event.repeat) return;
@@ -105,6 +112,12 @@ export function installCommandPaletteCommands(
         if (event.repeat) return;
         const { theme, themeHalves, resolvedTheme } = getThemeSnapshot();
         toggleThemeEditorForTheme({ theme, themeHalves, initialAppearance: resolvedTheme });
+      },
+      "shortcuts.toggle": (event) => {
+        consume(event);
+        if (event.repeat) return;
+        dispatchCommandPalette({ _tag: "SetOpen", open: false });
+        toggleShortcutHints();
       },
       "usage.open": (event) => {
         consume(event);

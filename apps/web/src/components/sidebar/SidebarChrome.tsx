@@ -45,6 +45,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { ShortcutHint } from "../ShortcutHint";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
@@ -167,6 +168,7 @@ function HistoryNavigationButton({
       side="bottom"
     >
       <Icon className="size-3.5" />
+      <ShortcutHint command={direction === "back" ? "navigation.back" : "navigation.forward"} />
     </SharedTooltipTrigger>
   );
 }

@@ -28,6 +28,7 @@ import {
   SelectValue,
 } from "./ui/select";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { ShortcutHint } from "./ShortcutHint";
 
 interface BranchToolbarEnvironmentSelectorProps {
   autoEnvironmentLabel?: string | undefined;
@@ -144,6 +145,7 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
         <ComposerContextLabel>
           <SelectValue />
         </ComposerContextLabel>
+        <ShortcutHint command="composer.host" />
       </SharedTooltipTrigger>
       <SelectPopup
         alignItemWithTrigger={false}
