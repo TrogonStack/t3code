@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[features]
+default = []
+headless-screenshots = ["gpui_platform/test-support"]
+
 [dependencies]
 alacritty_terminal = "=0.26.0"
 async-channel = "2.5.0"
@@ -62,6 +66,9 @@ typify = "0.10.0-alpha.3"
 
 [patch.crates-io]
 gpui-pre-bench-metrics = { path = "test-support/gpui-pre-bench-metrics" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7.0"

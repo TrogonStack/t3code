@@ -22,6 +22,8 @@ mod environment_state;
 mod environments;
 mod favicon;
 mod git_actions;
+#[cfg(all(test, feature = "headless-screenshots"))]
+mod headless_screenshots;
 mod history;
 mod keybinding_rules;
 mod keybindings;

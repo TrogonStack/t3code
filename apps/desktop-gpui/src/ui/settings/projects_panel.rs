@@ -1478,7 +1478,8 @@ mod tests {
                         "id": "linked-build",
                         "name": "Linked Build",
                         "command": "make linked",
-                        "icon": "build"
+                        "icon": "build",
+                        "runOnSettle": false
                     }]
                 },
                 "p-linked-other": {
@@ -1488,6 +1489,32 @@ mod tests {
                         "command": "lint linked",
                         "icon": "lint",
                         "runOnSettle": true
+                    }]
+                }
+            }
+        })
+    }
+
+    #[cfg(feature = "headless-screenshots")]
+    fn screenshot_linked_config_json() -> serde_json::Value {
+        json!({
+            "defaultProjectScripts": [],
+            "projectSettingsOverrides": {
+                "p-linked-target": {
+                    "defaultProjectScripts": [{
+                        "id": "linked-build",
+                        "name": "Linked Build",
+                        "command": "make linked",
+                        "icon": "build"
+                    }]
+                },
+                "p-linked-other": {
+                    "defaultProjectScripts": [{
+                        "id": "linked-build",
+                        "name": "Linked Build",
+                        "command": "make linked",
+                        "icon": "build",
+                        "runOnSettle": false
                     }]
                 }
             }
@@ -1523,85 +1550,103 @@ mod tests {
             let scope = cx.new(|cx| ScopeBar::new(window, cx));
             ProjectsPanel::new(actions.clone(), scope, window, cx)
         });
+        cx.update(|_, cx| {
+            configure_linked_panel(
+                &panel,
+                cx,
+                environment_id,
+                project_key,
+                permission,
+                connected,
+            );
+        });
+        (panel, primary_calls, linked_calls, cx)
+    }
+
+    fn configure_linked_panel(
+        panel: &Entity<ProjectsPanel>,
+        cx: &mut gpui::App,
+        environment_id: &str,
+        project_key: &str,
+        permission: PermissionState,
+        connected: bool,
+    ) {
         let primary = entry();
         let mut linked = linked_entry();
         linked.logical_key = Some(project_key.to_owned());
-        cx.update(|_, cx| {
-            panel.update(cx, |panel, cx| {
-                panel.set_data(
-                    ProjectsData {
-                        live: vec![primary.clone()],
-                        archived: Vec::new(),
-                        can_organize: true,
-                        environment: "Primary".to_owned(),
-                        environment_id: "primary".to_owned(),
-                        machine: MachineKind::Desktop,
-                        thread_projects: Vec::new(),
-                        config: config(),
-                        catalog: None,
-                        keybindings: Keybindings::default(),
-                        environment_projects: HashMap::from([
-                            ("primary".to_owned(), vec![primary.clone()]),
-                            (environment_id.to_owned(), vec![linked.clone()]),
-                        ]),
-                    },
-                    cx,
-                );
-            });
-            let scope = panel.read(cx).scope.clone();
-            scope.update(cx, |scope, cx| {
-                scope.set_data(
-                    ScopeData {
-                        ready: true,
-                        environments: vec![
-                            Environment {
-                                id: "primary".to_owned(),
-                                label: "Primary".to_owned(),
-                                address: String::new(),
-                                display_url: String::new(),
-                                machine: MachineKind::Desktop,
-                                connected: true,
-                                writable: true,
-                                permission: PermissionState::granted(
-                                    crate::permissions::ScopeRequirement::SettingsWrite,
-                                ),
-                            },
-                            Environment {
-                                id: environment_id.to_owned(),
-                                label: "Linked".to_owned(),
-                                address: String::new(),
-                                display_url: String::new(),
-                                machine: MachineKind::Laptop,
-                                connected,
-                                writable: false,
-                                permission,
-                            },
-                        ],
-                        projects: vec![crate::settings_labs::Project {
-                            key: project_key.to_owned(),
-                            name: "Repo".to_owned(),
-                            root: "/work/target".to_owned(),
-                            icon: ProjectIcon::for_title("Repo"),
-                            archived: false,
-                            environments: if project_key == "repo" {
-                                vec!["primary".to_owned(), environment_id.to_owned()]
-                            } else {
-                                vec![environment_id.to_owned()]
-                            },
-                        }],
-                    },
-                    cx,
-                );
-                scope.set_search_for_test(
-                    ScopeSearch {
-                        project: Some(project_key.to_owned()),
-                        machine: Some(environment_id.to_owned()),
-                    },
-                    cx,
-                );
-            });
+        panel.update(cx, |panel, cx| {
+            panel.set_data(
+                ProjectsData {
+                    live: vec![primary.clone()],
+                    archived: Vec::new(),
+                    can_organize: true,
+                    environment: "Primary".to_owned(),
+                    environment_id: "primary".to_owned(),
+                    machine: MachineKind::Desktop,
+                    thread_projects: Vec::new(),
+                    config: config(),
+                    catalog: None,
+                    keybindings: Keybindings::default(),
+                    environment_projects: HashMap::from([
+                        ("primary".to_owned(), vec![primary.clone()]),
+                        (environment_id.to_owned(), vec![linked.clone()]),
+                    ]),
+                },
+                cx,
+            );
         });
-        (panel, primary_calls, linked_calls, cx)
+        let scope = panel.read(cx).scope.clone();
+        scope.update(cx, |scope, cx| {
+            scope.set_data(
+                ScopeData {
+                    ready: true,
+                    environments: vec![
+                        Environment {
+                            id: "primary".to_owned(),
+                            label: "Primary".to_owned(),
+                            address: String::new(),
+                            display_url: String::new(),
+                            machine: MachineKind::Desktop,
+                            connected: true,
+                            writable: true,
+                            permission: PermissionState::granted(
+                                crate::permissions::ScopeRequirement::SettingsWrite,
+                            ),
+                        },
+                        Environment {
+                            id: environment_id.to_owned(),
+                            label: "Linked".to_owned(),
+                            address: String::new(),
+                            display_url: String::new(),
+                            machine: MachineKind::Laptop,
+                            connected,
+                            writable: false,
+                            permission,
+                        },
+                    ],
+                    projects: vec![crate::settings_labs::Project {
+                        key: project_key.to_owned(),
+                        name: "Repo".to_owned(),
+                        root: "/work/target".to_owned(),
+                        icon: ProjectIcon::for_title("Repo"),
+                        archived: false,
+                        environments: if project_key == "repo" {
+                            vec!["primary".to_owned(), environment_id.to_owned()]
+                        } else {
+                            vec![environment_id.to_owned()]
+                        },
+                    }],
+                },
+                cx,
+            );
+            scope.set_search_for_test(
+                ScopeSearch {
+                    project: Some(project_key.to_owned()),
+                    machine: Some(environment_id.to_owned()),
+                },
+                cx,
+            );
+        });
     }
 
     fn expect_call(calls: &async_channel::Receiver<Action>, call: Call) -> (u64, Value) {
@@ -1805,36 +1850,29 @@ mod tests {
         assert!(cx.update(|_, cx| panel.read(cx).editor.is_none()));
     }
 
-    #[gpui::test]
-    fn linked_import_reads_the_linked_root_and_writes_only_the_linked_overrides(
-        cx: &mut gpui::TestAppContext,
+    fn linked_import_flow(
+        panel: &Entity<ProjectsPanel>,
+        primary_calls: &async_channel::Receiver<Action>,
+        linked_calls: &async_channel::Receiver<Action>,
+        cx: &mut gpui::VisualTestContext,
+        linked_config: serde_json::Value,
+        other_first_id: &str,
+        other_run_on_settle: Option<bool>,
+        mut capture: impl FnMut(&str),
     ) {
-        let environment_id = "linked-import";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
-            cx,
-            environment_id,
-            "linked-only",
-            grants(&["orchestration:read", "settings:write"]),
-            true,
-        );
         draw(cx);
-        let (config_token, payload) = expect_call(&linked_calls, Call::GetConfig);
+        let (config_token, payload) = expect_call(linked_calls, Call::GetConfig);
         assert_eq!(payload, json!({}));
-        answer(
-            &panel,
-            cx,
-            config_token,
-            json!({"settings": linked_config_json()}),
-        );
+        answer(panel, cx, config_token, json!({"settings": linked_config}));
         draw(cx);
 
-        let (read_token, payload) = expect_call(&linked_calls, Call::ReadFile);
+        let (read_token, payload) = expect_call(linked_calls, Call::ReadFile);
         assert_eq!(
             payload,
             json!({"cwd": "/srv/repo", "relativePath": "t3.json", "allowMissing": true})
         );
         answer(
-            &panel,
+            panel,
             cx,
             read_token,
             json!({"exists": true, "contents": r#"{
@@ -1844,9 +1882,12 @@ mod tests {
         draw(cx);
         assert!(cx.update(|_, cx| panel.read(cx).can_import_scripts(cx)));
         click(cx, "project-action-import");
+        assert!(cx.debug_bounds("project-action-import-item-0").is_some());
+        capture("projects-import-menu-open");
+
         click(cx, "project-action-import-item-0");
 
-        let (_, payload) = expect_call(&linked_calls, Call::UpdateSettings);
+        let (save_token, payload) = expect_call(linked_calls, Call::UpdateSettings);
         assert!(primary_calls.try_recv().is_err(), "no primary write");
         let overrides = payload["patch"]["projectSettingsOverrides"]
             .as_object()
@@ -1863,10 +1904,102 @@ mod tests {
         assert_eq!(target[1]["icon"], "debug");
         assert_eq!(target[1]["closeOnSuccess"], true);
         assert_eq!(other.len(), 2);
-        assert_eq!(other[0]["id"], "linked-lint");
-        assert_eq!(other[0]["runOnSettle"], true);
+        assert_eq!(other[0]["id"], other_first_id);
+        assert_eq!(
+            other[0].get("runOnSettle").and_then(Value::as_bool),
+            other_run_on_settle
+        );
         assert_eq!(other[1], target[1]);
+
+        answer(panel, cx, save_token, json!({}));
+        draw(cx);
+        capture("projects-import-after-import");
+    }
+
+    #[gpui::test]
+    fn linked_import_reads_the_linked_root_and_writes_only_the_linked_overrides(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let environment_id = "linked-import";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "linked-only",
+            grants(&["orchestration:read", "settings:write"]),
+            true,
+        );
+        linked_import_flow(
+            &panel,
+            &primary_calls,
+            &linked_calls,
+            cx,
+            linked_config_json(),
+            "linked-lint",
+            Some(true),
+            |_| {},
+        );
         crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[cfg(feature = "headless-screenshots")]
+    #[test]
+    fn linked_import_captures_menu_and_saved_action() {
+        use gpui::AppContext as _;
+
+        let Some(output_dir) = crate::headless_screenshots::output_dir() else {
+            return;
+        };
+        let environment_id = "linked-screenshot";
+        let (actions, primary_calls) = async_channel::unbounded();
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(environment_id, Some(linked_actions));
+
+        let panel = Rc::new(std::cell::RefCell::new(None));
+        let panel_in_window = panel.clone();
+        let mut harness = crate::headless_screenshots::HeadlessHarness::new(
+            output_dir,
+            gpui::size(gpui::px(1200.), gpui::px(900.)),
+            move |window, cx| {
+                let scope = cx.new(|cx| ScopeBar::new(window, cx));
+                let view = cx.new(|cx| ProjectsPanel::new(actions.clone(), scope, window, cx));
+                configure_linked_panel(
+                    &view,
+                    cx,
+                    environment_id,
+                    "linked-only",
+                    grants(&["orchestration:read", "settings:write"]),
+                    true,
+                );
+                *panel_in_window.borrow_mut() = Some(view.clone());
+                view
+            },
+        );
+        let panel = panel.borrow_mut().take().expect("headless Projects panel");
+        let (mut cx, mut capture) = harness.visual_and_capture();
+        let mut paths = Vec::new();
+        linked_import_flow(
+            &panel,
+            &primary_calls,
+            &linked_calls,
+            &mut cx,
+            screenshot_linked_config_json(),
+            "linked-build",
+            None,
+            |name| paths.push(capture.capture(name)),
+        );
+        drop(capture);
+        drop(cx);
+        crate::environments::set_sender_for_test(environment_id, None);
+
+        assert_eq!(paths.len(), 2);
+        for path in paths {
+            assert!(
+                path.metadata().is_ok_and(|metadata| metadata.len() > 0),
+                "missing screenshot: {}",
+                path.display()
+            );
+            println!("HEADLESS_SCREENSHOT={}", path.display());
+        }
     }
 
     #[gpui::test]
