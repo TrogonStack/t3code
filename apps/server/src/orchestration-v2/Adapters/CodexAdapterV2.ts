@@ -3479,6 +3479,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Effect.timeout("10 seconds"),
         );
 
+        const listLiveBackgroundTerminalIds = Effect.fn(
+          "CodexAdapterV2.listLiveBackgroundTerminalIds",
+        )(function* (nativeThreadId: string) {
+          const liveProcessIds = new Set<string>();
+          let cursor: string | null = null;
+          while (true) {
+            const response: unknown = yield* client.raw.request("thread/backgroundTerminals/list", {
+              threadId: nativeThreadId,
+              ...(cursor === null ? {} : { cursor }),
+            });
+            const page: CodexBackgroundTerminalsListPage =
+              yield* decodeCodexBackgroundTerminalsListResponse(response);
+            for (const terminal of page.data) liveProcessIds.add(terminal.processId);
+            if (page.nextCursor === null) return liveProcessIds;
+            cursor = page.nextCursor;
+          }
+        });
+
         /**
          * Codex can end a turn without item/completed for a command whose shell already
          * exited (openai/codex#53488). Only a live background terminal keeps a command
@@ -3486,22 +3504,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
          */
         const settleExitedCommandItems = Effect.fn("CodexAdapterV2.settleExitedCommandItems")(
           function* (nativeThreadId: string, nativeTurnId: string) {
-            const liveProcessIds = new Set<string>();
-            let cursor: string | null = null;
-            while (true) {
-              const response: unknown = yield* client.raw.request(
-                "thread/backgroundTerminals/list",
-                {
-                  threadId: nativeThreadId,
-                  ...(cursor === null ? {} : { cursor }),
-                },
-              );
-              const page: CodexBackgroundTerminalsListPage =
-                yield* decodeCodexBackgroundTerminalsListResponse(response);
-              for (const terminal of page.data) liveProcessIds.add(terminal.processId);
-              if (page.nextCursor === null) break;
-              cursor = page.nextCursor;
-            }
+            const liveProcessIds = yield* listLiveBackgroundTerminalIds(nativeThreadId);
             yield* turnTerminalizationPermit.withPermits(1)(
               Effect.gen(function* () {
                 const context = (yield* Ref.get(settledTurns)).get(nativeTurnId);
@@ -9303,6 +9306,69 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ),
             );
           },
+          stopCommand: Effect.fn("CodexAdapterV2.stopCommand")(function* ({
+            providerThread,
+            nativeItemId,
+          }) {
+            const nativeThreadId = yield* getNativeThreadId(providerThread);
+            // Commands of other native threads in this runtime must not make the lookup ambiguous.
+            // A turn whose context is gone cannot be attributed, so it counts as this thread's.
+            const trackedInThread = Effect.gen(function* () {
+              const active = yield* Ref.get(activeTurns);
+              const settled = yield* Ref.get(settledTurns);
+              const tracked: Array<TrackedRunningCommandItem> = [];
+              for (const [turnId, items] of yield* Ref.get(runningCommandItemsByTurn)) {
+                const owner = (active.get(turnId) ?? settled.get(turnId))?.providerThread
+                  .nativeThreadRef?.nativeId;
+                if (owner === undefined || owner === nativeThreadId)
+                  tracked.push(...items.values());
+              }
+              return tracked;
+            });
+            const target = (yield* trackedInThread).find((item) => item.id === nativeItemId);
+            if (target === undefined) return "not-ready" as const;
+            let processId = target.processId;
+            if (processId === undefined) {
+              // Approval-gated commands start without a process id and Codex never sends one while they run.
+              // Their terminal is the only live one no tracked command owns; anything else is ambiguous.
+              const live = yield* listLiveBackgroundTerminalIds(nativeThreadId).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: CODEX_PROVIDER,
+                      detail: "Codex background terminal lookup failed",
+                      cause,
+                    }),
+                ),
+              );
+              // Tracking moves while the lookup runs, so judge the target against the state after it.
+              const tracked = yield* trackedInThread;
+              const current = tracked.find((item) => item.id === nativeItemId);
+              if (current === undefined) return "not-ready" as const;
+              processId = current.processId;
+              if (processId === undefined) {
+                const claimed = new Set(tracked.flatMap((item) => item.processId ?? []));
+                const unclaimed = [...live].filter((id) => !claimed.has(id));
+                const unresolved = tracked.filter((item) => item.processId === undefined);
+                const [only] = unclaimed;
+                if (unclaimed.length !== 1 || unresolved.length !== 1 || only === undefined) {
+                  return "not-ready" as const;
+                }
+                processId = only;
+              }
+            }
+            yield* terminateBackgroundTerminal(nativeThreadId, processId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CODEX_PROVIDER,
+                    detail: "Codex command stop request failed",
+                    cause,
+                  }),
+              ),
+            );
+            return "stopped" as const;
+          }),
           steerTurn: Effect.fn("CodexAdapterV2.steerTurn")(
             function* (turnInput) {
               const threadId = yield* getNativeThreadId(turnInput.providerThread);

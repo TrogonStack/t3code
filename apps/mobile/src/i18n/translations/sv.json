@@ -4930,6 +4930,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Begärde stopp för ", ["count"], " kommando"],
+        "other": ["Begärde stopp för ", ["count"], " kommandon"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte stoppa ", ["count"], " kommando"],
+        "other": ["Försökte stoppa ", ["count"], " kommandon"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -13963,5 +13983,19 @@
   "a3a91d4ca0a67ab7": "Varning för tyst uppgift",
   "96932e02fb4ce6e2": "Hur länge en delegerad uppgift kan sakna framsteg innan den räknas som tyst. Den överordnade tråden meddelas när uppgiften blir tyst och påminns sedan upp till två gånger till, och uppgiften visas som tyst. Av stänger av allt detta.",
   "dd2e3342d392f01b": "Av",
-  "8b063a1aaa4d9386": [["minutes"], " min"]
+  "8b063a1aaa4d9386": [["minutes"], " min"],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Begärde stopp av ett kommando",
+        "declined": "Nekade stopp av ett kommando",
+        "failed": "Kunde inte stoppa ett kommando",
+        "inProgress": "Stoppar ett kommando",
+        "other": "Stoppar ett kommando",
+        "stopped": "Avbröt stopp av ett kommando"
+      }
+    ]
+  ]
 }

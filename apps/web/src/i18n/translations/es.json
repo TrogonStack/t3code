@@ -546,6 +546,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Solicitó detener ", ["count"], " comando"],
+        "other": ["Solicitó detener ", ["count"], " comandos"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó detener ", ["count"], " comando"],
+        "other": ["Intentó detener ", ["count"], " comandos"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -4652,6 +4672,20 @@
         "inProgress": "Deteniendo un flujo de trabajo",
         "other": "Deteniendo un flujo de trabajo",
         "stopped": "Se dejó de detener un flujo de trabajo"
+      }
+    ]
+  ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Se solicitó detener un comando",
+        "declined": "Se rechazó detener un comando",
+        "failed": "No se pudo detener un comando",
+        "inProgress": "Deteniendo un comando",
+        "other": "Deteniendo un comando",
+        "stopped": "Se canceló la detención de un comando"
       }
     ]
   ],
@@ -10536,6 +10570,10 @@
   "23fefe40b683dceb": "Datos de accesibilidad",
   "6bf2a0fd092728b2": "Se incluyeron elementos de accesibilidad estructurados, pero no tienen nombres ni valores legibles.",
   "2b3277dfb1df94a4": "La app o el backend de captura no proporcionó datos de accesibilidad verificados.",
+  "39ab6740f18057ff": "El comando aún se está iniciando. Inténtalo de nuevo en un momento.",
+  "3814317f8b077a35": "No se pudo detener el comando",
+  "ec8ccedd624be095": "Detener comando",
+  "a7f7d296b6a3fff4": "Detener este comando. El agente sigue trabajando.",
   "89052811c1c99cf6": "inactivo",
   "912e2ec7f0916961": "pendiente",
   "ee09132fd00f7052": "en ejecución",
@@ -11091,7 +11129,8 @@
   "a15d535be88d2ed9": "La instantánea es demasiado grande para copiarla.",
   "dfcaa7a8efd41b6e": "Tú",
   "62ded9fcbceb5b7b": [["name"], " (invitado)"],
-  "2f61fd8d7d7dc60d": "Esperando a que el agente lea esto. Lee las redirecciones entre pasos, cuando termina un comando en ejecución.",
+  "5738651f092f39b9": "Esperando a que el agente lo lea. Lee las redirecciones entre pasos, después de que termine un comando en ejecución. Detén el comando en ejecución para que lo lea antes.",
+  "2f61fd8d7d7dc60d": "Esperando a que el agente lo lea. Lee las redirecciones entre pasos, después de que termine un comando en ejecución.",
   "90005ecaf617a07c": "Se puso en cola y luego se promovió para redirigir el turno activo",
   "ad7ed8b0d622f0f2": "Redirigió el turno activo",
   "5661986afecc9e5e": "Redirección · esperando a que se lea",

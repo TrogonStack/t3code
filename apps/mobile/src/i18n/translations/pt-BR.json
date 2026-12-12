@@ -4961,6 +4961,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Pediu a parada de ", ["count"], " comando"],
+        "other": ["Pediu a parada de ", ["count"], " comandos"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou parar ", ["count"], " comando"],
+        "other": ["Tentou parar ", ["count"], " comandos"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -14101,5 +14121,19 @@
   "a3a91d4ca0a67ab7": "Alerta de tarefa inativa",
   "96932e02fb4ce6e2": "Quanto tempo uma tarefa delegada pode ficar sem mostrar progresso antes de ser considerada inativa. A thread pai é avisada quando ela fica inativa e lembrada até duas vezes depois, e a tarefa aparece como inativa. Desativado desliga tudo isso.",
   "dd2e3342d392f01b": "Desativado",
-  "8b063a1aaa4d9386": [["minutes"], " min"]
+  "8b063a1aaa4d9386": [["minutes"], " min"],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Pediu a parada de um comando",
+        "declined": "Recusou-se a parar um comando",
+        "failed": "Falha ao parar um comando",
+        "inProgress": "Parando um comando",
+        "other": "Parando um comando",
+        "stopped": "Desistiu de parar um comando"
+      }
+    ]
+  ]
 }

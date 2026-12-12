@@ -575,6 +575,30 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Zażądano zatrzymania ", ["count"], " polecenia"],
+        "few": ["Zażądano zatrzymania ", ["count"], " poleceń"],
+        "many": ["Zażądano zatrzymania ", ["count"], " poleceń"],
+        "other": ["Zażądano zatrzymania ", ["count"], " polecenia"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Próbowano zatrzymać ", ["count"], " polecenie"],
+        "few": ["Próbowano zatrzymać ", ["count"], " polecenia"],
+        "many": ["Próbowano zatrzymać ", ["count"], " poleceń"],
+        "other": ["Próbowano zatrzymać ", ["count"], " polecenia"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -5353,6 +5377,20 @@
         "inProgress": "Zatrzymywanie przepływu pracy",
         "other": "Zatrzymywanie przepływu pracy",
         "stopped": "Zatrzymano zatrzymywanie przepływu pracy"
+      }
+    ]
+  ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Zażądano zatrzymania polecenia",
+        "declined": "Odmówiono zatrzymania polecenia",
+        "failed": "Nie udało się zatrzymać polecenia",
+        "inProgress": "Zatrzymywanie polecenia",
+        "other": "Zatrzymywanie polecenia",
+        "stopped": "Przerwano zatrzymywanie polecenia"
       }
     ]
   ],
@@ -11521,6 +11559,10 @@
   "23fefe40b683dceb": "Dane dostępności",
   "6bf2a0fd092728b2": "Uwzględniono ustrukturyzowane elementy dostępności, ale nie mają one czytelnych nazw ani wartości.",
   "2b3277dfb1df94a4": "Aplikacja lub backend przechwytywania nie udostępnił zweryfikowanych danych dostępności.",
+  "39ab6740f18057ff": "Polecenie jeszcze się uruchamia. Spróbuj ponownie za chwilę.",
+  "3814317f8b077a35": "Nie udało się zatrzymać polecenia",
+  "ec8ccedd624be095": "Zatrzymaj polecenie",
+  "a7f7d296b6a3fff4": "Zatrzymaj to polecenie. Agent pracuje dalej.",
   "89052811c1c99cf6": "bezczynne",
   "912e2ec7f0916961": "w kolejce",
   "ee09132fd00f7052": "w toku",
@@ -12090,7 +12132,8 @@
   "a15d535be88d2ed9": "Migawka jest za duża, aby ją skopiować.",
   "dfcaa7a8efd41b6e": "Ty",
   "62ded9fcbceb5b7b": [["name"], " (gość)"],
-  "2f61fd8d7d7dc60d": "Czeka na odczytanie przez agenta. Agent czyta sterowania między krokami, po zakończeniu działającego polecenia.",
+  "5738651f092f39b9": "Czeka, aż agent to przeczyta. Agent czyta korekty kierunku między krokami, po zakończeniu uruchomionego polecenia. Zatrzymaj uruchomione polecenie, aby przeczytał je wcześniej.",
+  "2f61fd8d7d7dc60d": "Czeka, aż agent to przeczyta. Agent czyta korekty kierunku między krokami, po zakończeniu uruchomionego polecenia.",
   "90005ecaf617a07c": "Początkowo w kolejce, potem awansowane na sterowanie bieżącą turą",
   "ad7ed8b0d622f0f2": "Sterowano bieżącą turą",
   "5661986afecc9e5e": "Sterowanie · czeka na odczytanie",

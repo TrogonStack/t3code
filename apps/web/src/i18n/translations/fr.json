@@ -551,6 +551,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Arrêt demandé pour ", ["count"], " commande"],
+        "other": ["Arrêt demandé pour ", ["count"], " commandes"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative d’arrêt de ", ["count"], " commande"],
+        "other": ["Tentative d’arrêt de ", ["count"], " commandes"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -4677,6 +4697,20 @@
         "inProgress": "Arrêt d’un workflow",
         "other": "Arrêt d’un workflow",
         "stopped": "Interruption de l’arrêt d’un workflow"
+      }
+    ]
+  ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Arrêt d’une commande demandé",
+        "declined": "Refus d’arrêter une commande",
+        "failed": "Impossible d’arrêter une commande",
+        "inProgress": "Arrêt d’une commande",
+        "other": "Arrêt d’une commande",
+        "stopped": "Interruption de l’arrêt d’une commande"
       }
     ]
   ],
@@ -10609,6 +10643,10 @@
   "23fefe40b683dceb": "Données d’accessibilité",
   "6bf2a0fd092728b2": "Des éléments d’accessibilité structurés ont été inclus, mais ils n’ont aucun nom ni aucune valeur lisible.",
   "2b3277dfb1df94a4": "L’app ou le backend de capture n’a pas fourni de données d’accessibilité vérifiées.",
+  "39ab6740f18057ff": "La commande est encore en cours de démarrage. Réessayez dans un instant.",
+  "3814317f8b077a35": "Impossible d'arrêter la commande",
+  "ec8ccedd624be095": "Arrêter la commande",
+  "a7f7d296b6a3fff4": "Arrêter cette commande. L'agent continue.",
   "89052811c1c99cf6": "inactif",
   "912e2ec7f0916961": "en attente",
   "ee09132fd00f7052": "en cours",
@@ -11168,7 +11206,8 @@
   "a15d535be88d2ed9": "L’instantané est trop volumineux pour être copié.",
   "dfcaa7a8efd41b6e": "Vous",
   "62ded9fcbceb5b7b": [["name"], " (invité)"],
-  "2f61fd8d7d7dc60d": "En attente de lecture par l’agent. Il lit les réorientations entre deux étapes, une fois la commande en cours terminée.",
+  "5738651f092f39b9": "En attente de lecture par l'agent. Il lit les réorientations entre les étapes, une fois la commande en cours terminée. Arrêtez la commande en cours pour qu'il la lise plus tôt.",
+  "2f61fd8d7d7dc60d": "En attente de lecture par l'agent. Il lit les réorientations entre les étapes, une fois la commande en cours terminée.",
   "90005ecaf617a07c": "Initialement en file d’attente, puis promu pour réorienter le tour actif",
   "ad7ed8b0d622f0f2": "A réorienté le tour actif",
   "5661986afecc9e5e": "Réorientation · en attente de lecture",

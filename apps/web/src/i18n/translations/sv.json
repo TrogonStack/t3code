@@ -541,6 +541,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Begärde stopp för ", ["count"], " kommando"],
+        "other": ["Begärde stopp för ", ["count"], " kommandon"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte stoppa ", ["count"], " kommando"],
+        "other": ["Försökte stoppa ", ["count"], " kommandon"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -4615,6 +4635,20 @@
         "inProgress": "Stoppar ett arbetsflöde",
         "other": "Stoppar ett arbetsflöde",
         "stopped": "Avbröt stoppet av ett arbetsflöde"
+      }
+    ]
+  ],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Begärde stopp av ett kommando",
+        "declined": "Nekade stopp av ett kommando",
+        "failed": "Kunde inte stoppa ett kommando",
+        "inProgress": "Stoppar ett kommando",
+        "other": "Stoppar ett kommando",
+        "stopped": "Avbröt stopp av ett kommando"
       }
     ]
   ],
@@ -10493,6 +10527,10 @@
   "23fefe40b683dceb": "Tillgänglighetsdata",
   "6bf2a0fd092728b2": "Strukturerade tillgänglighetselement inkluderades, men de har inga läsbara namn eller värden.",
   "2b3277dfb1df94a4": "Appen eller inspelningsbackenden tillhandahöll ingen verifierad tillgänglighetsdata.",
+  "39ab6740f18057ff": "Kommandot startar fortfarande. Försök igen om en stund.",
+  "3814317f8b077a35": "Det gick inte att stoppa kommandot",
+  "ec8ccedd624be095": "Stoppa kommando",
+  "a7f7d296b6a3fff4": "Stoppa det här kommandot. Agenten fortsätter arbeta.",
   "89052811c1c99cf6": "inaktiv",
   "912e2ec7f0916961": "väntande",
   "ee09132fd00f7052": "körs",
@@ -11052,7 +11090,8 @@
   "a15d535be88d2ed9": "Ögonblicksbilden är för stor för att kopieras.",
   "dfcaa7a8efd41b6e": "Du",
   "62ded9fcbceb5b7b": [["name"], " (gäst)"],
-  "2f61fd8d7d7dc60d": "Väntar på att agenten ska läsa det här. Den läser omstyrningar mellan stegen, efter att ett körande kommando är klart.",
+  "5738651f092f39b9": "Väntar på att agenten ska läsa detta. Den läser styrningar mellan stegen, när ett pågående kommando har avslutats. Stoppa det pågående kommandot så läser den det tidigare.",
+  "2f61fd8d7d7dc60d": "Väntar på att agenten ska läsa detta. Den läser styrningar mellan stegen, när ett pågående kommando har avslutats.",
   "90005ecaf617a07c": "Köades först och flyttades sedan upp för att styra om den aktiva omgången",
   "ad7ed8b0d622f0f2": "Styrde om den aktiva omgången",
   "5661986afecc9e5e": "Omstyrning · väntar på att läsas",

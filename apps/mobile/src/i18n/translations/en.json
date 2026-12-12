@@ -4877,6 +4877,26 @@
       }
     ]
   ],
+  "30bc7abd0ddc6e83": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Requested stops for ", ["count"], " command"],
+        "other": ["Requested stops for ", ["count"], " commands"]
+      }
+    ]
+  ],
+  "e68ac3e03a63f0f8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to stop ", ["count"], " command"],
+        "other": ["Tried to stop ", ["count"], " commands"]
+      }
+    ]
+  ],
   "328b1e587f408f21": [
     [
       "count",
@@ -13898,5 +13918,19 @@
   "a3a91d4ca0a67ab7": "Quiet task alert",
   "96932e02fb4ce6e2": "How long a delegated task can show no progress before it counts as quiet. The parent thread is told when it goes quiet, then reminded up to two more times, and the task shows as quiet. Off disables all of it.",
   "dd2e3342d392f01b": "Off",
-  "8b063a1aaa4d9386": [["minutes"], " minutes"]
+  "8b063a1aaa4d9386": [["minutes"], " minutes"],
+  "705a88d98a34182b": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Requested a stop for a command",
+        "declined": "Declined to stop a command",
+        "failed": "Failed to stop a command",
+        "inProgress": "Stopping a command",
+        "other": "Stopping a command",
+        "stopped": "Stopped stopping a command"
+      }
+    ]
+  ]
 }
