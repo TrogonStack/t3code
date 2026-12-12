@@ -186,6 +186,13 @@ pub struct MaintenancePanel {
 
 impl EventEmitter<Notice> for MaintenancePanel {}
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum MaintenanceEvent {
+    OpenDiagnostics { environment: Option<String> },
+}
+
+impl EventEmitter<MaintenanceEvent> for MaintenancePanel {}
+
 impl MaintenancePanel {
     pub fn new(
         actions: ActionSender,
@@ -755,6 +762,51 @@ impl MaintenancePanel {
 
     fn is_environment_scope(&self, cx: &App) -> bool {
         self.environment_scope_id(cx).is_some()
+    }
+
+    /// The environment the web's `/settings/diagnostics?machine=...` link opens.
+    fn diagnostics_environment(&self, cx: &App) -> Option<String> {
+        let data = self.scope.read(cx).data();
+        let ids = match crate::settings_labs::resolve(self.scope.read(cx).search(), data) {
+            Scope::Unavailable(_) => Vec::new(),
+            Scope::Environment(id) => return Some(id),
+            Scope::Project(ids) => ids,
+            Scope::All => data
+                .environments
+                .iter()
+                .map(|environment| environment.id.clone())
+                .collect(),
+        };
+        let connected: Vec<String> = ids
+            .into_iter()
+            .filter(|id| {
+                data.environments
+                    .iter()
+                    .any(|environment| &environment.id == id && environment.connected)
+            })
+            .collect();
+        Self::preferred(&connected)
+    }
+
+    fn diagnostics_is_environment_scope(&self, cx: &App) -> bool {
+        let data = self.scope.read(cx).data();
+        let selected = match crate::settings_labs::resolve(self.scope.read(cx).search(), data) {
+            Scope::Unavailable(_) => Vec::new(),
+            Scope::Environment(id) => vec![id],
+            Scope::Project(ids) => ids,
+            Scope::All => data
+                .environments
+                .iter()
+                .map(|environment| environment.id.clone())
+                .collect(),
+        };
+        selected.len() == 1 && self.diagnostics_environment(cx).is_some()
+    }
+
+    pub(super) fn show_diagnostics(&mut self, cx: &mut Context<Self>) {
+        cx.emit(MaintenanceEvent::OpenDiagnostics {
+            environment: self.diagnostics_environment(cx),
+        });
     }
 
     /// The raw `backgroundActivity` with this tab's pending writes applied in token order.
@@ -1827,6 +1879,27 @@ impl Render for MaintenancePanel {
             ],
             cx,
         );
+        let diagnostics =
+            group(
+                vec![row(
+                "Diagnostics",
+                if self.diagnostics_is_environment_scope(cx) {
+                    "Inspect processes, resource use, and logs on this environment."
+                } else {
+                    "Inspect processes, resource use, and logs on one environment at a time."
+                },
+                None,
+                button("settings-view-diagnostics", Variant::Outline, true, cx)
+                    .debug_selector(|| "settings-view-diagnostics".to_owned())
+                    .child("View diagnostics")
+                    .on_click(cx.listener(|this, _, _, cx| this.show_diagnostics(cx)))
+                    .into_any_element(),
+                wide,
+                cx,
+            )
+            .into_any_element()],
+                cx,
+            );
         v_flex()
             .w_full()
             .gap_8()
@@ -1834,6 +1907,7 @@ impl Render for MaintenancePanel {
             .children(vec![
                 section("Updates", updates),
                 section("Background activity", background),
+                section("Diagnostics", diagnostics),
             ])
     }
 }

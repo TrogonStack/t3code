@@ -11,6 +11,7 @@ mod components;
 pub(crate) mod confirm_dialog;
 mod connections_panel;
 mod devices_panel;
+mod diagnostics_panel;
 mod diffs_panel;
 mod keybindings_panel;
 mod labs_panel;
@@ -50,11 +51,12 @@ use components::{
 use confirm_dialog::{ConfirmSpec, confirm_dialog};
 use connections_panel::{ConnectionsEvent, ConnectionsPanel};
 use devices_panel::DevicesPanel;
+use diagnostics_panel::DiagnosticsPanel;
 use diffs_panel::DiffsPanel;
 use gpui::{ClickEvent, FocusHandle, KeyBinding, KeyDownEvent, ScrollHandle, Subscription};
 use keybindings_panel::KeybindingsPanel;
 use labs_panel::{LabsEvent, LabsPanel};
-use maintenance_panel::MaintenancePanel;
+use maintenance_panel::{MaintenanceEvent, MaintenancePanel};
 pub use projects_panel::ProjectsData;
 use projects_panel::ProjectsPanel;
 use providers_panel::ProvidersPanel;
@@ -235,6 +237,7 @@ pub struct SettingsDialog {
     typography: Entity<AppearanceTypography>,
     labs: Entity<LabsPanel>,
     maintenance: Entity<MaintenancePanel>,
+    diagnostics: Entity<DiagnosticsPanel>,
     devices: Entity<DevicesPanel>,
     source_control: Entity<SourceControlPanel>,
     threads: Entity<ScopedPanel>,
@@ -257,6 +260,8 @@ pub struct SettingsDialog {
     _search_events: Subscription,
     _labs_events: Subscription,
     _maintenance_events: Subscription,
+    _maintenance_navigation: Subscription,
+    _diagnostics_events: Subscription,
     _sandboxes_events: Subscription,
     _connections_events: Subscription,
     _text_targets: Subscription,
@@ -374,7 +379,9 @@ impl SettingsDialog {
             });
         })
         .detach();
-        let maintenance = cx.new(|cx| MaintenancePanel::new(actions, scope.clone(), window, cx));
+        let maintenance =
+            cx.new(|cx| MaintenancePanel::new(actions.clone(), scope.clone(), window, cx));
+        let diagnostics = cx.new(|cx| DiagnosticsPanel::new(actions, scope.clone(), cx));
         let tools_events = cx.subscribe_in(
             &tools,
             window,
@@ -388,6 +395,22 @@ impl SettingsDialog {
                 this.select_section(*section, window, cx);
             });
         let maintenance_events = cx.subscribe(&maintenance, |_, _, notice: &Notice, cx| {
+            cx.emit(Notice {
+                title: notice.title.clone(),
+                description: notice.description.clone(),
+                error: notice.error,
+            });
+        });
+        let maintenance_navigation = cx.subscribe_in(
+            &maintenance,
+            window,
+            |this, _, event: &MaintenanceEvent, window, cx| match event {
+                MaintenanceEvent::OpenDiagnostics { environment } => {
+                    this.open_diagnostics(environment.clone(), window, cx);
+                }
+            },
+        );
+        let diagnostics_events = cx.subscribe(&diagnostics, |_, _, notice: &Notice, cx| {
             cx.emit(Notice {
                 title: notice.title.clone(),
                 description: notice.description.clone(),
@@ -457,6 +480,7 @@ impl SettingsDialog {
             typography: cx.new(|cx| AppearanceTypography::new(window, cx)),
             labs,
             maintenance,
+            diagnostics,
             devices,
             source_control,
             threads,
@@ -479,6 +503,8 @@ impl SettingsDialog {
             _search_events: events,
             _labs_events: labs_events,
             _maintenance_events: maintenance_events,
+            _maintenance_navigation: maintenance_navigation,
+            _diagnostics_events: diagnostics_events,
             _sandboxes_events: sandboxes_events,
             _connections_events: connections_events,
             _text_targets: text_targets,
@@ -513,6 +539,9 @@ impl SettingsDialog {
         });
         self.tools.update(cx, |panel, cx| {
             panel.set_active(self.section == Section::Tools, cx)
+        });
+        self.diagnostics.update(cx, |panel, cx| {
+            panel.set_active(self.section == Section::Diagnostics, cx)
         });
         self.previous_focus = window.focused(cx);
         self.settings = DeviceSettings::load();
@@ -558,6 +587,8 @@ impl SettingsDialog {
         self.sandboxes
             .update(cx, |panel, cx| panel.set_active(false, cx));
         self.tools
+            .update(cx, |panel, cx| panel.set_active(false, cx));
+        self.diagnostics
             .update(cx, |panel, cx| panel.set_active(false, cx));
         self.clear_search(window, cx);
         if let Some(previous) = self.previous_focus.take() {
@@ -664,6 +695,16 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         self.maintenance
+            .update(cx, |panel, cx| panel.on_call(token, event, cx));
+    }
+
+    pub fn on_diagnostics_call(
+        &mut self,
+        token: u64,
+        event: crate::status::CallEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.diagnostics
             .update(cx, |panel, cx| panel.on_call(token, event, cx));
     }
 
@@ -1102,16 +1143,44 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    /// Opens the environment diagnostics subpage with the environment selected on Maintenance.
+    fn open_diagnostics(
+        &mut self,
+        environment: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search = crate::settings_labs::ScopeSearch {
+            project: None,
+            machine: environment,
+        };
+        self.enter_section_with_scope(Section::Diagnostics, Some(search), window, cx);
+        cx.notify();
+    }
+
     /// Every tab opens at its entry point, as a fresh route does on the web: the scope
     /// selection is dropped (route search params do not survive a tab change) and the
     /// tab's transient state resets.
     fn enter_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.enter_section_with_scope(section, None, window, cx);
+    }
+
+    fn enter_section_with_scope(
+        &mut self,
+        section: Section,
+        search: Option<crate::settings_labs::ScopeSearch>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.advanced_open = false;
         self.menu = None;
         self.confirm_restore = false;
         self.section = section;
         self.scroll.set_offset(gpui::point(px(0.), px(0.)));
-        self.scope.update(cx, |bar, cx| bar.reset(window, cx));
+        match search {
+            Some(search) => self.scope.update(cx, |bar, cx| bar.set_scope(search, cx)),
+            None => self.scope.update(cx, |bar, cx| bar.reset(window, cx)),
+        }
         self.archive.update(cx, |panel, cx| {
             panel.set_active(section == Section::Archived, cx)
         });
@@ -1129,6 +1198,9 @@ impl SettingsDialog {
         });
         self.labs.update(cx, |panel, cx| {
             panel.set_active(section == Section::Labs, cx)
+        });
+        self.diagnostics.update(cx, |panel, cx| {
+            panel.set_active(section == Section::Diagnostics, cx)
         });
         match section {
             Section::Diffs => self.diffs.update(cx, |p, cx| p.reload(cx)),
@@ -1727,6 +1799,7 @@ impl SettingsDialog {
             Section::Access => Icon::new(Icons::ShieldCheck),
             Section::Secrets => Icon::new(Icons::KeyRound),
             Section::Maintenance => Icon::new(Icons::Wrench),
+            Section::Diagnostics => Icon::new(Icons::ChartNoAxesColumn),
             Section::Labs => Icon::new(Icons::FlaskConical),
             Section::About => Icon::new(Icons::Info),
             Section::Archived => Icon::new(Icons::Archive),
@@ -1921,6 +1994,8 @@ impl SettingsDialog {
             self.maintenance
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));
             vec![self.maintenance.clone().into_any_element()]
+        } else if self.section == Section::Diagnostics {
+            vec![self.diagnostics.clone().into_any_element()]
         } else if self.section == Section::Devices {
             self.devices
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));
@@ -2004,6 +2079,7 @@ impl SettingsDialog {
                 | Section::Projects
                 | Section::Keybindings
                 | Section::Tools
+                | Section::Diagnostics
         );
         div()
             .w_full()
@@ -2722,6 +2798,49 @@ mod tests {
             window.simulate_next_frame(cx);
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn maintenance_view_diagnostics_opens_the_selected_environment(cx: &mut gpui::TestAppContext) {
+        let (dialog, _calls, cx) = dialog(
+            cx,
+            scope(vec![
+                environment("primary", "Primary"),
+                environment("linked", "Linked"),
+            ]),
+        );
+        cx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.enter_section(Section::Maintenance, window, cx);
+                dialog.scope.update(cx, |scope, cx| {
+                    scope.set_scope(
+                        crate::settings_labs::ScopeSearch {
+                            project: None,
+                            machine: Some("linked".to_owned()),
+                        },
+                        cx,
+                    );
+                });
+            });
+        });
+        draw(cx);
+        let point = cx
+            .debug_bounds("settings-view-diagnostics")
+            .expect("View diagnostics button is painted")
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+
+        let (section, machine) = cx.update(|_, cx| {
+            let dialog = dialog.read(cx);
+            (
+                dialog.section,
+                dialog.scope.read(cx).search().machine.clone(),
+            )
+        });
+        assert_eq!(section, Section::Diagnostics);
+        assert_eq!(machine.as_deref(), Some("linked"));
     }
 
     #[gpui::test]

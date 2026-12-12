@@ -26,6 +26,7 @@ pub fn next_connection_generation() -> u64 {
 pub enum ScopeRequirement {
     OrchestrationRead,
     OrchestrationOperate,
+    DiagnosticsRead,
     SettingsWrite,
     ProvidersManage,
 }
@@ -35,6 +36,7 @@ impl ScopeRequirement {
         match self {
             Self::OrchestrationRead => "orchestration:read",
             Self::OrchestrationOperate => "orchestration:operate",
+            Self::DiagnosticsRead => "diagnostics:read",
             Self::SettingsWrite => "settings:write",
             Self::ProvidersManage => "providers:manage",
         }
@@ -43,6 +45,7 @@ impl ScopeRequirement {
     /// The pre-split parent scope old servers still present in `scopes`.
     fn legacy_parent(self) -> Option<Self> {
         match self {
+            Self::DiagnosticsRead => Some(Self::OrchestrationRead),
             Self::SettingsWrite | Self::ProvidersManage => Some(Self::OrchestrationOperate),
             Self::OrchestrationRead | Self::OrchestrationOperate => None,
         }
@@ -303,6 +306,24 @@ mod tests {
         }));
         assert!(split.grants(ScopeRequirement::OrchestrationOperate));
         assert!(!split.grants(ScopeRequirement::SettingsWrite));
+    }
+
+    #[test]
+    fn diagnostics_read_uses_its_own_permission_and_legacy_read_parent() {
+        let direct = session(serde_json::json!({
+            "authenticated": true,
+            "auth": {},
+            "permissions": ["diagnostics:read"]
+        }));
+        assert!(direct.grants(ScopeRequirement::DiagnosticsRead));
+        assert!(!direct.grants(ScopeRequirement::OrchestrationRead));
+
+        let legacy = session(serde_json::json!({
+            "authenticated": true,
+            "auth": {},
+            "scopes": ["orchestration:read"]
+        }));
+        assert!(legacy.grants(ScopeRequirement::DiagnosticsRead));
     }
 
     #[test]

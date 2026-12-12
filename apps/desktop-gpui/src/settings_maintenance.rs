@@ -511,6 +511,11 @@ pub const MAINTENANCE_ITEMS: &[SearchItem] = &[
         "Keep awake while agents work",
         "caffeinate sleep prevent stay awake power laptop lid inhibit",
     ),
+    item(
+        "diagnostics",
+        "Diagnostics",
+        "logs traces processes resource history failures spans cpu memory view diagnostics",
+    ),
 ];
 
 /// Why a row's control is inert, or the environments its write reaches.

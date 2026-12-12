@@ -49,6 +49,7 @@ mod settings_archive;
 mod settings_broker_sandboxes;
 mod settings_browser;
 mod settings_devices;
+mod settings_diagnostics;
 mod settings_diffs;
 mod settings_labs;
 mod settings_load_balancing;

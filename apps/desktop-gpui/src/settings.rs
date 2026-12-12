@@ -655,6 +655,8 @@ pub enum Section {
     Access,
     Secrets,
     Maintenance,
+    /// The environment diagnostics subpage, reached from Maintenance.
+    Diagnostics,
     Labs,
     About,
     Archived,
@@ -685,6 +687,7 @@ impl Section {
             Self::Access => "Sharing & access",
             Self::Secrets => "Secrets",
             Self::Maintenance => "Maintenance",
+            Self::Diagnostics => "Diagnostics",
             Self::Labs => "Labs",
             Self::About => "About",
             Self::Archived => "Archive",
