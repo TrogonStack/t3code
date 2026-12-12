@@ -92,10 +92,12 @@ pub enum Action {
     LoadDiff {
         cwd: String,
     },
-    /// Launches `editor` (an `EditorId`) on the server's machine at `cwd`.
+    /// Launches `editor` (an `EditorId`) on the server's machine at `cwd`. With a `token`, the
+    /// outcome comes back as `Status::Call`; otherwise only a transport failure is logged.
     OpenInEditor {
         cwd: String,
         editor: String,
+        token: Option<u64>,
     },
     /// The terminals the drawer shows; any not listed detach, and their shells keep running.
     AttachTerminals(Vec<Target>),
@@ -871,12 +873,37 @@ async fn serve(
                         }
                         continue;
                     }
-                    Action::OpenInEditor { cwd, editor } => session
-                        .request::<ShellOpenInEditor>(&serde_json::json!({
+                    Action::OpenInEditor { cwd, editor, token } => {
+                        match session.request::<ShellOpenInEditor>(&serde_json::json!({
                             "cwd": cwd,
                             "editor": editor,
-                        }))
-                        .map(|(id, frame)| (id, frame, None)),
+                        })) {
+                            Ok((id, frame)) => {
+                                if let Some(token) = token {
+                                    calls.insert(id, *token);
+                                } else {
+                                    pending.insert(id, action.describe());
+                                }
+                                if let Err(error) = sink.send(Message::text(frame)).await {
+                                    return error.to_string();
+                                }
+                            }
+                            Err(error) => {
+                                if let Some(token) = token {
+                                    publish(
+                                        status,
+                                        Status::Call {
+                                            token: *token,
+                                            event: CallEvent::Failed(error),
+                                        },
+                                    );
+                                } else {
+                                    eprintln!("[rpc] could not {}: {error}", action.describe());
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     Action::SetProjectPinned { project_id, pinned } => session
                         .request::<ProjectsMutate>(&pin_mutation(project_id, *pinned, command_id()))
                         .map(|(id, frame)| (id, frame, None)),

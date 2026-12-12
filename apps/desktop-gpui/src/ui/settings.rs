@@ -804,6 +804,11 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.set_data(keybindings, cx));
     }
 
+    pub fn set_keybindings_editors(&mut self, editors: Vec<String>, cx: &mut Context<Self>) {
+        self.keybindings
+            .update(cx, |panel, cx| panel.set_available_editors(editors, cx));
+    }
+
     pub fn on_keybindings_call(
         &mut self,
         token: u64,

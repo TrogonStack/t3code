@@ -643,6 +643,11 @@ impl MainView {
         crate::settings_labs::add_archived(&mut data, &archived);
         let (live, can_organize, environment) = (entries.clone(), self.can_pin(), label.clone());
         let keybindings = self.keybindings.clone();
+        let keybinding_editors = self
+            .providers
+            .as_ref()
+            .map(|catalog| catalog.available_editors().to_vec())
+            .unwrap_or_default();
         let flags = self.providers.as_ref().map(|c| c.labs_flags());
         let devices = self.providers.as_ref().map(|c| {
             (
@@ -715,6 +720,7 @@ impl MainView {
                 settings.set_providers_data(config, instances, sources, pickers, cx);
             }
             settings.set_keybindings_data(keybindings.clone(), cx);
+            settings.set_keybindings_editors(keybinding_editors, cx);
             settings.set_projects_data(
                 settings::ProjectsData {
                     live,
