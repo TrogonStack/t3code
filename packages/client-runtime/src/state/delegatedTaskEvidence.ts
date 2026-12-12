@@ -84,7 +84,7 @@ export function delegatedTaskRecencyText(
   nowMs: number,
   resolve: M = mFallback,
 ): string {
-  const elapsedMs = nowMs - (evidence.lastProgressAtMs ?? evidence.sinceMs);
+  const elapsedMs = Math.max(0, nowMs - (evidence.lastProgressAtMs ?? evidence.sinceMs));
   if (evidence.state !== "quiet" && elapsedMs < RECENT_ACTIVITY_MS) {
     return resolve(msg`Recent activity`);
   }
