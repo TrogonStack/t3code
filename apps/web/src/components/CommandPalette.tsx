@@ -293,7 +293,7 @@ import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
-import { toggleKeyboardShortcuts } from "../keyboardShortcutsStore";
+import { toggleShortcutHints } from "../shortcutHintsStore";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
 import { Button } from "./ui/button";
@@ -2015,13 +2015,13 @@ function OpenCommandPaletteDialog(props: {
 
   actionItems.push({
     kind: "action",
-    value: "action:keyboard-shortcuts",
+    value: "action:shortcut-hints",
     searchTerms: ["keyboard", "shortcuts", "keybindings", "hotkeys", "keys"],
-    title: gt`Show keyboard shortcuts`,
+    title: gt`Toggle shortcut hints`,
     icon: <KeyboardIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "shortcuts.toggle",
     run: async () => {
-      toggleKeyboardShortcuts();
+      toggleShortcutHints();
     },
   });
 

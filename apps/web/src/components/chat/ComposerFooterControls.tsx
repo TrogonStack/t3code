@@ -17,6 +17,7 @@ import {
   RuntimeModeLimitsTargetContext,
   useProviderRuntimeModeLimits,
 } from "../../state/runtimeModeLimits";
+import { ShortcutHint } from "../ShortcutHint";
 
 export type RuntimeModeOption = ReturnType<typeof resolveRuntimeModeOption>;
 export const ComposerFooterModeControls = memo(function ComposerFooterModeControls(props: {
@@ -80,6 +81,7 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
           >
             {runtimeModeOption.label}
           </span>
+          <ShortcutHint command="composer.mode" />
         </TooltipTrigger>
         <TooltipPopup side="top">{permissionsTooltip}</TooltipPopup>
       </Tooltip>

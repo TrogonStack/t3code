@@ -6801,7 +6801,7 @@
   "c239ef746faef305": "Usar T3 Code en otra app (MCP)",
   "c4a57796810f295b": "Abrir flujos de trabajo",
   "cb786d50180baabf": "Abrir uso",
-  "3bde3a717b7beac6": "Mostrar atajos de teclado",
+  "e21be98e33ef027f": "Alternar pistas de atajos",
   "43bf8f748f083289": "Enfocar la siguiente área de trabajo",
   "b67bb846c01caafa": "Enfocar el área de trabajo anterior",
   "534ca1f3a56c84db": "Abrir ajustes",
@@ -7501,13 +7501,6 @@
     }
   ],
   "e7f16bdbdf14c95c": "Configuración de atajos de teclado no válida",
-  "6f6be882264a85c0": "Terminal",
-  "467e025fcf361f44": "Vista previa",
-  "d8a87ae0654262a7": "Cuadro de mensaje",
-  "9ec558701410a460": "Selector de modelos",
-  "98b29a8ee47b914c": "Uso",
-  "8a87941263a4ddf5": "Panel derecho",
-  "b0218088cb0cf61f": "Atajos de teclado",
   "5f1cce2a6ac695db": "Restaurando tus hilos…",
   "a1c67239ce1621a9": [
     [
@@ -17751,7 +17744,7 @@
   "29da4b42e31e8c18": "Tema: seleccionar",
   "3c179a2c2a4a2564": "Apariencia: alternar",
   "5e3be85aabbe71d4": "Editor de temas: alternar",
-  "cb3e76d00f058471": "Atajos de teclado: alternar",
+  "a1568943c5372d2d": "Pistas de atajos: Alternar",
   "54875d6deb404711": "Cuadro de mensaje: stash",
   "b0b7de4348cbbed4": "Cuadro de mensaje: host",
   "2b3e2ac45686413a": "Cuadro de mensaje: cambiar de host",

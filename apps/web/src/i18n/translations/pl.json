@@ -7528,7 +7528,7 @@
   "c239ef746faef305": "Użyj T3 Code w innej aplikacji (MCP)",
   "c4a57796810f295b": "Otwórz przepływy pracy",
   "cb786d50180baabf": "Otwórz użycie",
-  "3bde3a717b7beac6": "Pokaż skróty klawiszowe",
+  "e21be98e33ef027f": "Przełącz podpowiedzi skrótów",
   "43bf8f748f083289": "Przejdź do następnego obszaru workspace",
   "b67bb846c01caafa": "Przejdź do poprzedniego obszaru workspace",
   "534ca1f3a56c84db": "Otwórz ustawienia",
@@ -8242,13 +8242,6 @@
     }
   ],
   "e7f16bdbdf14c95c": "Nieprawidłowa konfiguracja skrótów klawiszowych",
-  "6f6be882264a85c0": "Terminal",
-  "467e025fcf361f44": "Podgląd",
-  "d8a87ae0654262a7": "Composer",
-  "9ec558701410a460": "Selektor modeli",
-  "98b29a8ee47b914c": "Użycie",
-  "8a87941263a4ddf5": "Prawy panel",
-  "b0218088cb0cf61f": "Skróty klawiszowe",
   "5f1cce2a6ac695db": "Przywracanie Twoich wątków…",
   "a1c67239ce1621a9": [
     [
@@ -19180,7 +19173,7 @@
   "29da4b42e31e8c18": "Motyw: Wybierz",
   "3c179a2c2a4a2564": "Wygląd: Przełączaj",
   "5e3be85aabbe71d4": "Edytor motywów: Przełącz",
-  "cb3e76d00f058471": "Skróty klawiszowe: Przełącz",
+  "a1568943c5372d2d": "Podpowiedzi skrótów: Przełącz",
   "54875d6deb404711": "Composer: Stash",
   "b0b7de4348cbbed4": "Composer: Host",
   "2b3e2ac45686413a": "Composer: Przełącz hosta",

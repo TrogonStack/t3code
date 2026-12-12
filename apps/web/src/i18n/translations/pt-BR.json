@@ -6800,7 +6800,7 @@
   "c239ef746faef305": "Usar o T3 Code em outro app (MCP)",
   "c4a57796810f295b": "Abrir workflows",
   "cb786d50180baabf": "Abrir uso",
-  "3bde3a717b7beac6": "Mostrar atalhos de teclado",
+  "e21be98e33ef027f": "Alternar dicas de atalhos",
   "43bf8f748f083289": "Focar a próxima área do workspace",
   "b67bb846c01caafa": "Focar a área anterior do workspace",
   "534ca1f3a56c84db": "Abrir configurações",
@@ -7493,13 +7493,6 @@
     }
   ],
   "e7f16bdbdf14c95c": "Configuração de atalhos de teclado inválida",
-  "6f6be882264a85c0": "Terminal",
-  "467e025fcf361f44": "Pré-visualização",
-  "d8a87ae0654262a7": "Editor",
-  "9ec558701410a460": "Seletor de modelos",
-  "98b29a8ee47b914c": "Uso",
-  "8a87941263a4ddf5": "Painel direito",
-  "b0218088cb0cf61f": "Atalhos de teclado",
   "5f1cce2a6ac695db": "Restaurando suas threads…",
   "a1c67239ce1621a9": [
     [
@@ -17786,7 +17779,7 @@
   "29da4b42e31e8c18": "Tema: selecionar",
   "3c179a2c2a4a2564": "Aparência: alternar ciclicamente",
   "5e3be85aabbe71d4": "Editor de temas: alternar",
-  "cb3e76d00f058471": "Atalhos de teclado: alternar",
+  "a1568943c5372d2d": "Dicas de atalhos: Alternar",
   "54875d6deb404711": "Editor: guardar",
   "b0b7de4348cbbed4": "Editor: host",
   "2b3e2ac45686413a": "Editor: alternar host",

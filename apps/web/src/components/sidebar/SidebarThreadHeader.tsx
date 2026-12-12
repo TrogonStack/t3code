@@ -14,6 +14,7 @@ import { SidebarInput, SidebarMenuButton } from "../ui/sidebar";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuItemLabel, MenuSeparator } from "../ui/menu";
 import { useSearchQueryHistoryStore } from "../../searchQueryHistoryStore";
+import { ShortcutHint } from "../ShortcutHint";
 
 export interface SidebarThreadHeaderProps {
   hasProjects: boolean;
@@ -148,6 +149,7 @@ export function SidebarThreadHeader({
           onClick={onNewThread}
         >
           <SquarePenIcon />
+          <ShortcutHint command="chat.new" />
         </SidebarHeaderIconButton>
       </div>
     </div>

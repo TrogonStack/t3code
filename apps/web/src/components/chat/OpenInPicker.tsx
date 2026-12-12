@@ -51,6 +51,7 @@ import {
 } from "./threadDetailsPanelStyles";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useComposerMenuState } from "./useComposerMenuState";
+import { ShortcutHint } from "../ShortcutHint";
 
 type OpenInOption = EditorIconOption & { label: string };
 
@@ -298,6 +299,7 @@ export const OpenInPicker = memo(function OpenInPicker({
       >
         {primaryLabel}
       </span>
+      {enableShortcut && !backgroundThread ? <ShortcutHint command="editor.openFavorite" /> : null}
     </ThreadDetailsControl>
   );
 

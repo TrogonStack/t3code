@@ -63,6 +63,7 @@ import { isTerminalFocused, subscribeToTerminalFocusChanges } from "../lib/termi
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isModelPickerOpen, subscribeToModelPickerVisibility } from "../modelPickerVisibility";
 import { shortcutModifierStore } from "../shortcutModifierState";
+import { useShortcutHintsStore } from "../shortcutHintsStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 
@@ -958,7 +959,9 @@ function subscribeToThreadJumpHintInputs(listener: () => void): () => void {
   const unsubscribeTerminals = useTerminalUiStateStore.subscribe(listener);
   const unsubscribeRightPanels = useRightPanelStore.subscribe(listener);
   const unsubscribeModelPicker = subscribeToModelPickerVisibility(listener);
+  const unsubscribeHints = useShortcutHintsStore.subscribe(listener);
   return () => {
+    unsubscribeHints();
     unsubscribeHold();
     unsubscribeModifiers();
     unsubscribeFocus();
@@ -980,11 +983,12 @@ export function useThreadJumpHintsVisible(
   return React.useSyncExternalStore(
     subscribeToThreadJumpHintInputs,
     () =>
-      threadJumpModifierHold.getSnapshot() &&
-      shouldShowThreadJumpHintsForModifiers(shortcutModifierStore.getSnapshot(), keybindings, {
-        platform: navigator.platform,
-        context: threadShortcutContext(routeThreadRef),
-      }),
+      useShortcutHintsStore.getState().visible ||
+      (threadJumpModifierHold.getSnapshot() &&
+        shouldShowThreadJumpHintsForModifiers(shortcutModifierStore.getSnapshot(), keybindings, {
+          platform: navigator.platform,
+          context: threadShortcutContext(routeThreadRef),
+        })),
   );
 }
 
