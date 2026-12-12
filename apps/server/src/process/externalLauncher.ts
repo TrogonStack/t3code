@@ -556,7 +556,11 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
         ? Effect.void
         : WorkspaceHostAccess.assertPath(input.projectRoot),
     ),
-    Effect.mapError(() => new ExternalLauncherUnsupportedTargetError({ editor: input.editor })),
+    Effect.mapError(
+      () =>
+        // oxlint-disable-next-line t3code/require-error-cause -- access denial, not a failure; the wire error has no cause field
+        new ExternalLauncherUnsupportedTargetError({ editor: input.editor }),
+    ),
   );
   const platform = yield* HostProcess.Platform;
   const env = yield* readEditorEnv();

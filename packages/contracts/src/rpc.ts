@@ -1185,7 +1185,7 @@ const WsServerGetSettingsRpc = Rpc.make(WS_METHODS.serverGetSettings, {
 
 export class ComposerDraftStorageError extends Schema.TaggedError<ComposerDraftStorageError>()(
   "ComposerDraftStorageError",
-  { message: Schema.String },
+  { message: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {}
 
 export const ComposerDraftDocument = Schema.Struct({

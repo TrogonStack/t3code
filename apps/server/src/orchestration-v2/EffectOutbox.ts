@@ -184,6 +184,7 @@ export const SESSION_BOUND_EFFECT_TYPES = [
  * sessions on the same thread alone.
  */
 export interface UnsettledEffectCancellation {
+  readonly threadIds?: ReadonlyArray<ThreadId>;
   readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
   readonly reason: string;
   readonly providerSessionId?: ProviderSessionId;
@@ -580,8 +581,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
         ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({ threadId, effectTypes, reason, providerSessionId }) {
-          if (effectTypes.length === 0) return [];
+        function* ({ threadId, threadIds, effectTypes, reason, providerSessionId }) {
+          const targetThreadIds = Array.from(new Set(threadIds ?? [threadId]));
+          if (effectTypes.length === 0 || targetThreadIds.length === 0) return [];
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* sql<{ readonly effect_id: string }>`
             UPDATE orchestration_v2_effect_outbox
@@ -591,7 +593,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               completed_at = ${now},
               updated_at = ${now},
               last_error = ${reason}
-            WHERE thread_id = ${threadId}
+            WHERE thread_id IN ${sql.in(targetThreadIds)}
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
               ${providerSessionId === undefined ? sql`` : sql`AND json_extract(payload_json, '$.providerSessionId') = ${providerSessionId}`}
