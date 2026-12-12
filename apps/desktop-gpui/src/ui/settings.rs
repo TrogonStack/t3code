@@ -2,6 +2,7 @@
 //! navigation (`SettingsSidebarNav.tsx`) and the General tab (`GeneralSettingsPanel`).
 
 mod about_panel;
+mod access_panel;
 mod appearance_panel;
 mod appearance_themes;
 mod appearance_typography;
@@ -41,6 +42,7 @@ use crate::settings::{
     self as model, DeviceSettings, FollowUp, GroupingMode, Language, NAV_GROUPS, NotificationMode,
     QuitMode, SearchItem, Section, SendShortcut, SortOrder, TimeFormat,
 };
+use access_panel::AccessPanel;
 use appearance_panel::AppearancePanel;
 use appearance_typography::AppearanceTypography;
 use archive_panel::ArchivePanel;
@@ -245,6 +247,7 @@ pub struct SettingsDialog {
     voice: Entity<ScopedPanel>,
     browser: Entity<ScopedPanel>,
     secrets: Entity<SecretsPanel>,
+    access: Entity<AccessPanel>,
     connections: Entity<ConnectionsPanel>,
     scheduled_tasks: Entity<ScheduledTasksPanel>,
     providers: Entity<ProvidersPanel>,
@@ -330,6 +333,7 @@ impl SettingsDialog {
             )
         });
         let secrets = cx.new(|cx| SecretsPanel::new(actions.clone(), scope.clone(), window, cx));
+        let access = cx.new(|cx| AccessPanel::new(actions.clone(), scope.clone(), window, cx));
         let sandboxes = cx.new(|cx| {
             let mut panel = SandboxesPanel::new(actions.clone(), scope.clone(), cx);
             panel.set_scroll_handle(scroll.clone());
@@ -496,6 +500,7 @@ impl SettingsDialog {
             voice,
             browser,
             secrets,
+            access,
             connections,
             scheduled_tasks,
             providers,
@@ -551,6 +556,9 @@ impl SettingsDialog {
         self.diagnostics.update(cx, |panel, cx| {
             panel.set_active(self.section == Section::Diagnostics, cx)
         });
+        self.access.update(cx, |panel, cx| {
+            panel.set_active(self.section == Section::Access, cx)
+        });
         self.previous_focus = window.focused(cx);
         self.settings = DeviceSettings::load();
         self.diffs.update(cx, |panel, cx| panel.reload(cx));
@@ -597,6 +605,8 @@ impl SettingsDialog {
         self.tools
             .update(cx, |panel, cx| panel.set_active(false, cx));
         self.diagnostics
+            .update(cx, |panel, cx| panel.set_active(false, cx));
+        self.access
             .update(cx, |panel, cx| panel.set_active(false, cx));
         self.clear_search(window, cx);
         if let Some(previous) = self.previous_focus.take() {
@@ -692,6 +702,17 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         self.tools
+            .update(cx, |panel, cx| panel.on_call(token, event, cx));
+        cx.notify();
+    }
+
+    pub fn on_access_call(
+        &mut self,
+        token: u64,
+        event: crate::status::CallEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.access
             .update(cx, |panel, cx| panel.on_call(token, event, cx));
         cx.notify();
     }
@@ -1204,6 +1225,9 @@ impl SettingsDialog {
         self.tools.update(cx, |panel, cx| {
             panel.set_active(section == Section::Tools, cx)
         });
+        self.access.update(cx, |panel, cx| {
+            panel.set_active(section == Section::Access, cx)
+        });
         self.labs.update(cx, |panel, cx| {
             panel.set_active(section == Section::Labs, cx)
         });
@@ -1302,6 +1326,9 @@ impl SettingsDialog {
             .connections
             .update(cx, |panel, cx| panel.close_menu(window, cx))
         {
+            return;
+        }
+        if self.access.update(cx, |panel, cx| panel.close_menu(cx)) {
             return;
         }
         if self
@@ -2052,6 +2079,8 @@ impl SettingsDialog {
             self.connections
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));
             vec![self.connections.clone().into_any_element()]
+        } else if self.section == Section::Access {
+            vec![self.access.clone().into_any_element()]
         } else if self.section == Section::Sandboxes {
             self.sandboxes
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));

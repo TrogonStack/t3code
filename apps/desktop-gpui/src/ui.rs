@@ -1129,6 +1129,11 @@ impl MainView {
                     .update(cx, |picker, cx| picker.on_call(token, event, cx));
                 return;
             }
+            if crate::settings_access::owns(token) {
+                self.settings
+                    .update(cx, |settings, cx| settings.on_access_call(token, event, cx));
+                return;
+            }
             if crate::settings_maintenance::owns(token) {
                 self.settings.update(cx, |settings, cx| {
                     settings.on_maintenance_call(token, event, cx)

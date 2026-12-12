@@ -29,6 +29,8 @@ pub enum ScopeRequirement {
     DiagnosticsRead,
     SettingsWrite,
     ProvidersManage,
+    AccessRead,
+    AccessWrite,
 }
 
 impl ScopeRequirement {
@@ -39,16 +41,24 @@ impl ScopeRequirement {
             Self::DiagnosticsRead => "diagnostics:read",
             Self::SettingsWrite => "settings:write",
             Self::ProvidersManage => "providers:manage",
+            Self::AccessRead => "access:read",
+            Self::AccessWrite => "access:write",
         }
     }
+}
 
-    /// The pre-split parent scope old servers still present in `scopes`.
-    fn legacy_parent(self) -> Option<Self> {
-        match self {
-            Self::DiagnosticsRead => Some(Self::OrchestrationRead),
-            Self::SettingsWrite | Self::ProvidersManage => Some(Self::OrchestrationOperate),
-            Self::OrchestrationRead | Self::OrchestrationOperate => None,
-        }
+/// The pre-split parent scope old servers still present in `scopes`.
+fn legacy_parent_name(scope: &str) -> Option<&'static str> {
+    match scope {
+        "settings:write"
+        | "providers:manage"
+        | "environment:maintain"
+        | "preview:operate"
+        | "source-control:write"
+        | "filesystem:write" => Some("orchestration:operate"),
+        "filesystem:read" | "diagnostics:read" => Some("orchestration:read"),
+        "terminal:read" => Some("terminal:operate"),
+        _ => None,
     }
 }
 
@@ -95,10 +105,15 @@ impl SessionGrants {
     /// `sessionGrantsScope`: direct permissions win; old servers fall back to
     /// their parent scope unless they advertise `serverUpdateScope`.
     pub fn grants(&self, scope: ScopeRequirement) -> bool {
+        self.grants_named(scope.as_str())
+    }
+
+    /// `sessionGrantsScope` for any scope in the auth contract, including the
+    /// newer permissions the older `ScopeRequirement` enum does not name.
+    pub fn grants_named(&self, wanted: &str) -> bool {
         if !self.authenticated {
             return false;
         }
-        let wanted = scope.as_str();
         if let Some(permissions) = &self.permissions {
             return permissions.iter().any(|permission| permission == wanted);
         }
@@ -108,11 +123,12 @@ impl SessionGrants {
         if !self.legacy_scope_fallback {
             return false;
         }
-        scope.legacy_parent().is_some_and(|parent| {
-            self.scopes
-                .iter()
-                .any(|candidate| candidate == parent.as_str())
-        })
+        legacy_parent_name(wanted)
+            .is_some_and(|parent| self.scopes.iter().any(|candidate| candidate == parent))
+    }
+
+    pub fn authenticated(&self) -> bool {
+        self.authenticated
     }
 }
 
@@ -138,6 +154,18 @@ impl PermissionState {
 
     pub fn grants(&self, scope: ScopeRequirement) -> bool {
         matches!(self, Self::Known(grants) if grants.grants(scope))
+    }
+
+    /// `None` while the session check is pending; a known denial is `Some(false)`.
+    pub fn authenticated(&self) -> Option<bool> {
+        match self {
+            Self::Unknown => None,
+            Self::Known(grants) => Some(grants.authenticated()),
+        }
+    }
+
+    pub fn grants_named(&self, scope: &str) -> bool {
+        matches!(self, Self::Known(grants) if grants.grants_named(scope))
     }
 
     #[cfg(test)]

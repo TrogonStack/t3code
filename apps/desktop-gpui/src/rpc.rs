@@ -321,6 +321,16 @@ impl Method for ServerGetSandboxInventory {
     type Success = Value;
 }
 
+/// `subscribeAuthAccess`, the pairing links and authorized clients of the caller's session.
+pub struct SubscribeAuthAccess;
+
+impl Method for SubscribeAuthAccess {
+    const TAG: &'static str = "subscribeAuthAccess";
+    const STREAMING: bool = true;
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `sandboxes.list`, the broker-managed resources this environment owns.
 pub struct SandboxesList;
 
