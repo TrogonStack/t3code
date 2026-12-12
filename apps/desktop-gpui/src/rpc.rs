@@ -212,6 +212,16 @@ impl Method for ServerGetConfig {
     type Success = Value;
 }
 
+/// `server.getSandboxInventory`, a unary call. The wire types are not generated; the
+/// Sandboxes tab decodes its contract directly from the JSON.
+pub struct ServerGetSandboxInventory;
+
+impl Method for ServerGetSandboxInventory {
+    const TAG: &'static str = "server.getSandboxInventory";
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `vcs.listRefs`, a unary call. The wire types are not generated; `strip::Branch` decodes it.
 pub struct VcsListRefs;
 

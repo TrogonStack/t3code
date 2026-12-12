@@ -750,7 +750,8 @@ impl MainView {
         if let Status::Environment(other) = status {
             if !other.connected {
                 self.settings.update(cx, |settings, cx| {
-                    settings.archive_disconnected(&other.id, cx)
+                    settings.set_environment_connected(&other.id, false, cx);
+                    settings.archive_disconnected(&other.id, cx);
                 });
             }
             match self.environments.iter_mut().find(|e| e.id == other.id) {
@@ -822,6 +823,12 @@ impl MainView {
             return;
         }
         if let Status::Call { token, event } = status {
+            if crate::settings_sandboxes::owns(token) {
+                self.settings.update(cx, |settings, cx| {
+                    settings.on_sandboxes_call(token, event, cx)
+                });
+                return;
+            }
             if token >= crate::settings_archive::TOKEN_BASE {
                 self.settings.update(cx, |settings, cx| {
                     settings.on_archive_call(token, event, cx)
@@ -947,6 +954,7 @@ impl MainView {
         }
         if matches!(status, Status::Connecting | Status::Failed(_)) {
             self.settings.update(cx, |settings, cx| {
+                settings.set_environment_connected("primary", false, cx);
                 settings.archive_disconnected("primary", cx);
                 settings.set_about_policy(None, cx);
                 settings.clear_labs_flags(cx);

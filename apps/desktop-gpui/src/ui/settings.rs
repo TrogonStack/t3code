@@ -17,6 +17,7 @@ mod maintenance_panel;
 mod model_chips;
 mod projects_panel;
 mod providers_panel;
+mod sandboxes_panel;
 mod scheduled_tasks_panel;
 mod scope_inheritance;
 mod scope_pickers;
@@ -53,6 +54,7 @@ use maintenance_panel::MaintenancePanel;
 pub use projects_panel::ProjectsData;
 use projects_panel::ProjectsPanel;
 use providers_panel::ProvidersPanel;
+use sandboxes_panel::SandboxesPanel;
 use scheduled_tasks_panel::ScheduledTasksPanel;
 use scope_pickers::ScopeBar;
 use scoped_panel::{Page, ScopedPanel};
@@ -241,6 +243,7 @@ pub struct SettingsDialog {
     keybindings: Entity<KeybindingsPanel>,
     snapshot: Entity<SnapShotPanel>,
     archive: Entity<ArchivePanel>,
+    sandboxes: Entity<SandboxesPanel>,
     scope: Entity<ScopeBar>,
     confirm_restore: bool,
     scroll: ScrollHandle,
@@ -336,6 +339,7 @@ impl SettingsDialog {
         })
         .detach();
         let labs = cx.new(|cx| LabsPanel::new(actions.clone(), scope.clone(), cx));
+        let sandboxes = cx.new(|cx| SandboxesPanel::new(actions.clone(), scope.clone(), cx));
         let maintenance = cx.new(|cx| MaintenancePanel::new(actions, scope.clone(), cx));
         let labs_events =
             cx.subscribe_in(&labs, window, |this, _, event: &LabsEvent, window, cx| {
@@ -397,6 +401,7 @@ impl SettingsDialog {
             keybindings,
             snapshot: cx.new(SnapShotPanel::new),
             archive,
+            sandboxes,
             scope,
             confirm_restore: false,
             scroll: ScrollHandle::new(),
@@ -422,6 +427,9 @@ impl SettingsDialog {
         self.open = true;
         self.archive.update(cx, |panel, cx| {
             panel.set_active(self.section == Section::Archived, cx)
+        });
+        self.sandboxes.update(cx, |panel, cx| {
+            panel.set_active(self.section == Section::Sandboxes, cx)
         });
         self.previous_focus = window.focused(cx);
         self.settings = DeviceSettings::load();
@@ -460,6 +468,8 @@ impl SettingsDialog {
         }
         self.open = false;
         self.archive
+            .update(cx, |panel, cx| panel.set_active(false, cx));
+        self.sandboxes
             .update(cx, |panel, cx| panel.set_active(false, cx));
         self.clear_search(window, cx);
         if let Some(previous) = self.previous_focus.take() {
@@ -574,6 +584,29 @@ impl SettingsDialog {
 
     pub fn archive_reconnected(&mut self, cx: &mut Context<Self>) {
         self.archive.update(cx, |panel, cx| panel.sync_scope(cx));
+    }
+
+    pub fn on_sandboxes_call(
+        &mut self,
+        token: u64,
+        event: crate::status::CallEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.sandboxes
+            .update(cx, |panel, cx| panel.on_call(token, event, cx));
+    }
+
+    /// Keeps the scope bar's connected flags honest when the primary socket drops; other
+    /// environments arrive with their own flags through `Status::Environment`.
+    pub fn set_environment_connected(
+        &mut self,
+        environment: &str,
+        connected: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.scope.update(cx, |scope, cx| {
+            scope.set_environment_connected(environment, connected, cx)
+        });
     }
 
     pub fn set_scheduled_tasks_editor_data(
@@ -895,6 +928,9 @@ impl SettingsDialog {
         self.scope.update(cx, |bar, cx| bar.reset(window, cx));
         self.archive.update(cx, |panel, cx| {
             panel.set_active(section == Section::Archived, cx)
+        });
+        self.sandboxes.update(cx, |panel, cx| {
+            panel.set_active(section == Section::Sandboxes, cx)
         });
         self.maintenance.update(cx, |panel, cx| {
             panel.set_active(section == Section::Maintenance, cx)
@@ -1464,6 +1500,7 @@ impl SettingsDialog {
             Section::Projects => Icon::new(Icons::PanelsTopLeft),
             Section::SourceControl => Icon::new(Icons::GitBranch),
             Section::Worktrees => Icon::new(Icons::FolderTree),
+            Section::Sandboxes => Icon::new(Icons::Box),
             Section::Connections => Icon::new(Icons::Server),
             Section::Access => Icon::new(Icons::ShieldCheck),
             Section::Secrets => Icon::new(Icons::KeyRound),
@@ -1703,6 +1740,10 @@ impl SettingsDialog {
             self.connections
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));
             vec![self.connections.clone().into_any_element()]
+        } else if self.section == Section::Sandboxes {
+            self.sandboxes
+                .update(cx, |panel, cx| panel.set_wide(wide, cx));
+            vec![self.sandboxes.clone().into_any_element()]
         } else if self.section == Section::Keybindings {
             self.keybindings
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));

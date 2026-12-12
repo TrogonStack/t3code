@@ -623,6 +623,7 @@ pub enum Section {
     Projects,
     SourceControl,
     Worktrees,
+    Sandboxes,
     Connections,
     Access,
     Secrets,
@@ -651,6 +652,7 @@ impl Section {
             Self::Projects => "Projects",
             Self::SourceControl => "Source control",
             Self::Worktrees => "Worktrees",
+            Self::Sandboxes => "Sandboxes",
             Self::Connections => "Environments",
             Self::Access => "Sharing & access",
             Self::Secrets => "Secrets",
@@ -701,7 +703,12 @@ pub const NAV_GROUPS: &[NavGroup] = &[
     },
     NavGroup {
         heading: Some("Connections"),
-        sections: &[Section::Connections, Section::Access, Section::Secrets],
+        sections: &[
+            Section::Connections,
+            Section::Sandboxes,
+            Section::Access,
+            Section::Secrets,
+        ],
     },
     NavGroup {
         heading: None,
@@ -917,6 +924,7 @@ pub fn searchable() -> &'static [SearchItem] {
             .chain(crate::settings_source_control::SOURCE_CONTROL_ITEMS)
             .chain(crate::settings_threads::THREADS_ITEMS)
             .chain(crate::settings_worktrees::WORKTREES_ITEMS)
+            .chain(crate::settings_sandboxes::ITEMS)
             .chain(crate::settings_voice::VOICE_ITEMS)
             .chain(crate::settings_browser::BROWSER_ITEMS)
             .chain(crate::settings_snapshot::SNAPSHOT_ITEMS)
@@ -1217,7 +1225,7 @@ mod tests {
             .iter()
             .flat_map(|group| group.sections.iter().copied())
             .collect();
-        assert_eq!(all.len(), 22);
+        assert_eq!(all.len(), 23);
         assert_eq!(all[0], Section::General);
         assert_eq!(all[all.len() - 1], Section::Archived);
         let at = |section| all.iter().position(|s| *s == section);
@@ -1226,7 +1234,7 @@ mod tests {
         let mut unique = all.clone();
         unique.sort_by_key(|section| section.label());
         unique.dedup();
-        assert_eq!(unique.len(), 22);
+        assert_eq!(unique.len(), 23);
     }
 
     #[test]
