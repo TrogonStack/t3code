@@ -178,6 +178,7 @@ pub enum Call {
     ListTextGeneratorModels,
     ListOnePasswordAccounts,
     GetConfig,
+    GetSandboxInventory,
     ListIgnoredFiles,
     ReadFile,
     WriteFile,
@@ -266,6 +267,7 @@ impl Call {
             Self::ListTextGeneratorModels => "list the text generator models",
             Self::ListOnePasswordAccounts => "list the 1Password accounts",
             Self::GetConfig => "load the server settings",
+            Self::GetSandboxInventory => "load sandbox inventory",
             Self::ListIgnoredFiles => "list the ignored files",
             Self::ReadFile => "read the file",
             Self::WriteFile => "write the file",
@@ -334,6 +336,9 @@ impl Call {
                 session.request::<ServerListOnePasswordAccounts>(payload)
             }
             Self::GetConfig => session.request::<ServerGetConfig>(payload),
+            Self::GetSandboxInventory => {
+                session.request::<crate::rpc::ServerGetSandboxInventory>(payload)
+            }
             Self::ListIgnoredFiles => session.request::<ProjectsListIgnoredFiles>(payload),
             Self::ReadFile => session.request::<ProjectsReadFile>(payload),
             Self::WriteFile => session.request::<ProjectsWriteFile>(payload),
