@@ -5,7 +5,7 @@
 
 use super::components::{
     HoverHandler, KeyHandler, Menu, PickHandler, SelectTrigger, Toggle, group,
-    reset_button_labeled, section, select_menu, switch,
+    reset_button_labeled, section, select_menu, switch, switch_with_focus,
 };
 use super::model_chips::{ChipCtx, ChipHost, Chips};
 use super::scope_inheritance::{Marker, marker_row_with};
@@ -264,12 +264,32 @@ impl Rule {
         }
     }
 
+    fn switch_id(self) -> &'static str {
+        match self {
+            Self::AfterDays => "settings-worktree-cleanup-after-days",
+            Self::SettledDays => "settings-worktree-cleanup-settled-days",
+        }
+    }
+
     fn minimum(self) -> u32 {
         match self {
             Self::AfterDays => 1,
             Self::SettledDays => 0,
         }
     }
+}
+
+/// A rule switched on from Off. Its age is an unsaved draft until Enter or a true row blur
+/// commits it, because saving an age can start a cleanup sweep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Enabling {
+    Draft,
+    Edited,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Retention {
+    enabling: Option<Enabling>,
 }
 
 /// A device text field of the Browser tab.
@@ -358,6 +378,8 @@ struct Line {
     /// The user's uncommitted edit. Focus moves before GPUI dispatches the blur, so render's
     /// `sync_lines` would otherwise put the setting back before the blur can commit this.
     draft: Option<String>,
+    retention: Retention,
+    switch_focus: Option<FocusHandle>,
 }
 
 pub struct ScopedPanel {
@@ -401,6 +423,15 @@ impl ScopedPanel {
         let mut areas = Vec::new();
         for (key, placeholder) in Self::line_fields(page) {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(*placeholder));
+            let switch_focus =
+                matches!(key, Key::Rule(_)).then(|| cx.focus_handle().tab_stop(true));
+            if let (Key::Rule(rule), Some(handle)) = (*key, switch_focus.clone()) {
+                subscriptions.push(
+                    cx.on_focus_out(&handle, window, move |this, _, window, cx| {
+                        this.retention_row_blur(rule, window, cx)
+                    }),
+                );
+            }
             subscriptions.push(cx.subscribe_in(
                 &input,
                 window,
@@ -415,7 +446,11 @@ impl ScopedPanel {
                             line.draft = value;
                         }
                     }
-                    InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    InputEvent::Blur => match key {
+                        Key::Rule(rule) => this.retention_row_blur(*rule, window, cx),
+                        _ => this.commit_line(*key, window, cx),
+                    },
+                    InputEvent::PressEnter { .. } => {
                         this.commit_line(*key, window, cx);
                     }
                     InputEvent::Focus => {}
@@ -462,6 +497,8 @@ impl ScopedPanel {
                 key: *key,
                 input,
                 draft: None,
+                retention: Retention::default(),
+                switch_focus,
             });
         }
         for (field, placeholder) in Self::area_fields(page) {
@@ -751,6 +788,9 @@ impl ScopedPanel {
     /// Saves a single line field when it lost focus or Enter was pressed and it differs from the
     /// setting. A number that does not parse is dropped, and the field shows the setting again.
     fn commit_line(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        if let Key::Rule(rule) = key {
+            return self.commit_retention(rule, false, window, cx);
+        }
         let Some(text) = self
             .lines
             .iter_mut()
@@ -766,13 +806,6 @@ impl ScopedPanel {
         };
         let ctx = self.ctx(cx);
         match key {
-            Key::Rule(rule) => {
-                let days = crate::settings_worktrees::clamp_days(&text, rule.minimum());
-                if days.is_some() && days.map(u64::from) != self.rules(&ctx)[rule.wire()].as_u64() {
-                    return self.write_rules(rule.wire(), json!(days), &ctx, cx);
-                }
-                self.sync_lines(&ctx, window, cx);
-            }
             Key::Browser(cell) => self.commit_cell(cell, &text, window, cx),
             Key::Field(field) => {
                 let change = match field {
@@ -789,6 +822,7 @@ impl ScopedPanel {
                     None => self.sync_lines(&ctx, window, cx),
                 }
             }
+            Key::Rule(_) => unreachable!("rules commit through commit_retention"),
         }
     }
 
@@ -819,6 +853,248 @@ impl ScopedPanel {
         }
         merged[key] = value;
         self.write(vec![(Field::StorageCleanup, Some(merged))], cx);
+    }
+
+    fn line_state(&self, key: Key) -> Option<&Line> {
+        self.lines.iter().find(|line| line.key == key)
+    }
+
+    fn line_state_mut(&mut self, key: Key) -> Option<&mut Line> {
+        self.lines.iter_mut().find(|line| line.key == key)
+    }
+
+    /// Focus left the rule's input. It only commits once focus leaves the whole row, so moving
+    /// to the switch holds the draft instead of saving an age the user is about to switch off.
+    fn retention_row_blur(&mut self, rule: Rule, window: &mut Window, cx: &mut Context<Self>) {
+        let inside = self.line_state(Key::Rule(rule)).is_some_and(|line| {
+            window.focused(cx).is_some_and(|focused| {
+                focused == line.input.read(cx).focus_handle(cx)
+                    || line.switch_focus.as_ref() == Some(&focused)
+            })
+        });
+        if !inside {
+            self.commit_retention(rule, true, window, cx);
+        }
+    }
+
+    /// Saves a rule's draft. A row blur discards an untouched switch-on draft; every other
+    /// commit validates and clamps the age before it reaches `write_rules`.
+    fn commit_retention(
+        &mut self,
+        rule: Rule,
+        from_row_blur: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ctx = self.ctx(cx);
+        let saved = self.rules(&ctx)[rule.wire()].as_u64();
+        let (text, enabling) = {
+            let Some(line) = self.line_state_mut(Key::Rule(rule)) else {
+                return;
+            };
+            let enabling = line.retention.enabling;
+            let Some(text) = line.draft.take() else {
+                return;
+            };
+            (text, enabling)
+        };
+        let Some(days) = crate::settings_worktrees::clamp_days(&text, rule.minimum()) else {
+            let revert = saved.map(|days| days.to_string()).unwrap_or_default();
+            if let Some(line) = self.line_state_mut(Key::Rule(rule)) {
+                if from_row_blur {
+                    line.retention.enabling = None;
+                }
+                line.input
+                    .update(cx, |state, cx| state.set_value(revert, window, cx));
+            }
+            self.sync_lines(&ctx, window, cx);
+            return;
+        };
+        if enabling == Some(Enabling::Draft) && from_row_blur {
+            if let Some(line) = self.line_state_mut(Key::Rule(rule)) {
+                line.retention.enabling = None;
+                line.input
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+            }
+            self.sync_lines(&ctx, window, cx);
+            return;
+        }
+        if saved == Some(u64::from(days)) && enabling.is_none() {
+            if let Some(line) = self.line_state_mut(Key::Rule(rule)) {
+                line.input.update(cx, |state, cx| {
+                    state.set_value(days.to_string(), window, cx)
+                });
+            }
+            self.sync_lines(&ctx, window, cx);
+            return;
+        }
+        if let Some(line) = self.line_state_mut(Key::Rule(rule)) {
+            line.retention.enabling = None;
+            line.draft = None;
+            line.input.update(cx, |state, cx| {
+                state.set_value(days.to_string(), window, cx)
+            });
+        }
+        self.write_rules(rule.wire(), json!(days), &ctx, cx);
+        self.sync_lines(&ctx, window, cx);
+    }
+
+    /// The switch. Turning it on only opens the draft; turning it off discards the draft first
+    /// so no age write can race the null write.
+    fn toggle_retention(&mut self, rule: Rule, window: &mut Window, cx: &mut Context<Self>) {
+        let ctx = self.ctx(cx);
+        let saved = self.rules(&ctx)[rule.wire()].as_u64();
+        let enabling = self
+            .line_state(Key::Rule(rule))
+            .and_then(|line| line.retention.enabling);
+        if saved.is_some() || enabling.is_some() {
+            let Some(line) = self.line_state_mut(Key::Rule(rule)) else {
+                return;
+            };
+            line.retention.enabling = None;
+            line.draft = None;
+            if saved.is_some() {
+                self.write_rules(rule.wire(), Value::Null, &ctx, cx);
+            }
+            let switch_focus = self
+                .line_state(Key::Rule(rule))
+                .and_then(|line| line.switch_focus.clone());
+            if let Some(handle) = switch_focus {
+                window.focus(&handle, cx);
+            }
+            self.sync_lines(&ctx, window, cx);
+        } else {
+            let Some(line) = self.line_state_mut(Key::Rule(rule)) else {
+                return;
+            };
+            line.retention.enabling = Some(Enabling::Draft);
+            line.draft = Some(crate::settings_worktrees::RETENTION_DEFAULT_DAYS.to_string());
+            line.input.update(cx, |state, cx| {
+                state.set_value(
+                    crate::settings_worktrees::RETENTION_DEFAULT_DAYS.to_string(),
+                    window,
+                    cx,
+                )
+            });
+            let focus = line.input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn step_retention(
+        &mut self,
+        rule: Rule,
+        delta: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ctx = self.ctx(cx);
+        let saved = self.rules(&ctx)[rule.wire()].as_u64();
+        let minimum = rule.minimum();
+        let (current, enabling) = {
+            let Some(line) = self.line_state(Key::Rule(rule)) else {
+                return;
+            };
+            let current = line
+                .draft
+                .as_deref()
+                .and_then(|text| crate::settings_worktrees::clamp_days(text, minimum))
+                .or_else(|| saved.and_then(|days| u32::try_from(days).ok()))
+                .unwrap_or(crate::settings_worktrees::RETENTION_DEFAULT_DAYS);
+            (current, line.retention.enabling)
+        };
+        let next = (i64::from(current) + i64::from(delta)).clamp(
+            i64::from(minimum),
+            i64::from(crate::settings_worktrees::RETENTION_MAX_DAYS),
+        ) as u32;
+        let Some(line) = self.line_state_mut(Key::Rule(rule)) else {
+            return;
+        };
+        line.draft = Some(next.to_string());
+        line.input.update(cx, |state, cx| {
+            state.set_value(next.to_string(), window, cx)
+        });
+        if enabling.is_some() {
+            line.retention.enabling = Some(Enabling::Edited);
+            cx.notify();
+        } else {
+            self.commit_retention(rule, false, window, cx);
+        }
+    }
+
+    fn retention_key(
+        &mut self,
+        rule: Rule,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handled = match event.keystroke.key.as_str() {
+            "escape" => self.escape_retention(rule, window, cx),
+            "up" | "down" => {
+                let focused = self
+                    .line_state(Key::Rule(rule))
+                    .is_some_and(|line| line.input.read(cx).focus_handle(cx).is_focused(window));
+                if focused {
+                    self.step_retention(
+                        rule,
+                        if event.keystroke.key.as_str() == "up" {
+                            1
+                        } else {
+                            -1
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                focused
+            }
+            _ => false,
+        };
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Escape discards an unsaved draft and returns the input to the saved age. It only stops
+    /// the event while there is something to revert, so an untouched rule still closes Settings.
+    fn escape_retention(
+        &mut self,
+        rule: Rule,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(line) = self.line_state(Key::Rule(rule)) else {
+            return false;
+        };
+        if line.retention.enabling.is_none() && line.draft.is_none() {
+            return false;
+        }
+        let ctx = self.ctx(cx);
+        let saved = self.rules(&ctx)[rule.wire()].as_u64();
+        let Some(line) = self.line_state_mut(Key::Rule(rule)) else {
+            return false;
+        };
+        line.retention.enabling = None;
+        line.draft = None;
+        line.input.update(cx, |state, cx| {
+            state.set_value(
+                saved.map(|days| days.to_string()).unwrap_or_default(),
+                window,
+                cx,
+            )
+        });
+        let focus = if saved.is_some() {
+            line.input.read(cx).focus_handle(cx)
+        } else {
+            line.switch_focus
+                .clone()
+                .unwrap_or_else(|| line.input.read(cx).focus_handle(cx))
+        };
+        window.focus(&focus, cx);
+        self.sync_lines(&ctx, window, cx);
+        true
     }
 
     /// Saves a text area's trimmed content when it lost focus and differs from the setting.
@@ -1236,6 +1512,8 @@ impl ScopedPanel {
         let frame = frame.debug_selector(|| match key {
             Key::Field(Field::WorktreesDir) => "settings-worktrees-dir-input".to_owned(),
             Key::Field(Field::BranchPrefix) => "settings-branch-prefix-input".to_owned(),
+            Key::Rule(Rule::AfterDays) => "settings-worktree-after-days-input".to_owned(),
+            Key::Rule(Rule::SettledDays) => "settings-worktree-settled-days-input".to_owned(),
             _ => String::new(),
         });
         frame.into_any_element()
