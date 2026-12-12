@@ -2,7 +2,7 @@ use crate::details::VcsStatus;
 use crate::diff;
 use crate::keybindings::Keybindings;
 use crate::permissions::PermissionState;
-use crate::projects::{EnvironmentProjects, MachineKind, ProjectEntry};
+use crate::projects::{EnvironmentProjects, MachineKind, ProjectEntry, ThreadTitles};
 use crate::providers::Catalog;
 use crate::slow_requests::SlowRequest;
 use crate::strip::Branch;
@@ -114,6 +114,8 @@ pub enum Section {
 pub struct ShellView {
     pub projects: usize,
     pub threads: usize,
+    /// The quiet title index, shared across shell views until a thread is added, renamed or removed.
+    pub thread_titles: ThreadTitles,
     /// Unarchived projects in picker order, scratch included.
     pub project_entries: Vec<ProjectEntry>,
     /// Projects whose every member is archived.
@@ -227,6 +229,15 @@ fn plural(count: usize, noun: &str) -> String {
 }
 
 impl Status {
+    pub fn shell_thread_titles(&self) -> Option<&ThreadTitles> {
+        match self {
+            Self::Connected {
+                shell: Some(shell), ..
+            } => Some(&shell.thread_titles),
+            _ => None,
+        }
+    }
+
     /// Whether settings panels fed from the project list (the scheduled task editor, the Projects
     /// tab) need it again: `Connected` arrives first without a shell, and the shell lands later.
     pub fn projects_changed(&self, previous: &Status) -> bool {

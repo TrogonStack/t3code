@@ -452,6 +452,17 @@ impl MainView {
             this.toast_notice(notice, cx)
         })
         .detach();
+        cx.subscribe_in(
+            &settings,
+            window,
+            |this, _, event: &settings::SettingsEvent, window, cx| match event {
+                settings::SettingsEvent::OpenThread {
+                    environment,
+                    thread_id,
+                } => this.open_sandbox_thread(environment, thread_id, window, cx),
+            },
+        )
+        .detach();
         let card = cx.new(|cx| DetailsCard::new(actions.clone(), window, cx));
         cx.subscribe(&card, |this, _, _: &OpenDiff, cx| this.open_diff(cx))
             .detach();
@@ -588,6 +599,17 @@ impl MainView {
             |this, _, notice: &add_to_machine::Notice, cx| this.toast_notice(notice, cx),
         )
         .detach();
+        cx.subscribe_in(
+            &self.settings,
+            window,
+            |this, _, event: &settings::SettingsEvent, window, cx| match event {
+                settings::SettingsEvent::OpenThread {
+                    environment,
+                    thread_id,
+                } => this.open_sandbox_thread(environment, thread_id, window, cx),
+            },
+        )
+        .detach();
         self.sync_labs(cx);
         self.settings
             .update(cx, |settings, cx| settings.open(window, cx));
@@ -632,6 +654,7 @@ impl MainView {
                     self.settings
                         .update(cx, |settings, cx| settings.mark_scope_ready(cx));
                 }
+                self.sync_sandbox_thread_titles(cx);
                 return;
             }
         };
@@ -763,6 +786,52 @@ impl MainView {
                 cx,
             );
         });
+        self.sync_sandbox_thread_titles(cx);
+    }
+
+    /// The quiet shell titles each environment already publishes, keyed by the settings
+    /// scope's synthetic `primary` id for the attached environment.
+    fn sync_sandbox_thread_titles(&mut self, cx: &mut Context<Self>) {
+        let mut titles = HashMap::new();
+        if let Some(primary) = self.status.shell_thread_titles() {
+            titles.insert("primary".to_owned(), primary.clone());
+        }
+        for environment in &self.environments {
+            titles.insert(environment.id.clone(), environment.thread_titles.clone());
+        }
+        self.settings.update(cx, |settings, cx| {
+            settings.set_sandboxes_thread_titles(titles, cx)
+        });
+    }
+
+    /// A reservation opens its thread in the attached environment. A linked environment
+    /// has no in-window thread route, so its own web UI opens in the browser.
+    fn open_sandbox_thread(
+        &mut self,
+        environment: &str,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if environment == "primary" {
+            self.settings
+                .update(cx, |settings, cx| settings.close(window, cx));
+            self.open_thread(Some(thread_id.to_owned()), cx);
+            return;
+        }
+        let Some(base) = self
+            .environments
+            .iter()
+            .find(|candidate| candidate.id == environment && candidate.connected)
+            .map(|candidate| candidate.url.clone())
+            .filter(|url| !url.is_empty())
+        else {
+            return;
+        };
+        let Some(url) = sandbox_thread_url(&base, environment, thread_id) else {
+            return;
+        };
+        cx.open_url(url.as_str());
     }
 
     pub fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
@@ -1081,6 +1150,14 @@ impl MainView {
             usage.set_environment(environment);
             usage.set_access(access, cx);
         });
+        let titles_changed = match (
+            self.status.shell_thread_titles(),
+            status.shell_thread_titles(),
+        ) {
+            (Some(previous), Some(next)) => !std::sync::Arc::ptr_eq(previous, next),
+            (None, None) => false,
+            _ => true,
+        };
         let projects_changed = status.projects_changed(&self.status);
         let archive_reconnected = matches!(status, Status::Connected { shell: Some(_), .. })
             && !matches!(self.status, Status::Connected { shell: Some(_), .. });
@@ -1090,6 +1167,8 @@ impl MainView {
         self.status = status;
         if projects_changed {
             self.sync_labs(cx);
+        } else if titles_changed {
+            self.sync_sandbox_thread_titles(cx);
         }
         if archive_reconnected {
             self.settings
@@ -7057,9 +7136,41 @@ fn composer_surface(dark: bool) -> Hsla {
     }
 }
 
+fn sandbox_thread_url(base: &str, environment: &str, thread: &str) -> Option<url::Url> {
+    let mut url = url::Url::parse(base).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return None;
+    }
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    url.set_query(None);
+    url.set_fragment(None);
+    url.path_segments_mut()
+        .ok()?
+        .clear()
+        .push(environment)
+        .push(thread);
+    Some(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandbox_thread_links_scope_and_encode_both_route_segments() {
+        let url = sandbox_thread_url(
+            "https://linked.example.invalid/path?view=old#settings",
+            "linked/env",
+            "thread?detail",
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://linked.example.invalid/linked%2Fenv/thread%3Fdetail"
+        );
+        assert!(sandbox_thread_url("file:///workspace", "linked", "thread").is_none());
+    }
 
     #[test]
     fn the_sidebar_overlays_at_the_webs_breakpoint() {

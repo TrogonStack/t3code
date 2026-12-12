@@ -5,11 +5,11 @@ use crate::projects;
 use crate::status::{LastError, PrBadge, PrState, Section, ShellView, ThreadRow, TopStatus};
 use crate::thread_card;
 use crate::wire::generated::{
-    LineageRelationshipToParent as LineageRelationship, PullRequestsEntry,
-    PullRequestsEntrySource as LinkSource, SnapshotState as PrSnapshotState,
+    LineageRelationshipToParent as LineageRelationship, PendingRuntimeRequestKind as RequestKind,
+    PullRequestsEntry, PullRequestsEntrySource as LinkSource, SnapshotState as PrSnapshotState,
     ThreadsEntryActivityRunStatus as Activity, ThreadsEntryInteractionMode as InteractionMode,
-    ThreadsEntryLastErrorClass, PendingRuntimeRequestKind as RequestKind,
-    ThreadsEntrySettledOverride as Override, ThreadsEntryStatus as RunStatus,
+    ThreadsEntryLastErrorClass, ThreadsEntrySettledOverride as Override,
+    ThreadsEntryStatus as RunStatus,
 };
 use crate::wire::generated::{
     OrchestrationSubscribeShellSuccess as Item,
@@ -19,6 +19,7 @@ use crate::wire::generated::{
 use crate::wire::{Project, Thread};
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Epoch milliseconds of an RFC 3339 timestamp, as `Date.parse` reads the server's.
@@ -372,6 +373,7 @@ pub struct ShellState {
     threads: HashMap<String, Thread>,
     sequence: i64,
     seeded: bool,
+    thread_titles: projects::ThreadTitles,
 }
 
 impl ShellState {
@@ -465,6 +467,7 @@ impl ShellState {
         ShellView {
             projects: self.project_count(),
             threads: self.thread_count(),
+            thread_titles: self.thread_titles.clone(),
             project_entries: projects::build_entries(
                 self.projects.values(),
                 self.threads.values().filter(|thread| is_listed(thread)),
@@ -477,12 +480,16 @@ impl ShellState {
     pub fn archive_change(&self, item: &Item) -> Option<crate::settings_archive::Change> {
         use crate::settings_archive::Change;
         match item {
-            Item::Variant8 { .. } | Item::Variant6 { location: Location::Archive, .. } => {
-                Some(Change::SnapshotChanged)
-            }
-            Item::Variant6 { location: Location::Active, thread, .. }
-                if !self.threads.contains_key(&thread.id) =>
-            {
+            Item::Variant8 { .. }
+            | Item::Variant6 {
+                location: Location::Archive,
+                ..
+            } => Some(Change::SnapshotChanged),
+            Item::Variant6 {
+                location: Location::Active,
+                thread,
+                ..
+            } if !self.threads.contains_key(&thread.id) => {
                 Some(Change::Activated(thread.id.clone()))
             }
             _ => None,
@@ -521,11 +528,24 @@ impl ShellState {
                     projects.insert(project.id.clone(), project);
                 }
                 self.projects = projects;
-                self.threads = snapshot
-                    .threads
-                    .0
+                let threads = snapshot.threads.0;
+                let titles_changed = self.threads.len() != threads.len()
+                    || threads.iter().any(|thread| {
+                        self.threads
+                            .get(&thread.id)
+                            .is_none_or(|current| current.title != thread.title)
+                    });
+                if titles_changed {
+                    self.thread_titles = Arc::new(
+                        threads
+                            .iter()
+                            .map(|thread| (thread.id.clone(), thread.title.clone()))
+                            .collect(),
+                    );
+                }
+                self.threads = threads
                     .into_iter()
-                    .map(|t| (t.id.clone(), t))
+                    .map(|thread| (thread.id.clone(), thread))
                     .collect();
                 self.sequence = snapshot.snapshot_sequence;
                 self.seeded = true;
@@ -562,11 +582,21 @@ impl ShellState {
                 }
                 match location {
                     Location::Active => {
+                        let title_changed = self
+                            .threads
+                            .get(&thread.id)
+                            .is_none_or(|current| current.title != thread.title);
+                        if title_changed {
+                            Arc::make_mut(&mut self.thread_titles)
+                                .insert(thread.id.clone(), thread.title.clone());
+                        }
                         self.threads.insert(thread.id.clone(), thread);
                     }
                     // Archived threads leave the normal shell; older servers still send these.
                     Location::Archive => {
-                        self.threads.remove(&thread.id);
+                        if self.threads.remove(&thread.id).is_some() {
+                            Arc::make_mut(&mut self.thread_titles).remove(&thread.id);
+                        }
                     }
                 }
                 true
@@ -581,7 +611,9 @@ impl ShellState {
                     return false;
                 }
                 let _: RemovedLocation = location;
-                self.threads.remove(&thread_id);
+                if self.threads.remove(&thread_id).is_some() {
+                    Arc::make_mut(&mut self.thread_titles).remove(&thread_id);
+                }
                 true
             }
         }
@@ -724,6 +756,26 @@ mod tests {
         });
         assert!(state.apply(serde_json::from_value(removed_project).unwrap()));
         assert_eq!(state.project_count(), 0);
+    }
+
+    #[test]
+    fn title_index_is_shared_until_thread_identity_or_title_changes() {
+        let mut state = seeded();
+        let initial = state.view_at(NOW).thread_titles;
+        assert!(state.apply(item(PROJECT_UPDATED)));
+        assert!(Arc::ptr_eq(&state.view_at(NOW).thread_titles, &initial));
+
+        assert!(state.apply(item(THREAD_UPDATED)));
+        let added = state.view_at(NOW).thread_titles;
+        assert!(!Arc::ptr_eq(&added, &initial));
+
+        // A later recency update keeps the same title, so quiet lookups stay valid.
+        let update = with(THREAD_UPDATED, |value| {
+            value["sequence"] = 8.into();
+            value["thread"]["updatedAt"] = "2026-06-20T00:01:00.000Z".into();
+        });
+        assert!(state.apply(update));
+        assert!(Arc::ptr_eq(&state.view_at(NOW).thread_titles, &added));
     }
 
     const NOW: i64 = 1_800_000_000_000;
