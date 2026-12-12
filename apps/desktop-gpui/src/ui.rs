@@ -894,6 +894,16 @@ impl MainView {
             });
             return;
         }
+        if let Status::EnvironmentTools {
+            environment,
+            config,
+        } = status
+        {
+            self.settings.update(cx, |settings, cx| {
+                settings.set_environment_tools(environment, *config, cx)
+            });
+            return;
+        }
         if let Status::Environment(other) = status {
             if !other.connected {
                 self.session_permissions.remove(&other.id);

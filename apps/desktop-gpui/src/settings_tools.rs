@@ -66,6 +66,27 @@ impl ToolsConfig {
     }
 }
 
+/// One environment's slice of `server.getConfig` for the Tools tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EnvironmentToolsConfig {
+    pub tools: ToolsConfig,
+    pub managed_policy: Option<crate::providers::ManagedPolicy>,
+}
+
+impl EnvironmentToolsConfig {
+    pub fn from_config(config: &Value) -> Self {
+        let settings = config.get("settings").unwrap_or(&Value::Null);
+        let managed_policy = config
+            .get("managedPolicy")
+            .cloned()
+            .and_then(|policy| serde_json::from_value(policy).ok());
+        Self {
+            tools: ToolsConfig::from_settings(settings),
+            managed_policy,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct McpVariable {

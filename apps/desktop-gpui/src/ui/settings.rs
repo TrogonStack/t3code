@@ -249,7 +249,6 @@ pub struct SettingsDialog {
     sandboxes: Entity<SandboxesPanel>,
     tools: Entity<ToolsPanel>,
     scope: Entity<ScopeBar>,
-    tools_available: bool,
     confirm_restore: bool,
     scroll: ScrollHandle,
     _search_events: Subscription,
@@ -464,7 +463,6 @@ impl SettingsDialog {
             sandboxes,
             tools,
             scope,
-            tools_available: false,
             confirm_restore: false,
             scroll,
             _search_events: events,
@@ -592,13 +590,22 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         if let Some(config) = config {
-            if self.tools_available != config.mcp_gateway_enabled {
-                self.tools_available = config.mcp_gateway_enabled;
-                cx.notify();
-            }
             self.tools
                 .update(cx, |panel, cx| panel.set_config(config, managed_policy, cx));
+            cx.notify();
         }
+    }
+
+    pub fn set_environment_tools(
+        &mut self,
+        environment: String,
+        config: crate::settings_tools::EnvironmentToolsConfig,
+        cx: &mut Context<Self>,
+    ) {
+        self.tools.update(cx, |panel, cx| {
+            panel.set_streamed_config(environment, config, cx)
+        });
+        cx.notify();
     }
 
     /// The attached environment's Maintenance settings and the project ids behind each scope key.
@@ -636,6 +643,7 @@ impl SettingsDialog {
     ) {
         self.tools
             .update(cx, |panel, cx| panel.on_call(token, event, cx));
+        cx.notify();
     }
 
     pub fn on_maintenance_call(
@@ -1009,13 +1017,18 @@ impl SettingsDialog {
     fn results(&self, cx: &App) -> Vec<&'static SearchItem> {
         let desktop = true;
         let query = self.query(cx);
+        let tools_available = self.tools_available(cx);
         model::search(&query, model::searchable())
             .into_iter()
             .filter(|item| {
                 (desktop || !item.desktop_only)
-                    && (item.section != Section::Tools || self.tools_available)
+                    && (item.section != Section::Tools || tools_available)
             })
             .collect()
+    }
+
+    fn tools_available(&self, cx: &App) -> bool {
+        self.tools.read(cx).any_gateway_enabled(cx)
     }
 
     fn search_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1702,10 +1715,11 @@ impl SettingsDialog {
             theme.sidebar_row_selected,
         );
         let mut groups = v_flex().gap_4();
+        let tools_available = self.tools_available(cx);
         for (index, nav_group) in NAV_GROUPS.iter().enumerate() {
             let mut rows = v_flex().gap_1();
             for section in nav_group.sections {
-                if *section == Section::Tools && !self.tools_available {
+                if *section == Section::Tools && !tools_available {
                     continue;
                 }
                 let target = *section;
@@ -2752,5 +2766,113 @@ mod tests {
             offset.y < px(0.),
             "the linked section should scroll down, got {offset:?}"
         );
+    }
+
+    #[gpui::test]
+    fn a_linked_environment_gateway_opens_tools_nav_and_search(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (actions, _calls) = async_channel::unbounded();
+        let (dialog, cx) = cx.add_window_view(|window, cx| {
+            let mut dialog = SettingsDialog::new(actions, window, cx);
+            dialog.set_labs_data(
+                crate::settings_labs::ScopeData {
+                    ready: true,
+                    environments: vec![
+                        crate::settings_labs::Environment {
+                            id: "primary".to_owned(),
+                            label: "Primary".to_owned(),
+                            address: String::new(),
+                            display_url: String::new(),
+                            machine: crate::projects::MachineKind::Desktop,
+                            connected: true,
+                            writable: true,
+                            permission: crate::permissions::PermissionState::granted(
+                                crate::permissions::ScopeRequirement::OrchestrationRead,
+                            ),
+                        },
+                        crate::settings_labs::Environment {
+                            id: "linked".to_owned(),
+                            label: "Linked".to_owned(),
+                            address: String::new(),
+                            display_url: String::new(),
+                            machine: crate::projects::MachineKind::Laptop,
+                            connected: true,
+                            writable: false,
+                            permission: crate::permissions::PermissionState::granted(
+                                crate::permissions::ScopeRequirement::OrchestrationRead,
+                            ),
+                        },
+                    ],
+                    projects: Vec::new(),
+                },
+                None,
+                cx,
+            );
+            dialog.set_tools_data(
+                Some(crate::settings_tools::ToolsConfig::default()),
+                None,
+                cx,
+            );
+            dialog
+                .search
+                .update(cx, |input, cx| input.set_value("mcp", window, cx));
+            dialog
+        });
+
+        cx.update(|_, cx| {
+            let dialog = dialog.read(cx);
+            assert!(!dialog.tools_available(cx));
+            assert!(
+                !dialog
+                    .results(cx)
+                    .iter()
+                    .any(|item| item.section == Section::Tools)
+            );
+        });
+
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_environment_tools(
+                    "linked".to_owned(),
+                    crate::settings_tools::EnvironmentToolsConfig {
+                        tools: crate::settings_tools::ToolsConfig {
+                            mcp_gateway_enabled: true,
+                            mcp_servers: Default::default(),
+                        },
+                        managed_policy: None,
+                    },
+                    cx,
+                );
+            });
+        });
+
+        cx.update(|_, cx| {
+            let dialog = dialog.read(cx);
+            assert!(dialog.tools_available(cx));
+            let tools = dialog
+                .results(cx)
+                .into_iter()
+                .filter(|item| item.section == Section::Tools)
+                .map(|item| item.id)
+                .collect::<Vec<_>>();
+            assert_eq!(tools, vec!["mcp-servers"]);
+        });
+
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_environment_tools(
+                    "linked".to_owned(),
+                    crate::settings_tools::EnvironmentToolsConfig::default(),
+                    cx,
+                );
+                assert!(!dialog.tools_available(cx));
+                assert!(
+                    !dialog
+                        .results(cx)
+                        .iter()
+                        .any(|item| item.section == Section::Tools)
+                );
+            });
+        });
     }
 }
