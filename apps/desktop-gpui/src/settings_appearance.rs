@@ -5,9 +5,11 @@
 //! next to that file.
 
 use crate::settings::{SearchItem, Section};
+use crate::sidebar_row_layout::{self, Layout as SidebarRowLayout};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// `chatWidth` (settings.ts:393), labels from `CHAT_WIDTH_LABELS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,8 +86,49 @@ impl EffortDisplay {
     }
 }
 
-/// `environmentIdentificationMode` (settings.ts:446). The desktop shell always runs the dev
-/// stage, so the first option is the "Dev artwork" one.
+/// The release channel the desktop shell presents (`APP_STAGE_LABEL` on the web).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Dev,
+    Nightly,
+    Latest,
+}
+
+impl Stage {
+    pub fn current() -> Self {
+        match option_env!("T3CODE_GPUI_STAGE") {
+            Some("nightly") => Self::Nightly,
+            Some("latest") => Self::Latest,
+            Some("dev") => Self::Dev,
+            _ if cfg!(debug_assertions) => Self::Dev,
+            _ => Self::Latest,
+        }
+    }
+
+    fn artwork(self) -> Option<StageArtwork> {
+        match self {
+            Self::Dev => Some(StageArtwork::Dev),
+            Self::Nightly => Some(StageArtwork::Nightly),
+            Self::Latest => None,
+        }
+    }
+
+    pub fn pill_label(self) -> Option<&'static str> {
+        match self {
+            Self::Dev => Some("Dev"),
+            Self::Nightly => Some("Nightly"),
+            Self::Latest => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageArtwork {
+    Dev,
+    Nightly,
+}
+
+/// `environmentIdentificationMode` (settings.ts:446).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnvironmentIdentification {
     Artwork,
@@ -96,8 +139,28 @@ pub enum EnvironmentIdentification {
 }
 
 impl EnvironmentIdentification {
-    /// The options a dev stage offers, in menu order.
-    pub const ALL: &'static [Self] = &[Self::Artwork, Self::NightlyArtwork, Self::Pill, Self::None];
+    /// The web's channel-aware menu: `artwork` follows the running channel.
+    pub fn options(stage: Stage) -> &'static [(Self, &'static str)] {
+        match stage {
+            Stage::Dev => &[
+                (Self::Artwork, "Dev artwork"),
+                (Self::NightlyArtwork, "Nightly artwork"),
+                (Self::Pill, "Version pill"),
+                (Self::None, "None"),
+            ],
+            Stage::Nightly => &[
+                (Self::Artwork, "Nightly artwork"),
+                (Self::DevArtwork, "Dev artwork"),
+                (Self::Pill, "Version pill"),
+                (Self::None, "None"),
+            ],
+            Stage::Latest => &[
+                (Self::Artwork, "None"),
+                (Self::NightlyArtwork, "Nightly artwork"),
+                (Self::DevArtwork, "Dev artwork"),
+            ],
+        }
+    }
 
     pub fn wire(self) -> &'static str {
         match self {
@@ -111,7 +174,7 @@ impl EnvironmentIdentification {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Artwork => "Dev artwork",
+            Self::Artwork => "Artwork",
             Self::NightlyArtwork => "Nightly artwork",
             Self::DevArtwork => "Dev artwork",
             Self::Pill => "Version pill",
@@ -131,9 +194,35 @@ impl EnvironmentIdentification {
         .find(|v| v.wire() == value)
     }
 
-    /// Where the value sits in `ALL`; the legacy `dev-artwork` reads as the default.
-    pub fn index(self) -> usize {
-        Self::ALL.iter().position(|v| *v == self).unwrap_or(0)
+    /// The label for the running channel, including values another channel wrote.
+    pub fn label_for(self, stage: Stage) -> &'static str {
+        Self::options(stage)
+            .iter()
+            .find(|(value, _)| *value == self)
+            .map_or_else(|| self.label(), |(_, label)| *label)
+    }
+
+    pub fn index(self, stage: Stage) -> usize {
+        Self::options(stage)
+            .iter()
+            .position(|(value, _)| *value == self)
+            .unwrap_or(0)
+    }
+
+    pub fn artwork(self, stage: Stage) -> Option<StageArtwork> {
+        match self {
+            Self::Artwork => stage.artwork(),
+            Self::NightlyArtwork => Some(StageArtwork::Nightly),
+            Self::DevArtwork => Some(StageArtwork::Dev),
+            Self::Pill | Self::None => None,
+        }
+    }
+
+    pub fn description(stage: Stage) -> &'static str {
+        match stage.artwork() {
+            Some(_) => "Choose how Dev and Nightly environments are identified.",
+            None => "Show Dev or Nightly artwork in the sidebar header.",
+        }
     }
 }
 
@@ -142,24 +231,28 @@ impl EnvironmentIdentification {
 pub struct ThreadItem {
     pub key: &'static str,
     pub label: &'static str,
+    pub default_visible: bool,
     /// `usage` and `context` follow the retired `threadDetailsUsageEnabled` flag.
     pub follows_usage_flag: bool,
 }
 
 /// `THREAD_DETAILS_ITEMS`, in menu order.
-pub const THREAD_ITEMS: [ThreadItem; 12] = [
+pub const THREAD_ITEMS: [ThreadItem; 15] = [
     ThreadItem::on("environment", "Environment and worktree"),
     ThreadItem::on("openIn", "Open in editor"),
     ThreadItem::on("scripts", "Project scripts"),
     ThreadItem::on("branch", "Branch and pull request"),
     ThreadItem::on("gitActions", "Git actions"),
+    ThreadItem::on("repositories", "Repositories"),
     ThreadItem::on("changes", "Changes"),
     ThreadItem::on("servers", "Servers"),
     ThreadItem::on("automations", "Automations"),
     ThreadItem::on("lineage", "Lineage"),
     ThreadItem::on("sideChats", "Side chats"),
+    ThreadItem::off("tasks", "Agent tasks"),
     ThreadItem::usage("usage", "Usage limits"),
     ThreadItem::usage("context", "Context window"),
+    ThreadItem::off("machineLoad", "Machine load"),
 ];
 
 impl ThreadItem {
@@ -167,6 +260,16 @@ impl ThreadItem {
         Self {
             key,
             label,
+            default_visible: true,
+            follows_usage_flag: false,
+        }
+    }
+
+    const fn off(key: &'static str, label: &'static str) -> Self {
+        Self {
+            key,
+            label,
+            default_visible: false,
             follows_usage_flag: false,
         }
     }
@@ -175,9 +278,101 @@ impl ThreadItem {
         Self {
             key,
             label,
+            default_visible: false,
             follows_usage_flag: true,
         }
     }
+}
+
+/// A movable section of the details card. A block can hold more than one toggle.
+#[derive(Clone, Copy, Debug)]
+pub struct ThreadBlock {
+    pub id: &'static str,
+    pub group: &'static str,
+    pub items: &'static [&'static str],
+}
+
+/// `THREAD_DETAILS_BLOCKS`, in default order.
+pub const THREAD_BLOCKS: [ThreadBlock; 13] = [
+    ThreadBlock {
+        id: "environment",
+        group: "workspace",
+        items: &["environment"],
+    },
+    ThreadBlock {
+        id: "openIn",
+        group: "workspace",
+        items: &["openIn"],
+    },
+    ThreadBlock {
+        id: "scripts",
+        group: "workspace",
+        items: &["scripts"],
+    },
+    ThreadBlock {
+        id: "branch",
+        group: "versionControl",
+        items: &["branch"],
+    },
+    ThreadBlock {
+        id: "git",
+        group: "versionControl",
+        items: &["gitActions", "changes"],
+    },
+    ThreadBlock {
+        id: "repositories",
+        group: "versionControl",
+        items: &["repositories"],
+    },
+    ThreadBlock {
+        id: "servers",
+        group: "",
+        items: &["servers"],
+    },
+    ThreadBlock {
+        id: "automations",
+        group: "",
+        items: &["automations"],
+    },
+    ThreadBlock {
+        id: "relationships",
+        group: "",
+        items: &["lineage", "sideChats"],
+    },
+    ThreadBlock {
+        id: "tasks",
+        group: "",
+        items: &["tasks"],
+    },
+    ThreadBlock {
+        id: "usage",
+        group: "",
+        items: &["usage"],
+    },
+    ThreadBlock {
+        id: "context",
+        group: "",
+        items: &["context"],
+    },
+    ThreadBlock {
+        id: "machineLoad",
+        group: "",
+        items: &["machineLoad"],
+    },
+];
+
+pub fn default_thread_order() -> Vec<String> {
+    THREAD_BLOCKS
+        .iter()
+        .map(|block| block.id.to_owned())
+        .collect()
+}
+
+pub fn block_for_item(key: &str) -> &'static str {
+    THREAD_BLOCKS
+        .iter()
+        .find(|block| block.items.contains(&key))
+        .map_or("", |block| block.id)
 }
 
 /// The Interface section's settings, with `DEFAULT_CLIENT_SETTINGS` defaults.
@@ -200,6 +395,10 @@ pub struct AppearanceSettings {
     pub thread_items: BTreeMap<String, bool>,
     /// `threadDetailsUsageEnabled`, default off.
     pub thread_usage_flag: bool,
+    /// `threadDetailsOrder`, resolved so newly added blocks take their default place.
+    pub thread_order: Vec<String>,
+    /// `sidebarRowLayout`.
+    pub sidebar_row_layout: SidebarRowLayout,
 }
 
 pub const CONTRAST: Slide = Slide::new(50, 200, 5, 100);
@@ -244,8 +443,38 @@ impl Default for AppearanceSettings {
             composer_context: false,
             thread_items: BTreeMap::new(),
             thread_usage_flag: false,
+            thread_order: default_thread_order(),
+            sidebar_row_layout: SidebarRowLayout::default(),
         }
     }
+}
+
+fn resolve_thread_order(value: Option<&Value>) -> Vec<String> {
+    let mut order: Vec<String> = value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|id| THREAD_BLOCKS.iter().any(|block| block.id == *id))
+        .fold(Vec::new(), |mut order, id| {
+            if !order.iter().any(|known| known == id) {
+                order.push(id.to_owned());
+            }
+            order
+        });
+    let defaults = default_thread_order();
+    for (index, id) in defaults.iter().enumerate() {
+        if order.iter().any(|known| known == id) {
+            continue;
+        }
+        let at = index
+            .checked_sub(1)
+            .and_then(|previous| defaults.get(previous))
+            .and_then(|previous| order.iter().position(|known| known == previous))
+            .map_or(0, |previous| previous + 1);
+        order.insert(at, id.clone());
+    }
+    order
 }
 
 /// The document is bare or wrapped as `{"settings": {...}}` (`decodeClientSettingsJson`).
@@ -285,6 +514,8 @@ impl AppearanceSettings {
                     .collect()
             })
             .unwrap_or_default();
+        let thread_order = resolve_thread_order(map.get("threadDetailsOrder"));
+        let sidebar_row_layout = sidebar_row_layout::parse(map.get("sidebarRowLayout"));
         Some(Self {
             contrast: slide("appearanceContrast", CONTRAST),
             glass_opacity: slide("glassOpacity", GLASS),
@@ -302,15 +533,22 @@ impl AppearanceSettings {
             composer_context: flag("persistComposerContextStrip", d.composer_context),
             thread_items,
             thread_usage_flag: flag("threadDetailsUsageEnabled", d.thread_usage_flag),
+            thread_order,
+            sidebar_row_layout,
         })
     }
 
-    pub fn entries(&self) -> [(&'static str, Value); 10] {
+    pub fn entries(&self) -> [(&'static str, Value); 12] {
         let items: Map<String, Value> = self
             .thread_items
             .iter()
             .map(|(key, on)| (key.clone(), json!(on)))
             .collect();
+        let order = if self.order_is_default() {
+            Vec::new()
+        } else {
+            self.thread_order.clone()
+        };
         [
             ("appearanceContrast", json!(self.contrast)),
             ("glassOpacity", json!(self.glass_opacity)),
@@ -325,6 +563,8 @@ impl AppearanceSettings {
             ("persistComposerContextStrip", json!(self.composer_context)),
             ("threadDetailsItems", Value::Object(items)),
             ("threadDetailsUsageEnabled", json!(self.thread_usage_flag)),
+            ("threadDetailsOrder", json!(order)),
+            ("sidebarRowLayout", self.sidebar_row_layout.to_json()),
         ]
     }
 
@@ -355,10 +595,21 @@ impl AppearanceSettings {
 
     /// Re-reads the file first, so keys the other tabs saved in the meantime survive.
     pub fn save(&self) {
+        publish_runtime(self);
         if let Some(path) = crate::settings::DeviceSettings::path() {
             let existing = std::fs::read_to_string(&path).ok();
             let _ = std::fs::write(path, self.to_json(existing.as_deref()));
         }
+    }
+
+    fn default_item_on(&self, item: &ThreadItem) -> bool {
+        if item.follows_usage_flag {
+            return self.thread_usage_flag;
+        }
+        if item.key == "repositories" {
+            return self.thread_items.get("gitActions").copied().unwrap_or(true);
+        }
+        item.default_visible
     }
 
     /// Whether a thread-details item is shown (`resolveThreadDetailsItems`).
@@ -366,7 +617,7 @@ impl AppearanceSettings {
         self.thread_items
             .get(item.key)
             .copied()
-            .unwrap_or(!item.follows_usage_flag || self.thread_usage_flag)
+            .unwrap_or_else(|| self.default_item_on(item))
     }
 
     /// `{enabled} of 12 on`.
@@ -379,22 +630,103 @@ impl AppearanceSettings {
 
     /// Stores only a choice that differs from the default, as the web does.
     pub fn set_item(&mut self, item: &ThreadItem, on: bool) {
-        let default = !item.follows_usage_flag;
+        let was_on = self.item_on(item);
+        let default = self.default_item_on(item);
         if on == default {
             self.thread_items.remove(item.key);
         } else {
             self.thread_items.insert(item.key.to_owned(), on);
         }
+        if item.key == "gitActions" && !self.thread_items.contains_key("repositories") {
+            self.thread_items.insert("repositories".to_owned(), was_on);
+        }
+    }
+
+    pub fn order_is_default(&self) -> bool {
+        self.thread_order == default_thread_order()
+    }
+
+    /// The menu order, matching the web's toggle list. Card section order is separate.
+    pub fn ordered_items(&self) -> Vec<&'static ThreadItem> {
+        THREAD_ITEMS.iter().collect()
+    }
+
+    pub fn move_item(&mut self, item: &ThreadItem, delta: isize) {
+        let id = block_for_item(item.key);
+        let Some(from) = self.thread_order.iter().position(|block| block == id) else {
+            return;
+        };
+        let to = from
+            .saturating_add_signed(delta)
+            .min(self.thread_order.len().saturating_sub(1));
+        if from == to {
+            return;
+        }
+        let block = self.thread_order.remove(from);
+        self.thread_order.insert(to, block);
     }
 
     /// Whether the Thread details row differs from its default.
     pub fn items_changed(&self) -> bool {
-        !self.thread_items.is_empty() || self.thread_usage_flag
+        !self.thread_items.is_empty() || self.thread_usage_flag || !self.order_is_default()
     }
 
     pub fn reset_items(&mut self) {
         self.thread_items.clear();
         self.thread_usage_flag = false;
+        self.thread_order = default_thread_order();
+    }
+}
+
+/// The subset of Appearance the app shell reads while rendering. The settings panel publishes
+/// this when it saves, so a change applies without rereading the settings file per frame.
+#[derive(Clone, Debug)]
+pub struct RuntimeAppearance {
+    pub environment_identification: EnvironmentIdentification,
+    pub thread_items: BTreeMap<String, bool>,
+    pub thread_usage_flag: bool,
+    pub thread_order: Vec<String>,
+    pub sidebar_row_layout: SidebarRowLayout,
+}
+
+impl RuntimeAppearance {
+    pub fn item_on(&self, item: &ThreadItem) -> bool {
+        self.thread_items.get(item.key).copied().unwrap_or_else(|| {
+            if item.follows_usage_flag {
+                self.thread_usage_flag
+            } else if item.key == "repositories" {
+                self.thread_items.get("gitActions").copied().unwrap_or(true)
+            } else {
+                item.default_visible
+            }
+        })
+    }
+}
+
+static RUNTIME: OnceLock<RwLock<Arc<RuntimeAppearance>>> = OnceLock::new();
+
+pub fn runtime() -> Arc<RuntimeAppearance> {
+    let cell =
+        RUNTIME.get_or_init(|| RwLock::new(Arc::new(runtime_from(&AppearanceSettings::load()))));
+    cell.read()
+        .map(|runtime| runtime.clone())
+        .unwrap_or_else(|_| Arc::new(runtime_from(&AppearanceSettings::load())))
+}
+
+fn runtime_from(settings: &AppearanceSettings) -> RuntimeAppearance {
+    RuntimeAppearance {
+        environment_identification: settings.environment_identification,
+        thread_items: settings.thread_items.clone(),
+        thread_usage_flag: settings.thread_usage_flag,
+        thread_order: settings.thread_order.clone(),
+        sidebar_row_layout: settings.sidebar_row_layout.clone(),
+    }
+}
+
+fn publish_runtime(settings: &AppearanceSettings) {
+    let cell = RUNTIME.get_or_init(|| RwLock::new(Arc::new(runtime_from(settings))));
+    if let Ok(mut runtime) = cell.write() {
+        *runtime = Arc::new(runtime_from(settings));
     }
 }
 
@@ -883,7 +1215,12 @@ pub const APPEARANCE_ITEMS: &[SearchItem] = &[
     item(
         "thread-details-items",
         "Thread details",
-        "customize show hide panel card environment editor scripts branch pull request git changes servers automations lineage usage limits 5 hour weekly quota tokens context window",
+        "customize show hide panel card environment editor scripts branch pull request repositories git changes servers automations lineage side chats tasks usage limits 5 hour weekly quota tokens context window machine load",
+    ),
+    item(
+        "sidebar-row-layout",
+        "Sidebar thread rows",
+        "customize layout sidebar thread row card line branch worktree environment machine project pull request issues terminals agents hide move",
     ),
     item(
         "effort-display",
@@ -924,8 +1261,9 @@ mod tests {
             (d.contrast, d.glass_opacity, d.panel_animation_ms),
             (100, 80, 0)
         );
-        assert_eq!(d.items_on(), 10);
+        assert_eq!(d.items_on(), 11);
         assert!(!d.items_changed());
+        assert!(d.sidebar_row_layout.is_default());
     }
 
     #[test]
@@ -948,21 +1286,43 @@ mod tests {
     #[test]
     fn thread_items_store_only_non_defaults_and_follow_the_usage_flag() {
         let mut s = AppearanceSettings::default();
-        let usage = &THREAD_ITEMS[10];
-        let changes = &THREAD_ITEMS[5];
+        let usage = &THREAD_ITEMS[12];
+        let changes = &THREAD_ITEMS[6];
         s.set_item(usage, true);
         s.set_item(changes, false);
         assert_eq!(s.thread_items.len(), 2);
-        assert_eq!(s.items_on(), 10);
+        assert_eq!(s.items_on(), 11);
         s.set_item(usage, false);
         s.set_item(changes, true);
         assert!(s.thread_items.is_empty());
 
         s.thread_usage_flag = true;
-        assert!(s.item_on(usage) && s.item_on(&THREAD_ITEMS[11]));
-        assert_eq!(s.items_on(), 12);
+        assert!(s.item_on(usage) && s.item_on(&THREAD_ITEMS[13]));
+        assert_eq!(s.items_on(), 13);
         s.reset_items();
-        assert_eq!(s.items_on(), 10);
+        assert_eq!(s.items_on(), 11);
+    }
+
+    #[test]
+    fn thread_order_and_sidebar_layout_round_trip() {
+        let mut s = AppearanceSettings::default();
+        s.move_item(&THREAD_ITEMS[0], 1);
+        assert!(!s.order_is_default());
+        s.sidebar_row_layout =
+            s.sidebar_row_layout
+                .move_token("branch", sidebar_row_layout::Line::Bottom, usize::MAX);
+        let out = s.to_json(Some(r#"{"settings":{"timestampFormat":"24-hour"}}"#));
+        let value: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["settings"]["threadDetailsOrder"][0], "openIn");
+        assert_eq!(
+            value["settings"]["sidebarRowLayout"]["bottom"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap(),
+            "branch:wide"
+        );
+        assert_eq!(AppearanceSettings::parse(&out), Some(s));
     }
 
     #[test]

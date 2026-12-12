@@ -1552,6 +1552,9 @@ impl Render for SettingsDialog {
         let sandboxes = self
             .sandboxes
             .update(cx, |panel, cx| panel.overlay(window, cx));
+        let appearance = self
+            .appearance
+            .update(cx, |panel, cx| panel.overlay(window, cx));
         div()
             .absolute()
             .inset_0()
@@ -1623,6 +1626,7 @@ impl Render for SettingsDialog {
             .children(maintenance)
             .children(tools)
             .children(sandboxes)
+            .children(appearance)
             .into_any_element()
     }
 }
