@@ -576,6 +576,7 @@ mod tests {
                             machine: MachineKind::Desktop,
                             connected: true,
                             writable: true,
+                            permission: Default::default(),
                         }],
                         projects: Vec::new(),
                     },
