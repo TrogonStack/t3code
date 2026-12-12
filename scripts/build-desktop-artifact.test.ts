@@ -405,6 +405,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         undefined,
         false,
         "arm64",
+        false,
         forkBranding,
       );
       assert.equal(config.productName, forkBranding.name);

@@ -37,6 +37,7 @@ import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
+import { usesGitHubReleaseFeed } from "./githubReleaseUpdate.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
@@ -67,6 +68,8 @@ const CHANNEL_CHANGE_RETRY_DELAY = Duration.seconds(1);
 const CHANNEL_CHANGE_RETRIES = 30;
 const AUTO_UPDATE_STARTUP_DELAY = "15 seconds";
 const AUTO_UPDATE_POLL_INTERVAL = "1 hour";
+const RELEASE_FEED_STABLE_ONLY =
+  "This build only ships stable releases. Switch to the stable channel to keep getting updates.";
 const AUTO_UPDATE_RETRY_DELAY = "2 minutes";
 const UPDATE_CHECK_WAIT = Duration.seconds(90);
 // The Windows installer can take over a minute to replace the app (Defender scans the payload), and
@@ -217,7 +220,6 @@ export class DesktopUpdates extends Context.Service<
       Scope.Scope
     >;
     readonly emitState: Effect.Effect<void>;
-    readonly canCheckReleaseDownload: Effect.Effect<boolean>;
     readonly disabledReason: Effect.Effect<Option.Option<string>>;
     readonly configure: Effect.Effect<void, never, Scope.Scope>;
     /** `minimumVersion` is a track switch's checked release; nothing older is offered after. */
@@ -491,10 +493,25 @@ export const make = Effect.gen(function* () {
           )
       : false;
 
+  // An unsigned fork build without app-update.yml installs from its GitHub release DMGs.
+  const usesReleaseFeed = usesGitHubReleaseFeed({
+    isFork: desktopFork !== undefined,
+    platform: environment.platform,
+    arch: environment.runtimeInfo.appArch,
+    isPackaged: environment.isPackaged && !environment.isDevelopment,
+    hasAppUpdateYml: yield* fileSystem
+      .exists(environment.appUpdateYmlPath)
+      .pipe(Effect.orElseSucceed(() => false)),
+    hasManagedFeed: policy.feedUrl !== undefined,
+  });
+
   const hasUpdateFeedConfig = Ref.get(appUpdateYmlConfigRef).pipe(
     Effect.map(
       (appUpdateYmlConfig) =>
-        Option.isSome(appUpdateYmlConfig) || mockUpdates || policy.feedUrl !== undefined,
+        Option.isSome(appUpdateYmlConfig) ||
+        mockUpdates ||
+        policy.feedUrl !== undefined ||
+        usesReleaseFeed,
     ),
   );
 
@@ -517,11 +534,13 @@ export const make = Effect.gen(function* () {
   // Without nightly, an install on that channel stays put until its user picks stable: moving it
   // silently would be a downgrade nobody asked for, and checking nightly would break the policy.
   const channelBlockedReason = (channel: DesktopUpdateChannel): Option.Option<string> =>
-    channel === "nightly" && !policy.allowNightly
-      ? Option.some(
-          `${policy.message ?? "Nightly updates are turned off on this machine."} Switch to the stable channel to keep getting updates.`,
-        )
-      : Option.none();
+    channel === "nightly" && usesReleaseFeed
+      ? Option.some(RELEASE_FEED_STABLE_ONLY)
+      : channel === "nightly" && !policy.allowNightly
+        ? Option.some(
+            `${policy.message ?? "Nightly updates are turned off on this machine."} Switch to the stable channel to keep getting updates.`,
+          )
+        : Option.none();
 
   // Without a release floor, a build on another track than its saved one never offers anything.
   // A track the policy blocks is never named as the one to switch to.
@@ -1400,19 +1419,6 @@ export const make = Effect.gen(function* () {
       }),
     ),
     emitState,
-    canCheckReleaseDownload: hasUpdateFeedConfig.pipe(
-      Effect.map(
-        (hasFeed) =>
-          desktopFork !== undefined &&
-          environment.platform === "darwin" &&
-          environment.runtimeInfo.appArch === "arm64" &&
-          environment.isPackaged &&
-          !environment.isDevelopment &&
-          !config.disableAutoUpdate &&
-          policy.mode !== "off" &&
-          !hasFeed,
-      ),
-    ),
     disabledReason: Ref.get(updateStateRef).pipe(
       Effect.flatMap((state) => resolveStateDisabledReason(state.channel)),
     ),
@@ -1523,7 +1529,11 @@ export const make = Effect.gen(function* () {
       if (Option.isSome(channelBlockedReason(nextChannel))) {
         return yield* new DesktopUpdateChannelManagedError({
           channel: nextChannel,
-          policyMessage: policy.message ?? "Your administrator manages T3 Code updates.",
+          policyMessage:
+            policy.message ??
+            (usesReleaseFeed
+              ? RELEASE_FEED_STABLE_ONLY
+              : "Your administrator manages T3 Code updates."),
         });
       }
       // A background check holds the updater only briefly, so wait it out instead of refusing.

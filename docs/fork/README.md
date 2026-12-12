@@ -79,3 +79,7 @@ Each entry uses these sections:
   active, [#241](https://github.com/TrogonStack/t3code/pull/241)
 - **0053** [Repositories in git-ignored folders stay out of a thread's workspace](./0053-ignored-folders-stay-out-of-task-folders.md)
   active, [#250](https://github.com/TrogonStack/t3code/pull/250)
+- **0054** [The desktop app updates itself from the fork's attested release DMGs](./0054-desktop-updates-from-attested-release-dmgs.md)
+  active
+- **0055** [The update button rebuilds a local build from its checkout](./0055-the-update-button-rebuilds-from-source.md)
+  active, [#290](https://github.com/TrogonStack/t3code/pull/290)
