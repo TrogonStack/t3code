@@ -47,6 +47,9 @@ pub struct ProjectsData {
     pub config: SourceControlConfig,
     pub catalog: Option<Catalog>,
     pub keybindings: Keybindings,
+    /// Every environment's project groups, keyed by the scope bar's environment id
+    /// (`primary` for the attached one). A scope resolves its real checkout ids and roots here.
+    pub environment_projects: HashMap<String, Vec<ProjectEntry>>,
 }
 
 /// The select that is open, and the checkout it belongs to.
@@ -84,6 +87,21 @@ struct ProjectFileRead {
     scripts: Vec<model::T3ProjectFileScript>,
 }
 
+/// One environment's project group, as the scope selects it.
+#[derive(Clone, Debug)]
+struct ScopeTarget {
+    environment_id: String,
+    entry: ProjectEntry,
+}
+
+/// A settings write in flight, with the environment it went to and what to put back.
+struct PendingSave {
+    environment_id: String,
+    previous: SourceControlConfig,
+    confirmed: Option<SourceControlConfig>,
+    failure: &'static str,
+}
+
 const DIALOG_WIDTH: f32 = 512.;
 const INFO: &str =
     "Can't find a setting? Keep this project picked above and hop to any other settings page.";
@@ -102,12 +120,21 @@ pub struct ProjectsPanel {
     /// The project of every listed thread, for the removal's thread count.
     thread_projects: Vec<String>,
     config: SourceControlConfig,
+    selection: crate::settings_labs::ScopeSearch,
+    /// Each linked environment's settings, read through its own connection.
+    configs: HashMap<String, SourceControlConfig>,
+    /// `server.getConfig` requests in flight, by token and environment.
+    config_requests: HashMap<u64, String>,
+    /// Linked environments whose config this panel already asked for.
+    config_attempted: std::collections::HashSet<String>,
+    /// Every environment's project groups, keyed by scope environment id.
+    environment_projects: HashMap<String, Vec<ProjectEntry>>,
     chips: Chips,
     /// Client-side grouping rules by physical key, and the global rule they fall back to.
     grouping: BTreeMap<String, GroupingMode>,
     global_grouping: GroupingMode,
     /// Settings writes in flight, with what to put back and the failure title.
-    saves: HashMap<u64, (SourceControlConfig, &'static str)>,
+    saves: HashMap<u64, PendingSave>,
     /// The shortcut writes that follow a settings write once it succeeds.
     follow: HashMap<u64, Vec<(Call, Value)>>,
     keybindings: Keybindings,
@@ -150,7 +177,10 @@ impl ProjectsPanel {
                 .auto_grow(3, 6)
         });
         let subscriptions = vec![
-            cx.observe(&scope, |_, _, cx| cx.notify()),
+            cx.observe(&scope, |this, _, cx| {
+                this.sync_scope(cx);
+                cx.notify();
+            }),
             cx.subscribe_in(
                 &name,
                 window,
@@ -172,6 +202,11 @@ impl ProjectsPanel {
             machine: MachineKind::Desktop,
             thread_projects: Vec::new(),
             config: SourceControlConfig::default(),
+            selection: Default::default(),
+            configs: HashMap::new(),
+            config_requests: HashMap::new(),
+            config_attempted: std::collections::HashSet::new(),
+            environment_projects: HashMap::new(),
             chips,
             grouping: DeviceSettings::grouping_overrides(),
             global_grouping: DeviceSettings::load().project_grouping,
@@ -215,6 +250,7 @@ impl ProjectsPanel {
             config,
             catalog,
             keybindings,
+            environment_projects,
         } = data;
         let mut changed = false;
         macro_rules! take {
@@ -234,9 +270,11 @@ impl ProjectsPanel {
         take!(thread_projects, thread_projects);
         changed |= self.chips.set_catalog(catalog);
         take!(keybindings, keybindings);
+        take!(environment_projects, environment_projects);
         if self.saves.is_empty() {
             take!(config, config);
         }
+        self.sync_scope(cx);
         if changed {
             cx.notify();
         }
@@ -290,67 +328,271 @@ impl ProjectsPanel {
     }
 
     fn selected(&self, cx: &App) -> Option<&ProjectEntry> {
-        let key = self.scope.read(cx).search().project.clone()?;
-        self.groups().find(|entry| entry.scope_key() == key)
+        let scope = self.scope.read(cx);
+        let key = scope.search().project.as_deref()?;
+        let environments = Self::project_environments(scope);
+        self.selected_primary(cx)
+            .or_else(|| environments.iter().find_map(|id| self.project_on(id, key)))
     }
 
-    fn read_project_file(&mut self, entry: &ProjectEntry, cx: &App) {
-        if self.environment_id.is_empty()
-            || self
-                .scope
-                .read(cx)
-                .search()
-                .machine
-                .as_deref()
-                .is_some_and(|id| id != "primary")
+    fn project_environments(scope: &ScopeBar) -> Vec<String> {
+        match crate::settings_labs::resolve(scope.search(), scope.data()) {
+            crate::settings_labs::Scope::Project(ids) => ids,
+            _ => Vec::new(),
+        }
+    }
+
+    fn project_on(&self, environment_id: &str, key: &str) -> Option<&ProjectEntry> {
+        self.environment_projects
+            .get(environment_id)?
+            .iter()
+            .find(|entry| entry.scope_key() == key)
+    }
+
+    fn selected_primary(&self, cx: &App) -> Option<&ProjectEntry> {
+        let scope = self.scope.read(cx);
+        let key = scope.search().project.as_deref()?;
+        Self::project_environments(scope)
+            .iter()
+            .any(|id| id == "primary")
+            .then(|| self.project_on("primary", key))
+            .flatten()
+    }
+
+    fn environment(&self, id: &str, cx: &App) -> Option<crate::settings_labs::Environment> {
+        self.scope
+            .read(cx)
+            .data()
+            .environments
+            .iter()
+            .find(|environment| environment.id == id)
+            .cloned()
+    }
+
+    fn config_for(&self, environment_id: &str) -> Option<&SourceControlConfig> {
+        if environment_id == "primary" {
+            Some(&self.config)
+        } else {
+            self.configs.get(environment_id)
+        }
+    }
+
+    fn sender_for(&self, environment_id: &str) -> Option<ActionSender> {
+        if environment_id == "primary" {
+            Some(self.actions.clone())
+        } else {
+            crate::environments::sender(environment_id)
+        }
+    }
+
+    /// Every environment checkout the scope selects, with that environment's real project ids.
+    fn scope_targets(&self, cx: &App) -> Vec<ScopeTarget> {
+        let scope = self.scope.read(cx);
+        let Some(key) = scope.search().project.as_deref() else {
+            return Vec::new();
+        };
+        Self::project_environments(scope)
+            .into_iter()
+            .filter_map(|environment_id| {
+                let entry = self.project_on(&environment_id, key)?.clone();
+                Some(ScopeTarget {
+                    environment_id,
+                    entry,
+                })
+            })
+            .collect()
+    }
+
+    /// The scope's targets that are connected and have their settings loaded, the web's
+    /// `targets`. An offline or still-loading environment is not in this list.
+    fn configured_targets(&self, cx: &App) -> Vec<ScopeTarget> {
+        self.scope_targets(cx)
+            .into_iter()
+            .filter(|target| {
+                self.environment(&target.environment_id, cx)
+                    .is_some_and(|environment| environment.connected)
+                    && self.config_for(&target.environment_id).is_some()
+            })
+            .collect()
+    }
+
+    /// `selectScopedSettingsEnvironments`: the primary environment when it is connected, else
+    /// the first connected one, as the file read and the action list's representative.
+    fn representative_target(&self, cx: &App) -> Option<ScopeTarget> {
+        let targets = self.configured_targets(cx);
+        targets
+            .iter()
+            .find(|target| target.environment_id == "primary")
+            .or_else(|| targets.first())
+            .cloned()
+    }
+
+    /// Reads a linked environment's settings through its own connection when it enters scope.
+    fn sync_scope(&mut self, cx: &mut Context<Self>) {
+        let scope = self.scope.read(cx);
+        if &self.selection != scope.search() {
+            self.selection = scope.search().clone();
+            self.menu = None;
+            self.editor = None;
+            self.delete_script = None;
+            self.confirm = None;
+            self._keys = None;
+            let _ = self.chips.close();
+        }
+        let data = scope.data();
+        let can_read = |id: &str| {
+            data.environments
+                .iter()
+                .any(|environment| environment.id == id && Self::can_read_config(environment))
+        };
+        self.configs.retain(|id, _| can_read(id));
+        self.config_attempted.retain(|id| can_read(id));
+        self.config_requests.retain(|_, id| can_read(id));
+        if self
+            .project_file
+            .as_ref()
+            .is_some_and(|read| read.environment_id != "primary" && !can_read(&read.environment_id))
         {
             self.project_file = None;
+        }
+        self.saves
+            .retain(|_, save| save.environment_id == "primary" || can_read(&save.environment_id));
+        for target in self.scope_targets(cx) {
+            if target.environment_id == "primary"
+                || self.configs.contains_key(&target.environment_id)
+                || self.config_attempted.contains(&target.environment_id)
+                || self
+                    .config_requests
+                    .values()
+                    .any(|id| id == &target.environment_id)
+            {
+                continue;
+            }
+            let Some(environment) = self.environment(&target.environment_id, cx) else {
+                continue;
+            };
+            if !Self::can_read_config(&environment) {
+                continue;
+            }
+            let Some(sender) = self.sender_for(&environment.id) else {
+                continue;
+            };
+            let token = model::next_token();
+            if sender
+                .try_send(Action::Call {
+                    token,
+                    call: Call::GetConfig,
+                    payload: json!({}),
+                })
+                .is_ok()
+            {
+                self.config_attempted.insert(environment.id.clone());
+                self.config_requests.insert(token, environment.id.clone());
+            }
+        }
+    }
+
+    fn can_read_config(environment: &crate::settings_labs::Environment) -> bool {
+        environment.connected
+            && environment
+                .permission
+                .grants(crate::permissions::ScopeRequirement::OrchestrationRead)
+    }
+
+    pub(super) fn set_linked_config(
+        &mut self,
+        environment_id: String,
+        config: SourceControlConfig,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .environment(&environment_id, cx)
+            .as_ref()
+            .is_some_and(Self::can_read_config)
+        {
             return;
         }
-        if self.project_file.as_ref().is_some_and(|read| {
-            read.environment_id == self.environment_id && read.root == entry.root
-        }) {
+        self.config_requests.retain(|_, id| *id != environment_id);
+        if let Some(save) = self
+            .saves
+            .values_mut()
+            .find(|save| save.environment_id == environment_id)
+        {
+            save.confirmed = Some(config);
+        } else if self.configs.get(&environment_id) != Some(&config) {
+            self.configs.insert(environment_id, config);
+            cx.notify();
+        }
+    }
+
+    fn read_project_file(&mut self, _entry: &ProjectEntry, cx: &App) {
+        let Some(target) = self.representative_target(cx) else {
+            self.project_file = None;
+            return;
+        };
+        let root = target.entry.root.clone();
+        if self
+            .project_file
+            .as_ref()
+            .is_some_and(|read| read.environment_id == target.environment_id && read.root == root)
+        {
             return;
         }
         let token = model::next_token();
         let action = Action::Call {
             token,
             call: Call::ReadFile,
-            payload: json!({"cwd": entry.root, "relativePath": "t3.json", "allowMissing": true}),
+            payload: json!({"cwd": root, "relativePath": "t3.json", "allowMissing": true}),
         };
+        let pending = self
+            .sender_for(&target.environment_id)
+            .and_then(|sender| sender.try_send(action).ok())
+            .is_some()
+            .then_some(token);
         self.project_file = Some(ProjectFileRead {
-            environment_id: self.environment_id.clone(),
-            root: entry.root.clone(),
-            pending: self.actions.try_send(action).is_ok().then_some(token),
+            environment_id: target.environment_id,
+            root,
+            pending,
             invalid: false,
             scripts: Vec::new(),
         });
     }
 
     /// The selected representative checkout's actions, which decide what the import offers.
-    fn representative_scripts(&self, entry: &ProjectEntry) -> Vec<model::Script> {
-        self.checkout_scripts(&entry.id)
+    fn representative_scripts(&self, cx: &App) -> Vec<model::Script> {
+        let Some(target) = self.representative_target(cx) else {
+            return Vec::new();
+        };
+        let Some(member) = target.entry.members.first() else {
+            return Vec::new();
+        };
+        self.checkout_scripts(&target.environment_id, &member.id)
     }
 
-    fn checkout_scripts(&self, project_id: &String) -> Vec<model::Script> {
-        model::decode_scripts(&self.config.effective(
-            Field::Scripts,
-            std::slice::from_ref(project_id),
-            true,
-        ))
+    fn checkout_scripts(&self, environment_id: &str, project_id: &str) -> Vec<model::Script> {
+        self.config_for(environment_id)
+            .map(|config| {
+                model::decode_scripts(&config.effective(
+                    Field::Scripts,
+                    std::slice::from_ref(&project_id.to_owned()),
+                    true,
+                ))
+            })
+            .unwrap_or_default()
     }
 
     /// The web's `Different actions across checkouts` state for the current scope.
-    fn actions_mixed(&self, entry: &ProjectEntry) -> bool {
-        let Some(first) = entry.members.first() else {
+    fn actions_mixed(&self, _entry: &ProjectEntry, cx: &App) -> bool {
+        let mut lists = Vec::new();
+        for target in self.configured_targets(cx) {
+            for member in &target.entry.members {
+                lists.push(self.checkout_scripts(&target.environment_id, &member.id));
+            }
+        }
+        let Some(first) = lists.first() else {
             return false;
         };
-        let first = self.checkout_scripts(&first.id);
-        entry
-            .members
-            .iter()
-            .skip(1)
-            .any(|member| self.checkout_scripts(&member.id) != first)
+        lists.iter().skip(1).any(|scripts| scripts != first)
     }
 
     fn send(&mut self, project_id: &str, payload: Value, failure: &str) -> Option<u64> {
@@ -378,6 +620,13 @@ impl ProjectsPanel {
         failure: &'static str,
         cx: &mut Context<Self>,
     ) {
+        if !self.selected_primary(cx).is_some_and(|entry| {
+            members
+                .iter()
+                .all(|member| entry.member_ids.contains(&member.id))
+        }) {
+            return;
+        }
         self.error = None;
         for member in members {
             let payload = model::update_payload(&member.id, command_id(), fields.clone());
@@ -389,9 +638,29 @@ impl ProjectsPanel {
     }
 
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        if let Some(environment_id) = self.config_requests.get(&token).cloned() {
+            if matches!(event, CallEvent::Progress(_)) {
+                return;
+            }
+            self.config_requests.remove(&token);
+            if let CallEvent::Done(config) = &event {
+                self.set_linked_config(
+                    environment_id,
+                    SourceControlConfig::from_settings(&config["settings"]),
+                    cx,
+                );
+            }
+            return;
+        }
+        let current_file = self
+            .representative_target(cx)
+            .map(|target| (target.environment_id, target.entry.root));
         if let Some(read) = self.project_file.as_mut()
             && read.pending == Some(token)
         {
+            if current_file.as_ref() != Some(&(read.environment_id.clone(), read.root.clone())) {
+                return;
+            }
             if !matches!(event, CallEvent::Progress(_)) {
                 read.pending = None;
                 read.invalid = matches!(&event, CallEvent::Done(value) if model::project_file_is_invalid(value));
@@ -413,22 +682,25 @@ impl ProjectsPanel {
             cx.notify();
             return;
         }
-        if let Some((previous, failure)) = self.saves.remove(&token) {
-            let follow = self.follow.remove(&token);
-            if let CallEvent::Failed(message) = event {
-                self.config = previous;
-                if self.error.is_none() {
-                    self.error = Some(format!("{failure}: {message}"));
-                }
-            } else if matches!(event, CallEvent::Progress(_)) {
-                self.saves.insert(token, (previous, failure));
-                if let Some(follow) = follow {
-                    self.follow.insert(token, follow);
-                }
+        if let Some(save) = self.saves.remove(&token) {
+            if matches!(event, CallEvent::Progress(_)) {
+                self.saves.insert(token, save);
                 return;
+            }
+            let follow = self.follow.remove(&token);
+            let failed = matches!(event, CallEvent::Failed(_));
+            if let Some(config) = save.confirmed.or_else(|| failed.then_some(save.previous)) {
+                self.restore_config(&save.environment_id, config);
+            }
+            if let CallEvent::Failed(message) = event {
+                if self.error.is_none() {
+                    self.error = Some(format!("{}: {message}", save.failure));
+                }
             } else {
                 for (call, payload) in follow.into_iter().flatten() {
-                    self.send_shortcut(call, payload);
+                    if self.can_write_keys(cx) {
+                        self.send_shortcut(&save.environment_id, call, payload);
+                    }
                 }
             }
             cx.notify();
@@ -457,6 +729,14 @@ impl ProjectsPanel {
         }
         self.pending.remove(&token);
         cx.notify();
+    }
+
+    fn restore_config(&mut self, environment_id: &str, previous: SourceControlConfig) {
+        if environment_id == "primary" {
+            self.config = previous;
+        } else {
+            self.configs.insert(environment_id.to_owned(), previous);
+        }
     }
 
     /// One removal answered: the next member goes out, or the removal ends (the web stops at the
@@ -505,9 +785,16 @@ impl ProjectsPanel {
     }
 
     fn commit_name(&mut self, cx: &mut Context<Self>) {
-        let Some(entry) = self.selected(cx).cloned() else {
+        let Some(entry) = self.selected_primary(cx).cloned() else {
             return;
         };
+        if !self
+            .seeded
+            .as_ref()
+            .is_some_and(|(key, _)| key == &entry.key)
+        {
+            return;
+        }
         let value = self.name.read(cx).value().to_string();
         match model::title_to_write(&entry.members, &value) {
             Err(message) => {
@@ -562,7 +849,7 @@ impl ProjectsPanel {
         let Some(members) = self.confirm.take() else {
             return;
         };
-        let Some(entry) = self.selected(cx).cloned() else {
+        let Some(entry) = self.selected_primary(cx).cloned() else {
             return;
         };
         self.error = None;
@@ -895,7 +1182,7 @@ impl ProjectsPanel {
 
         let mut page = v_flex().gap_8();
         page = page.child(Self::callout(INFO, cx));
-        if !editable {
+        if !editable && !self.can_import_scripts(cx) {
             page = page.child(
                 div()
                     .px_4()
@@ -908,7 +1195,7 @@ impl ProjectsPanel {
         page = page.child(group(rows, cx));
 
         page = page.child(self.new_threads(&entry, editable, window, cx));
-        page = page.child(self.actions_section(&entry, editable, window, cx));
+        page = page.child(self.actions_section(&entry, window, cx));
         page = page.child(self.checkouts_section(&entry, editable, window, cx));
 
         if editable {
@@ -994,7 +1281,7 @@ impl ProjectsPanel {
             return Some(view);
         }
         let targets = self.confirm.clone()?;
-        let Some(entry) = self.selected(cx).cloned() else {
+        let Some(entry) = self.selected_primary(cx).cloned() else {
             self.confirm = None;
             return None;
         };
@@ -1005,7 +1292,7 @@ impl ProjectsPanel {
 impl Render for ProjectsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wanted = self.scope.read(cx).search().project.clone();
-        let Some(key) = wanted else {
+        if wanted.is_none() {
             self.project_file = None;
             let theme = Tokens::of(cx);
             let rows: Vec<AnyElement> = self
@@ -1028,12 +1315,8 @@ impl Render for ProjectsPanel {
                 )
                 .child(body)
                 .into_any_element();
-        };
-        let Some(entry) = self
-            .groups()
-            .find(|entry| entry.scope_key() == key)
-            .cloned()
-        else {
+        }
+        let Some(entry) = self.selected(cx).cloned() else {
             self.project_file = None;
             return div()
                 .px_4()
@@ -1041,7 +1324,9 @@ impl Render for ProjectsPanel {
                 .into_any_element();
         };
         self.read_project_file(&entry, cx);
-        let editable = !entry.members.is_empty();
+        let editable = self
+            .selected_primary(cx)
+            .is_some_and(|entry| !entry.members.is_empty());
         self.detail(entry, editable, window, cx)
     }
 }
@@ -1058,7 +1343,10 @@ impl ChipHost for ProjectsPanel {
     fn chip_ctx(&self, cx: &App) -> ChipCtx {
         ChipCtx {
             in_project: true,
-            members: self.selected(cx).map(Self::member_ids).unwrap_or_default(),
+            members: self
+                .selected_primary(cx)
+                .map(Self::member_ids)
+                .unwrap_or_default(),
             connected: true,
         }
     }
@@ -1068,7 +1356,7 @@ impl ChipHost for ProjectsPanel {
     }
 
     fn chip_write(&mut self, changes: Vec<(Field, Option<Value>)>, cx: &mut Context<Self>) {
-        if let Some(entry) = self.selected(cx).cloned() {
+        if let Some(entry) = self.selected_primary(cx).cloned() {
             self.write_settings(&entry, changes, "Failed to save model", cx);
         }
     }
@@ -1091,13 +1379,17 @@ impl ChipHost for ProjectsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::permissions::{PermissionState, SessionGrants};
     use crate::projects::{Member, ProjectEntry, ProjectIcon};
-    use crate::settings_labs::{Environment, ScopeData};
+    use crate::settings_labs::{Environment, ScopeData, ScopeSearch};
     use gpui::{Entity, Modifiers};
     use serde_json::json;
+    use std::collections::HashMap;
 
     const TARGET_ID: &str = "p-target";
     const OTHER_ID: &str = "p-other";
+    const LINKED_TARGET_ID: &str = "p-linked-target";
+    const LINKED_OTHER_ID: &str = "p-linked-other";
 
     fn member(id: &str, root: &str) -> Member {
         Member {
@@ -1156,6 +1448,186 @@ mod tests {
         }))
     }
 
+    fn linked_entry() -> ProjectEntry {
+        ProjectEntry {
+            key: "repo".to_owned(),
+            id: LINKED_TARGET_ID.to_owned(),
+            member_ids: vec![LINKED_TARGET_ID.to_owned(), LINKED_OTHER_ID.to_owned()],
+            title: "Repo".to_owned(),
+            icon: ProjectIcon::for_title("Repo"),
+            pinned: false,
+            scratch: false,
+            root: "/srv/repo".to_owned(),
+            logical_key: Some("repo".to_owned()),
+            remote: Vec::new(),
+            repository: None,
+            members: vec![
+                member(LINKED_TARGET_ID, "/srv/repo"),
+                member(LINKED_OTHER_ID, "/srv/other"),
+            ],
+            archived: false,
+        }
+    }
+
+    fn linked_config_json() -> serde_json::Value {
+        json!({
+            "defaultProjectScripts": [],
+            "projectSettingsOverrides": {
+                "p-linked-target": {
+                    "defaultProjectScripts": [{
+                        "id": "linked-build",
+                        "name": "Linked Build",
+                        "command": "make linked",
+                        "icon": "build"
+                    }]
+                },
+                "p-linked-other": {
+                    "defaultProjectScripts": [{
+                        "id": "linked-lint",
+                        "name": "Linked Lint",
+                        "command": "lint linked",
+                        "icon": "lint",
+                        "runOnSettle": true
+                    }]
+                }
+            }
+        })
+    }
+
+    fn grants(permissions: &[&str]) -> PermissionState {
+        PermissionState::Known(SessionGrants::from_permissions(
+            permissions
+                .iter()
+                .map(|permission| (*permission).to_owned())
+                .collect(),
+        ))
+    }
+
+    fn linked_panel<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        environment_id: &str,
+        project_key: &str,
+        permission: PermissionState,
+        connected: bool,
+    ) -> (
+        Entity<ProjectsPanel>,
+        async_channel::Receiver<Action>,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, primary_calls) = async_channel::unbounded();
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(environment_id, Some(linked_actions));
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| ScopeBar::new(window, cx));
+            ProjectsPanel::new(actions.clone(), scope, window, cx)
+        });
+        let primary = entry();
+        let mut linked = linked_entry();
+        linked.logical_key = Some(project_key.to_owned());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_data(
+                    ProjectsData {
+                        live: vec![primary.clone()],
+                        archived: Vec::new(),
+                        can_organize: true,
+                        environment: "Primary".to_owned(),
+                        environment_id: "primary".to_owned(),
+                        machine: MachineKind::Desktop,
+                        thread_projects: Vec::new(),
+                        config: config(),
+                        catalog: None,
+                        keybindings: Keybindings::default(),
+                        environment_projects: HashMap::from([
+                            ("primary".to_owned(), vec![primary.clone()]),
+                            (environment_id.to_owned(), vec![linked.clone()]),
+                        ]),
+                    },
+                    cx,
+                );
+            });
+            let scope = panel.read(cx).scope.clone();
+            scope.update(cx, |scope, cx| {
+                scope.set_data(
+                    ScopeData {
+                        ready: true,
+                        environments: vec![
+                            Environment {
+                                id: "primary".to_owned(),
+                                label: "Primary".to_owned(),
+                                address: String::new(),
+                                display_url: String::new(),
+                                machine: MachineKind::Desktop,
+                                connected: true,
+                                writable: true,
+                                permission: PermissionState::granted(
+                                    crate::permissions::ScopeRequirement::SettingsWrite,
+                                ),
+                            },
+                            Environment {
+                                id: environment_id.to_owned(),
+                                label: "Linked".to_owned(),
+                                address: String::new(),
+                                display_url: String::new(),
+                                machine: MachineKind::Laptop,
+                                connected,
+                                writable: false,
+                                permission,
+                            },
+                        ],
+                        projects: vec![crate::settings_labs::Project {
+                            key: project_key.to_owned(),
+                            name: "Repo".to_owned(),
+                            root: "/work/target".to_owned(),
+                            icon: ProjectIcon::for_title("Repo"),
+                            archived: false,
+                            environments: if project_key == "repo" {
+                                vec!["primary".to_owned(), environment_id.to_owned()]
+                            } else {
+                                vec![environment_id.to_owned()]
+                            },
+                        }],
+                    },
+                    cx,
+                );
+                scope.set_search_for_test(
+                    ScopeSearch {
+                        project: Some(project_key.to_owned()),
+                        machine: Some(environment_id.to_owned()),
+                    },
+                    cx,
+                );
+            });
+        });
+        (panel, primary_calls, linked_calls, cx)
+    }
+
+    fn expect_call(calls: &async_channel::Receiver<Action>, call: Call) -> (u64, Value) {
+        match calls.try_recv().unwrap_or_else(|_| panic!("no {call:?}")) {
+            Action::Call {
+                token,
+                call: actual,
+                payload,
+            } if actual == call => (token, payload),
+            other => panic!("unexpected action: {other:?}"),
+        }
+    }
+
+    fn answer(
+        panel: &Entity<ProjectsPanel>,
+        cx: &mut gpui::VisualTestContext,
+        token: u64,
+        value: Value,
+    ) {
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(value), cx);
+            });
+        });
+    }
+
     fn panel<'a>(
         cx: &'a mut gpui::TestAppContext,
     ) -> (
@@ -1184,6 +1656,10 @@ mod tests {
                         config: config(),
                         catalog: None,
                         keybindings: Keybindings::default(),
+                        environment_projects: HashMap::from([(
+                            "primary".to_owned(),
+                            vec![entry.clone()],
+                        )]),
                     },
                     cx,
                 );
@@ -1248,7 +1724,8 @@ mod tests {
     ) {
         let (panel, calls, cx) = panel(cx);
         let entry = entry();
-        assert!(cx.update(|_, cx| panel.read(cx).actions_mixed(&entry)));
+        assert!(cx.update(|_, cx| panel.read(cx).actions_mixed(&entry, cx)));
+        assert!(cx.debug_bounds("project-actions-mixed").is_some());
 
         draw(cx);
         let (token, payload) = match calls.try_recv().expect("t3.json read") {
@@ -1326,5 +1803,398 @@ mod tests {
         assert_eq!(target[1]["closeOnSuccess"], true);
         assert_eq!(target[1].get("previewUrl"), None);
         assert!(cx.update(|_, cx| panel.read(cx).editor.is_none()));
+    }
+
+    #[gpui::test]
+    fn linked_import_reads_the_linked_root_and_writes_only_the_linked_overrides(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let environment_id = "linked-import";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "linked-only",
+            grants(&["orchestration:read", "settings:write"]),
+            true,
+        );
+        draw(cx);
+        let (config_token, payload) = expect_call(&linked_calls, Call::GetConfig);
+        assert_eq!(payload, json!({}));
+        answer(
+            &panel,
+            cx,
+            config_token,
+            json!({"settings": linked_config_json()}),
+        );
+        draw(cx);
+
+        let (read_token, payload) = expect_call(&linked_calls, Call::ReadFile);
+        assert_eq!(
+            payload,
+            json!({"cwd": "/srv/repo", "relativePath": "t3.json", "allowMissing": true})
+        );
+        answer(
+            &panel,
+            cx,
+            read_token,
+            json!({"exists": true, "contents": r#"{
+                "scripts": [{"name": "Deploy", "command": "deploy", "icon": "debug", "closeOnSuccess": true}]
+            }"#}),
+        );
+        draw(cx);
+        assert!(cx.update(|_, cx| panel.read(cx).can_import_scripts(cx)));
+        click(cx, "project-action-import");
+        click(cx, "project-action-import-item-0");
+
+        let (_, payload) = expect_call(&linked_calls, Call::UpdateSettings);
+        assert!(primary_calls.try_recv().is_err(), "no primary write");
+        let overrides = payload["patch"]["projectSettingsOverrides"]
+            .as_object()
+            .expect("project overrides");
+        let target = overrides[LINKED_TARGET_ID]["defaultProjectScripts"]
+            .as_array()
+            .expect("target scripts");
+        let other = overrides[LINKED_OTHER_ID]["defaultProjectScripts"]
+            .as_array()
+            .expect("other scripts");
+        assert_eq!(target.len(), 2);
+        assert_eq!(target[0]["id"], "linked-build");
+        assert_eq!(target[1]["id"], "deploy");
+        assert_eq!(target[1]["icon"], "debug");
+        assert_eq!(target[1]["closeOnSuccess"], true);
+        assert_eq!(other.len(), 2);
+        assert_eq!(other[0]["id"], "linked-lint");
+        assert_eq!(other[0]["runOnSettle"], true);
+        assert_eq!(other[1], target[1]);
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn all_environment_import_writes_each_environments_own_overrides(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let environment_id = "linked-mixed";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read", "settings:write"]),
+            true,
+        );
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_search_for_test(
+                    ScopeSearch {
+                        project: Some("repo".to_owned()),
+                        machine: None,
+                    },
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        let (config_token, _) = expect_call(&linked_calls, Call::GetConfig);
+        answer(
+            &panel,
+            cx,
+            config_token,
+            json!({"settings": linked_config_json()}),
+        );
+        draw(cx);
+        let entry = entry();
+        assert!(cx.update(|_, cx| panel.read(cx).actions_mixed(&entry, cx)));
+
+        let (read_token, payload) = expect_call(&primary_calls, Call::ReadFile);
+        assert_eq!(
+            payload,
+            json!({"cwd": "/work/target", "relativePath": "t3.json", "allowMissing": true})
+        );
+        answer(
+            &panel,
+            cx,
+            read_token,
+            json!({"exists": true, "contents": r#"{
+                "scripts": [{"name": "Deploy", "command": "deploy"}]
+            }"#}),
+        );
+        draw(cx);
+        click(cx, "project-action-import");
+        click(cx, "project-action-import-item-0");
+
+        let (_, primary_payload) = expect_call(&primary_calls, Call::UpdateSettings);
+        let (_, linked_payload) = expect_call(&linked_calls, Call::UpdateSettings);
+        let primary_overrides = primary_payload["patch"]["projectSettingsOverrides"]
+            .as_object()
+            .expect("primary overrides");
+        let linked_overrides = linked_payload["patch"]["projectSettingsOverrides"]
+            .as_object()
+            .expect("linked overrides");
+        assert_eq!(
+            primary_overrides[TARGET_ID]["defaultProjectScripts"][0]["id"],
+            "build"
+        );
+        assert_eq!(
+            primary_overrides[OTHER_ID]["defaultProjectScripts"][0]["id"],
+            "lint"
+        );
+        assert_eq!(
+            primary_overrides[TARGET_ID]["defaultProjectScripts"][1]["id"],
+            "deploy"
+        );
+        assert_eq!(
+            linked_overrides[LINKED_TARGET_ID]["defaultProjectScripts"][0]["id"],
+            "linked-build"
+        );
+        assert_eq!(
+            linked_overrides[LINKED_OTHER_ID]["defaultProjectScripts"][0]["id"],
+            "linked-lint"
+        );
+        assert_eq!(
+            linked_overrides[LINKED_TARGET_ID]["defaultProjectScripts"][1]["id"],
+            "deploy"
+        );
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn a_stale_read_does_not_replace_the_selected_linked_checkout(cx: &mut gpui::TestAppContext) {
+        let environment_id = "linked-stale";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read", "settings:write"]),
+            true,
+        );
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_search_for_test(
+                    ScopeSearch {
+                        project: Some("repo".to_owned()),
+                        machine: Some("primary".to_owned()),
+                    },
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        let (primary_read, _) = expect_call(&primary_calls, Call::ReadFile);
+
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_search_for_test(
+                    ScopeSearch {
+                        project: Some("repo".to_owned()),
+                        machine: Some(environment_id.to_owned()),
+                    },
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        let (config_token, _) = expect_call(&linked_calls, Call::GetConfig);
+        answer(
+            &panel,
+            cx,
+            config_token,
+            json!({"settings": linked_config_json()}),
+        );
+        draw(cx);
+        let (linked_read, _) = expect_call(&linked_calls, Call::ReadFile);
+
+        answer(
+            &panel,
+            cx,
+            primary_read,
+            json!({"exists": true, "contents": r#"{
+                "scripts": [{"name": "Stale", "command": "stale"}]
+            }"#}),
+        );
+        assert!(cx.update(|_, cx| {
+            let read = panel.read(cx).project_file.as_ref().expect("linked read");
+            read.pending == Some(linked_read) && read.scripts.is_empty()
+        }));
+
+        answer(
+            &panel,
+            cx,
+            linked_read,
+            json!({"exists": true, "contents": r#"{
+                "scripts": [{"name": "Linked", "command": "linked"}]
+            }"#}),
+        );
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            let read = panel.read(cx).project_file.as_ref().expect("linked read");
+            read.pending.is_none() && read.scripts.len() == 1 && read.scripts[0].name == "Linked"
+        }));
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn linked_config_obeys_current_permissions_and_prefers_stream_updates(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let environment_id = "linked-config-refresh";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read", "settings:write"]),
+            true,
+        );
+        let (stale_token, _) = expect_call(&linked_calls, Call::GetConfig);
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission(environment_id, grants(&[]), cx);
+            });
+        });
+        cx.run_until_parked();
+        answer(
+            &panel,
+            cx,
+            stale_token,
+            json!({"settings": linked_config_json()}),
+        );
+        assert!(cx.update(|_, cx| panel.read(cx).config_for(environment_id).is_none()));
+
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission(
+                    environment_id,
+                    grants(&["orchestration:read", "settings:write"]),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let (superseded_token, _) = expect_call(&linked_calls, Call::GetConfig);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_linked_config(
+                    environment_id.to_owned(),
+                    SourceControlConfig::from_settings(&linked_config_json()),
+                    cx,
+                );
+            });
+        });
+        answer(&panel, cx, superseded_token, json!({"settings": {}}));
+        assert!(cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .checkout_scripts(environment_id, LINKED_TARGET_ID)
+                .iter()
+                .any(|script| script.id == "linked-build")
+        }));
+        assert!(primary_calls.try_recv().is_err());
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn read_only_and_offline_linked_checkouts_cannot_import(cx: &mut gpui::TestAppContext) {
+        let environment_id = "linked-read-only";
+        let (panel, _primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read"]),
+            true,
+        );
+        draw(cx);
+        let (config_token, _) = expect_call(&linked_calls, Call::GetConfig);
+        answer(
+            &panel,
+            cx,
+            config_token,
+            json!({"settings": linked_config_json()}),
+        );
+        draw(cx);
+        let (read_token, _) = expect_call(&linked_calls, Call::ReadFile);
+        answer(
+            &panel,
+            cx,
+            read_token,
+            json!({"exists": true, "contents": r#"{
+                "scripts": [{"name": "Deploy", "command": "deploy"}]
+            }"#}),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("project-action-import").is_some());
+        click(cx, "project-action-import");
+        assert!(cx.debug_bounds("project-action-import-item-0").is_none());
+        assert!(linked_calls.try_recv().is_err());
+        click(cx, "project-action-add");
+        assert!(cx.update(|_, cx| panel.read(cx).editor.is_none()));
+        crate::environments::set_sender_for_test(environment_id, None);
+
+        let environment_id = "linked-offline";
+        let (panel, _primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read", "settings:write"]),
+            false,
+        );
+        draw(cx);
+        assert!(cx.update(|_, cx| !panel.read(cx).can_import_scripts(cx)));
+        assert!(linked_calls.try_recv().is_err());
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn linked_invalid_and_truncated_files_keep_their_status(cx: &mut gpui::TestAppContext) {
+        let environment_id = "linked-invalid";
+        let (panel, _primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read", "settings:write"]),
+            true,
+        );
+        draw(cx);
+        let (config_token, _) = expect_call(&linked_calls, Call::GetConfig);
+        answer(
+            &panel,
+            cx,
+            config_token,
+            json!({"settings": linked_config_json()}),
+        );
+        draw(cx);
+        let (read_token, _) = expect_call(&linked_calls, Call::ReadFile);
+        answer(
+            &panel,
+            cx,
+            read_token,
+            json!({"exists": true, "contents": r#"{
+                "scripts": [{"name": "Bad", "command": "bad", "icon": "unknown"}]
+            }"#}),
+        );
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            let read = panel.read(cx).project_file.as_ref().expect("read");
+            read.invalid && read.scripts.is_empty()
+        }));
+        assert!(cx.debug_bounds("project-action-import").is_none());
+        assert!(cx.debug_bounds("project-t3-invalid").is_some());
+
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.reload(cx)));
+        draw(cx);
+        let (read_token, _) = expect_call(&linked_calls, Call::ReadFile);
+        answer(
+            &panel,
+            cx,
+            read_token,
+            json!({"exists": true, "truncated": true, "contents": "{"}),
+        );
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            let read = panel.read(cx).project_file.as_ref().expect("read");
+            !read.invalid && read.scripts.is_empty()
+        }));
+        assert!(cx.debug_bounds("project-t3-invalid").is_none());
+        crate::environments::set_sender_for_test(environment_id, None);
     }
 }

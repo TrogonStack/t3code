@@ -164,7 +164,15 @@ impl ProjectsPanel {
         entry.members.iter().map(|m| m.id.clone()).collect()
     }
 
-    /// An optimistic settings write for the group's projects, put back when the call fails.
+    fn config_for_mut(&mut self, environment_id: &str) -> Option<&mut SourceControlConfig> {
+        if environment_id == "primary" {
+            Some(&mut self.config)
+        } else {
+            self.configs.get_mut(environment_id)
+        }
+    }
+
+    /// An optimistic settings write for the attached checkout.
     pub(super) fn write_settings(
         &mut self,
         entry: &ProjectEntry,
@@ -172,18 +180,22 @@ impl ProjectsPanel {
         failure: &'static str,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
+        if self.selected_primary(cx) != Some(entry) || !self.can_write_settings("primary", cx) {
+            return None;
+        }
         let members = Self::member_ids(entry);
-        if members.is_empty() {
+        if members.is_empty() || !self.saves.is_empty() {
             return None;
         }
         let patch = self.config.patch(&changes, Some(&members));
         let previous = self.config.clone();
         self.config.apply(&changes, Some(&members));
-        self.send_settings_patch(patch, previous, failure, cx)
+        self.send_settings_patch_to("primary", patch, previous, failure, cx)
     }
 
-    fn send_settings_patch(
+    fn send_settings_patch_to(
         &mut self,
+        environment_id: &str,
         patch: Value,
         previous: SourceControlConfig,
         failure: &'static str,
@@ -196,50 +208,104 @@ impl ProjectsPanel {
             payload: patch,
         };
         self.error = None;
-        let sent = self.actions.try_send(action).is_ok();
+        let sent = self.can_write_settings(environment_id, cx)
+            && self
+                .sender_for(environment_id)
+                .is_some_and(|sender| sender.try_send(action).is_ok());
         if sent {
-            self.saves.insert(token, (previous, failure));
+            self.saves.insert(
+                token,
+                PendingSave {
+                    environment_id: environment_id.to_owned(),
+                    previous,
+                    confirmed: None,
+                    failure,
+                },
+            );
         } else {
-            self.config = previous;
+            self.restore_config(environment_id, previous);
             self.error = Some(format!("{failure}: could not send the request"));
         }
         cx.notify();
         sent.then_some(token)
     }
 
-    fn importable_scripts(&self, entry: &ProjectEntry) -> Vec<model::ImportableProjectScript> {
+    fn importable_scripts(
+        &self,
+        _entry: &ProjectEntry,
+        cx: &App,
+    ) -> Vec<model::ImportableProjectScript> {
+        let Some(target) = self.representative_target(cx) else {
+            return Vec::new();
+        };
         let Some(read) = self.project_file.as_ref() else {
             return Vec::new();
         };
-        if read.environment_id != self.environment_id
-            || read.root != entry.root
+        if read.environment_id != target.environment_id
+            || read.root != target.entry.root
             || read.pending.is_some()
             || read.invalid
         {
             return Vec::new();
         }
-        model::importable_scripts(&read.scripts, &self.representative_scripts(entry))
+        model::importable_scripts(&read.scripts, &self.representative_scripts(cx))
     }
 
-    fn can_import_scripts(&self, cx: &App) -> bool {
-        if !self.saves.is_empty() {
-            return false;
+    fn can_write_settings(&self, environment_id: &str, cx: &App) -> bool {
+        self.environment(environment_id, cx)
+            .is_some_and(|environment| {
+                environment.connected
+                    && environment
+                        .permission
+                        .grants(crate::permissions::ScopeRequirement::SettingsWrite)
+            })
+    }
+
+    /// The connected scope targets an import writes: every one must grant settings write and
+    /// have its settings loaded, as `useScopedSettingsWriteAllowed` requires on the web.
+    pub(super) fn import_targets(&self, cx: &App) -> Option<Vec<ScopeTarget>> {
+        let targets = self.scope_targets(cx);
+        if targets.is_empty() {
+            return None;
         }
-        let scope = self.scope.read(cx);
-        if !matches!(
-            crate::settings_labs::resolve(scope.search(), scope.data()),
-            crate::settings_labs::Scope::Project(ids) if ids.as_slice() == ["primary"]
-        ) {
-            return false;
+        let mut writes = Vec::new();
+        for target in targets {
+            let environment = self.environment(&target.environment_id, cx)?;
+            if !environment.connected {
+                continue;
+            }
+            if !self.can_write_settings(&target.environment_id, cx)
+                || self.config_for(&target.environment_id).is_none()
+            {
+                return None;
+            }
+            self.sender_for(&target.environment_id)?;
+            writes.push(target);
         }
-        scope.data().environments.iter().any(|environment| {
-            environment.id == "primary"
-                && environment.connected
-                && environment.writable
-                && environment
-                    .permission
-                    .grants(crate::permissions::ScopeRequirement::SettingsWrite)
-        })
+        (!writes.is_empty()).then_some(writes)
+    }
+
+    pub(super) fn can_import_scripts(&self, cx: &App) -> bool {
+        self.saves.is_empty() && self.import_targets(cx).is_some()
+    }
+
+    fn can_edit_scripts(&self, cx: &App) -> bool {
+        self.saves.is_empty()
+            && self.import_targets(cx).is_some_and(|targets| {
+                matches!(targets.as_slice(), [target] if target.environment_id == "primary")
+            })
+    }
+
+    fn all_script_ids(&self) -> Vec<String> {
+        let mut ids = self.config.script_ids();
+        for config in self.configs.values() {
+            for id in config.script_ids() {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        ids
     }
 
     /// Adds one t3.json action directly to every selected checkout, preserving that checkout's
@@ -251,7 +317,7 @@ impl ProjectsPanel {
         };
         if !self.can_import_scripts(cx)
             || !self
-                .importable_scripts(&entry)
+                .importable_scripts(&entry, cx)
                 .iter()
                 .any(|candidate| candidate.script == file_script)
         {
@@ -260,36 +326,60 @@ impl ProjectsPanel {
         }
         let mut form = file_script.into_script();
         if form.id.is_empty() {
-            form.id = model::next_script_id(&form.name, &self.config.script_ids());
+            form.id = model::next_script_id(&form.name, &self.all_script_ids());
         }
-        let previous = self.config.clone();
-        let mut patches = Vec::new();
-        let mut writes = Vec::new();
-        for member in &entry.members {
-            let updated = model::saved_scripts(&self.checkout_scripts(&member.id), form.clone());
-            let value = Value::Array(updated.iter().map(model::Script::encode).collect());
-            let changes = vec![(Field::Scripts, Some(value))];
-            let members = std::slice::from_ref(&member.id);
-            patches.push(self.config.patch(&changes, Some(members)));
-            writes.push((member.id.clone(), changes));
+        let Some(targets) = self.import_targets(cx) else {
+            cx.notify();
+            return;
+        };
+        for target in targets {
+            if target.entry.members.is_empty() {
+                continue;
+            }
+            let mut patches = Vec::new();
+            let previous = {
+                let Some(config) = self.config_for_mut(&target.environment_id) else {
+                    continue;
+                };
+                let previous = config.clone();
+                for member in &target.entry.members {
+                    let current = model::decode_scripts(&config.effective(
+                        Field::Scripts,
+                        std::slice::from_ref(&member.id),
+                        true,
+                    ));
+                    let updated = model::saved_scripts(&current, form.clone());
+                    let value = Value::Array(updated.iter().map(model::Script::encode).collect());
+                    let changes = vec![(Field::Scripts, Some(value))];
+                    let members = std::slice::from_ref(&member.id);
+                    patches.push(config.patch(&changes, Some(members)));
+                    config.apply(&changes, Some(members));
+                }
+                previous
+            };
+            let patch = crate::settings_devices::merge_override_patches(patches);
+            self.send_settings_patch_to(
+                &target.environment_id,
+                patch,
+                previous,
+                "Failed to import action",
+                cx,
+            );
         }
-        for (member, changes) in writes {
-            self.config
-                .apply(&changes, Some(std::slice::from_ref(&member)));
-        }
-        let patch = crate::settings_devices::merge_override_patches(patches);
-        self.send_settings_patch(patch, previous, "Failed to import action", cx);
     }
 
     /// One shortcut write after the settings write that came with it.
-    pub(super) fn send_shortcut(&mut self, call: Call, payload: Value) {
+    pub(super) fn send_shortcut(&mut self, environment_id: &str, call: Call, payload: Value) {
         let token = model::next_token();
         let action = Action::Call {
             token,
             call,
             payload,
         };
-        if self.actions.try_send(action).is_ok() {
+        if self
+            .sender_for(environment_id)
+            .is_some_and(|sender| sender.try_send(action).is_ok())
+        {
             self.pending.insert(token, SHORTCUT_FAILURE);
         } else if self.error.is_none() {
             self.error = Some(format!("{SHORTCUT_FAILURE}: could not send the request"));
@@ -297,13 +387,13 @@ impl ProjectsPanel {
     }
 
     /// Whether a connected environment lets this app write keybindings.
-    fn can_write_keys(&self, cx: &App) -> bool {
+    pub(super) fn can_write_keys(&self, cx: &App) -> bool {
         self.scope
             .read(cx)
             .data()
             .environments
             .iter()
-            .any(|e| e.connected && e.writable)
+            .any(|e| e.id == "primary" && e.connected && e.writable)
     }
 
     fn record_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) {
@@ -514,7 +604,7 @@ impl ProjectsPanel {
     /// A choice made in an open select.
     fn choose(&mut self, kind: MenuKind, index: usize, cx: &mut Context<Self>) {
         self.menu = None;
-        let Some(entry) = self.selected(cx).cloned() else {
+        let Some(entry) = self.selected_primary(cx).cloned() else {
             return;
         };
         match kind {
@@ -638,6 +728,7 @@ impl ProjectsPanel {
         &self,
         script: &model::Script,
         index: usize,
+        editable: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Tokens::of(cx);
@@ -713,23 +804,26 @@ impl ProjectsPanel {
                             .child(shortcut)
                     }))
                     .child(
-                        button(("project-action-edit", index), Variant::Outline, true, cx)
-                            .child("Edit")
-                            .aria_label(label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        button(
+                            ("project-action-edit", index),
+                            Variant::Outline,
+                            editable,
+                            cx,
+                        )
+                        .child("Edit")
+                        .aria_label(label)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 this.open_editor(Some(id.clone()), window, cx)
-                            })),
+                            },
+                        )),
                     ),
             )
             .into_any_element()
     }
 
-    fn effective_scripts(&self, entry: &ProjectEntry) -> Vec<model::Script> {
-        model::decode_scripts(&self.config.effective(
-            Field::Scripts,
-            &Self::member_ids(entry),
-            true,
-        ))
+    pub(super) fn effective_scripts(&self, _entry: &ProjectEntry, cx: &App) -> Vec<model::Script> {
+        self.representative_scripts(cx)
     }
 
     fn import_scripts_control(
@@ -738,9 +832,18 @@ impl ProjectsPanel {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let scripts = Rc::new(self.importable_scripts(entry));
+        let scripts = Rc::new(self.importable_scripts(entry, cx));
         if scripts.is_empty() {
             return None;
+        }
+        if !enabled {
+            return Some(
+                ImportScriptsTrigger {
+                    enabled: false,
+                    selected: false,
+                }
+                .into_any_element(),
+            );
         }
         let view = cx.entity();
         let open = self.menu == Some((MenuKind::ImportScripts, 0));
@@ -777,13 +880,16 @@ impl ProjectsPanel {
     pub(super) fn actions_section(
         &mut self,
         entry: &ProjectEntry,
-        editable: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let scripts = self.effective_scripts(entry);
-        let marker = self.marker("project-actions", Field::Scripts, &Self::member_ids(entry));
-        let reset = editable
+        let scripts = self.effective_scripts(entry, cx);
+        let mixed = self.actions_mixed(entry, cx);
+        let can_write = self.can_edit_scripts(cx);
+        let marker = self
+            .selected_primary(cx)
+            .map(|entry| self.marker("project-actions", Field::Scripts, &Self::member_ids(entry)));
+        let reset = can_write
             .then(|| {
                 self.reset_for(
                     "project-actions-reset",
@@ -795,10 +901,9 @@ impl ProjectsPanel {
                 )
             })
             .flatten();
-        let mixed = self.actions_mixed(entry);
-        let import =
-            self.import_scripts_control(entry, editable && self.can_import_scripts(cx), cx);
-        let add = xs_button("project-action-add", Variant::Outline, editable, cx)
+        let import = self.import_scripts_control(entry, self.can_import_scripts(cx), cx);
+        let add = xs_button("project-action-add", Variant::Outline, can_write, cx)
+            .debug_selector(|| "project-action-add".to_owned())
             .child(Icon::new(Icons::Plus).size(px(14.)))
             .child("Add action")
             .on_click(cx.listener(|this, _, window, cx| this.open_editor(None, window, cx)));
@@ -808,7 +913,7 @@ impl ProjectsPanel {
                 "project-actions",
                 "Actions",
                 "Commands that run in this project's checkout or its worktree, with optional shortcuts.",
-                Some(marker),
+                marker,
                 reset,
                 controls.into_any_element(),
                 None,
@@ -822,12 +927,13 @@ impl ProjectsPanel {
             rows.push(
                 row(
                     "Different actions across checkouts",
-                    "Narrow the selection above to one checkout to edit its list. Adding an action here adds it to every selected checkout.",
+                    "Narrow the selection above to one checkout to view its list. Importing an action here adds it to every selected checkout.",
                     None,
                     div().into_any_element(),
                     self.wide,
                     cx,
                 )
+                .debug_selector(|| "project-actions-mixed".to_owned())
                 .into_any_element(),
             );
         } else {
@@ -835,18 +941,24 @@ impl ProjectsPanel {
                 rows.push(note_row("No actions configured.", false, cx).into_any_element());
             }
             for (index, script) in scripts.iter().enumerate() {
-                rows.push(self.script_row(script, index, cx));
+                rows.push(self.script_row(script, index, can_write, cx));
             }
         }
         if self.project_file.as_ref().is_some_and(|read| read.invalid) {
-            rows.push(row(
-                div().text_color(warning(&Tokens::of(cx))).child("t3.json is invalid"),
-                "A t3.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
-                None,
-                div().into_any_element(),
-                self.wide,
-                cx,
-            ).into_any_element());
+            rows.push(
+                row(
+                    div()
+                        .text_color(warning(&Tokens::of(cx)))
+                        .child("t3.json is invalid"),
+                    "A t3.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
+                    None,
+                    div().into_any_element(),
+                    self.wide,
+                    cx,
+                )
+                .debug_selector(|| "project-t3-invalid".to_owned())
+                .into_any_element(),
+            );
         }
         section("Actions", group(rows, cx)).into_any_element()
     }
@@ -929,13 +1041,16 @@ impl ProjectsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(entry) = self.selected(cx).cloned() else {
+        if !self.can_edit_scripts(cx) {
+            return;
+        }
+        let Some(entry) = self.selected_primary(cx).cloned() else {
             return;
         };
         let form = id
             .as_ref()
             .and_then(|id| {
-                self.effective_scripts(&entry)
+                self.effective_scripts(&entry, cx)
                     .into_iter()
                     .find(|script| &script.id == id)
             })
@@ -981,7 +1096,10 @@ impl ProjectsPanel {
     }
 
     fn save_script(&mut self, cx: &mut Context<Self>) {
-        let Some(entry) = self.selected(cx).cloned() else {
+        if !self.can_edit_scripts(cx) {
+            return;
+        }
+        let Some(entry) = self.selected_primary(cx).cloned() else {
             return;
         };
         let name = self.script_name.read(cx).value().trim().to_owned();
@@ -1010,10 +1128,10 @@ impl ProjectsPanel {
         form.auto_open_preview = form.auto_open_preview && !preview.is_empty();
         form.preview_url = preview;
         if form.id.is_empty() {
-            form.id = model::next_script_id(&form.name, &self.config.script_ids());
+            form.id = model::next_script_id(&form.name, &self.all_script_ids());
         }
         let script_id = form.id.clone();
-        let updated = model::saved_scripts(&self.effective_scripts(&entry), form);
+        let updated = model::saved_scripts(&self.effective_scripts(&entry, cx), form);
         let value = Value::Array(updated.iter().map(model::Script::encode).collect());
         let writes = if writes_key {
             let next = (!key.is_empty()).then_some(key.as_str());
@@ -1035,28 +1153,30 @@ impl ProjectsPanel {
     }
 
     fn delete_confirmed(&mut self, cx: &mut Context<Self>) {
+        if !self.can_edit_scripts(cx) {
+            return;
+        }
         let Some((id, _)) = self.delete_script.take() else {
             return;
         };
-        let Some(entry) = self.selected(cx).cloned() else {
+        let Some(entry) = self.selected_primary(cx).cloned() else {
             return;
         };
         let remaining: Vec<Value> = self
-            .effective_scripts(&entry)
+            .effective_scripts(&entry, cx)
             .iter()
             .filter(|script| script.id != id)
             .map(model::Script::encode)
             .collect();
         self._keys = None;
         self.editor = None;
-        let token = self.write_settings(
+        if let Some(token) = self.write_settings(
             &entry,
             vec![(Field::Scripts, Some(Value::Array(remaining)))],
             "Failed to delete action",
             cx,
-        );
-        if let Some(token) = token {
-            let retained = self.config.script_ids().contains(&id);
+        ) {
+            let retained = self.all_script_ids().contains(&id);
             let writes = self.shortcut_writes(&id, None, retained);
             if !writes.is_empty() {
                 self.follow.insert(token, writes);

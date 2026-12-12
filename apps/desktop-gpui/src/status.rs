@@ -38,6 +38,10 @@ pub enum Status {
     Failed(String),
     /// Another saved environment's projects; says nothing about the primary connection.
     Environment(EnvironmentProjects),
+    EnvironmentProjectSettings {
+        environment: String,
+        config: Box<crate::settings_source_control::SourceControlConfig>,
+    },
     EnvironmentTools {
         environment: String,
         config: Box<crate::settings_tools::EnvironmentToolsConfig>,
@@ -293,6 +297,7 @@ impl fmt::Display for Status {
             ),
             Self::Failed(message) => f.write_str(message),
             Self::Environment(other) => write!(f, "Environment {}", other.label),
+            Self::EnvironmentProjectSettings { .. } => f.write_str("Environment project settings"),
             Self::EnvironmentTools { .. } => f.write_str("Environment Tools settings"),
             Self::ArchiveChanged { .. } => f.write_str("Archive changed"),
             Self::Providers(_) => f.write_str("Providers"),

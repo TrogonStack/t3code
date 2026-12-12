@@ -945,6 +945,17 @@ impl SettingsDialog {
         });
     }
 
+    pub fn set_linked_project_config(
+        &mut self,
+        environment: String,
+        config: crate::settings_source_control::SourceControlConfig,
+        cx: &mut Context<Self>,
+    ) {
+        self.projects.update(cx, |panel, cx| {
+            panel.set_linked_config(environment, config, cx)
+        });
+    }
+
     pub fn set_projects_data(&mut self, data: ProjectsData, cx: &mut Context<Self>) {
         self.projects
             .update(cx, |panel, cx| panel.set_data(data, cx));
