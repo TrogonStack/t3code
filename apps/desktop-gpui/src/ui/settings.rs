@@ -342,7 +342,7 @@ impl SettingsDialog {
         })
         .detach();
         let labs = cx.new(|cx| LabsPanel::new(actions.clone(), scope.clone(), cx));
-        let maintenance = cx.new(|cx| MaintenancePanel::new(actions, scope.clone(), cx));
+        let maintenance = cx.new(|cx| MaintenancePanel::new(actions, scope.clone(), window, cx));
         let labs_events =
             cx.subscribe_in(&labs, window, |this, _, event: &LabsEvent, window, cx| {
                 let LabsEvent::OpenSection(section) = event;
@@ -852,9 +852,8 @@ impl SettingsDialog {
         last_editor: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.keybindings.update(cx, |panel, cx| {
-            panel.set_editors(editors, last_editor, cx)
-        });
+        self.keybindings
+            .update(cx, |panel, cx| panel.set_editors(editors, last_editor, cx));
     }
 
     pub fn on_keybindings_call(
@@ -1018,6 +1017,12 @@ impl SettingsDialog {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .maintenance
+            .update(cx, |panel, cx| panel.close_overlay(cx))
+        {
+            return;
+        }
         if self
             .archive
             .update(cx, |panel, cx| panel.cancel_confirmation(cx))
@@ -1272,6 +1277,9 @@ impl Render for SettingsDialog {
         let archive = self
             .archive
             .update(cx, |panel, cx| panel.overlay(window, cx));
+        let maintenance = self
+            .maintenance
+            .update(cx, |panel, cx| panel.overlay(window, cx));
         div()
             .absolute()
             .inset_0()
@@ -1340,6 +1348,7 @@ impl Render for SettingsDialog {
             .children(browser)
             .children(snapshot)
             .children(archive)
+            .children(maintenance)
             .into_any_element()
     }
 }

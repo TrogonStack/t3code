@@ -33,6 +33,208 @@ pub fn next_token() -> u64 {
     token
 }
 
+/// `DEFAULT_UNIFIED_SETTINGS.backgroundActivity`.
+pub fn default_background_activity() -> Value {
+    json!({"schemaVersion": 1, "profile": "balanced", "overrides": {}})
+}
+
+/// The web's decoded `BackgroundActivitySettings`, so a missing optional field compares as the
+/// server's decoding default would.
+pub fn normalize_background_activity(value: Option<&Value>) -> Value {
+    let empty = json!({});
+    let activity = value.unwrap_or(&empty);
+    let mut normalized = Map::new();
+    normalized.insert("schemaVersion".to_owned(), json!(1));
+    let profile = match activity.get("profile").and_then(Value::as_str) {
+        Some(profile @ ("balanced" | "performance" | "battery-saver" | "custom")) => profile,
+        _ => "balanced",
+    };
+    normalized.insert("profile".to_owned(), json!(profile));
+    if let Some(base @ ("balanced" | "performance" | "battery-saver")) =
+        activity.get("baseProfile").and_then(Value::as_str)
+    {
+        normalized.insert("baseProfile".to_owned(), json!(base));
+    }
+    normalized.insert(
+        "overrides".to_owned(),
+        activity
+            .get("overrides")
+            .and_then(Value::as_object)
+            .cloned()
+            .map(Value::Object)
+            .unwrap_or_else(|| json!({})),
+    );
+    Value::Object(normalized)
+}
+
+/// The eight resolved `backgroundActivity` fields, as
+/// `resolveServerBackgroundActivitySettings` returns them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundActivity {
+    pub profile: String,
+    pub automatic_git_fetch_interval: i64,
+    pub provider_health_refresh_interval: i64,
+    pub host_power_monitor_active_interval: i64,
+    pub host_power_monitor_idle_interval: i64,
+    pub pause_when_host_locked: bool,
+    pub pause_when_host_low_power: bool,
+    pub pause_when_client_low_power: bool,
+    pub pause_when_on_battery: bool,
+}
+
+impl BackgroundActivity {
+    pub fn resolve(settings: &Value) -> Self {
+        let (profile, resolved) = crate::settings_provider_extras::resolve_background(settings);
+        let number = |key: &str| {
+            resolved
+                .get(key)
+                .and_then(Value::as_i64)
+                .unwrap_or_default()
+        };
+        let flag = |key: &str| {
+            resolved
+                .get(key)
+                .and_then(Value::as_bool)
+                .unwrap_or_default()
+        };
+        Self {
+            profile: profile.to_owned(),
+            automatic_git_fetch_interval: number("automaticGitFetchInterval"),
+            provider_health_refresh_interval: number("providerHealthRefreshInterval"),
+            host_power_monitor_active_interval: number("hostPowerMonitorActiveInterval"),
+            host_power_monitor_idle_interval: number("hostPowerMonitorIdleInterval"),
+            pause_when_host_locked: flag("pauseWhenHostLocked"),
+            pause_when_host_low_power: flag("pauseWhenHostLowPower"),
+            pause_when_client_low_power: flag("pauseWhenClientLowPower"),
+            pause_when_on_battery: flag("pauseWhenOnBattery"),
+        }
+    }
+
+    fn preset(profile: &str) -> Self {
+        Self::resolve(&json!({"backgroundActivity": {
+            "schemaVersion": 1,
+            "profile": profile,
+            "overrides": {},
+        }}))
+    }
+
+    fn same_policy(&self, other: &Self) -> bool {
+        self.automatic_git_fetch_interval == other.automatic_git_fetch_interval
+            && self.provider_health_refresh_interval == other.provider_health_refresh_interval
+            && self.host_power_monitor_active_interval == other.host_power_monitor_active_interval
+            && self.host_power_monitor_idle_interval == other.host_power_monitor_idle_interval
+            && self.pause_when_host_locked == other.pause_when_host_locked
+            && self.pause_when_host_low_power == other.pause_when_host_low_power
+            && self.pause_when_client_low_power == other.pause_when_client_low_power
+            && self.pause_when_on_battery == other.pause_when_on_battery
+    }
+
+    /// `resolveBackgroundActivityProfileOption`: the preset the resolved fields equal, else
+    /// "advanced".
+    pub fn profile_option(settings: &Value) -> String {
+        let resolved = Self::resolve(settings);
+        for profile in [
+            resolved.profile.as_str(),
+            "balanced",
+            "performance",
+            "battery-saver",
+        ] {
+            if resolved.same_policy(&Self::preset(profile)) {
+                return profile.to_owned();
+            }
+        }
+        "advanced".to_owned()
+    }
+
+    /// `normalizeServerBackgroundActivitySettings`: the preset the resolved fields collapse to,
+    /// or `custom` with only the overrides that differ from the base profile.
+    fn normalized(settings: &Value) -> (String, Map<String, Value>) {
+        let resolved = Self::resolve(settings);
+        for profile in [
+            resolved.profile.as_str(),
+            "balanced",
+            "performance",
+            "battery-saver",
+        ] {
+            if resolved.same_policy(&Self::preset(profile)) {
+                return (profile.to_owned(), Map::new());
+            }
+        }
+        let base = Self::preset(&resolved.profile);
+        let mut overrides = Map::new();
+        let mut number = |key: &str, value: i64, base: i64| {
+            if value != base {
+                overrides.insert(key.to_owned(), json!(value));
+            }
+        };
+        number(
+            "automaticGitFetchInterval",
+            resolved.automatic_git_fetch_interval,
+            base.automatic_git_fetch_interval,
+        );
+        number(
+            "providerHealthRefreshInterval",
+            resolved.provider_health_refresh_interval,
+            base.provider_health_refresh_interval,
+        );
+        number(
+            "hostPowerMonitorActiveInterval",
+            resolved.host_power_monitor_active_interval,
+            base.host_power_monitor_active_interval,
+        );
+        number(
+            "hostPowerMonitorIdleInterval",
+            resolved.host_power_monitor_idle_interval,
+            base.host_power_monitor_idle_interval,
+        );
+        let mut flag = |key: &str, value: bool, base: bool| {
+            if value != base {
+                overrides.insert(key.to_owned(), json!(value));
+            }
+        };
+        flag(
+            "pauseWhenHostLocked",
+            resolved.pause_when_host_locked,
+            base.pause_when_host_locked,
+        );
+        flag(
+            "pauseWhenHostLowPower",
+            resolved.pause_when_host_low_power,
+            base.pause_when_host_low_power,
+        );
+        flag(
+            "pauseWhenClientLowPower",
+            resolved.pause_when_client_low_power,
+            base.pause_when_client_low_power,
+        );
+        flag(
+            "pauseWhenOnBattery",
+            resolved.pause_when_on_battery,
+            base.pause_when_on_battery,
+        );
+        ("custom".to_owned(), overrides)
+    }
+
+    pub fn profile_activity(profile: &str) -> Value {
+        json!({"schemaVersion": 1, "profile": profile, "overrides": {}})
+    }
+
+    /// `backgroundActivitySharedPolicySettings`.
+    pub fn shared_policy_activity(settings: &Value, profile: &str) -> Value {
+        let (normalized, overrides) = Self::normalized(settings);
+        json!({
+            "schemaVersion": 1,
+            "profile": "custom",
+            "baseProfile": profile,
+            "overrides": if normalized == "custom" {
+                Value::Object(overrides)
+            } else {
+                json!({})
+            },
+        })
+    }
+}
+
 /// One of the tab's `server.updateSettings` keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ServerKey {
@@ -137,7 +339,12 @@ pub struct ServerConfig {
     pub thread_restart_continuation: bool,
     /// The keys an administrator's policy locks.
     pub locked: HashSet<ServerKey>,
+    /// Every `managedPolicy.lockedSettings` path, for dot-path locks such as
+    /// `backgroundActivity.overrides`.
+    locked_paths: Vec<String>,
     pub organization: String,
+    /// The decoded settings the background activity policy reads.
+    settings: Value,
 }
 
 impl ServerConfig {
@@ -151,7 +358,9 @@ impl ServerConfig {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             locked: HashSet::new(),
+            locked_paths: Vec::new(),
             organization: String::new(),
+            settings: settings.clone(),
         };
         if let Some(policy) = config.get("managedPolicy") {
             decoded.organization = policy
@@ -167,6 +376,10 @@ impl ServerConfig {
             decoded.locked = ServerKey::ALL
                 .into_iter()
                 .filter(|key| locked.iter().any(|path| path.as_str() == Some(key.wire())))
+                .collect();
+            decoded.locked_paths = locked
+                .iter()
+                .filter_map(|path| path.as_str().map(str::to_owned))
                 .collect();
         }
         decoded
@@ -191,10 +404,36 @@ impl ServerConfig {
     pub fn apply_settings(&mut self, settings: &Value) {
         self.flags = ServerFlags::from_settings(settings);
         self.project_overrides = Self::overrides(settings);
+        self.settings = settings.clone();
     }
 
     pub fn is_locked(&self, key: ServerKey) -> bool {
         self.locked.contains(&key)
+    }
+
+    /// `isManagedSettingPath` for a dot path.
+    pub fn is_locked_path(&self, path: &str) -> bool {
+        self.locked_paths.iter().any(|locked| {
+            locked == path
+                || locked
+                    .strip_prefix(path)
+                    .is_some_and(|rest| rest.starts_with('.'))
+                || path
+                    .strip_prefix(locked.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+        })
+    }
+
+    pub fn background_activity(&self) -> Value {
+        normalize_background_activity(self.settings.get("backgroundActivity"))
+    }
+
+    pub fn background_activity_settings(&self) -> &Value {
+        &self.settings
+    }
+
+    pub fn background_activity_locked(&self) -> bool {
+        self.is_locked_path("backgroundActivity")
     }
 
     pub fn managed_message(&self) -> String {
@@ -339,9 +578,18 @@ fn writable(data: &ScopeData, ids: &[String]) -> Vec<String> {
 /// writable connected environment in scope; a project scope writes only keys the contract allows
 /// as project overrides.
 pub fn reach(key: ServerKey, search: &ScopeSearch, data: &ScopeData) -> Reach {
+    reach_for(key.project_scoped(), search, data)
+}
+
+/// The background activity policy is environment-wide, so a project scope cannot write it.
+pub fn background_reach(search: &ScopeSearch, data: &ScopeData) -> Reach {
+    reach_for(false, search, data)
+}
+
+fn reach_for(project_scoped: bool, search: &ScopeSearch, data: &ScopeData) -> Reach {
     match crate::settings_labs::resolve(search, data) {
         Scope::Unavailable(message) => Reach::Inert(message.to_owned()),
-        Scope::Project(_) if !key.project_scoped() => Reach::Inert(
+        Scope::Project(_) if !project_scoped => Reach::Inert(
             "This setting is environment-wide and cannot be overridden by a project.".to_owned(),
         ),
         Scope::Project(ids) => {
@@ -695,6 +943,103 @@ mod tests {
         assert_eq!(
             permission_block(&checking, &ids).as_deref(),
             Some("Checking permissions…")
+        );
+    }
+    #[test]
+    fn background_activity_resolves_presets_and_custom_fields() {
+        assert_eq!(BackgroundActivity::profile_option(&json!({})), "balanced");
+        let battery = json!({"backgroundActivity": {
+            "schemaVersion": 1,
+            "profile": "battery-saver",
+            "overrides": {},
+        }});
+        assert_eq!(
+            BackgroundActivity::profile_option(&battery),
+            "battery-saver"
+        );
+
+        let custom = json!({"backgroundActivity": {
+            "schemaVersion": 1,
+            "profile": "custom",
+            "baseProfile": "performance",
+            "overrides": {"automaticGitFetchInterval": 45000},
+        }});
+        let resolved = BackgroundActivity::resolve(&custom);
+        assert_eq!(resolved.profile, "performance");
+        assert_eq!(resolved.automatic_git_fetch_interval, 45_000);
+        assert_eq!(resolved.provider_health_refresh_interval, 60_000);
+        assert_eq!(BackgroundActivity::profile_option(&custom), "advanced");
+    }
+
+    #[test]
+    fn background_activity_profile_and_shared_policy_patches_match_the_web() {
+        assert_eq!(
+            BackgroundActivity::profile_activity("battery-saver"),
+            json!({"schemaVersion": 1, "profile": "battery-saver", "overrides": {}})
+        );
+        let custom = json!({"backgroundActivity": {
+            "schemaVersion": 1,
+            "profile": "custom",
+            "baseProfile": "balanced",
+            "overrides": {
+                "automaticGitFetchInterval": 45000,
+                "pauseWhenOnBattery": true,
+            },
+        }});
+        assert_eq!(
+            BackgroundActivity::shared_policy_activity(&custom, "performance"),
+            json!({
+                "schemaVersion": 1,
+                "profile": "custom",
+                "baseProfile": "performance",
+                "overrides": {
+                    "automaticGitFetchInterval": 45000,
+                    "pauseWhenOnBattery": true,
+                },
+            })
+        );
+        let balanced = json!({});
+        assert_eq!(
+            BackgroundActivity::shared_policy_activity(&balanced, "performance"),
+            json!({
+                "schemaVersion": 1,
+                "profile": "custom",
+                "baseProfile": "performance",
+                "overrides": {},
+            })
+        );
+    }
+
+    #[test]
+    fn background_activity_normalizes_defaults_and_dot_path_locks() {
+        assert_eq!(
+            normalize_background_activity(None),
+            default_background_activity()
+        );
+        assert_eq!(
+            normalize_background_activity(Some(&json!({"profile": "performance"}))),
+            json!({"schemaVersion": 1, "profile": "performance", "overrides": {}})
+        );
+        let config = ServerConfig::from_config(&json!({
+            "settings": {"backgroundActivity": {
+                "schemaVersion": 1,
+                "profile": "custom",
+                "baseProfile": "balanced",
+                "overrides": {"pauseWhenOnBattery": true},
+            }},
+            "managedPolicy": {
+                "organization": "Example Org",
+                "lockedSettings": ["backgroundActivity.overrides.pauseWhenOnBattery"],
+            }
+        }));
+        assert!(config.background_activity_locked());
+        assert_eq!(
+            config.background_activity()["overrides"]["pauseWhenOnBattery"],
+            true
+        );
+        assert_eq!(
+            config.background_activity_settings()["backgroundActivity"]["profile"],
+            "custom"
         );
     }
 }

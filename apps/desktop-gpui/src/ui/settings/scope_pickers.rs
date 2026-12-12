@@ -612,6 +612,12 @@ impl ScopeBar {
         self.pick(Axis::Project, key, cx);
     }
 
+    #[cfg(test)]
+    pub fn set_search_for_test(&mut self, search: ScopeSearch, cx: &mut Context<Self>) {
+        self.search = search;
+        cx.notify();
+    }
+
     fn pick(&mut self, axis: Axis, value: &str, cx: &mut Context<Self>) {
         self.search = match axis {
             Axis::Project => self.search.select_project(value),
