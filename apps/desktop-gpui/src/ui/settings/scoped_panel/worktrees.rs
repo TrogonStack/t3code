@@ -950,6 +950,23 @@ mod tests {
     }
 
     #[gpui::test]
+    fn leaving_the_row_saves_a_typed_first_age_but_discards_the_untouched_default(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, cx, calls) = open_panel(cx);
+        let input = rule_input(&panel, cx, Rule::AfterDays);
+        click(cx, "settings-worktree-cleanup-after-days-switch");
+        click(cx, "settings-branch-prefix-input");
+        assert!(saved_payloads(&calls).is_empty());
+
+        click(cx, "settings-worktree-cleanup-after-days-switch");
+        set_text(cx, &input, "30");
+        assert!(saved_payloads(&calls).is_empty());
+        click(cx, "settings-branch-prefix-input");
+        assert_eq!(saved_payloads(&calls), vec![storage_payload(json!(30))]);
+    }
+
+    #[gpui::test]
     fn leaving_the_row_commits_the_edited_age(cx: &mut gpui::TestAppContext) {
         let (panel, cx, calls) = open_panel(cx);
         let input = rule_input(&panel, cx, Rule::AfterDays);

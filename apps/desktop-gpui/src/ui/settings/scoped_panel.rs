@@ -444,6 +444,9 @@ impl ScopedPanel {
                             .map(|line| line.input.read(cx).value().to_string());
                         if let Some(line) = this.lines.iter_mut().find(|line| line.key == *key) {
                             line.draft = value;
+                            if line.retention.enabling == Some(Enabling::Draft) {
+                                line.retention.enabling = Some(Enabling::Edited);
+                            }
                         }
                     }
                     InputEvent::Blur => match key {
@@ -908,6 +911,7 @@ impl ScopedPanel {
                     .update(cx, |state, cx| state.set_value(revert, window, cx));
             }
             self.sync_lines(&ctx, window, cx);
+            cx.notify();
             return;
         };
         if enabling == Some(Enabling::Draft) && from_row_blur {
@@ -917,6 +921,7 @@ impl ScopedPanel {
                     .update(cx, |state, cx| state.set_value("", window, cx));
             }
             self.sync_lines(&ctx, window, cx);
+            cx.notify();
             return;
         }
         if saved == Some(u64::from(days)) && enabling.is_none() {
