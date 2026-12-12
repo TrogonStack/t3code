@@ -789,6 +789,7 @@ impl ProvidersPanel {
     pub(super) fn sections(
         &mut self,
         editable: bool,
+        settings_editable: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -808,7 +809,7 @@ impl ProvidersPanel {
         let usage = self.usage_section(editable, cx);
         let generators =
             (!self.extras.restricted).then(|| self.generators_section(editable, window, cx));
-        let advanced = self.advanced_section(editable, window, cx);
+        let advanced = self.advanced_section(settings_editable, window, cx);
         v_flex()
             .gap_8()
             .child(usage)

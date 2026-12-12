@@ -180,6 +180,7 @@ pub fn encode(variable: &Variable) -> Value {
 
 /// The instance as stored once its variables are `variables`: `base` (the instance in the
 /// settings, or `{driver}` for a default slot nothing configured) with `environment` replaced.
+#[cfg(test)]
 pub fn with_environment(base: &Value, variables: &[Variable]) -> Value {
     let mut instance = base.as_object().cloned().unwrap_or_default();
     if variables.is_empty() {
@@ -365,74 +366,391 @@ pub fn forget_instance(settings: &mut Value, instance_id: &str) {
     }
 }
 
-/// One text field of a driver's Runtime section.
+/// The control a Runtime row shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    Text,
+    Password,
+    Select,
+}
+
+/// One option of a select Runtime field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimeOption {
+    pub value: &'static str,
+    pub label: &'static str,
+}
+
+/// One field of a driver's Runtime section, mirroring its `providerSettingsForm` annotations.
 pub struct RuntimeField {
     pub key: &'static str,
     pub label: &'static str,
     pub description: &'static str,
     pub placeholder: &'static str,
+    pub control: Control,
+    pub options: &'static [RuntimeOption],
+    /// `clearWhenEmpty: "omit"`; false stores an empty string instead (`persist`).
+    pub clear_when_empty: bool,
+    /// A `SettingsSecretValue`: the server stores it apart and offers secret providers.
+    pub secret: bool,
+    /// Shown only while another field holds one of these values.
+    pub visible_when: Option<(&'static str, &'static [&'static str])>,
+    /// The schema's string check. An invalid value stays in the input and is not saved.
+    pub accepts: Option<fn(&str) -> bool>,
+}
+
+impl RuntimeField {
+    const fn text(
+        key: &'static str,
+        label: &'static str,
+        description: &'static str,
+        placeholder: &'static str,
+    ) -> Self {
+        Self {
+            key,
+            label,
+            description,
+            placeholder,
+            control: Control::Text,
+            options: &[],
+            clear_when_empty: true,
+            secret: false,
+            visible_when: None,
+            accepts: None,
+        }
+    }
+
+    const fn persistent_text(
+        key: &'static str,
+        label: &'static str,
+        description: &'static str,
+        placeholder: &'static str,
+    ) -> Self {
+        Self {
+            clear_when_empty: false,
+            ..Self::text(key, label, description, placeholder)
+        }
+    }
+
+    const fn secret(
+        key: &'static str,
+        label: &'static str,
+        description: &'static str,
+        placeholder: &'static str,
+    ) -> Self {
+        Self {
+            control: Control::Password,
+            secret: true,
+            ..Self::text(key, label, description, placeholder)
+        }
+    }
+
+    const fn select(
+        key: &'static str,
+        label: &'static str,
+        description: &'static str,
+        options: &'static [RuntimeOption],
+    ) -> Self {
+        Self {
+            control: Control::Select,
+            options,
+            ..Self::text(key, label, description, "")
+        }
+    }
 }
 
 const CODEX_FIELDS: [RuntimeField; 4] = [
+    RuntimeField::text(
+        "binaryPath",
+        "Binary path",
+        "Path to the Codex binary used by this instance.",
+        "codex",
+    ),
+    RuntimeField::text(
+        "homePath",
+        "CODEX_HOME path",
+        "Custom Codex home and config directory.",
+        "~/.codex",
+    ),
+    RuntimeField::text(
+        "shadowHomePath",
+        "Shadow home path",
+        "Account-specific Codex home. Keeps auth.json separate while sharing state from CODEX_HOME.",
+        "~/.codex-t3/personal",
+    ),
+    RuntimeField::text(
+        "launchArgs",
+        "Launch arguments",
+        "Additional CLI arguments passed to codex app-server on session start.",
+        "",
+    ),
+];
+
+const CLAUDE_FIELDS: [RuntimeField; 5] = [
+    RuntimeField::text(
+        "binaryPath",
+        "Binary path",
+        "Path to the Claude binary used by this instance.",
+        "claude",
+    ),
+    RuntimeField::text(
+        "homePath",
+        "CLAUDE_CONFIG_DIR path",
+        "Custom Claude home and config directory. Keeps .claude.json and .claude separate.",
+        "~/.claude",
+    ),
     RuntimeField {
-        key: "binaryPath",
-        label: "Binary path",
-        description: "Path to the Codex binary used by this instance.",
-        placeholder: "codex",
+        accepts: Some(valid_auto_compact_window),
+        ..RuntimeField::text(
+            "autoCompactWindow",
+            "Auto-compact after",
+            "Compact after 100,000 to 1,000,000 tokens. Leave empty to use Claude's default.",
+            "e.g. 300000",
+        )
     },
-    RuntimeField {
-        key: "homePath",
-        label: "CODEX_HOME path",
-        description: "Custom Codex home and config directory.",
-        placeholder: "~/.codex",
+    RuntimeField::select(
+        "idleCompaction",
+        "Compact idle threads",
+        "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
+        &[
+            RuntimeOption {
+                value: "default",
+                label: "Use default",
+            },
+            RuntimeOption {
+                value: "onReturn",
+                label: "When you return",
+            },
+            RuntimeOption {
+                value: "beforeCacheExpires",
+                label: "Before the cache expires (beta)",
+            },
+            RuntimeOption {
+                value: "off",
+                label: "Never",
+            },
+        ],
+    ),
+    RuntimeField::text(
+        "launchArgs",
+        "Launch arguments",
+        "Additional CLI arguments passed on session start.",
+        "e.g. --chrome",
+    ),
+];
+
+const ANTIGRAVITY_AUTH_METHODS: [RuntimeOption; 4] = [
+    RuntimeOption {
+        value: "oauth-personal",
+        label: "Google account",
     },
-    RuntimeField {
-        key: "shadowHomePath",
-        label: "Shadow home path",
-        description: "Account-specific Codex home. Keeps auth.json separate while sharing state from CODEX_HOME.",
-        placeholder: "~/.codex-t3/personal",
+    RuntimeOption {
+        value: "oauth-business",
+        label: "Gemini Enterprise",
     },
-    RuntimeField {
-        key: "launchArgs",
-        label: "Launch arguments",
-        description: "Additional CLI arguments passed to codex app-server on session start.",
-        placeholder: "",
+    RuntimeOption {
+        value: "gemini-api-key",
+        label: "Gemini API key",
+    },
+    RuntimeOption {
+        value: "agent-platform",
+        label: "Agent Platform (Vertex AI)",
     },
 ];
 
-const CLAUDE_FIELDS: [RuntimeField; 4] = [
+const ANTIGRAVITY_FIELDS: [RuntimeField; 5] = [
+    RuntimeField::select(
+        "authMethod",
+        "Sign-in method",
+        "Google account and Gemini Enterprise use your existing plan. Gemini API key and Agent Platform charge per use to your key or Google Cloud project.",
+        &ANTIGRAVITY_AUTH_METHODS,
+    ),
     RuntimeField {
-        key: "binaryPath",
-        label: "Binary path",
-        description: "Path to the Claude binary used by this instance.",
-        placeholder: "claude",
+        visible_when: Some(("authMethod", &["gemini-api-key", "agent-platform"])),
+        ..RuntimeField::secret(
+            "apiKey",
+            "API key",
+            "Gemini or Vertex AI express key. Stored separately on the host.",
+            "Optional",
+        )
     },
     RuntimeField {
-        key: "homePath",
-        label: "CLAUDE_CONFIG_DIR path",
-        description: "Custom Claude home and config directory. Keeps .claude.json and .claude separate.",
-        placeholder: "~/.claude",
+        visible_when: Some(("authMethod", &["oauth-business", "agent-platform"])),
+        ..RuntimeField::text(
+            "gcpProject",
+            "GCP project",
+            "Required for Gemini Enterprise. Agent Platform uses it when no API key is set.",
+            "my-project-id",
+        )
     },
     RuntimeField {
-        key: "autoCompactWindow",
-        label: "Auto-compact after",
-        description: "Compact after 100,000 to 1,000,000 tokens. Leave empty to use Claude's default.",
-        placeholder: "e.g. 300000",
+        visible_when: Some(("authMethod", &["oauth-business", "agent-platform"])),
+        ..RuntimeField::text(
+            "gcpLocation",
+            "GCP location",
+            "Region for Gemini Enterprise or Agent Platform.",
+            "us-central1",
+        )
     },
-    RuntimeField {
-        key: "launchArgs",
-        label: "Launch arguments",
-        description: "Additional CLI arguments passed on session start.",
-        placeholder: "e.g. --chrome",
-    },
+    RuntimeField::persistent_text(
+        "binaryPath",
+        "Binary path",
+        "Custom ACP executable. Leave empty to select automatically.",
+        "Automatic",
+    ),
 ];
+
+const FX_FIELDS: [RuntimeField; 1] = [RuntimeField::text(
+    "binaryPath",
+    "Binary path",
+    "Path to the fx binary. All fx instances on this machine share its fx login.",
+    "fx",
+)];
+
+const KIRO_FIELDS: [RuntimeField; 1] = [RuntimeField::text(
+    "binaryPath",
+    "Binary path",
+    "Path to the Kiro CLI binary.",
+    "kiro-cli",
+)];
+
+const MUSE_FIELDS: [RuntimeField; 1] = [RuntimeField::text(
+    "binaryPath",
+    "Binary path",
+    "Path to the Muse Code binary on this environment. Sign in with muse login on that host.",
+    "muse",
+)];
+
+const OPENCODE_FIELDS: [RuntimeField; 3] = [
+    RuntimeField::text(
+        "binaryPath",
+        "Binary path",
+        "Path to the OpenCode binary.",
+        "opencode",
+    ),
+    RuntimeField::text(
+        "serverUrl",
+        "Server URL",
+        "Leave blank to let T3 Code spawn the server when needed.",
+        "http://127.0.0.1:4096",
+    ),
+    RuntimeField::secret(
+        "serverPassword",
+        "Server password",
+        "Stored separately on the host.",
+        "Optional",
+    ),
+];
+
+const PI_FIELDS: [RuntimeField; 2] = [
+    RuntimeField::text(
+        "binaryPath",
+        "Binary path",
+        "Path to the Pi coding agent binary.",
+        "pi",
+    ),
+    RuntimeField::text(
+        "launchArgs",
+        "Launch arguments",
+        "Additional CLI arguments passed to pi --mode rpc on session start.",
+        "",
+    ),
+];
+
+const ACP_REGISTRY_FIELDS: [RuntimeField; 4] = [
+    RuntimeField::select(
+        "source",
+        "ACP source",
+        "",
+        &[
+            RuntimeOption {
+                value: "registry",
+                label: "ACP Registry",
+            },
+            RuntimeOption {
+                value: "local",
+                label: "Local command",
+            },
+        ],
+    ),
+    RuntimeField::persistent_text(
+        "agentId",
+        "Registry agent ID",
+        "Agent identifier from the official ACP Registry, for example 'devin'.",
+        "devin",
+    ),
+    RuntimeField::text(
+        "commandPath",
+        "Executable override",
+        "Executable on this environment. For registry agents, this overrides the distribution executable while keeping its arguments and environment.",
+        "Registry default",
+    ),
+    RuntimeField::text(
+        "authMethodId",
+        "Authentication method",
+        "Optional ACP authentication method ID. By default, the first agent-managed method is selected.",
+        "auto",
+    ),
+];
+
+/// `CLAUDE_AUTO_COMPACT_WINDOW_PATTERN`: empty, a six-digit non-zero number, or 1000000.
+pub fn valid_auto_compact_window(value: &str) -> bool {
+    value.is_empty()
+        || value == "1000000"
+        || (value.len() == 6
+            && value
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_digit() && first != '0')
+            && value.chars().all(|c| c.is_ascii_digit()))
+}
 
 /// The Runtime fields this client knows; other drivers keep what the server stored.
 pub fn runtime_fields(driver: &str) -> &'static [RuntimeField] {
     match driver {
         "codex" => &CODEX_FIELDS,
         "claudeAgent" => &CLAUDE_FIELDS,
+        "antigravity" => &ANTIGRAVITY_FIELDS,
+        "fx" => &FX_FIELDS,
+        "kiro" => &KIRO_FIELDS,
+        "muse" => &MUSE_FIELDS,
+        "opencode" => &OPENCODE_FIELDS,
+        "pi" => &PI_FIELDS,
+        "acpRegistry" => &ACP_REGISTRY_FIELDS,
         _ => &[],
+    }
+}
+
+/// Drivers with a `ProviderClientDefinition`, even when their form has no Runtime fields.
+pub fn has_settings_form(driver: &str) -> bool {
+    matches!(
+        driver,
+        "codex"
+            | "claudeAgent"
+            | "cursor"
+            | "fx"
+            | "opencode"
+            | "antigravity"
+            | "kiro"
+            | "muse"
+            | "pi"
+            | "acpRegistry"
+    )
+}
+
+/// `readsUsage` on the web: the drivers with a usage presentation.
+pub fn reads_usage(driver: &str) -> bool {
+    matches!(
+        driver,
+        "codex" | "claudeAgent" | "grok" | "cursor" | "opencode" | "antigravity" | "pi" | "muse"
+    )
+}
+
+/// The badge a driver's client definition carries, when the snapshot has none.
+pub fn driver_badge(driver: &str) -> Option<&'static str> {
+    match driver {
+        "kiro" => Some("Early Access"),
+        _ => None,
     }
 }
 
@@ -441,27 +759,270 @@ pub fn runtime_value(instance: &Value, key: &str) -> String {
     instance["config"][key].as_str().unwrap_or("").to_owned()
 }
 
-/// `instance` with one Runtime field set; an empty value drops the key (`clearWhenEmpty: omit`).
-pub fn with_runtime(instance: &Value, key: &str, value: &str) -> Value {
-    let mut next = instance.clone();
-    let Some(object) = next.as_object_mut() else {
-        return next;
-    };
-    let config = object.entry("config").or_insert_with(|| json!({}));
-    if !config.is_object() {
-        *config = json!({});
+/// The value a select shows: an unset key falls back to its first option.
+pub fn runtime_select_value(instance: &Value, field: &RuntimeField) -> String {
+    let stored = runtime_value(instance, field.key);
+    if !stored.is_empty() || field.options.iter().any(|option| option.value == stored) {
+        return stored;
     }
-    if let Some(config) = config.as_object_mut() {
-        let value = value.trim();
-        if value.is_empty() {
-            config.remove(key);
+    field
+        .options
+        .first()
+        .map_or("", |option| option.value)
+        .to_owned()
+}
+
+fn config_object(instance: &Value) -> Option<serde_json::Map<String, Value>> {
+    instance.get("config").and_then(Value::as_object).cloned()
+}
+
+fn with_config(mut instance: Value, config: serde_json::Map<String, Value>) -> Value {
+    if let Some(object) = instance.as_object_mut() {
+        if config.is_empty() {
+            object.remove("config");
         } else {
-            config.insert(key.to_owned(), json!(value));
+            object.insert("config".into(), Value::Object(config));
+        }
+    }
+    instance
+}
+
+/// `instance` with one Runtime field set. An empty value drops the key unless the field persists it.
+pub fn with_runtime(instance: &Value, key: &str, value: &str) -> Value {
+    let mut config = config_object(instance).unwrap_or_default();
+    let value = value.trim();
+    if value.is_empty() {
+        config.remove(key);
+    } else {
+        config.insert(key.to_owned(), json!(value));
+    }
+    with_config(instance.clone(), config)
+}
+
+/// `instance` with a Runtime field set from its form control.
+pub fn with_runtime_field(instance: &Value, field: &RuntimeField, value: &str) -> Value {
+    if field.control == Control::Select {
+        let mut config = config_object(instance).unwrap_or_default();
+        if field
+            .options
+            .first()
+            .is_some_and(|first| first.value == value)
+        {
+            config.remove(field.key);
+        } else {
+            config.insert(field.key.to_owned(), json!(value));
+        }
+        return with_config(instance.clone(), config);
+    }
+    if field.clear_when_empty {
+        return with_runtime(instance, field.key, value);
+    }
+    let mut config = config_object(instance).unwrap_or_default();
+    let value = value.trim();
+    if value.is_empty() {
+        config.insert(field.key.to_owned(), json!(""));
+    } else {
+        config.insert(field.key.to_owned(), json!(value));
+    }
+    with_config(instance.clone(), config)
+}
+
+/// The stored value of a secret Runtime field, as `SecretField::load` reads it.
+pub fn runtime_secret_saved(instance: &Value, key: &str) -> Value {
+    let Some(value) = instance.get("config").and_then(|config| config.get(key)) else {
+        return Value::Null;
+    };
+    if crate::secret_source::reference_of(value).is_some() {
+        return value.clone();
+    }
+    match value.as_str() {
+        Some(crate::secret_source::REDACTED) => crate::secret_source::stored_literal(),
+        Some(text) if !text.is_empty() => Value::String(text.to_owned()),
+        _ => Value::Null,
+    }
+}
+
+/// Whether `submission` is what the secret Runtime field already stores.
+pub fn runtime_secret_matches(instance: &Value, key: &str, submission: &Option<Value>) -> bool {
+    let saved = runtime_secret_saved(instance, key);
+    match submission {
+        Some(value) => value == &saved,
+        None => !crate::secret_source::is_set(&saved),
+    }
+}
+
+/// `instance` with a secret Runtime field replaced by a literal, a reference, or nothing.
+pub fn with_runtime_secret(instance: &Value, key: &str, value: Option<Value>) -> Value {
+    let mut config = config_object(instance).unwrap_or_default();
+    match value {
+        Some(value @ Value::Object(_)) => {
+            config.insert(key.to_owned(), value);
+        }
+        Some(Value::String(text)) if !text.trim().is_empty() => {
+            config.insert(key.to_owned(), json!(text.trim()));
+        }
+        _ => {
+            config.remove(key);
+        }
+    }
+    with_config(instance.clone(), config)
+}
+
+/// A driver's Setup environment field (`ProviderEnvironmentField`).
+#[derive(Clone, Copy)]
+pub struct EnvironmentField {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub placeholder: &'static str,
+    pub sensitive: bool,
+}
+
+const CURSOR_ENV_FIELDS: [EnvironmentField; 1] = [EnvironmentField {
+    name: "CURSOR_API_KEY",
+    label: "Grok Build API key",
+    description: "Optional. Overrides browser sign-in for this provider.",
+    placeholder: "Paste API key",
+    sensitive: true,
+}];
+
+const KIRO_ENV_FIELDS: [EnvironmentField; 1] = [EnvironmentField {
+    name: "KIRO_API_KEY",
+    label: "Kiro API key",
+    description: "Optional. Signs in without `kiro-cli login` (Kiro Pro and above).",
+    placeholder: "Paste API key",
+    sensitive: true,
+}];
+
+/// The dedicated environment fields this client knows, kept out of the generic Variables list.
+pub fn environment_fields(driver: &str) -> &'static [EnvironmentField] {
+    match driver {
+        "cursor" => &CURSOR_ENV_FIELDS,
+        "kiro" => &KIRO_ENV_FIELDS,
+        _ => &[],
+    }
+}
+
+pub fn environment_field_names(driver: &str) -> impl Iterator<Item = &'static str> {
+    environment_fields(driver).iter().map(|field| field.name)
+}
+
+/// The stored entry of one dedicated environment field.
+pub fn environment_entry(instance: &Value, name: &str) -> Option<Value> {
+    instance
+        .get("environment")?
+        .as_array()?
+        .iter()
+        .find(|entry| entry.get("name").and_then(Value::as_str) == Some(name))
+        .cloned()
+}
+
+/// What a dedicated field's control loads: a reference, a stored literal, or nothing.
+pub fn environment_field_saved(instance: &Value, name: &str) -> Value {
+    let Some(entry) = environment_entry(instance, name) else {
+        return Value::Null;
+    };
+    if let Some(secret) = entry.get("secret")
+        && crate::secret_source::reference_of(secret).is_some()
+    {
+        return secret.clone();
+    }
+    if let Some(value) = entry.get("value")
+        && crate::secret_source::reference_of(value).is_some()
+    {
+        return value.clone();
+    }
+    if entry.get("valueRedacted").and_then(Value::as_bool) == Some(true) {
+        return crate::secret_source::stored_literal();
+    }
+    match entry.get("value").and_then(Value::as_str) {
+        Some(text) if !text.is_empty() => Value::String(text.to_owned()),
+        _ => Value::Null,
+    }
+}
+
+pub fn environment_field_matches(instance: &Value, name: &str, submission: &Option<Value>) -> bool {
+    let saved = environment_field_saved(instance, name);
+    match submission {
+        Some(value) => value == &saved,
+        None => !crate::secret_source::is_set(&saved),
+    }
+}
+
+/// `instance` with a dedicated environment field replaced by a literal, a reference, or nothing.
+pub fn with_environment_field(
+    instance: &Value,
+    field: &EnvironmentField,
+    value: Option<Value>,
+) -> Value {
+    let mut instance = instance.clone();
+    let mut environment: Vec<Value> = instance
+        .get("environment")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    environment.retain(|entry| entry.get("name").and_then(Value::as_str) != Some(field.name));
+    let entry = match value {
+        Some(Value::Object(reference)) => Some(json!({
+            "name": field.name,
+            "value": "",
+            "sensitive": true,
+            "secret": Value::Object(reference),
+        })),
+        Some(Value::String(text)) if !text.trim().is_empty() => Some(json!({
+            "name": field.name,
+            "value": text.trim(),
+            "sensitive": field.sensitive,
+        })),
+        _ => None,
+    };
+    environment.extend(entry);
+    if let Some(object) = instance.as_object_mut() {
+        if environment.is_empty() {
+            object.remove("environment");
+        } else {
+            object.insert("environment".into(), Value::Array(environment));
+        }
+    }
+    instance
+}
+
+/// The generic Variables list, without the driver's dedicated environment fields.
+pub fn decode_variables(instance: &Value, driver: &str) -> Vec<Variable> {
+    let dedicated: Vec<&str> = environment_field_names(driver).collect();
+    decode(instance)
+        .into_iter()
+        .filter(|variable| !dedicated.contains(&variable.name.as_str()))
+        .collect()
+}
+
+/// `instance` with the generic Variables list stored, keeping its dedicated environment fields.
+pub fn with_variables(instance: &Value, driver: &str, variables: &[Variable]) -> Value {
+    let dedicated: Vec<&str> = environment_field_names(driver).collect();
+    let mut environment: Vec<Value> = instance
+        .get("environment")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| {
+            entry
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| dedicated.contains(&name))
+        })
+        .collect();
+    environment.extend(variables.iter().map(encode));
+    let mut next = instance.clone();
+    if let Some(object) = next.as_object_mut() {
+        if environment.is_empty() {
+            object.remove("environment");
+        } else {
+            object.insert("environment".into(), Value::Array(environment));
         }
     }
     next
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -739,5 +1300,150 @@ mod tests {
             "CLAUDE_CONFIG_DIR path"
         );
         assert!(runtime_fields("cursor").is_empty());
+    }
+
+    #[test]
+    fn runtime_fields_cover_the_web_driver_forms() {
+        let keys = |driver: &str| {
+            runtime_fields(driver)
+                .iter()
+                .map(|field| field.key)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys("claudeAgent"),
+            [
+                "binaryPath",
+                "homePath",
+                "autoCompactWindow",
+                "idleCompaction",
+                "launchArgs"
+            ]
+        );
+        assert_eq!(
+            keys("opencode"),
+            ["binaryPath", "serverUrl", "serverPassword"]
+        );
+        assert_eq!(keys("pi"), ["binaryPath", "launchArgs"]);
+        assert_eq!(keys("fx"), ["binaryPath"]);
+        assert_eq!(keys("kiro"), ["binaryPath"]);
+        assert_eq!(keys("muse"), ["binaryPath"]);
+        assert_eq!(
+            keys("antigravity"),
+            [
+                "authMethod",
+                "apiKey",
+                "gcpProject",
+                "gcpLocation",
+                "binaryPath"
+            ]
+        );
+        assert!(has_settings_form("cursor"));
+        assert!(!has_settings_form("grok"));
+        assert!(reads_usage("cursor"));
+        assert!(!reads_usage("kiro"));
+        assert_eq!(driver_badge("kiro"), Some("Early Access"));
+    }
+
+    #[test]
+    fn auto_compact_window_rejects_values_the_schema_rejects() {
+        for ok in ["", "100000", "300000", "999999", "1000000"] {
+            assert!(valid_auto_compact_window(ok), "{ok}");
+        }
+        for bad in [
+            "0", "99999", "1000001", "12345", "1234567", "30000a", " 300000 ",
+        ] {
+            assert!(!valid_auto_compact_window(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn selects_and_persistent_fields_follow_the_web_writes() {
+        let idle = runtime_fields("claudeAgent")
+            .iter()
+            .find(|field| field.key == "idleCompaction")
+            .unwrap();
+        let base = json!({"driver": "claudeAgent"});
+        assert_eq!(runtime_select_value(&base, idle), "default");
+        let set = with_runtime_field(&base, idle, "onReturn");
+        assert_eq!(set["config"]["idleCompaction"], "onReturn");
+        assert_eq!(runtime_select_value(&set, idle), "onReturn");
+        let default = with_runtime_field(&set, idle, "default");
+        assert!(default["config"].get("idleCompaction").is_none());
+
+        let binary = runtime_fields("antigravity")
+            .iter()
+            .find(|field| field.key == "binaryPath")
+            .unwrap();
+        let persisted = with_runtime_field(&base, binary, "  ");
+        assert_eq!(persisted["config"]["binaryPath"], "");
+    }
+
+    #[test]
+    fn secret_runtime_values_keep_references_and_redaction() {
+        let base = json!({"driver": "opencode", "config": {
+            "serverPassword": crate::secret_source::REDACTED,
+        }});
+        let saved = runtime_secret_saved(&base, "serverPassword");
+        assert_eq!(saved, crate::secret_source::stored_literal());
+        assert!(!runtime_secret_matches(&base, "serverPassword", &None));
+        assert!(runtime_secret_matches(
+            &base,
+            "serverPassword",
+            &Some(saved.clone())
+        ));
+
+        let reference = crate::secret_source::reference_value("work", "prod/opencode#password");
+        let set = with_runtime_secret(&base, "serverPassword", Some(reference.clone()));
+        assert_eq!(set["config"]["serverPassword"], reference);
+        assert!(runtime_secret_matches(
+            &set,
+            "serverPassword",
+            &Some(reference)
+        ));
+        let literal = with_runtime_secret(&set, "serverPassword", Some(json!(" secret ")));
+        assert_eq!(literal["config"]["serverPassword"], "secret");
+        let cleared = with_runtime_secret(&literal, "serverPassword", None);
+        assert!(cleared.get("config").is_none());
+    }
+
+    #[test]
+    fn dedicated_environment_fields_stay_out_of_the_generic_list() {
+        let base = json!({"driver": "kiro", "environment": [
+            {"name": "KIRO_API_KEY", "value": "", "sensitive": true, "valueRedacted": true},
+            {"name": "OTHER", "value": "x", "sensitive": false},
+        ]});
+        let generic = decode_variables(&base, "kiro");
+        assert_eq!(generic, vec![plain("OTHER", "x")]);
+        let round_trip = with_variables(&base, "kiro", &generic);
+        assert_eq!(round_trip["environment"].as_array().map(Vec::len), Some(2));
+        assert_eq!(round_trip["environment"][0]["name"], "KIRO_API_KEY");
+
+        let field = &environment_fields("kiro")[0];
+        assert_eq!(
+            environment_field_saved(&base, "KIRO_API_KEY"),
+            crate::secret_source::stored_literal()
+        );
+        assert!(!environment_field_matches(&base, "KIRO_API_KEY", &None));
+        let reference = crate::secret_source::reference_value("work", "kiro/api-key");
+        let set = with_environment_field(&base, field, Some(reference.clone()));
+        assert_eq!(set["environment"][0]["name"], "OTHER");
+        let stored = set["environment"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "KIRO_API_KEY")
+            .unwrap();
+        assert_eq!(stored["secret"], reference);
+        assert_eq!(stored["sensitive"], true);
+        assert_eq!(stored["value"], "");
+        assert!(environment_field_matches(
+            &set,
+            "KIRO_API_KEY",
+            &Some(reference)
+        ));
+        let removed = with_environment_field(&set, field, None);
+        assert!(environment_entry(&removed, "KIRO_API_KEY").is_none());
+        assert!(environment_entry(&removed, "OTHER").is_some());
     }
 }

@@ -159,7 +159,7 @@ struct Model {
     capabilities: Option<Capabilities>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Provider {
     instance_id: String,
@@ -187,22 +187,113 @@ struct Provider {
     /// Kept raw: `usage::Limits` decodes it for the details card.
     #[serde(default)]
     usage_limits: Option<Value>,
+    #[serde(default)]
+    checked_at: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    /// `null` means unknown; absent means a legacy snapshot.
+    #[serde(default)]
+    installed_version: Option<Option<String>>,
+    #[serde(default)]
+    badge_label: Option<String>,
+    #[serde(default)]
+    setup: Option<Setup>,
+    #[serde(default)]
+    update_state: Option<UpdateState>,
+    #[serde(default)]
+    unavailable_reason: Option<String>,
+    #[serde(default)]
+    version_advisory: Option<VersionAdvisory>,
+    #[serde(default)]
+    compatibility_advisory: Option<CompatibilityAdvisory>,
+    #[serde(default)]
+    runtime_paths: Option<RuntimePaths>,
 }
 
-/// The slice of `ServerProviderAuth` the limits read.
+/// `ServerProviderSetup`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-struct Auth {
+pub struct Setup {
     #[serde(default)]
-    status: String,
+    pub can_authenticate: bool,
     #[serde(default)]
-    label: Option<String>,
+    pub can_install: bool,
     #[serde(default)]
-    email: Option<String>,
+    pub documentation_url: Option<String>,
+}
+
+/// `ServerProviderUpdateState`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateState {
     #[serde(default)]
-    workspace_id: Option<String>,
+    pub status: String,
     #[serde(default)]
-    subscription_sharing: Option<bool>,
+    pub message: Option<String>,
+}
+
+/// `ServerProviderVersionAdvisory`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionAdvisory {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub current_version: Option<String>,
+    #[serde(default)]
+    pub latest_version: Option<String>,
+    #[serde(default)]
+    pub update_command: Option<String>,
+    #[serde(default)]
+    pub can_update: bool,
+    #[serde(default)]
+    pub can_install_version: Option<bool>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// `ServerProviderCompatibilityAdvisory`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CompatibilityAdvisory {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub latest_version_status: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub recommended_version: Option<String>,
+    #[serde(default)]
+    pub recommended_range: Option<String>,
+}
+
+/// `ServerProviderRuntimePaths`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimePaths {
+    #[serde(default)]
+    pub home_path: String,
+    #[serde(default)]
+    pub shadow_home_path: Option<String>,
+}
+
+/// The slice of `ServerProviderAuth` the provider list and limits read.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Auth {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub subscription_sharing: Option<bool>,
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -386,12 +477,35 @@ pub struct ManagedPolicy {
     pub support_url: Option<String>,
     #[serde(default)]
     locked_settings: Vec<String>,
+    #[serde(default)]
     limits: Option<ManagedPolicyLimits>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 struct ManagedPolicyLimits {
+    #[serde(default)]
     telemetry: Option<bool>,
+    #[serde(default)]
+    providers: Option<ManagedProviderLimits>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedProviderLimits {
+    #[serde(default)]
+    pub allowed_drivers: Option<Vec<String>>,
+    #[serde(default)]
+    pub locked_instance_fields: Option<HashMap<String, Vec<String>>>,
+}
+
+/// The instance fields an administrator pins, with the explanation the web shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagedInstanceLocks {
+    pub config_keys: HashSet<String>,
+    pub environment_names: HashSet<String>,
+    pub whole_environment: bool,
+    pub reason: String,
 }
 
 impl ManagedPolicy {
@@ -418,6 +532,52 @@ impl ManagedPolicy {
 
     pub fn managed_message(&self) -> String {
         format!("Managed by {}.", self.organization)
+    }
+
+    /// `isManagedDriverAllowed`: an absent allow-list allows every driver.
+    pub fn driver_allowed(&self, driver: &str) -> bool {
+        self.limits
+            .as_ref()
+            .and_then(|limits| limits.providers.as_ref())
+            .and_then(|providers| providers.allowed_drivers.as_ref())
+            .is_none_or(|allowed| allowed.iter().any(|allowed| allowed == driver))
+    }
+
+    /// `disallowedProviderMessage`.
+    pub fn disallowed_reason(&self, driver: &str, label: &str) -> Option<String> {
+        (!self.driver_allowed(driver)).then(|| {
+            format!(
+                "{}'s policy does not allow the {label} provider.",
+                self.organization
+            )
+        })
+    }
+
+    /// `managedInstanceLocks`.
+    pub fn instance_locks(&self, driver: &str) -> Option<ManagedInstanceLocks> {
+        let paths = self
+            .limits
+            .as_ref()?
+            .providers
+            .as_ref()?
+            .locked_instance_fields
+            .as_ref()?
+            .get(driver)?;
+        if paths.is_empty() {
+            return None;
+        }
+        let under = |prefix: &str| {
+            paths
+                .iter()
+                .filter_map(|path| path.strip_prefix(prefix).map(str::to_owned))
+                .collect()
+        };
+        Some(ManagedInstanceLocks {
+            config_keys: under("config."),
+            environment_names: under("environment."),
+            whole_environment: paths.iter().any(|path| path == "environment"),
+            reason: self.managed_message(),
+        })
     }
 }
 
@@ -464,10 +624,294 @@ pub struct InstanceRow {
     pub driver: String,
     pub mark: Mark,
     pub enabled: bool,
+    pub installed: bool,
     pub status: String,
     pub message: Option<String>,
+    pub auth: Auth,
+    pub checked_at: Option<String>,
+    pub version: Option<String>,
+    pub installed_version: Option<Option<String>>,
+    pub badge_label: Option<String>,
+    pub setup: Option<Setup>,
+    pub update_state: Option<UpdateState>,
+    pub unavailable_reason: Option<String>,
+    pub version_advisory: Option<VersionAdvisory>,
+    pub compatibility_advisory: Option<CompatibilityAdvisory>,
+    pub runtime_paths: Option<RuntimePaths>,
     /// The provider snapshot's models, for the Providers tab's Models section.
     pub models: Vec<ProviderModel>,
+}
+
+/// The version advisory as the web's `getProviderVersionAdvisoryPresentation` shapes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Advisory {
+    pub title: String,
+    pub detail: String,
+    pub strong: bool,
+    pub target_version: Option<String>,
+    pub update_command: Option<String>,
+}
+
+impl InstanceRow {
+    fn antigravity_sign_in_unchecked(&self) -> bool {
+        self.driver == "antigravity"
+            && self.installed
+            && self.status == "warning"
+            && self.auth.status == "unknown"
+            && self
+                .auth
+                .kind
+                .as_deref()
+                .is_none_or(|kind| kind == "oauth-personal" || kind == "oauth-business")
+    }
+
+    /// `getProviderStatusKey`.
+    pub fn status_key(&self) -> &'static str {
+        if !self.enabled {
+            return "disabled";
+        }
+        if self.antigravity_sign_in_unchecked() {
+            return "neutral";
+        }
+        match self.status.as_str() {
+            "ready" => "ready",
+            "warning" => "warning",
+            "error" => "error",
+            "disabled" => "disabled",
+            _ => "warning",
+        }
+    }
+
+    /// `providerAuthLabel`.
+    pub(crate) fn auth_label(&self) -> Option<String> {
+        if self.auth.kind.as_deref() == Some("customEndpoint") {
+            return Some("Custom API endpoint".to_owned());
+        }
+        self.auth.label.clone().or_else(|| self.auth.kind.clone())
+    }
+
+    /// `getProviderSummary`.
+    pub fn status_summary(&self) -> (String, Option<String>) {
+        let message = self
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+            .map(str::to_owned);
+        if !self.enabled || self.status == "disabled" {
+            return (
+                "Disabled".to_owned(),
+                Some(message.unwrap_or_else(|| {
+                    "This provider is installed but disabled for new sessions in T3 Code."
+                        .to_owned()
+                })),
+            );
+        }
+        if !self.installed {
+            return (
+                "Not found".to_owned(),
+                Some(message.unwrap_or_else(|| "CLI not detected on PATH.".to_owned())),
+            );
+        }
+        if self.auth.status == "unauthenticated" {
+            let headline = match self.auth_label() {
+                Some(label) => format!("Not authenticated \u{b7} {label}"),
+                None => "Not authenticated".to_owned(),
+            };
+            return (headline, message);
+        }
+        if self.antigravity_sign_in_unchecked() {
+            return ("Installed \u{b7} Sign-in not checked".to_owned(), message);
+        }
+        if self.status == "warning" {
+            return (
+                "Needs attention".to_owned(),
+                Some(message.unwrap_or_else(|| {
+                    "The provider is installed, but the server could not fully verify it."
+                        .to_owned()
+                })),
+            );
+        }
+        if self.status == "error" {
+            return (
+                "Unavailable".to_owned(),
+                Some(
+                    message.unwrap_or_else(|| "The provider failed its startup checks.".to_owned()),
+                ),
+            );
+        }
+        if self.auth.status == "authenticated" {
+            let headline = match self.auth_label() {
+                Some(label) => format!("Authenticated \u{b7} {label}"),
+                None => "Authenticated".to_owned(),
+            };
+            return (headline, message);
+        }
+        ("Available".to_owned(), message)
+    }
+
+    /// `getProviderVersionLabel`.
+    pub fn version_label(&self) -> Option<String> {
+        let version = self.version.as_deref()?;
+        if version.is_empty() {
+            return None;
+        }
+        if let Ok(pattern) =
+            regex::Regex::new(r"^agy_acp_server_(\d{4})(\d{2})(\d{2})_\d+(?:_(\w+))?$")
+            && let Some(captures) = pattern.captures(version)
+        {
+            let date = format!("{}-{}-{}", &captures[1], &captures[2], &captures[3]);
+            return Some(match captures.get(4) {
+                Some(candidate) => format!("{date} {}", candidate.as_str()),
+                None => date,
+            });
+        }
+        Some(if version.starts_with(|c: char| c.is_ascii_digit()) {
+            format!("v{version}")
+        } else {
+            version.to_owned()
+        })
+    }
+
+    fn reinstall_needed(&self) -> bool {
+        let latest_broken = self
+            .compatibility_advisory
+            .as_ref()
+            .and_then(|advisory| advisory.latest_version_status.as_deref())
+            .is_some_and(|status| status == "broken" || status == "unsupported");
+        self.installed
+            && self.status == "error"
+            && self.version.as_deref().is_none_or(str::is_empty)
+            && self
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("Missing optional dependency"))
+            && !latest_broken
+            && self
+                .version_advisory
+                .as_ref()
+                .is_some_and(|advisory| advisory.can_update)
+            && self
+                .version_advisory
+                .as_ref()
+                .and_then(|advisory| advisory.update_command.as_ref())
+                .is_some()
+    }
+
+    /// `getProviderVersionAdvisoryPresentation`, or the reinstall advisory.
+    pub fn advisory(&self) -> Option<Advisory> {
+        let compatibility = self.compatibility_advisory.as_ref();
+        let version_advisory = self.version_advisory.as_ref();
+        let latest_incompatible = compatibility
+            .and_then(|advisory| advisory.latest_version_status.as_deref())
+            .is_some_and(|status| status == "broken" || status == "unsupported");
+        if self.enabled
+            && let Some(compatibility) = compatibility
+            && matches!(
+                compatibility.status.as_str(),
+                "graceful" | "unsupported" | "broken"
+            )
+        {
+            let target = compatibility.recommended_version.clone();
+            let recommendation = target
+                .as_deref()
+                .and_then(|version| self.version_label_for(version))
+                .or_else(|| compatibility.recommended_range.clone());
+            let title = match compatibility.status.as_str() {
+                "graceful" => "Limited support",
+                "unsupported" => "Unsupported version",
+                _ => "Known broken version",
+            };
+            let detail = compatibility.message.clone().unwrap_or_else(|| {
+                recommendation.map_or_else(
+                    || "Update for full support.".to_owned(),
+                    |recommendation| format!("Use {recommendation} for full support."),
+                )
+            });
+            let update_command = if target.is_some()
+                || latest_incompatible
+                || version_advisory.is_some_and(|advisory| advisory.status == "current")
+            {
+                None
+            } else {
+                version_advisory.and_then(|advisory| advisory.update_command.clone())
+            };
+            return Some(Advisory {
+                title: title.to_owned(),
+                detail,
+                strong: compatibility.status != "graceful",
+                target_version: target,
+                update_command,
+            });
+        }
+        if let Some(advisory) = version_advisory
+            && !matches!(advisory.status.as_str(), "current" | "unknown")
+            && !latest_incompatible
+        {
+            let version = advisory
+                .latest_version
+                .as_deref()
+                .and_then(|version| self.version_label_for(version));
+            return Some(Advisory {
+                title: "Update available".to_owned(),
+                detail: advisory.message.clone().unwrap_or_else(|| {
+                    version.map_or_else(
+                        || "Update available: install the latest provider version.".to_owned(),
+                        |version| format!("Update available: install {version}."),
+                    )
+                }),
+                strong: false,
+                target_version: None,
+                update_command: advisory.update_command.clone(),
+            });
+        }
+        (self.enabled && self.reinstall_needed()).then(|| Advisory {
+            title: "Reinstall needed".to_owned(),
+            detail: "This installation is missing files it needs to start. Reinstall it to fix it."
+                .to_owned(),
+            strong: true,
+            target_version: None,
+            update_command: version_advisory.and_then(|advisory| advisory.update_command.clone()),
+        })
+    }
+
+    fn version_label_for(&self, version: &str) -> Option<String> {
+        if version.is_empty() {
+            return None;
+        }
+        if let Ok(pattern) =
+            regex::Regex::new(r"^agy_acp_server_(\d{4})(\d{2})(\d{2})_\d+(?:_(\w+))?$")
+            && let Some(captures) = pattern.captures(version)
+        {
+            let date = format!("{}-{}-{}", &captures[1], &captures[2], &captures[3]);
+            return Some(match captures.get(4) {
+                Some(candidate) => format!("{date} {}", candidate.as_str()),
+                None => date,
+            });
+        }
+        Some(if version.starts_with(|c: char| c.is_ascii_digit()) {
+            format!("v{version}")
+        } else {
+            version.to_owned()
+        })
+    }
+
+    /// `getProviderRestartNotice`.
+    pub fn restart_notice(&self) -> Option<String> {
+        let update = self.update_state.as_ref()?;
+        let installed = self.installed_version.as_ref()?.as_ref()?;
+        let running = self.version.as_ref()?;
+        (update.status == "succeeded" && installed != running)
+            .then(|| update.message.clone())
+            .flatten()
+    }
+
+    /// The badge next to the name: the snapshot's label, else the driver's own.
+    pub fn badge(&self) -> Option<String> {
+        self.badge_label
+            .clone()
+            .or_else(|| crate::settings_providers::driver_badge(&self.driver).map(str::to_owned))
+    }
 }
 
 /// The two-letter instance chip at the icon's bottom-right.
@@ -561,11 +1005,12 @@ impl Catalog {
                     &value["settings"],
                     value["secretReferences"].as_bool() == Some(true),
                 );
-        let secrets = crate::settings_secrets::Config {
+        let mut secrets = crate::settings_secrets::Config {
             settings: value["settings"].clone(),
             manageable: value["secretProviderSettings"].as_bool() == Some(true),
             providers_restricted: !value["managedPolicy"]["limits"]["providers"]["allowedDrivers"]
                 .is_null(),
+            managed_policy: None,
         };
         let maintenance = crate::settings_maintenance::ServerConfig::from_config(&value);
         let tools = crate::settings_tools::ToolsConfig::from_settings(&value["settings"]);
@@ -576,6 +1021,7 @@ impl Catalog {
             environment,
             managed_policy,
         } = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        secrets.managed_policy = managed_policy.clone();
         Ok(Self {
             providers,
             settings,
@@ -809,8 +1255,20 @@ impl Catalog {
                 driver: entry.provider.driver.clone(),
                 mark: mark(&entries, entry),
                 enabled: entry.enabled,
+                installed: entry.provider.installed,
                 status: entry.provider.status.clone(),
                 message: entry.provider.message.clone(),
+                auth: entry.provider.auth.clone(),
+                checked_at: entry.provider.checked_at.clone(),
+                version: entry.provider.version.clone(),
+                installed_version: entry.provider.installed_version.clone(),
+                badge_label: entry.provider.badge_label.clone(),
+                setup: entry.provider.setup.clone(),
+                update_state: entry.provider.update_state.clone(),
+                unavailable_reason: entry.provider.unavailable_reason.clone(),
+                version_advisory: entry.provider.version_advisory.clone(),
+                compatibility_advisory: entry.provider.compatibility_advisory.clone(),
+                runtime_paths: entry.provider.runtime_paths.clone(),
                 models: provider_models(entry.provider, true),
             })
             .collect()
@@ -1071,6 +1529,9 @@ impl Catalog {
     }
 
     fn instance_enabled(&self, project: Option<&str>, provider: &Provider) -> bool {
+        if provider.driver == "grok" {
+            return false;
+        }
         let id = &provider.instance_id;
         let overridden = project
             .and_then(|project| self.settings.project_settings_overrides.get(project))
@@ -2318,6 +2779,7 @@ mod tests {
             message: None,
             models: Vec::new(),
             usage_limits: None,
+            ..Default::default()
         };
         assert_eq!(display_name(&named("codex", Some("Codex"))), "Codex");
         assert_eq!(
@@ -2345,6 +2807,7 @@ mod tests {
                 message: message.map(str::to_owned),
                 models: Vec::new(),
                 usage_limits: None,
+                ..Default::default()
             };
             unavailable_note("Claude", &provider)
         };
@@ -2895,5 +3358,183 @@ mod tests {
             json!({"providerModelPreferences": null}),
         );
         assert_eq!(catalog.picker(None)[0].models[0].slug, "a");
+    }
+
+    #[test]
+    fn provider_rows_decode_support_and_version_state() {
+        let catalog = catalog(
+            vec![json!({
+                "instanceId": "kiro",
+                "driver": "kiro",
+                "status": "ready",
+                "enabled": true,
+                "installed": true,
+                "version": "1.2.3",
+                "installedVersion": "1.2.2",
+                "badgeLabel": "Early Access",
+                "auth": {"status": "authenticated", "type": "apiKey", "label": "API key"},
+                "checkedAt": "2026-01-01T00:00:00Z",
+                "updateState": {"status": "succeeded", "message": "Restart to use it."},
+                "versionAdvisory": {
+                    "status": "behind_latest",
+                    "latestVersion": "1.3.0",
+                    "updateCommand": "npm install -g kiro",
+                    "canUpdate": true
+                },
+                "compatibilityAdvisory": {
+                    "status": "graceful",
+                    "message": null,
+                    "recommendedVersion": "1.2.0",
+                    "recommendedRange": null
+                },
+                "models": []
+            })],
+            json!({"providerInstances": {"kiro": {"driver": "kiro", "enabled": true}}}),
+        );
+        let row = catalog.instance_rows().remove(0);
+        assert_eq!(row.status_summary().0, "Authenticated \u{b7} API key");
+        assert_eq!(row.version_label().as_deref(), Some("v1.2.3"));
+        assert_eq!(row.badge().as_deref(), Some("Early Access"));
+        let advisory = row.advisory().expect("advisory");
+        assert_eq!(advisory.title, "Limited support");
+        assert_eq!(advisory.detail, "Use v1.2.0 for full support.");
+        assert!(!advisory.strong);
+        assert_eq!(row.restart_notice().as_deref(), Some("Restart to use it."));
+    }
+
+    #[test]
+    fn provider_advisories_cover_updates_and_reinstalls() {
+        let update = catalog(
+            vec![json!({
+                "instanceId": "codex",
+                "driver": "codex",
+                "status": "ready",
+                "enabled": true,
+                "installed": true,
+                "version": "1.0.0",
+                "versionAdvisory": {
+                    "status": "behind_latest",
+                    "latestVersion": "2.0.0",
+                    "updateCommand": "npm install -g codex",
+                    "canUpdate": true
+                },
+                "models": []
+            })],
+            json!({}),
+        )
+        .instance_rows()
+        .remove(0);
+        let advisory = update.advisory().expect("update advisory");
+        assert_eq!(advisory.title, "Update available");
+        assert_eq!(advisory.detail, "Update available: install v2.0.0.");
+        assert_eq!(
+            advisory.update_command.as_deref(),
+            Some("npm install -g codex")
+        );
+
+        let reinstall = catalog(
+            vec![json!({
+                "instanceId": "codex",
+                "driver": "codex",
+                "status": "error",
+                "enabled": true,
+                "installed": true,
+                "message": "Missing optional dependency",
+                "versionAdvisory": {
+                    "status": "unknown",
+                    "updateCommand": "npm install -g codex",
+                    "canUpdate": true
+                },
+                "models": []
+            })],
+            json!({}),
+        )
+        .instance_rows()
+        .remove(0);
+        let advisory = reinstall.advisory().expect("reinstall advisory");
+        assert_eq!(advisory.title, "Reinstall needed");
+        assert!(advisory.strong);
+    }
+
+    #[test]
+    fn managed_policy_locks_and_allows_provider_controls() {
+        let catalog = Catalog::decode(json!({
+            "providers": [],
+            "settings": {},
+            "managedPolicy": {
+                "organization": "Example",
+                "lockedSettings": [],
+                "limits": {"providers": {
+                    "allowedDrivers": ["codex"],
+                    "lockedInstanceFields": {
+                        "claudeAgent": ["config.binaryPath", "environment.API_KEY", "environment"]
+                    }
+                }}
+            }
+        }))
+        .unwrap();
+        let policy = catalog.managed_policy.as_ref().expect("policy");
+        assert!(policy.driver_allowed("codex"));
+        assert!(!policy.driver_allowed("claudeAgent"));
+        assert_eq!(
+            policy.disallowed_reason("claudeAgent", "Claude").as_deref(),
+            Some("Example's policy does not allow the Claude provider.")
+        );
+        let locks = policy.instance_locks("claudeAgent").expect("locks");
+        assert!(locks.config_keys.contains("binaryPath"));
+        assert!(locks.environment_names.contains("API_KEY"));
+        assert!(locks.whole_environment);
+        assert_eq!(locks.reason, "Managed by Example.");
+        assert!(policy.instance_locks("codex").is_none());
+    }
+
+    #[test]
+    fn status_summaries_follow_the_web_precedence() {
+        let row = |status: &str, installed: bool, auth: Value| {
+            let mut provider = provider("codex", "codex", status, vec![]);
+            provider["enabled"] = json!(true);
+            provider["installed"] = json!(installed);
+            provider["auth"] = auth;
+            catalog(vec![provider], json!({})).instance_rows().remove(0)
+        };
+        assert_eq!(
+            row("ready", false, json!({"status": "unknown"})).status_summary(),
+            (
+                "Not found".to_owned(),
+                Some("CLI not detected on PATH.".to_owned())
+            )
+        );
+        assert_eq!(
+            row("warning", true, json!({"status": "unknown"}))
+                .status_summary()
+                .0,
+            "Needs attention"
+        );
+        assert_eq!(
+            row("error", true, json!({"status": "unknown"}))
+                .status_summary()
+                .0,
+            "Unavailable"
+        );
+        assert_eq!(
+            row(
+                "ready",
+                true,
+                json!({"status": "unauthenticated", "label": "ChatGPT"})
+            )
+            .status_summary()
+            .0,
+            "Not authenticated \u{b7} ChatGPT"
+        );
+        assert_eq!(
+            row(
+                "ready",
+                true,
+                json!({"status": "authenticated", "type": "customEndpoint"})
+            )
+            .status_summary()
+            .0,
+            "Authenticated \u{b7} Custom API endpoint"
+        );
     }
 }
