@@ -9992,8 +9992,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 method: "thread/resume",
                 params: {
                   threadId: nativeThreadId,
+                  modelProvider: "openai",
                   excludeTurns: true,
-                  config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  config: {
+                    ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                    [T3_THREAD_ENV_KEY]: `thread-${scenario}`,
+                  },
                 },
               },
             },

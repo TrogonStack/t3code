@@ -603,7 +603,7 @@ describe("sidebar settle sweep", () => {
       new Map([
         [
           activeProject.environmentId,
-          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+          { environment: { capabilities: {} }, settings: {} } as unknown as EnvironmentServerConfig,
         ],
       ]),
     );
