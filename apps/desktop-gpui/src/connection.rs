@@ -19,13 +19,14 @@ use crate::rpc::{
     ProviderAuthStart, ProviderAuthSubscribe, ProviderConsumeResetCredit, ReviewGetDiffPreview,
     SandboxesCreate, SandboxesList, ServerAcceptAcpRegistryUrlAuth, ServerCheckOtlpEndpoint,
     ServerCheckSecretSource, ServerDiscoverSourceControl, ServerGetConfig,
-    ServerGetResourceTelemetryHistory, ServerGetUsageSummary, ServerListOnePasswordAccounts,
-    ServerListTextGeneratorModels, ServerPrepareAcpRegistryAgent, ServerRefreshProviders,
-    ServerRefreshUsageRates, ServerRetryResourceTelemetry, ServerSearchAcpRegistry,
-    ServerSignalProcess, ServerUpdateProvider, ServerUpdateSettings, Session, ShellOpenInEditor,
-    SubscribeResourceTelemetry, SubscribeShell, SubscribeThread, SubscribeVcsStatus,
-    TerminalAttach, TerminalClose, TerminalResize, TerminalWrite, ToolsAgentMcpServers,
-    VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus, VcsSwitchRef,
+    ServerGetDatabaseStorage, ServerGetResourceTelemetryHistory, ServerGetStorageCleanupReport,
+    ServerGetUsageSummary, ServerListOnePasswordAccounts, ServerListTextGeneratorModels,
+    ServerPrepareAcpRegistryAgent, ServerReclaimDatabaseSpace, ServerRefreshProviders,
+    ServerRefreshUsageRates, ServerRetryResourceTelemetry, ServerRunStorageCleanup,
+    ServerSearchAcpRegistry, ServerSignalProcess, ServerUpdateProvider, ServerUpdateSettings,
+    Session, ShellOpenInEditor, SubscribeResourceTelemetry, SubscribeShell, SubscribeThread,
+    SubscribeVcsStatus, TerminalAttach, TerminalClose, TerminalResize, TerminalWrite,
+    ToolsAgentMcpServers, VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus, VcsSwitchRef,
 };
 use crate::rpc::{
     FilesystemBrowse, ProjectCloneStart, ProjectsListIgnoredFiles, ProjectsMutateJson,
@@ -275,6 +276,10 @@ pub enum Call {
     ListTextGeneratorModels,
     ListOnePasswordAccounts,
     GetConfig,
+    GetStorageCleanupReport,
+    RunStorageCleanup,
+    GetDatabaseStorage,
+    ReclaimDatabaseSpace,
     GetTraceDiagnostics,
     GetResourceTelemetryHistory,
     RetryResourceTelemetry,
@@ -403,6 +408,10 @@ impl Call {
             Self::ListTextGeneratorModels => "list the text generator models",
             Self::ListOnePasswordAccounts => "list the 1Password accounts",
             Self::GetConfig => "load the server settings",
+            Self::GetStorageCleanupReport => "load the last cleanup run",
+            Self::RunStorageCleanup => "run storage cleanup",
+            Self::GetDatabaseStorage => "load the database storage",
+            Self::ReclaimDatabaseSpace => "reclaim database space",
             Self::GetTraceDiagnostics => "load trace diagnostics",
             Self::GetResourceTelemetryHistory => "load resource history",
             Self::RetryResourceTelemetry => "retry the resource monitor",
@@ -536,6 +545,12 @@ impl Call {
                 session.request::<ServerListOnePasswordAccounts>(payload)
             }
             Self::GetConfig => session.request::<ServerGetConfig>(payload),
+            Self::GetStorageCleanupReport => {
+                session.request::<ServerGetStorageCleanupReport>(payload)
+            }
+            Self::RunStorageCleanup => session.request::<ServerRunStorageCleanup>(payload),
+            Self::GetDatabaseStorage => session.request::<ServerGetDatabaseStorage>(payload),
+            Self::ReclaimDatabaseSpace => session.request::<ServerReclaimDatabaseSpace>(payload),
             Self::GetTraceDiagnostics => {
                 session.request::<crate::rpc::ServerGetTraceDiagnostics>(payload)
             }

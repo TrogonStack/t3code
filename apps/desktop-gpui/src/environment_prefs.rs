@@ -50,6 +50,7 @@ pub struct Prefs {
     pub route_order: BTreeMap<String, Vec<String>>,
     /// Routes the user removed while another route kept the environment usable.
     pub hidden_routes: BTreeMap<String, BTreeSet<String>>,
+    pub dismissed_database_notices: BTreeSet<String>,
 }
 
 impl Prefs {
@@ -80,26 +81,15 @@ impl Prefs {
         let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) else {
             return Self::default();
         };
-        let disabled = map
-            .get("disabled")
-            .and_then(Value::as_array)
-            .map(|ids| {
-                ids.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let pinned = map
-            .get("pinned")
-            .and_then(Value::as_array)
-            .map(|ids| {
-                ids.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let read_ids = |key: &str| {
+            map.get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        };
         let sharing = map
             .get("pullRequestRouting")
             .and_then(Value::as_object)
@@ -133,11 +123,12 @@ impl Prefs {
             })
             .unwrap_or_default();
         Self {
-            disabled,
-            pinned,
+            disabled: read_ids("disabled"),
+            pinned: read_ids("pinned"),
             sharing,
             route_order,
             hidden_routes,
+            dismissed_database_notices: read_ids("dismissedDatabaseNotices"),
         }
     }
 
@@ -163,6 +154,7 @@ impl Prefs {
             "pullRequestRouting": routing,
             "routeOrder": order,
             "hiddenRoutes": hidden,
+            "dismissedDatabaseNotices": self.dismissed_database_notices,
         })
         .to_string()
     }
@@ -297,6 +289,7 @@ pub fn forget(id: &str) {
         prefs.sharing.remove(id);
         prefs.route_order.remove(id);
         prefs.hidden_routes.remove(id);
+        prefs.dismissed_database_notices.remove(id);
     });
 }
 
@@ -309,6 +302,7 @@ mod tests {
         let mut prefs = Prefs::default();
         prefs.disabled.insert("a".into());
         prefs.sharing.insert("b".into(), Sharing::ReadWrite);
+        prefs.dismissed_database_notices.insert("a".into());
         let back = Prefs::parse(&prefs.to_json());
         assert_eq!(back, prefs);
         assert!(!back.enabled("a"));

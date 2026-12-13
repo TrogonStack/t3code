@@ -10,8 +10,163 @@
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings::{SearchItem, Section};
 use crate::settings_labs::{Scope, ScopeData, ScopeSearch};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+
+/// `DATABASE_COMPACTION_RECOMMENDED_BYTES` (contracts settings.ts).
+pub const DATABASE_COMPACTION_RECOMMENDED_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// The two retention rows of `StorageCleanupSections`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RetentionField {
+    BrowserArtifacts,
+    Logs,
+}
+
+impl RetentionField {
+    pub const ALL: [Self; 2] = [Self::BrowserArtifacts, Self::Logs];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::BrowserArtifacts => 0,
+            Self::Logs => 1,
+        }
+    }
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::BrowserArtifacts => "browserArtifactsAfterDays",
+            Self::Logs => "logsAfterDays",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::BrowserArtifacts => "Delete old browser artifacts",
+            Self::Logs => "Delete old rotated logs",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::BrowserArtifacts => {
+                "Delete saved browser captures after this many days. Older capture links will no longer open."
+            }
+            Self::Logs => {
+                "Delete inactive rotated log files after this many days. Current logs are kept."
+            }
+        }
+    }
+
+    pub fn switch_id(self) -> &'static str {
+        match self {
+            Self::BrowserArtifacts => "settings-storage-browser-artifacts-switch",
+            Self::Logs => "settings-storage-logs-switch",
+        }
+    }
+
+    pub fn input_id(self) -> &'static str {
+        match self {
+            Self::BrowserArtifacts => "settings-storage-browser-artifacts-input",
+            Self::Logs => "settings-storage-logs-input",
+        }
+    }
+
+    pub fn decrement_id(self) -> &'static str {
+        match self {
+            Self::BrowserArtifacts => "settings-storage-browser-artifacts-decrement",
+            Self::Logs => "settings-storage-logs-decrement",
+        }
+    }
+
+    pub fn increment_id(self) -> &'static str {
+        match self {
+            Self::BrowserArtifacts => "settings-storage-browser-artifacts-increment",
+            Self::Logs => "settings-storage-logs-increment",
+        }
+    }
+
+    pub fn reset_id(self) -> &'static str {
+        match self {
+            Self::BrowserArtifacts => "settings-storage-browser-artifacts-reset",
+            Self::Logs => "settings-storage-logs-reset",
+        }
+    }
+}
+
+/// `StorageCleanupReportEntry` (contracts settings.ts).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct StorageCleanupEntry {
+    pub kind: String,
+    pub outcome: String,
+    pub reason: String,
+    pub path: Option<String>,
+    #[serde(rename = "projectPath", default)]
+    pub project_path: Option<String>,
+    #[serde(rename = "threadId", default)]
+    pub thread_id: Option<String>,
+    #[serde(rename = "threadTitle", default)]
+    pub thread_title: Option<String>,
+    #[serde(default)]
+    pub bytes: Option<f64>,
+    #[serde(default)]
+    pub files: Option<u64>,
+}
+
+/// `StorageCleanupReport` (contracts settings.ts).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct StorageCleanupReport {
+    pub trigger: String,
+    #[serde(rename = "startedAt")]
+    pub started_at: String,
+    #[serde(rename = "finishedAt")]
+    pub finished_at: String,
+    pub entries: Vec<StorageCleanupEntry>,
+    pub counts: StorageCleanupCounts,
+    #[serde(rename = "omittedCount")]
+    pub omitted_count: u64,
+    #[serde(rename = "bytesFreed", default)]
+    pub bytes_freed: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct StorageCleanupCounts {
+    pub removed: u64,
+    pub kept: u64,
+    pub failed: u64,
+}
+
+/// `DatabaseStorageStatus` (contracts settings.ts).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct DatabaseStorageStatus {
+    #[serde(rename = "databaseBytes")]
+    pub database_bytes: f64,
+    #[serde(rename = "reclaimableBytes")]
+    pub reclaimable_bytes: f64,
+    #[serde(rename = "incrementalVacuumEnabled")]
+    pub incremental_vacuum_enabled: bool,
+    #[serde(rename = "compactCommand")]
+    pub compact_command: String,
+    #[serde(rename = "canReclaim", default)]
+    pub can_reclaim: bool,
+    #[serde(rename = "reclaimFailure", default)]
+    pub reclaim_failure: Option<String>,
+}
+
+impl DatabaseStorageStatus {
+    /// `shouldRecommendDatabaseCompaction`.
+    pub fn should_recommend(&self) -> bool {
+        !self.incremental_vacuum_enabled
+            && self.reclaimable_bytes >= DATABASE_COMPACTION_RECOMMENDED_BYTES as f64
+    }
+
+    /// `databaseReclaimMinutes`.
+    pub fn reclaim_minutes(&self) -> u64 {
+        let live_gib = (self.database_bytes - self.reclaimable_bytes) / (1024f64.powi(3));
+        ((live_gib / 2.).ceil() as i64).max(1) as u64
+    }
+}
 
 /// Call tokens of the Maintenance tab start here. The range ends below the branch picker's
 /// (`1 << 40`), so a response can only reach this tab.
@@ -337,6 +492,12 @@ pub struct ServerConfig {
     pub project_overrides: HashMap<String, Map<String, Value>>,
     /// `environment.capabilities.threadRestartContinuation`.
     pub thread_restart_continuation: bool,
+    /// `environment.capabilities.storageCleanup`.
+    pub storage_cleanup: bool,
+    /// `environment.capabilities.storageCleanupRun`.
+    pub storage_cleanup_run: bool,
+    /// `environment.capabilities.databaseStorage`.
+    pub database_storage: bool,
     /// The keys an administrator's policy locks.
     pub locked: HashSet<ServerKey>,
     /// Every `managedPolicy.lockedSettings` path, for dot-path locks such as
@@ -350,13 +511,19 @@ pub struct ServerConfig {
 impl ServerConfig {
     pub fn from_config(config: &Value) -> Self {
         let settings = config.get("settings").unwrap_or(&Value::Null);
+        let capability = |key: &str| {
+            config
+                .pointer(&format!("/environment/capabilities/{key}"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
         let mut decoded = Self {
             flags: ServerFlags::from_settings(settings),
             project_overrides: Self::overrides(settings),
-            thread_restart_continuation: config
-                .pointer("/environment/capabilities/threadRestartContinuation")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            thread_restart_continuation: capability("threadRestartContinuation"),
+            storage_cleanup: capability("storageCleanup"),
+            storage_cleanup_run: capability("storageCleanupRun"),
+            database_storage: capability("databaseStorage"),
             locked: HashSet::new(),
             locked_paths: Vec::new(),
             organization: String::new(),
@@ -430,6 +597,71 @@ impl ServerConfig {
 
     pub fn background_activity_settings(&self) -> &Value {
         &self.settings
+    }
+
+    /// The environment's `storageCleanup` with the contract defaults filled in.
+    pub fn storage_cleanup(&self) -> Map<String, Value> {
+        let mut storage = crate::settings_worktrees::default_storage_cleanup()
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        if let Some(configured) = self
+            .settings
+            .get("storageCleanup")
+            .and_then(Value::as_object)
+        {
+            for (key, value) in configured {
+                storage.insert(key.clone(), value.clone());
+            }
+        }
+        storage
+    }
+
+    pub fn retention_days(&self, field: RetentionField) -> Option<u32> {
+        self.storage_cleanup()
+            .get(field.wire())
+            .and_then(Value::as_u64)
+            .and_then(|days| u32::try_from(days).ok())
+    }
+
+    /// `CleanupSection`'s `hasRules`: a machine rule, or a project's custom policy.
+    pub fn has_cleanup_rules(&self) -> bool {
+        let storage = self.storage_cleanup();
+        let enabled = |rules: &Map<String, Value>| {
+            rules
+                .get("worktreeAfterDays")
+                .is_some_and(|value| !value.is_null())
+                || rules
+                    .get("worktreeSettledAfterDays")
+                    .is_some_and(|value| !value.is_null())
+                || ["worktreeOnMerge", "worktreeOnDelete", "worktreeUnchanged"]
+                    .into_iter()
+                    .any(|key| rules.get(key).and_then(Value::as_bool).unwrap_or(false))
+        };
+        if storage
+            .get("browserArtifactsAfterDays")
+            .is_some_and(|value| !value.is_null())
+            || storage
+                .get("logsAfterDays")
+                .is_some_and(|value| !value.is_null())
+        {
+            return true;
+        }
+        let machine =
+            crate::settings_worktrees::resolve_rules(&Value::Object(storage), &Value::Null);
+        if enabled(&machine) {
+            return true;
+        }
+        self.project_overrides.values().any(|entry| {
+            let Some(policy) = entry.get("worktreeCleanup") else {
+                return false;
+            };
+            policy.get("mode").and_then(Value::as_str) == Some("custom")
+                && policy
+                    .get("rules")
+                    .and_then(Value::as_object)
+                    .is_some_and(enabled)
+        })
     }
 
     pub fn background_activity_locked(&self) -> bool {
@@ -510,6 +742,16 @@ pub const MAINTENANCE_ITEMS: &[SearchItem] = &[
         "keep-awake-while-agents-work",
         "Keep awake while agents work",
         "caffeinate sleep prevent stay awake power laptop lid inhibit",
+    ),
+    item(
+        "storage-delete-now",
+        "Delete now",
+        "storage cleanup run now results report removed kept failed",
+    ),
+    item(
+        "storage-artifacts",
+        "Artifacts and logs",
+        "disk storage delete old browser artifacts screenshots captures rotated logs cleanup retention",
     ),
     item(
         "diagnostics",
@@ -1045,6 +1287,125 @@ mod tests {
         assert_eq!(
             config.background_activity_settings()["backgroundActivity"]["profile"],
             "custom"
+        );
+    }
+
+    #[test]
+    fn storage_capabilities_and_retention_come_from_the_server_config() {
+        let config = ServerConfig::from_config(&json!({
+            "settings": {
+                "storageCleanup": {
+                    "browserArtifactsAfterDays": 5,
+                    "logsAfterDays": null,
+                    "worktreeOnDelete": true,
+                }
+            },
+            "environment": {"capabilities": {
+                "storageCleanup": true,
+                "storageCleanupRun": true,
+                "databaseStorage": true,
+            }}
+        }));
+        assert!(config.storage_cleanup);
+        assert!(config.storage_cleanup_run);
+        assert!(config.database_storage);
+        assert_eq!(
+            config.retention_days(RetentionField::BrowserArtifacts),
+            Some(5)
+        );
+        assert_eq!(config.retention_days(RetentionField::Logs), None);
+        let storage = config.storage_cleanup();
+        assert_eq!(storage["browserArtifactsAfterDays"], 5);
+        assert_eq!(storage["logsAfterDays"], Value::Null);
+        assert_eq!(storage["worktreeKeepWhen"], "uncommitted-changes");
+        assert_eq!(storage["worktreeOnDelete"], true);
+        assert!(config.has_cleanup_rules());
+    }
+
+    #[test]
+    fn cleanup_rules_include_machine_and_custom_project_policies() {
+        let empty = ServerConfig::from_config(&json!({"settings": {}}));
+        assert!(!empty.has_cleanup_rules());
+
+        let machine = ServerConfig::from_config(&json!({"settings": {
+            "storageCleanup": {"logsAfterDays": 3}
+        }}));
+        assert!(machine.has_cleanup_rules());
+
+        let project = ServerConfig::from_config(&json!({"settings": {
+            "projectSettingsOverrides": {
+                "p1": {"worktreeCleanup": {"mode": "custom", "rules": {
+                    "worktreeKeepWhen": "uncommitted-changes",
+                    "worktreeAfterDays": null,
+                    "worktreeSettledAfterDays": null,
+                    "worktreeOnMerge": true,
+                    "worktreeOnDelete": false,
+                    "worktreeUnchanged": false,
+                }}}
+            }
+        }}));
+        assert!(project.has_cleanup_rules());
+    }
+
+    #[test]
+    fn cleanup_reports_and_database_status_decode_the_contract_shape() {
+        let report: StorageCleanupReport = serde_json::from_value(json!({
+            "trigger": "manual",
+            "startedAt": "2026-12-12T10:00:00.000Z",
+            "finishedAt": "2026-12-12T10:00:02.000Z",
+            "entries": [{
+                "kind": "browser-artifacts",
+                "outcome": "removed",
+                "reason": "Older than 5 days.",
+                "path": null,
+                "projectPath": null,
+                "threadId": null,
+                "threadTitle": null,
+                "bytes": 4096,
+                "files": 3,
+            }],
+            "counts": {"removed": 1, "kept": 0, "failed": 0},
+            "omittedCount": 0,
+            "bytesFreed": 4096,
+        }))
+        .expect("cleanup report");
+        assert_eq!(report.entries[0].files, Some(3));
+        assert_eq!(report.bytes_freed, 4096);
+
+        let status: DatabaseStorageStatus = serde_json::from_value(json!({
+            "databaseBytes": 4.0 * 1024.0 * 1024.0 * 1024.0,
+            "reclaimableBytes": 2.0 * 1024.0 * 1024.0 * 1024.0,
+            "incrementalVacuumEnabled": false,
+            "compactCommand": "t3 doctor",
+            "canReclaim": true,
+            "reclaimFailure": "busy",
+        }))
+        .expect("database status");
+        assert!(status.should_recommend());
+        assert_eq!(status.reclaim_minutes(), 1);
+        assert_eq!(status.reclaim_failure.as_deref(), Some("busy"));
+
+        let incremental: DatabaseStorageStatus = serde_json::from_value(json!({
+            "databaseBytes": 4.0 * 1024.0 * 1024.0 * 1024.0,
+            "reclaimableBytes": 2.0 * 1024.0 * 1024.0 * 1024.0,
+            "incrementalVacuumEnabled": true,
+            "compactCommand": "t3 doctor",
+        }))
+        .expect("incremental database status");
+        assert!(!incremental.should_recommend());
+    }
+
+    #[test]
+    fn maintenance_search_includes_the_storage_rows() {
+        assert!(
+            MAINTENANCE_ITEMS
+                .iter()
+                .any(|item| item.id == "storage-artifacts")
+        );
+        assert!(
+            MAINTENANCE_ITEMS
+                .iter()
+                .any(|item| item.id == "storage-delete-now")
         );
     }
 }
