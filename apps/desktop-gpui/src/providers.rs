@@ -1793,14 +1793,35 @@ impl Catalog {
 
     /// The picker's instances that can write text, for the settings' task pickers.
     pub fn text_picker(&self) -> Vec<PickerInstance> {
+        self.text_picker_for(None)
+    }
+
+    /// The text-writing instances enabled for `project`; the source control writer model also
+    /// applies the project's provider overrides.
+    pub fn text_picker_for(&self, project: Option<&str>) -> Vec<PickerInstance> {
         let mute = |id: &str| {
             self.providers.iter().any(|provider| {
                 provider.instance_id == id && provider.supports_text_generation == Some(false)
             })
         };
-        let mut instances = self.picker(None);
+        let mut instances = self.picker(project);
         instances.retain(|instance| !mute(&instance.instance_id));
         instances
+    }
+
+    /// The coding agents a review guide may use: text-generation providers, never a text-only
+    /// generator. The web filters the same `supportsTextGeneration` flag before its project
+    /// enablement pass.
+    pub fn agent_picker(&self, project: Option<&str>) -> Vec<PickerInstance> {
+        self.text_picker_for(project)
+    }
+
+    /// Whether `instance_id` is one of the server's provider instances, as opposed to a
+    /// configured text generator that only exists in settings.
+    pub fn has_provider(&self, instance_id: &str) -> bool {
+        self.providers
+            .iter()
+            .any(|provider| provider.instance_id == instance_id)
     }
 
     /// The choice of `slug` on `instance_id`, when that instance can take a turn and has the model.

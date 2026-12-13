@@ -812,7 +812,7 @@ impl MainView {
             settings.set_about_policy(managed_policy, cx);
             settings.set_scheduled_tasks_projects(task_projects.clone(), cx);
             settings.set_linked_worktree_projects(task_projects.clone(), cx);
-            settings.set_issue_tracker_projects(task_projects.clone(), cx);
+            settings.set_source_control_projects(task_projects.clone(), cx);
             settings.set_maintenance_data(maintenance, task_projects, cx);
             settings.set_archive_projects(archive_projects, cx);
             settings.set_scheduled_tasks_editor_data(editor_data, cx);
@@ -820,6 +820,7 @@ impl MainView {
                 settings.set_devices_data(config, projects, sources, cx);
             }
             if let Some(config) = source_control {
+                settings.set_source_control_catalog(self.providers.clone(), cx);
                 settings.set_threads_data(config.clone(), project_ids.clone(), cx);
                 settings.set_threads_catalog(threads_catalog.clone(), cx);
                 settings.set_worktrees_data(config.clone(), project_ids.clone(), cx);

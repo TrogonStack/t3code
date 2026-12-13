@@ -1615,6 +1615,7 @@ impl ChipHost for ProjectsPanel {
                 .map(Self::member_ids)
                 .unwrap_or_default(),
             connected: true,
+            environment: Some("primary".to_owned()),
         }
     }
 
@@ -1628,7 +1629,7 @@ impl ChipHost for ProjectsPanel {
         }
     }
 
-    fn chip_call(&mut self, payload: Value) -> Option<u64> {
+    fn chip_call(&mut self, payload: Value, _cx: &App) -> Option<u64> {
         let token = model::next_token();
         let action = Action::Call {
             token,

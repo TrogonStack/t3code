@@ -1637,7 +1637,7 @@ mod tests {
             let panel = cx.new(|cx| {
                 let mut panel = SourceControlPanel::new(actions.clone(), scope, window, cx);
                 panel.set_issue_tracker_facts("primary".to_owned(), true, None, cx);
-                panel.set_issue_tracker_projects(
+                panel.set_environment_projects(
                     HashMap::from([(
                         "primary".to_owned(),
                         HashMap::from([("repo".to_owned(), vec!["p1".to_owned()])]),

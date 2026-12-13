@@ -1024,6 +1024,7 @@ pub(super) fn disclosure(
     };
     let trigger = h_flex()
         .id(key)
+        .debug_selector(|| id.to_owned())
         .track_focus(&handle)
         .relative()
         .min_h(px(40.))

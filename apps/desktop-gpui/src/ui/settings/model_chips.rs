@@ -20,12 +20,14 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// The three rows that pick a model.
+/// The rows that pick a model.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Slot {
     Default,
     Fallback,
     Text,
+    ReviewGuide,
+    Writer,
 }
 
 impl Slot {
@@ -34,6 +36,8 @@ impl Slot {
             Self::Default => Field::DefaultModel,
             Self::Fallback => Field::FallbackModel,
             Self::Text => Field::TextModel,
+            Self::ReviewGuide => Field::ReviewModel,
+            Self::Writer => Field::WriterModel,
         }
     }
 
@@ -42,6 +46,8 @@ impl Slot {
             Self::Default => 0,
             Self::Fallback => 1,
             Self::Text => 2,
+            Self::ReviewGuide => 3,
+            Self::Writer => 4,
         }
     }
 }
@@ -148,6 +154,8 @@ pub(super) struct ChipCtx {
     pub in_project: bool,
     pub members: Vec<String>,
     pub connected: bool,
+    /// The environment the representative value and picker come from.
+    pub environment: Option<String>,
 }
 
 impl ChipCtx {
@@ -167,9 +175,30 @@ pub(super) trait ChipHost: Render + Sized + 'static {
     /// Saves `changes` in the current scope (optimistic, put back when the call fails).
     fn chip_write(&mut self, changes: Vec<(Field, Option<Value>)>, cx: &mut Context<Self>);
     /// Sends a settings patch that is not a field write; returns its token.
-    fn chip_call(&mut self, payload: Value) -> Option<u64>;
+    fn chip_call(&mut self, payload: Value, cx: &App) -> Option<u64>;
     /// A chip popover opened: the panel closes its own menus.
     fn chip_opened(&mut self) {}
+    /// The catalog and text targets of the environment the picker belongs to.
+    fn chip_catalog(&self, _ctx: &ChipCtx) -> Option<&Catalog> {
+        self.chips().catalog()
+    }
+    fn chip_text_targets(&self, _ctx: &ChipCtx) -> Vec<PickerInstance> {
+        self.chips().text.clone()
+    }
+    /// A selection resolved the way the row's web helper resolves it, when a panel needs that.
+    fn chip_choice(&self, _slot: Slot, _ctx: &ChipCtx) -> Option<Choice> {
+        None
+    }
+    /// `triggerLabel`, which the source control rows use for their Mixed value.
+    fn chip_label(&self, _slot: Slot, _ctx: &ChipCtx) -> Option<SharedString> {
+        None
+    }
+    fn chip_shows_traits(&self, _slot: Slot, _ctx: &ChipCtx) -> bool {
+        true
+    }
+    fn chip_preserves_current(&self, _slot: Slot, _ctx: &ChipCtx) -> bool {
+        true
+    }
 
     fn chip_value(&self, field: Field, ctx: &ChipCtx) -> Value {
         self.chip_config()
@@ -186,12 +215,16 @@ pub(super) trait ChipHost: Render + Sized + 'static {
         })
     }
 
-    fn chip_instances(&self, slot: Slot, ctx: &ChipCtx) -> Vec<PickerInstance> {
-        let mut instances = match (slot, &self.chips().catalog) {
-            (Slot::Text, _) => self.chips().text.clone(),
+    fn filter_chip_instances(&self, _slot: Slot, _instances: &mut Vec<PickerInstance>, _cx: &App) {}
+
+    fn chip_instances(&self, slot: Slot, ctx: &ChipCtx, cx: &App) -> Vec<PickerInstance> {
+        let mut instances = match (slot, self.chip_catalog(ctx)) {
+            (Slot::Text | Slot::Writer, _) => self.chip_text_targets(ctx),
+            (Slot::ReviewGuide, Some(catalog)) => catalog.agent_picker(ctx.project().as_deref()),
             (_, Some(catalog)) => catalog.picker(ctx.project().as_deref()),
             (_, None) => Vec::new(),
         };
+        self.filter_chip_instances(slot, &mut instances, cx);
         let favorites = self.favorites();
         for instance in &mut instances {
             for model in &mut instance.models {
@@ -204,6 +237,9 @@ pub(super) trait ChipHost: Render + Sized + 'static {
     }
 
     fn chip_selection(&self, slot: Slot, ctx: &ChipCtx) -> Option<Choice> {
+        if let Some(choice) = self.chip_choice(slot, ctx) {
+            return Some(choice);
+        }
         let value = self.chip_value(slot.field(), ctx);
         let instance = value.get("instanceId").or_else(|| value.get("provider"))?;
         Some(Choice {
@@ -225,7 +261,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
     ) -> Option<Active> {
         let picked = self.chip_selection(slot, ctx);
         let project = ctx.project();
-        let catalog = self.chips().catalog.as_ref();
+        let catalog = self.chip_catalog(ctx);
         if slot == Slot::Text {
             let picked = picked?;
             let found = instances
@@ -304,7 +340,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
     /// Opens on the active model's rail entry, or on Favorites (`initialModelPickerProvider`).
     fn open_chip(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
         let ctx = self.chip_ctx(cx);
-        let instances = self.chip_instances(slot, &ctx);
+        let instances = self.chip_instances(slot, &ctx, cx);
         let (instance, model) = self
             .chip_active(slot, &ctx, &instances)
             .map(|active| (active.instance, active.slug))
@@ -357,7 +393,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
     fn chip_older(&mut self, slot: Slot, cx: &mut Context<Self>) {
         self.chips_mut().pick.expanded = !self.chips_mut().pick.expanded;
         let ctx = self.chip_ctx(cx);
-        let instances = self.chip_instances(slot, &ctx);
+        let instances = self.chip_instances(slot, &ctx, cx);
         let tab = self.chip_tab(slot, &ctx, &instances);
         let query = self.chips_mut().search.read(cx).value();
         self.chips_mut().pick.highlight =
@@ -378,7 +414,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
         } else {
             next.retain(|k| *k != key);
         }
-        let sent = self.chip_call(crate::send::favorite_payload(instance, slug, favorite));
+        let sent = self.chip_call(crate::send::favorite_payload(instance, slug, favorite), cx);
         if let Some(token) = sent {
             self.chips_mut().stars.insert(token, before);
             self.chips_mut().favorites = Some(next);
@@ -393,9 +429,10 @@ pub(super) trait ChipHost: Render + Sized + 'static {
         } else {
             Origin::Instance
         });
-        let same = self
-            .chip_selection(slot, &ctx)
-            .is_some_and(|current| current.instance_id == instance && current.model == slug);
+        let same = self.chip_preserves_current(slot, &ctx)
+            && self
+                .chip_selection(slot, &ctx)
+                .is_some_and(|current| current.instance_id == instance && current.model == slug);
         if !same {
             let value = json!({"instanceId": instance, "model": slug});
             self.chip_write(vec![(slot.field(), Some(value))], cx);
@@ -412,7 +449,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
         cx: &mut Context<Self>,
     ) {
         let ctx = self.chip_ctx(cx);
-        let instances = self.chip_instances(slot, &ctx);
+        let instances = self.chip_instances(slot, &ctx, cx);
         if let Some(active) = self.chip_active(slot, &ctx, &instances) {
             let options = with_option(&active.options, id, value);
             let selection = json!({
@@ -437,7 +474,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
             return false;
         };
         let ctx = self.chip_ctx(cx);
-        let instances = self.chip_instances(slot, &ctx);
+        let instances = self.chip_instances(slot, &ctx, cx);
         let tab = self.chip_tab(slot, &ctx, &instances);
         let search = self.chips_mut().search.read(cx);
         let (query, cursor) = (search.value(), search.cursor());
@@ -497,7 +534,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
     /// The model pill and, when the model has options, the effort pill beside it.
     fn model_chips(&mut self, slot: Slot, cx: &mut Context<Self>) -> AnyElement {
         let ctx = &self.chip_ctx(cx);
-        let instances = self.chip_instances(slot, ctx);
+        let instances = self.chip_instances(slot, ctx, cx);
         let theme = Tokens::of(cx);
         let muted = |text: &'static str| {
             div()
@@ -520,10 +557,13 @@ pub(super) trait ChipHost: Render + Sized + 'static {
         let view = cx.entity();
         let open = self.chips_mut().open == Some(slot);
         let search = self.chips_mut().search.clone();
+        let label = self
+            .chip_label(slot, ctx)
+            .unwrap_or_else(|| active.label.clone());
         let trigger = Pill {
             id: ("settings-model-pill", slot.id()),
             mark: Some(active.mark.clone()),
-            label: active.label.clone(),
+            label,
             chevron: true,
             open,
         };
@@ -590,8 +630,9 @@ pub(super) trait ChipHost: Render + Sized + 'static {
                 Some(panel) => panel.render(window, cx),
                 None => div().into_any_element(),
             });
-        let shows_traits =
-            !active.traits.groups.is_empty() && !(slot == Slot::Fallback && active.unset);
+        let shows_traits = self.chip_shows_traits(slot, ctx)
+            && !active.traits.groups.is_empty()
+            && !(slot == Slot::Fallback && active.unset);
         let traits = shows_traits.then(|| {
             let open = self.chips_mut().traits_open == Some(slot);
             let groups = active.traits.groups.clone();
@@ -758,6 +799,7 @@ impl RenderOnce for Pill {
         let hover = theme.accent.opacity(0.5);
         h_flex()
             .id(self.id)
+            .debug_selector(|| format!("{}-{}", self.id.0, self.id.1))
             .h(px(28.))
             .px_2()
             .gap(px(6.))

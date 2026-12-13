@@ -236,7 +236,15 @@ impl SourceControlPanel {
             payload: SourceControlConfig::host_patch(kind, &fields),
         };
         if self.actions.try_send(action).is_ok() {
-            self.pending.insert(token, previous);
+            self.pending.insert(
+                token,
+                super::PendingWrite {
+                    environment: "primary".to_owned(),
+                    previous,
+                    generation: self.generation("primary"),
+                    confirmed: None,
+                },
+            );
             self.host_writes.insert(token);
         } else {
             self.config = previous;
