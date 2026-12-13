@@ -473,6 +473,15 @@ impl ShellState {
                 self.threads.values().filter(|thread| is_listed(thread)),
             ),
             archived_entries: projects::build_archived_entries(self.projects.values(), []),
+            archive_threads: {
+                let mut threads: Vec<_> = self
+                    .threads
+                    .values()
+                    .map(crate::settings_archive::Thread::from)
+                    .collect();
+                threads.sort_by(|left, right| left.id.cmp(&right.id));
+                threads.into()
+            },
             rows,
         }
     }

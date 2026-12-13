@@ -1,12 +1,12 @@
 use super::components::{group, row, section};
 use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
-use super::devices_panel::widgets::{Variant, icon_button, spinner};
+use super::devices_panel::widgets::{Variant, button, icon_button, spinner};
 use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call, command_id};
 use crate::projects::ProjectIcon;
-use crate::settings_archive::{self as archive, Entry, Snapshot, Target};
+use crate::settings_archive::{self as archive, Entry, EnvironmentVisibility, Snapshot, Target};
 use crate::settings_labs::{Scope, resolve};
 use crate::settings_scheduled_tasks::{ProjectsByEnvironment, relative_label};
 use crate::status::CallEvent;
@@ -63,6 +63,13 @@ impl Command {
             Self::Delete => "Failed to delete thread",
         }
     }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Unarchive => "unarchive",
+            Self::Delete => "delete",
+        }
+    }
 }
 
 enum Row {
@@ -87,6 +94,7 @@ pub(super) struct ArchivePanel {
     pending: HashMap<u64, (Target, Command)>,
     confirmation: Option<(Target, String)>,
     projects: ProjectsByEnvironment,
+    visibility: HashMap<String, EnvironmentVisibility>,
     rows: Vec<Row>,
     show_environment: bool,
     list: ListState,
@@ -108,6 +116,7 @@ impl ArchivePanel {
             pending: HashMap::new(),
             confirmation: None,
             projects: ProjectsByEnvironment::new(),
+            visibility: HashMap::new(),
             rows: Vec::new(),
             show_environment: false,
             list: ListState::new(0, ListAlignment::Top, px(600.)),
@@ -138,6 +147,20 @@ impl ArchivePanel {
         if self.projects != projects {
             self.projects = projects;
             self.sync_scope(cx);
+        }
+    }
+
+    pub fn set_visibility(
+        &mut self,
+        environment: String,
+        visibility: EnvironmentVisibility,
+        cx: &mut Context<Self>,
+    ) {
+        if self.visibility.get(&environment) != Some(&visibility) {
+            self.visibility.insert(environment, visibility);
+            if self.active {
+                self.rebuild(cx);
+            }
         }
     }
 
@@ -200,9 +223,18 @@ impl ArchivePanel {
                     .as_ref()
                     .ok()?;
                 Some((environment, snapshot))
-            });
-        let (groups, show_environment) =
-            archive::groups(snapshots, selected_project, &self.projects, bar.data());
+            })
+            .collect::<Vec<_>>();
+        let snapshots =
+            archive::visible_snapshots(snapshots, &self.visibility, &bar.data().environments);
+        let (groups, show_environment) = archive::groups(
+            snapshots
+                .iter()
+                .map(|(environment, snapshot)| (*environment, snapshot)),
+            selected_project,
+            &self.projects,
+            bar.data(),
+        );
         self.show_environment = show_environment;
         self.rows.clear();
         for group in groups {
@@ -276,6 +308,22 @@ impl ArchivePanel {
         if request.is_none() {
             load.result = Some(Err("Failed to load archived threads.".to_owned()));
         }
+    }
+
+    fn retry_failed(&mut self, cx: &mut Context<Self>) {
+        let failed: Vec<String> = self
+            .loads
+            .iter()
+            .filter(|(_, load)| matches!(load.result, Some(Err(_))))
+            .map(|(environment, _)| environment.clone())
+            .collect();
+        if failed.is_empty() {
+            return;
+        }
+        for environment in failed {
+            self.refresh(&environment);
+        }
+        self.rebuild(cx);
     }
 
     pub fn invalidate(
@@ -416,7 +464,14 @@ impl ArchivePanel {
             Command::Unarchive => Variant::Outline,
             Command::Delete => Variant::DestructiveOutline,
         };
-        icon_button(command.label(), variant, enabled, cx)
+        let id = format!(
+            "archive-{}-{}-{}",
+            command.id(),
+            entry.target.environment,
+            entry.target.thread_id
+        );
+        icon_button(id.clone(), variant, enabled, cx)
+            .debug_selector(move || id.clone())
             .tooltip(tooltip(command.label()))
             .child(Icon::new(command.icon()).size_3p5())
             .when(enabled, |button| {
@@ -505,15 +560,16 @@ impl ArchivePanel {
         }
     }
 
-    fn status(&self, cx: &App) -> AnyElement {
+    fn status(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let loading = self.loads.values().any(|load| load.request.is_some());
         let error = self
             .loads
             .values()
             .find_map(|load| load.result.as_ref()?.as_ref().err());
         let muted = Tokens::of(cx).muted_foreground;
-        let (icon, title, description) = if loading {
+        let (state, icon, title, description) = if loading {
             (
+                "archive-loading",
                 spinner(14., muted),
                 "Loading archived threads",
                 "Checking connected environments.",
@@ -524,15 +580,34 @@ impl ArchivePanel {
                 .text_color(muted)
                 .into_any_element();
             match error {
-                Some(error) => (icon, "Could not load archived threads", error.as_str()),
+                Some(error) => (
+                    "archive-error",
+                    icon,
+                    "Could not load archived threads",
+                    error.as_str(),
+                ),
                 None => (
+                    "archive-empty",
                     icon,
                     "No archived threads",
                     "Archived threads will appear here.",
                 ),
             }
         };
-        let heading = h_flex().items_center().gap_2().child(icon).child(title);
+        let retry = (state == "archive-error").then(|| {
+            button("archive-retry", Variant::Outline, true, cx)
+                .child("Try again")
+                .debug_selector(|| "archive-retry".to_owned())
+                .on_click(cx.listener(|this, _, _, cx| this.retry_failed(cx)))
+                .into_any_element()
+        });
+        let heading = h_flex()
+            .id(state)
+            .debug_selector(|| state.to_owned())
+            .items_center()
+            .gap_2()
+            .child(icon)
+            .child(title);
         div()
             .px_6()
             .child(section(
@@ -543,7 +618,7 @@ impl ArchivePanel {
                             heading,
                             description.to_owned(),
                             None,
-                            gpui::Empty.into_any_element(),
+                            retry.unwrap_or_else(|| gpui::Empty.into_any_element()),
                             self.wide,
                             cx,
                         )
@@ -576,5 +651,462 @@ impl Render for ArchivePanel {
                 .size_full(),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permissions::{PermissionState, ScopeRequirement};
+    use crate::projects::MachineKind;
+    use crate::settings_labs::{Environment, Project, ScopeData, ScopeSearch};
+    use gpui::Modifiers;
+
+    fn environment(id: &str, label: &str, display_url: &str) -> Environment {
+        Environment {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            address: crate::settings_labs::environment_address(display_url, id),
+            display_url: display_url.to_owned(),
+            machine: MachineKind::Desktop,
+            connected: true,
+            writable: true,
+            permission: PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        }
+    }
+
+    fn project(key: &str, name: &str, environments: &[&str]) -> Project {
+        Project {
+            key: key.to_owned(),
+            name: name.to_owned(),
+            root: format!("/work/{key}"),
+            icon: ProjectIcon::for_title(name),
+            archived: false,
+            environments: environments
+                .iter()
+                .map(|environment| (*environment).to_owned())
+                .collect(),
+        }
+    }
+
+    fn scope(environments: Vec<Environment>, projects: Vec<Project>) -> ScopeData {
+        ScopeData {
+            ready: true,
+            environments,
+            projects,
+        }
+    }
+
+    fn project_ids(environments: &[&str]) -> ProjectsByEnvironment {
+        environments
+            .iter()
+            .map(|environment| {
+                (
+                    (*environment).to_owned(),
+                    HashMap::from([
+                        ("repo".to_owned(), vec!["p".to_owned()]),
+                        ("other".to_owned(), vec!["other-p".to_owned()]),
+                    ]),
+                )
+            })
+            .collect()
+    }
+
+    fn thread_json(id: &str, project_id: &str, title: &str) -> Value {
+        let mut fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/shell-thread-updated.json"
+        ))
+        .expect("thread fixture");
+        let mut thread = fixture["thread"].take();
+        thread["id"] = id.into();
+        thread["projectId"] = project_id.into();
+        thread["title"] = title.into();
+        thread["archivedAt"] = "2026-03-01T00:00:00.000Z".into();
+        thread
+    }
+
+    fn project_json(id: &str, title: &str) -> Value {
+        let mut fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/shell-project-updated.json"
+        ))
+        .expect("project fixture");
+        let mut project = fixture["project"].take();
+        project["id"] = id.into();
+        project["title"] = title.into();
+        project
+    }
+
+    fn snapshot(projects: Vec<Value>, threads: Vec<Value>) -> Value {
+        json!({
+            "schemaVersion": 1,
+            "snapshotSequence": 1,
+            "projects": projects,
+            "threads": threads,
+        })
+    }
+
+    fn both_projects() -> Vec<Value> {
+        vec![project_json("p", "Repo"), project_json("other-p", "Other")]
+    }
+
+    fn both_threads(environment: &str) -> Vec<Value> {
+        vec![
+            thread_json("same", "p", &format!("{environment} thread")),
+            thread_json("other-thread", "other-p", "Other thread"),
+        ]
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: impl Into<String>) {
+        let selector = Box::leak(selector.into().into_boxed_str());
+        draw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_click(point, Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn drain_calls(calls: &async_channel::Receiver<Action>) -> Vec<Action> {
+        let mut drained = Vec::new();
+        while let Ok(action) = calls.try_recv() {
+            drained.push(action);
+        }
+        drained
+    }
+
+    fn snapshot_token(calls: &[Action]) -> u64 {
+        calls
+            .iter()
+            .find_map(|action| match action {
+                Action::Call {
+                    token,
+                    call: Call::GetArchivedShellSnapshot,
+                    ..
+                } => Some(*token),
+                _ => None,
+            })
+            .expect("archive snapshot request")
+    }
+
+    fn dispatch(calls: &[Action]) -> Vec<(u64, Value)> {
+        calls
+            .iter()
+            .filter_map(|action| match action {
+                Action::Call {
+                    token,
+                    call: Call::DispatchCommand,
+                    payload,
+                } => Some((*token, payload.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn thread_entries(dialog: &Entity<SettingsDialog>, cx: &App) -> Vec<(Target, String)> {
+        dialog
+            .read(cx)
+            .archive
+            .read(cx)
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Thread { entry, .. } => {
+                    Some((entry.target.clone(), entry.environment_label.clone()))
+                }
+                Row::Header { .. } => None,
+            })
+            .collect()
+    }
+
+    fn open_archive<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        data: ScopeData,
+        projects: ProjectsByEnvironment,
+        visibility: HashMap<String, EnvironmentVisibility>,
+    ) -> (
+        Entity<SettingsDialog>,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (dialog, cx) =
+            cx.add_window_view(|window, cx| SettingsDialog::new(actions.clone(), window, cx));
+        cx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_labs_data(data, None, cx);
+                dialog.set_archive_projects(projects, cx);
+                for (environment, visibility) in visibility {
+                    dialog.set_archive_visibility(environment, visibility, cx);
+                }
+                dialog.open(window, cx);
+                dialog.enter_section(Section::Archived, window, cx);
+            });
+        });
+        (dialog, calls, cx)
+    }
+
+    #[gpui::test]
+    fn settings_entry_loads_pending_scope_labels_and_filters(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-archive-scope";
+        let data = scope(
+            vec![
+                environment("primary", "Studio", "https://primary.example:443"),
+                environment(linked, "Studio", "https://linked.example:443"),
+            ],
+            vec![
+                project("repo", "Repo", &["primary", linked]),
+                project("other", "Other", &["primary", linked]),
+            ],
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let (dialog, calls, cx) = open_archive(
+            cx,
+            data,
+            project_ids(&["primary", linked]),
+            HashMap::from([
+                ("primary".to_owned(), EnvironmentVisibility::default()),
+                (linked.to_owned(), EnvironmentVisibility::default()),
+            ]),
+        );
+        let primary_calls = drain_calls(&calls);
+        let linked_calls_now = drain_calls(&linked_calls);
+        let primary_token = snapshot_token(&primary_calls);
+        let linked_token = snapshot_token(&linked_calls_now);
+        draw(cx);
+        assert!(cx.debug_bounds("archive-loading").is_some());
+
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.on_archive_call(
+                    primary_token,
+                    CallEvent::Done(snapshot(both_projects(), both_threads("primary"))),
+                    cx,
+                );
+                dialog.on_archive_call(
+                    linked_token,
+                    CallEvent::Done(snapshot(both_projects(), both_threads(linked))),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+
+        let entries = cx.update(|_, cx| thread_entries(&dialog, cx));
+        let colliding: Vec<_> = entries
+            .iter()
+            .filter(|(target, _)| target.thread_id == "same")
+            .collect();
+        assert_eq!(colliding.len(), 2);
+        assert!(colliding.iter().any(|(target, label)| {
+            target.environment == "primary" && label == "Studio (primary.example)"
+        }));
+        assert!(colliding.iter().any(|(target, label)| {
+            target.environment == linked && label == "Studio (linked.example)"
+        }));
+
+        let scope_bar = cx.update(|_, cx| dialog.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope_bar.update(cx, |scope, cx| {
+                scope.set_search_for_test(
+                    ScopeSearch {
+                        project: Some("repo".to_owned()),
+                        machine: Some(linked.to_owned()),
+                    },
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        let (project_label, environment_label) = cx.update(|_, cx| {
+            let scope = dialog.read(cx).scope.read(cx);
+            (
+                crate::settings_labs::project_label(scope.search(), scope.data()),
+                crate::settings_labs::environment_trigger_label(scope.search(), scope.data()),
+            )
+        });
+        assert_eq!(project_label, "Repo");
+        assert_eq!(environment_label, "Studio \u{b7} linked.example");
+        let entries = cx.update(|_, cx| thread_entries(&dialog, cx));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0.environment, linked);
+        assert_eq!(entries[0].0.thread_id, "same");
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn failed_snapshot_retries_from_the_error_state(cx: &mut gpui::TestAppContext) {
+        let data = scope(
+            vec![environment("primary", "Primary", "https://primary.example")],
+            vec![project("repo", "Repo", &["primary"])],
+        );
+        let (dialog, calls, cx) = open_archive(
+            cx,
+            data,
+            project_ids(&["primary"]),
+            HashMap::from([("primary".to_owned(), EnvironmentVisibility::default())]),
+        );
+        let token = snapshot_token(&drain_calls(&calls));
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.on_archive_call(token, CallEvent::Failed("Not authorized".to_owned()), cx);
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("archive-error").is_some());
+        assert!(cx.debug_bounds("archive-retry").is_some());
+
+        click(cx, "archive-retry");
+        let retry = snapshot_token(&drain_calls(&calls));
+        draw(cx);
+        assert!(cx.debug_bounds("archive-loading").is_some());
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.on_archive_call(
+                    retry,
+                    CallEvent::Done(snapshot(Vec::new(), Vec::new())),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("archive-empty").is_some());
+        assert!(cx.debug_bounds("archive-error").is_none());
+    }
+
+    #[gpui::test]
+    fn tagged_parents_and_their_children_stay_out_of_archive_rows(cx: &mut gpui::TestAppContext) {
+        let data = scope(
+            vec![environment("primary", "Primary", "https://primary.example")],
+            vec![project("repo", "Repo", &["primary"])],
+        );
+        let visibility = HashMap::from([(
+            "primary".to_owned(),
+            EnvironmentVisibility {
+                hidden_tags: Some(vec!["private".to_owned()]),
+                ..Default::default()
+            },
+        )]);
+        let (dialog, calls, cx) = open_archive(cx, data, project_ids(&["primary"]), visibility);
+        let token = snapshot_token(&drain_calls(&calls));
+        let mut parent = thread_json("parent", "p", "Private parent");
+        parent["tags"] = json!(["private"]);
+        let mut child = thread_json("child", "p", "Child");
+        child["lineage"] = json!({
+            "parentThreadId": "parent",
+            "relationshipToParent": "subagent",
+            "rootThreadId": "parent"
+        });
+        let visible = thread_json("visible", "p", "Visible");
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.on_archive_call(
+                    token,
+                    CallEvent::Done(snapshot(
+                        vec![project_json("p", "Repo")],
+                        vec![parent, child, visible],
+                    )),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        let entries = cx.update(|_, cx| thread_entries(&dialog, cx));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0.thread_id, "visible");
+    }
+
+    #[gpui::test]
+    fn same_thread_ids_route_actions_to_their_own_environment(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-archive-actions";
+        let data = scope(
+            vec![
+                environment("primary", "Primary", "https://primary.example"),
+                environment(linked, "Linked", "https://linked.example"),
+            ],
+            vec![project("repo", "Repo", &["primary", linked])],
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let (dialog, calls, cx) = open_archive(
+            cx,
+            data,
+            project_ids(&["primary", linked]),
+            HashMap::from([
+                ("primary".to_owned(), EnvironmentVisibility::default()),
+                (linked.to_owned(), EnvironmentVisibility::default()),
+            ]),
+        );
+        let primary_token = snapshot_token(&drain_calls(&calls));
+        let linked_token = snapshot_token(&drain_calls(&linked_calls));
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.on_archive_call(
+                    primary_token,
+                    CallEvent::Done(snapshot(
+                        vec![project_json("p", "Repo")],
+                        vec![thread_json("same", "p", "Primary thread")],
+                    )),
+                    cx,
+                );
+                dialog.on_archive_call(
+                    linked_token,
+                    CallEvent::Done(snapshot(
+                        vec![project_json("p", "Repo")],
+                        vec![thread_json("same", "p", "Linked thread")],
+                    )),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+
+        click(cx, format!("archive-unarchive-{linked}-same"));
+        let linked_dispatch = dispatch(&drain_calls(&linked_calls));
+        assert_eq!(linked_dispatch.len(), 1);
+        assert_eq!(linked_dispatch[0].1["threadId"], "same");
+        assert_eq!(linked_dispatch[0].1["type"], "thread.unarchive");
+        let primary_busy = cx.update(|_, cx| {
+            dialog.read(cx).archive.read(cx).busy(&Target {
+                environment: "primary".to_owned(),
+                thread_id: "same".to_owned(),
+            })
+        });
+        assert!(!primary_busy);
+
+        click(cx, "archive-unarchive-primary-same");
+        let primary_dispatch = dispatch(&drain_calls(&calls));
+        assert_eq!(primary_dispatch.len(), 1);
+        assert_eq!(primary_dispatch[0].1["threadId"], "same");
+        let linked_busy = cx.update(|_, cx| {
+            dialog.read(cx).archive.read(cx).busy(&Target {
+                environment: linked.to_owned(),
+                thread_id: "same".to_owned(),
+            })
+        });
+        assert!(linked_busy);
+
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.on_archive_call(linked_dispatch[0].0, CallEvent::Done(json!({})), cx);
+            });
+        });
+        draw(cx);
+        let entries = cx.update(|_, cx| thread_entries(&dialog, cx));
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0.environment, "primary");
+        crate::environments::set_sender_for_test(linked, None);
     }
 }

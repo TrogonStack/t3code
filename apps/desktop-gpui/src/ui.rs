@@ -653,6 +653,29 @@ impl MainView {
         });
     }
 
+    fn archive_visibility(&self) -> crate::settings_archive::EnvironmentVisibility {
+        crate::settings_archive::EnvironmentVisibility {
+            primary_server_id: self.primary_environment_id.clone(),
+            hidden_tags: self
+                .providers
+                .as_ref()
+                .and_then(|catalog| catalog.hidden_thread_tags()),
+            live_threads: match &self.status {
+                Status::Connected {
+                    shell: Some(shell), ..
+                } => shell.archive_threads.clone(),
+                _ => Default::default(),
+            },
+        }
+    }
+
+    fn sync_archive_visibility(&mut self, cx: &mut Context<Self>) {
+        let visibility = self.archive_visibility();
+        self.settings.update(cx, |settings, cx| {
+            settings.set_archive_visibility("primary".to_owned(), visibility, cx);
+        });
+    }
+
     fn sync_labs(&mut self, cx: &mut Context<Self>) {
         let (label, machine, environment_id, entries) = match &self.status {
             Status::Connected {
@@ -771,8 +794,10 @@ impl MainView {
             .providers
             .as_ref()
             .map(|catalog| catalog.maintenance().clone());
+        let archive_visibility = self.archive_visibility();
         self.settings.update(cx, |settings, cx| {
             settings.set_labs_data(data, flags, cx);
+            settings.set_archive_visibility("primary".to_owned(), archive_visibility, cx);
             if let Some((config, managed_policy)) = tools {
                 settings.set_tools_data(Some(config), managed_policy, cx);
             }
@@ -954,6 +979,25 @@ impl MainView {
         {
             self.settings.update(cx, |settings, cx| {
                 settings.set_environment_provider_catalog(environment, *catalog, cx)
+            });
+            return;
+        }
+        if let Status::ArchiveVisibility {
+            environment,
+            hidden_tags,
+            live_threads,
+        } = status
+        {
+            self.settings.update(cx, |settings, cx| {
+                settings.set_archive_visibility(
+                    environment,
+                    crate::settings_archive::EnvironmentVisibility {
+                        hidden_tags,
+                        live_threads,
+                        primary_server_id: None,
+                    },
+                    cx,
+                );
             });
             return;
         }
@@ -1233,12 +1277,16 @@ impl MainView {
             _ => true,
         };
         let projects_changed = status.projects_changed(&self.status);
+        let connected = matches!(status, Status::Connected { .. });
         let archive_reconnected = matches!(status, Status::Connected { shell: Some(_), .. })
             && !matches!(self.status, Status::Connected { shell: Some(_), .. });
         if let Status::Connected { environment_id, .. } = &status {
             self.primary_environment_id = Some(environment_id.clone());
         }
         self.status = status;
+        if connected {
+            self.sync_archive_visibility(cx);
+        }
         if projects_changed {
             self.sync_labs(cx);
         } else if titles_changed {

@@ -50,6 +50,11 @@ pub enum Status {
         environment: String,
         catalog: Box<Catalog>,
     },
+    ArchiveVisibility {
+        environment: String,
+        hidden_tags: Option<Vec<String>>,
+        live_threads: std::sync::Arc<[crate::settings_archive::Thread]>,
+    },
     ArchiveChanged {
         environment: Option<String>,
         change: crate::settings_archive::Change,
@@ -132,6 +137,8 @@ pub struct ShellView {
     pub project_entries: Vec<ProjectEntry>,
     /// Projects whose every member is archived.
     pub archived_entries: Vec<ProjectEntry>,
+    /// Active threads with the fields the archived-thread visibility filter reads.
+    pub archive_threads: std::sync::Arc<[crate::settings_archive::Thread]>,
     pub rows: Vec<ThreadRow>,
 }
 
@@ -304,6 +311,7 @@ impl fmt::Display for Status {
             Self::EnvironmentProjectSettings { .. } => f.write_str("Environment project settings"),
             Self::EnvironmentTools { .. } => f.write_str("Environment Tools settings"),
             Self::EnvironmentProviders { .. } => f.write_str("Environment provider settings"),
+            Self::ArchiveVisibility { .. } => f.write_str("Archive visibility"),
             Self::ArchiveChanged { .. } => f.write_str("Archive changed"),
             Self::Providers(_) => f.write_str("Providers"),
             Self::Thread { id, .. } => write!(f, "Thread {id}"),
