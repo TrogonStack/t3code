@@ -458,6 +458,19 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        match path {
+            "mobile-store-codes/app-store.png" => {
+                return Ok(Some(Cow::Borrowed(include_bytes!(
+                    "mobile-store-codes/app-store.png"
+                ))));
+            }
+            "mobile-store-codes/google-play.png" => {
+                return Ok(Some(Cow::Borrowed(include_bytes!(
+                    "mobile-store-codes/google-play.png"
+                ))));
+            }
+            _ => {}
+        }
         if path == MESSAGE_SQUARE_DASHED {
             return Ok(Some(Cow::Borrowed(MESSAGE_SQUARE_DASHED_SVG.as_bytes())));
         }
