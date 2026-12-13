@@ -22,6 +22,7 @@ use crate::keybindings::Keybindings;
 use crate::projects::{MachineKind, Member, ProjectEntry};
 use crate::providers::Catalog;
 use crate::settings::{DeviceSettings, GroupingMode};
+use crate::settings_labs::{Scope, resolve};
 use crate::settings_projects::{self as model};
 use crate::settings_source_control::{Field, SourceControlConfig};
 use crate::status::CallEvent;
@@ -1427,12 +1428,36 @@ impl ProjectsPanel {
         };
         Some(self.confirm_view(cx.entity(), &entry, &targets, window, cx))
     }
+
+    fn unavailable(&self, message: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let recovery = self.scope.read(cx).search().machine.is_some().then(|| {
+            xs_button("project-show-all-environments", Variant::Outline, true, cx)
+                .child(Icon::new(Icons::Layers).size(px(14.)))
+                .child("Show all environments")
+                .debug_selector(|| "project-show-all-environments".to_owned())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.scope
+                        .update(cx, |scope, cx| scope.show_all_environments(cx));
+                }))
+        });
+        v_flex()
+            .items_start()
+            .gap_3()
+            .px_4()
+            .child(note(message, cx))
+            .children(recovery)
+            .into_any_element()
+    }
 }
 
 impl Render for ProjectsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wanted = self.scope.read(cx).search().project.clone();
-        if wanted.is_none() {
+        let scope = self.scope.read(cx);
+        if let Scope::Unavailable(message) = resolve(scope.search(), scope.data()) {
+            self.project_file = None;
+            return self.unavailable(message, cx);
+        }
+        if scope.search().project.is_none() {
             self.project_file = None;
             let theme = Tokens::of(cx);
             let rows: Vec<AnyElement> = self
@@ -1894,6 +1919,40 @@ mod tests {
     fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
         test_support::click_target(cx, selector);
         draw(cx);
+    }
+
+    #[gpui::test]
+    fn unavailable_environment_can_be_cleared_without_deselecting_the_project(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = panel(cx);
+        let (_, initial) = expect_call(&calls, Call::ReadFile);
+        assert_eq!(initial["cwd"], "/work/target");
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_search_for_test(
+                    ScopeSearch {
+                        project: Some("repo".to_owned()),
+                        machine: Some("removed-environment".to_owned()),
+                    },
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(calls.try_recv().is_err());
+
+        click(cx, "project-show-all-environments");
+
+        cx.update(|_, cx| {
+            let search = scope.read(cx).search();
+            assert_eq!(search.project.as_deref(), Some("repo"));
+            assert!(search.machine.is_none());
+        });
+        assert!(cx.debug_bounds("project-show-all-environments").is_none());
+        let (_, payload) = expect_call(&calls, Call::ReadFile);
+        assert_eq!(payload["cwd"], "/work/target");
     }
 
     #[gpui::test]
