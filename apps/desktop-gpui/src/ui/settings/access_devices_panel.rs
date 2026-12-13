@@ -44,6 +44,7 @@ pub(super) struct ConfigFacts {
     pub environment_name: bool,
     pub environment_icon: bool,
     pub detected_machine: Option<MachineKind>,
+    pub preview_tunnel: Option<bool>,
 }
 
 /// The `Require approval for new devices` row.
@@ -103,6 +104,7 @@ pub(super) struct AccessDevicesPanel {
     environment_name: bool,
     environment_icon: bool,
     detected_machine: Option<MachineKind>,
+    preview_tunnel: Option<bool>,
     requests: Vec<PairingLink>,
     devices: Vec<ConnectDevice>,
     pending: HashMap<u64, PendingMutation>,
@@ -134,6 +136,7 @@ impl AccessDevicesPanel {
             environment_name: false,
             environment_icon: false,
             detected_machine: None,
+            preview_tunnel: None,
             requests: Vec::new(),
             devices: Vec::new(),
             pending: HashMap::new(),
@@ -170,6 +173,7 @@ impl AccessDevicesPanel {
         self.environment_name = false;
         self.environment_icon = false;
         self.detected_machine = None;
+        self.preview_tunnel = None;
         self.requests.clear();
         self.devices.clear();
         self.pending.clear();
@@ -215,6 +219,7 @@ impl AccessDevicesPanel {
             self.environment_name = false;
             self.environment_icon = false;
             self.detected_machine = None;
+            self.preview_tunnel = None;
         }
         if !self.can_read {
             self.supported = false;
@@ -322,6 +327,14 @@ impl AccessDevicesPanel {
             environment_name: self.environment_name,
             environment_icon: self.environment_icon,
             detected_machine: self.detected_machine,
+            preview_tunnel: self.preview_tunnel,
+        }
+    }
+
+    pub(super) fn set_preview_tunnel(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.preview_tunnel.is_some() {
+            self.preview_tunnel = Some(enabled);
+            cx.notify();
         }
     }
 
@@ -463,6 +476,16 @@ impl AccessDevicesPanel {
                     .pointer("/environment/platform/machine")
                     .and_then(Value::as_str)
                     .map(MachineKind::parse);
+                self.preview_tunnel = config
+                    .pointer("/environment/capabilities/previewTunnelSetting")
+                    .and_then(Value::as_bool)
+                    .filter(|supported| *supported)
+                    .map(|_| {
+                        config
+                            .pointer("/settings/enablePreviewTunnel")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true)
+                    });
             }
             cx.notify();
             return;

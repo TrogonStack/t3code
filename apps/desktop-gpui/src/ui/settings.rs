@@ -45,8 +45,8 @@ use super::add_to_machine::Notice;
 use super::*;
 use crate::assets::SNAP_SHOT;
 use crate::settings::{
-    self as model, DeviceSettings, FollowUp, GroupingMode, Language, NAV_GROUPS, NotificationMode,
-    QuitMode, SearchItem, Section, SendShortcut, SortOrder, TimeFormat,
+    self as model, DeviceSettings, FollowUp, GroupingMode, Language, NAV_GROUPS, NavigationEntry,
+    NotificationMode, QuitMode, SearchItem, Section, SendShortcut, SortOrder, TimeFormat,
 };
 use access_panel::AccessPanel;
 use appearance_panel::AppearancePanel;
@@ -54,7 +54,8 @@ use appearance_typography::AppearanceTypography;
 use archive_panel::ArchivePanel;
 use components::{
     HoverHandler, KeyHandler, Menu, PickHandler, SelectTrigger, close_button, disclosure,
-    ghost_button, group, reset_button, row, section, select_menu, select_menu_checked, switch,
+    ghost_button, group, popup_shell, reset_button, reset_button_labeled, row, section,
+    select_menu, select_menu_checked, switch,
 };
 use confirm_dialog::{ConfirmSpec, confirm_dialog};
 pub(crate) use connections_panel::owns as owns_connections_call;
@@ -107,6 +108,7 @@ const MAC: bool = cfg!(target_os = "macos");
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Notifications,
+    Navigation,
     ProjectOrder,
     Quit,
     Language,
@@ -121,6 +123,7 @@ impl Pick {
     fn id(self) -> &'static str {
         match self {
             Self::Notifications => "settings-thread-notifications",
+            Self::Navigation => "settings-navigation-entries",
             Self::ProjectOrder => "settings-project-order",
             Self::Quit => "settings-quit-shortcut",
             Self::Language => "settings-language",
@@ -136,6 +139,7 @@ impl Pick {
     fn width(self) -> f32 {
         match self {
             Self::Notifications => 224.,
+            Self::Navigation => 176.,
             Self::ProjectOrder => 176.,
             Self::Quit | Self::Language | Self::Time | Self::ToolCalls => 160.,
             Self::ScreenReaderAnnouncements => 192.,
@@ -151,6 +155,10 @@ impl Pick {
     fn labels(self) -> Vec<&'static str> {
         match self {
             Self::Notifications => NotificationMode::ALL.iter().map(|m| m.label()).collect(),
+            Self::Navigation => NavigationEntry::NATIVE
+                .iter()
+                .map(|entry| entry.label())
+                .collect(),
             Self::ProjectOrder => SortOrder::ALL.iter().map(|m| m.label()).collect(),
             Self::Quit => QuitMode::ALL.iter().map(|m| m.label()).collect(),
             Self::Language => Language::menu_labels(),
@@ -174,6 +182,7 @@ impl Pick {
             Self::Notifications => NotificationMode::ALL
                 .iter()
                 .position(|m| *m == settings.notification_mode),
+            Self::Navigation => Some(0),
             Self::ProjectOrder => SortOrder::ALL
                 .iter()
                 .position(|m| *m == settings.project_order),
@@ -200,6 +209,9 @@ impl Pick {
     fn apply(self, settings: &mut DeviceSettings, index: usize) {
         match self {
             Self::Notifications => settings.notification_mode = NotificationMode::ALL[index],
+            Self::Navigation => settings
+                .navigation_entries
+                .toggle(NavigationEntry::NATIVE[index]),
             Self::ProjectOrder => settings.project_order = SortOrder::ALL[index],
             Self::Quit => settings.confirm_quit = QuitMode::ALL[index],
             Self::Language => settings.language = Language::from_menu_index(index),
@@ -213,8 +225,9 @@ impl Pick {
         }
     }
 
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Notifications,
+        Self::Navigation,
         Self::ProjectOrder,
         Self::Quit,
         Self::Language,
@@ -284,6 +297,7 @@ pub struct SettingsDialog {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SettingsEvent {
+    NavigationEntriesChanged(model::NavigationEntries),
     OpenThread {
         environment: String,
         thread_id: String,
@@ -1624,12 +1638,24 @@ impl SettingsDialog {
 
     fn pick(&mut self, pick: Pick, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.update(|settings| pick.apply(settings, index), cx);
-        self.close_menu(window, cx);
+        if pick == Pick::Navigation {
+            // The web's checkbox menu stays open while several entries are toggled.
+            self.menu = Some((pick, index));
+            cx.notify();
+        } else {
+            self.close_menu(window, cx);
+        }
     }
 
     fn update(&mut self, change: impl FnOnce(&mut DeviceSettings), cx: &mut Context<Self>) {
+        let navigation = self.settings.navigation_entries;
         change(&mut self.settings);
         self.settings.save();
+        if self.settings.navigation_entries != navigation {
+            cx.emit(SettingsEvent::NavigationEntriesChanged(
+                self.settings.navigation_entries,
+            ));
+        }
         cx.notify();
     }
 
@@ -2508,6 +2534,109 @@ impl SettingsDialog {
             .into_any_element()
     }
 
+    /// `SidebarNavigationSettings`: a checkbox menu that stays open while entries are toggled.
+    fn navigation_entries(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let entries = NavigationEntry::NATIVE;
+        let navigation = self.settings.navigation_entries;
+        let visible = navigation.visible_count(&entries);
+        let open = matches!(self.menu, Some((Pick::Navigation, _)));
+        let highlighted = match self.menu {
+            Some((Pick::Navigation, index)) => index,
+            _ => usize::MAX,
+        };
+        let slot = Pick::ALL
+            .iter()
+            .position(|pick| *pick == Pick::Navigation)
+            .unwrap_or(0);
+        let on_key: KeyHandler = {
+            let view = view.clone();
+            Rc::new(move |event, _, cx| {
+                if matches!(
+                    event.keystroke.key.as_str(),
+                    "enter" | "space" | "down" | "up"
+                ) {
+                    cx.stop_propagation();
+                    view.update(cx, |this, cx| this.open_menu(Pick::Navigation, cx));
+                }
+            })
+        };
+        let trigger = SelectTrigger::new(
+            Pick::Navigation.id(),
+            format!("{visible} of {} on", entries.len()),
+            Pick::Navigation.width(),
+            self.triggers[slot].clone(),
+            on_key,
+        )
+        .debug_id("settings-navigation-entries");
+        let popover_view = view.clone();
+        Popover::new(("settings-select", slot))
+            .anchor(Anchor::TopRight)
+            .offset(px(4.))
+            .open(open)
+            .p_0()
+            .appearance(false)
+            .on_open_change(move |opened, window, cx| {
+                popover_view.update(cx, |this, cx| {
+                    if *opened {
+                        this.open_menu(Pick::Navigation, cx);
+                    } else if this
+                        .menu
+                        .is_some_and(|(current, _)| current == Pick::Navigation)
+                    {
+                        this.close_menu(window, cx);
+                    }
+                })
+            })
+            .trigger(trigger)
+            .content(move |_, _, cx| {
+                let theme = Tokens::of(cx);
+                let mut menu = popup_shell(176., cx);
+                for (index, entry) in entries.iter().copied().enumerate() {
+                    let (toggle, hover) = (view.clone(), view.clone());
+                    let shown = navigation.is_visible(entry);
+                    menu = menu.child(
+                        h_flex()
+                            .id(("settings-navigation-entry", index))
+                            .debug_selector(move || {
+                                format!("settings-navigation-entry-{}", entry.wire())
+                            })
+                            .min_h(px(28.))
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.))
+                            .text_sm()
+                            .text_color(theme.foreground)
+                            .cursor_pointer()
+                            .when(highlighted == index, |row| row.bg(theme.accent))
+                            .on_hover(move |entered, _, cx| {
+                                if *entered {
+                                    hover.update(cx, |this, cx| {
+                                        if this.menu.is_some_and(|(_, current)| current != index) {
+                                            this.menu = Some((Pick::Navigation, index));
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            })
+                            .on_click(move |_, window, cx| {
+                                toggle.update(cx, |this, cx| {
+                                    this.pick(Pick::Navigation, index, window, cx)
+                                })
+                            })
+                            .child(div().size(px(14.)).flex_shrink_0().when(shown, |slot| {
+                                slot.child(Icon::new(Icons::Check).size(px(14.)))
+                            }))
+                            .child(entry.label()),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
     /// `ChatSettingsPanel` (SettingsPanels.tsx:1158-1330): Composer, Follow-ups, Activity and
     /// Screen reader.
     fn chat(&self, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -2700,6 +2829,28 @@ impl SettingsDialog {
                 .map(IntoElement::into_any_element)
                 .collect()
         };
+        let navigation_reset = {
+            let view = view.clone();
+            (!s.navigation_entries.to_hidden().is_empty()).then(|| {
+                reset_button_labeled(
+                    "settings-reset-navigation-entries",
+                    "Show all navigation entries",
+                    move |_, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.update(
+                                |settings| {
+                                    settings.navigation_entries =
+                                        model::NavigationEntries::default();
+                                },
+                                cx,
+                            )
+                        })
+                    },
+                    window,
+                    cx,
+                )
+            })
+        };
 
         let notifications = group(
             rows(vec![
@@ -2742,6 +2893,14 @@ impl SettingsDialog {
         );
         let sidebar = group(
             rows(vec![
+                row(
+                    "Navigation entries",
+                    "Choose which links appear in the sidebar. Settings always stays visible. Saved on this device.",
+                    navigation_reset,
+                    self.navigation_entries(cx),
+                    wide,
+                    cx,
+                ),
                 row(
                     "Project grouping",
                     "Combine matching repositories across environments.",
@@ -3075,6 +3234,42 @@ mod tests {
             window.simulate_next_frame(cx);
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn navigation_entries_toggle_and_reset_from_the_menu(cx: &mut gpui::TestAppContext) {
+        let (dialog, _calls, cx) = dialog(cx, scope(vec![environment("primary", "Primary")]));
+        super::test_support::draw(cx);
+        assert!(cx.debug_bounds("settings-navigation-entries").is_some());
+
+        super::test_support::click(cx, "settings-navigation-entries");
+        assert!(
+            cx.debug_bounds("settings-navigation-entry-pullRequests")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("settings-navigation-entry-usage").is_some());
+
+        super::test_support::click(cx, "settings-navigation-entry-pullRequests");
+        let navigation = cx.update(|_, cx| dialog.read(cx).settings.navigation_entries);
+        assert!(navigation.is_hidden(NavigationEntry::PullRequests));
+        assert!(navigation.is_visible(NavigationEntry::Usage));
+        assert!(
+            cx.debug_bounds("settings-navigation-entry-usage").is_some(),
+            "the checkbox menu stays open for another toggle"
+        );
+
+        super::test_support::click(cx, "settings-navigation-entry-usage");
+        let navigation = cx.update(|_, cx| dialog.read(cx).settings.navigation_entries);
+        assert!(navigation.is_hidden(NavigationEntry::PullRequests));
+        assert!(navigation.is_hidden(NavigationEntry::Usage));
+        assert!(
+            cx.debug_bounds("settings-reset-navigation-entries")
+                .is_some()
+        );
+
+        super::test_support::click(cx, "settings-reset-navigation-entries");
+        let navigation = cx.update(|_, cx| dialog.read(cx).settings.navigation_entries);
+        assert_eq!(navigation, model::NavigationEntries::default());
     }
 
     #[gpui::test]

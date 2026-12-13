@@ -53,6 +53,99 @@ choice! {
     }
 }
 
+/// The optional links `SidebarNavigationSettings` offers. A link only applies to a client that
+/// has the matching destination.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NavigationEntry {
+    PullRequests,
+    Issues,
+    Usage,
+}
+
+impl NavigationEntry {
+    pub const ALL: [Self; 3] = [Self::PullRequests, Self::Issues, Self::Usage];
+    /// The optional links the native sidebar renders. GPUI has no Issues page yet.
+    pub const NATIVE: [Self; 2] = [Self::PullRequests, Self::Usage];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::PullRequests => "pullRequests",
+            Self::Issues => "issues",
+            Self::Usage => "usage",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PullRequests => "Pull requests",
+            Self::Issues => "Issues",
+            Self::Usage => "Usage",
+        }
+    }
+
+    fn from_wire(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|entry| entry.wire() == value)
+    }
+}
+
+/// Hidden optional sidebar links, in the same shape as the web's hidden-entry list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NavigationEntries {
+    hidden: [bool; 3],
+}
+
+impl NavigationEntries {
+    fn slot(entry: NavigationEntry) -> usize {
+        match entry {
+            NavigationEntry::PullRequests => 0,
+            NavigationEntry::Issues => 1,
+            NavigationEntry::Usage => 2,
+        }
+    }
+
+    pub fn is_hidden(self, entry: NavigationEntry) -> bool {
+        self.hidden[Self::slot(entry)]
+    }
+
+    pub fn is_visible(self, entry: NavigationEntry) -> bool {
+        !self.is_hidden(entry)
+    }
+
+    pub fn set_hidden(&mut self, entry: NavigationEntry, hidden: bool) {
+        self.hidden[Self::slot(entry)] = hidden;
+    }
+
+    pub fn toggle(&mut self, entry: NavigationEntry) {
+        let slot = Self::slot(entry);
+        self.hidden[slot] = !self.hidden[slot];
+    }
+
+    pub fn visible_count(self, entries: &[NavigationEntry]) -> usize {
+        entries
+            .iter()
+            .filter(|entry| self.is_visible(**entry))
+            .count()
+    }
+
+    pub fn from_hidden<'a>(entries: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut result = Self::default();
+        for entry in entries {
+            if let Some(entry) = NavigationEntry::from_wire(entry) {
+                result.set_hidden(entry, true);
+            }
+        }
+        result
+    }
+
+    pub fn to_hidden(self) -> Vec<&'static str> {
+        NavigationEntry::ALL
+            .into_iter()
+            .filter(|entry| self.is_hidden(*entry))
+            .map(NavigationEntry::wire)
+            .collect()
+    }
+}
+
 /// `SidebarProjectGroupingMode`; the page shows it as an on/off switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupingMode {
@@ -273,6 +366,7 @@ pub fn follow_up_description(send: SendShortcut, mac: bool) -> String {
 pub struct DeviceSettings {
     pub notification_mode: NotificationMode,
     pub in_app_notifications: bool,
+    pub navigation_entries: NavigationEntries,
     pub project_grouping: GroupingMode,
     pub project_order: SortOrder,
     pub working_shelf: bool,
@@ -297,6 +391,7 @@ impl Default for DeviceSettings {
         Self {
             notification_mode: NotificationMode::Off,
             in_app_notifications: false,
+            navigation_entries: NavigationEntries::default(),
             project_grouping: GroupingMode::Repository,
             project_order: SortOrder::UpdatedAt,
             working_shelf: true,
@@ -361,6 +456,13 @@ impl DeviceSettings {
                 .and_then(NotificationMode::from_wire)
                 .unwrap_or(defaults.notification_mode),
             in_app_notifications: flag("inAppNotificationsEnabled", defaults.in_app_notifications),
+            navigation_entries: map
+                .get("hiddenNavigationEntries")
+                .and_then(Value::as_array)
+                .map(|entries| {
+                    NavigationEntries::from_hidden(entries.iter().filter_map(Value::as_str))
+                })
+                .unwrap_or(defaults.navigation_entries),
             project_grouping: choice("sidebarProjectGroupingMode")
                 .and_then(GroupingMode::from_wire)
                 .unwrap_or(defaults.project_grouping),
@@ -412,6 +514,10 @@ impl DeviceSettings {
             (
                 "inAppNotificationsEnabled",
                 json!(self.in_app_notifications),
+            ),
+            (
+                "hiddenNavigationEntries",
+                json!(self.navigation_entries.to_hidden()),
             ),
             (
                 "sidebarProjectGroupingMode",
@@ -563,6 +669,10 @@ impl DeviceSettings {
     pub fn changed_labels(self) -> Vec<&'static str> {
         let d = Self::default();
         [
+            (
+                self.navigation_entries != d.navigation_entries,
+                "Navigation entries",
+            ),
             (self.language != d.language, "Language"),
             (self.time_format != d.time_format, "Time format"),
             (
@@ -833,6 +943,12 @@ pub const GENERAL_ITEMS: &[SearchItem] = &[
         false,
     ),
     item(
+        "navigation-entries",
+        "Navigation entries",
+        "hide show sidebar tabs pull requests issues usage",
+        false,
+    ),
+    item(
         "project-order",
         "Project order",
         "sort projects sidebar manual created recent",
@@ -1024,6 +1140,10 @@ mod tests {
         let d = DeviceSettings::default();
         assert_eq!(d.notification_mode, NotificationMode::Off);
         assert!(!d.in_app_notifications);
+        assert_eq!(
+            d.navigation_entries.visible_count(&NavigationEntry::ALL),
+            NavigationEntry::ALL.len()
+        );
         assert_eq!(d.project_grouping, GroupingMode::Repository);
         assert_eq!(d.project_order, SortOrder::UpdatedAt);
         assert!(d.working_shelf);
@@ -1045,6 +1165,7 @@ mod tests {
         let changed = DeviceSettings {
             notification_mode: NotificationMode::NotificationsAndSound,
             in_app_notifications: true,
+            navigation_entries: NavigationEntries::from_hidden(["issues"]),
             project_grouping: GroupingMode::Separate,
             project_order: SortOrder::Manual,
             working_shelf: false,
@@ -1064,6 +1185,50 @@ mod tests {
             screen_reader_window_title: true,
         };
         assert_eq!(DeviceSettings::parse(&changed.to_json(None)), Some(changed));
+    }
+
+    #[test]
+    fn hidden_navigation_entries_keep_other_client_settings_and_defaults() {
+        let existing = r#"{
+            "settings": {
+                "theme": "dark",
+                "notificationMode": "sound",
+                "hiddenNavigationEntries": ["issues", "unknown", "issues"]
+            },
+            "version": 1
+        }"#;
+        let mut settings = DeviceSettings::parse(existing).unwrap();
+        assert_eq!(settings.notification_mode, NotificationMode::Sound);
+        assert!(
+            settings
+                .navigation_entries
+                .is_hidden(NavigationEntry::Issues)
+        );
+        assert_eq!(
+            settings
+                .navigation_entries
+                .visible_count(&NavigationEntry::NATIVE),
+            2
+        );
+
+        settings
+            .navigation_entries
+            .set_hidden(NavigationEntry::PullRequests, true);
+        let saved: Value = serde_json::from_str(&settings.to_json(Some(existing))).unwrap();
+        assert_eq!(saved["settings"]["theme"], "dark");
+        assert_eq!(saved["settings"]["notificationMode"], "sound");
+        assert_eq!(
+            saved["settings"]["hiddenNavigationEntries"],
+            json!(["pullRequests", "issues"])
+        );
+        assert_eq!(saved["version"], 1);
+
+        let defaults = DeviceSettings::parse(r#"{"settings":{"theme":"dark"}}"#).unwrap();
+        assert_eq!(
+            defaults.navigation_entries,
+            NavigationEntries::default(),
+            "an existing file without the key must show every entry"
+        );
     }
 
     #[test]

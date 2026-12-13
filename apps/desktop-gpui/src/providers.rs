@@ -532,6 +532,8 @@ struct ManagedPolicyLimits {
     #[serde(default)]
     connect: Option<bool>,
     #[serde(default)]
+    preview_tunnel: Option<bool>,
+    #[serde(default)]
     providers: Option<ManagedProviderLimits>,
     #[serde(default, rename = "maxRuntimeMode")]
     max_runtime_mode: Option<crate::strip::RuntimeMode>,
@@ -572,6 +574,13 @@ impl ManagedPolicy {
 
     pub fn connect_disabled(&self) -> bool {
         self.limits.as_ref().and_then(|limits| limits.connect) == Some(false)
+    }
+
+    pub fn preview_tunnel_disabled(&self) -> bool {
+        self.limits
+            .as_ref()
+            .and_then(|limits| limits.preview_tunnel)
+            == Some(false)
     }
 
     /// `isManagedSettingPath`: the path itself, a parent, or a child is locked.
