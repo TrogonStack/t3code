@@ -27,15 +27,18 @@ impl WorktreeEnvironmentSettings {
             capabilities: capabilities_of(catalog),
             config_loaded: true,
             capabilities_known: true,
+            thread_auto_settlement_scope: catalog.thread_auto_settlement_scope(),
+            managed_policy: catalog.managed_policy.clone(),
         }
     }
 }
 
 impl ScopedPanel {
     /// Loads the selected environments' settings through their own connections, so capability
-    /// gating and mixed values follow every machine rather than only the attached one.
+    /// gating and mixed values follow every machine rather than only the attached one. Threads
+    /// reuses the same lane for its environment-wide rows and policy state.
     pub(super) fn sync_worktree_environments(&mut self, cx: &mut Context<Self>) {
-        if self.page != Page::Worktrees {
+        if !matches!(self.page, Page::Worktrees | Page::Threads) {
             return;
         }
         let catalog = self.chips.catalog();
@@ -47,12 +50,17 @@ impl ScopedPanel {
         primary.config_loaded = true;
         match catalog {
             Some(catalog) => {
-                primary.capabilities = capabilities_of(catalog);
+                let decoded = WorktreeEnvironmentSettings::from_catalog(catalog);
+                primary.capabilities = decoded.capabilities;
                 primary.capabilities_known = true;
+                primary.thread_auto_settlement_scope = decoded.thread_auto_settlement_scope;
+                primary.managed_policy = decoded.managed_policy;
             }
             None => {
                 primary.capabilities = worktrees::Capabilities::default();
                 primary.capabilities_known = false;
+                primary.thread_auto_settlement_scope = false;
+                primary.managed_policy = None;
             }
         }
         let data = self.scope.read(cx).data().clone();
@@ -68,14 +76,22 @@ impl ScopedPanel {
             })
             .map(|environment| environment.id.as_str())
             .collect();
-        self.worktree_environments
-            .retain(|id, _| readable.contains(id.as_str()));
-        self.worktree_config_requests
-            .retain(|_, id| readable.contains(id.as_str()));
-        self.worktree_config_failed
-            .retain(|id, _| readable.contains(id.as_str()));
+        let connected: HashSet<&str> = data
+            .environments
+            .iter()
+            .filter(|environment| environment.connected)
+            .map(|environment| environment.id.as_str())
+            .collect();
+        // Threads can receive a full catalog from its environment follower even when this
+        // session cannot issue the Worktrees tab's own orchestration read.
+        let retain = |id: &str| {
+            readable.contains(id) || (self.page == Page::Threads && connected.contains(id))
+        };
+        self.worktree_environments.retain(|id, _| retain(id));
+        self.worktree_config_requests.retain(|_, id| retain(id));
+        self.worktree_config_failed.retain(|id, _| retain(id));
         self.worktree_pending
-            .retain(|_, pending| readable.contains(pending.environment.as_str()));
+            .retain(|_, pending| retain(&pending.environment));
         for environment in &data.environments {
             if environment.id == "primary" || !readable.contains(environment.id.as_str()) {
                 continue;
@@ -185,7 +201,7 @@ impl ScopedPanel {
         })
     }
 
-    /// The environments a write reaches: connected, writable, with their settings loaded.
+    /// The environments a scoped write reaches: connected, writable, with settings loaded.
     pub(super) fn worktree_write_targets(&self, cx: &App) -> Result<Vec<String>, String> {
         let data = self.writable_scope_data(cx);
         let scope = self.scope.read(cx);
@@ -225,6 +241,23 @@ impl ScopedPanel {
             .collect();
         if let Some(message) = crate::settings_maintenance::permission_block(&data, &targets) {
             return Err(message);
+        }
+        if self.page == Page::Threads {
+            if targets.iter().any(|id| {
+                !self
+                    .worktree_environments
+                    .get(id)
+                    .is_some_and(|settings| settings.config_loaded && settings.capabilities_known)
+            }) {
+                return Err("Waiting for settings from the selected environments.".into());
+            }
+            if self
+                .worktree_pending
+                .values()
+                .any(|pending| targets.contains(&pending.environment))
+            {
+                return Err("Saving settings on the selected environments.".into());
+            }
         }
         let targets: Vec<_> = targets
             .into_iter()
@@ -408,7 +441,7 @@ impl ScopedPanel {
                     token,
                     PendingWorktreeWrite {
                         environment,
-                        previous,
+                        previous: previous.config,
                     },
                 );
             } else {

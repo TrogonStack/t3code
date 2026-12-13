@@ -40,7 +40,8 @@ impl EnvMode {
 }
 
 /// `RuntimeMode` (packages/contracts/src/providerPolicy.ts).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum RuntimeMode {
     ApprovalRequired,
     AutoAcceptEdits,

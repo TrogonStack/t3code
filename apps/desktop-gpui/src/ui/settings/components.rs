@@ -794,7 +794,7 @@ pub(super) struct Menu {
 }
 
 pub(super) fn select_menu(menu: &Menu, cx: &App) -> gpui::Div {
-    menu_items(menu, false, None, cx)
+    menu_items(menu, false, None, &[], cx)
 }
 
 pub(super) fn select_menu_with_disabled(
@@ -802,13 +802,22 @@ pub(super) fn select_menu_with_disabled(
     disabled: Option<usize>,
     cx: &App,
 ) -> gpui::Div {
-    menu_items(menu, false, disabled, cx)
+    menu_items(menu, false, disabled, &[], cx)
+}
+
+/// `select_menu` with more than one row disabled, as a managed runtime-mode ceiling needs.
+pub(super) fn select_menu_with_disabled_rows(
+    menu: &Menu,
+    disabled: &[bool],
+    cx: &App,
+) -> gpui::Div {
+    menu_items(menu, false, None, disabled, cx)
 }
 
 /// `select_menu` with a trailing check on the chosen item (the send shortcut items,
 /// SettingsPanels.tsx Chat tab).
 pub(super) fn select_menu_checked(menu: &Menu, cx: &App) -> gpui::Div {
-    menu_items(menu, true, None, cx)
+    menu_items(menu, true, None, &[], cx)
 }
 
 /// The shell shared by the select popup and the Thread details menu: `rounded-lg border p-1`
@@ -836,7 +845,13 @@ pub(super) fn popup_shell(width: f32, cx: &App) -> gpui::Div {
         }])
 }
 
-fn menu_items(menu: &Menu, check: bool, disabled: Option<usize>, cx: &App) -> gpui::Div {
+fn menu_items(
+    menu: &Menu,
+    check: bool,
+    disabled_at: Option<usize>,
+    disabled_rows: &[bool],
+    cx: &App,
+) -> gpui::Div {
     let Menu {
         id,
         labels,
@@ -874,6 +889,7 @@ fn menu_items(menu: &Menu, check: bool, disabled: Option<usize>, cx: &App) -> gp
         let pick = on_pick.clone();
         let hover = on_hover.clone();
         let described = descriptions.get(index).cloned().flatten();
+        let row_disabled = disabled_at == Some(index) || disabled_rows.get(index) == Some(&true);
         let content = match (icons.get(index).cloned().flatten(), described) {
             (icon, Some(description)) => v_flex()
                 .gap(px(2.))
@@ -925,11 +941,11 @@ fn menu_items(menu: &Menu, check: bool, disabled: Option<usize>, cx: &App) -> gp
                 .rounded(px(4.))
                 .text_sm()
                 .when(index == selected, |item| item.bg(chosen))
-                .when(index == highlighted && disabled != Some(index), |item| {
+                .when(index == highlighted && !row_disabled, |item| {
                     item.bg(accent).text_color(accent_foreground)
                 })
-                .when(disabled == Some(index), |item| item.opacity(0.5))
-                .when(disabled != Some(index), |item| {
+                .when(row_disabled, |item| item.opacity(0.5))
+                .when(!row_disabled, |item| {
                     item.cursor_pointer()
                         .on_hover(move |entered, _, cx| {
                             if *entered {
