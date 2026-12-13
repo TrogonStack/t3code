@@ -1528,6 +1528,7 @@ impl Render for AppearancePanel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::click;
     use super::*;
 
     struct Host {
@@ -1565,25 +1566,6 @@ mod tests {
             panel
         });
         Host { panel }
-    }
-
-    fn draw(cx: &mut gpui::VisualTestContext) {
-        cx.update(|window, cx| {
-            window.activate_window();
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-    }
-
-    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
-        draw(cx);
-        let point = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is painted"))
-            .center();
-        cx.simulate_click(point, gpui::Modifiers::default());
-        cx.run_until_parked();
-        draw(cx);
     }
 
     #[test]

@@ -1525,11 +1525,12 @@ impl ChipHost for ProjectsPanel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::{self, environment, expect_call};
     use super::*;
     use crate::permissions::{PermissionState, SessionGrants};
     use crate::projects::{Member, ProjectEntry, ProjectIcon};
     use crate::settings_labs::{Environment, ScopeData, ScopeSearch};
-    use gpui::{Entity, Modifiers};
+    use gpui::Entity;
     use serde_json::json;
     use std::collections::HashMap;
 
@@ -1766,27 +1767,18 @@ mod tests {
                 ScopeData {
                     ready: true,
                     environments: vec![
-                        Environment {
-                            id: "primary".to_owned(),
-                            label: "Primary".to_owned(),
-                            address: String::new(),
-                            display_url: String::new(),
-                            machine: MachineKind::Desktop,
-                            connected: true,
-                            writable: true,
-                            permission: PermissionState::granted(
+                        environment(
+                            "primary",
+                            "Primary",
+                            PermissionState::granted(
                                 crate::permissions::ScopeRequirement::SettingsWrite,
                             ),
-                        },
+                        ),
                         Environment {
-                            id: environment_id.to_owned(),
-                            label: "Linked".to_owned(),
-                            address: String::new(),
-                            display_url: String::new(),
                             machine: MachineKind::Laptop,
                             connected,
                             writable: false,
-                            permission,
+                            ..environment(environment_id, "Linked", permission)
                         },
                     ],
                     projects: vec![crate::settings_labs::Project {
@@ -1812,17 +1804,6 @@ mod tests {
                 cx,
             );
         });
-    }
-
-    fn expect_call(calls: &async_channel::Receiver<Action>, call: Call) -> (u64, Value) {
-        match calls.try_recv().unwrap_or_else(|_| panic!("no {call:?}")) {
-            Action::Call {
-                token,
-                call: actual,
-                payload,
-            } if actual == call => (token, payload),
-            other => panic!("unexpected action: {other:?}"),
-        }
     }
 
     fn answer(
@@ -1880,18 +1861,13 @@ mod tests {
                 scope.set_data(
                     ScopeData {
                         ready: true,
-                        environments: vec![Environment {
-                            id: "primary".to_owned(),
-                            label: "Primary".to_owned(),
-                            address: String::new(),
-                            display_url: String::new(),
-                            machine: MachineKind::Desktop,
-                            connected: true,
-                            writable: true,
-                            permission: crate::permissions::PermissionState::granted(
+                        environments: vec![environment(
+                            "primary",
+                            "Primary",
+                            PermissionState::granted(
                                 crate::permissions::ScopeRequirement::SettingsWrite,
                             ),
-                        }],
+                        )],
                         projects: vec![crate::settings_labs::Project {
                             key: "repo".to_owned(),
                             name: "Repo".to_owned(),
@@ -1910,22 +1886,13 @@ mod tests {
     }
 
     fn draw(cx: &mut gpui::VisualTestContext) {
-        cx.update(|window, cx| {
-            window.activate_window();
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
+        test_support::draw(cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
     }
 
     fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
-        let point = cx
-            .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("{selector} is painted"))
-            .center();
-        cx.simulate_click(point, Modifiers::default());
-        cx.run_until_parked();
+        test_support::click_target(cx, selector);
         draw(cx);
     }
 
