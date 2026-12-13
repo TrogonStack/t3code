@@ -5,6 +5,108 @@
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
+/// `ProviderAuthMethod`: one account choice the environment offers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthMethod {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub account_email: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthCredentialField {
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub secret: bool,
+}
+
+/// `ProviderAuthInteraction`, tagged by its `type`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AuthInteraction {
+    Browser {
+        id: String,
+        url: String,
+        #[serde(default)]
+        requires_consent: bool,
+        #[serde(default)]
+        accepts_callback: Option<bool>,
+    },
+    DeviceCode {
+        id: String,
+        url: String,
+        user_code: String,
+    },
+    Terminal {
+        id: String,
+        #[serde(default)]
+        output: String,
+        #[serde(default)]
+        output_offset: Option<u64>,
+    },
+    Credentials {
+        id: String,
+        #[serde(default)]
+        fields: Vec<AuthCredentialField>,
+    },
+}
+
+impl AuthInteraction {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Browser { id, .. }
+            | Self::DeviceCode { id, .. }
+            | Self::Terminal { id, .. }
+            | Self::Credentials { id, .. } => id,
+        }
+    }
+}
+
+/// `ProviderAuthState`, the initial value and each update of `provider.auth.subscribe`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthState {
+    #[serde(default)]
+    pub instance_id: String,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub flow_id: Option<String>,
+    #[serde(default)]
+    pub authorization_url: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub methods: Option<Vec<AuthMethod>>,
+    #[serde(default)]
+    pub interaction: Option<AuthInteraction>,
+}
+
+impl AuthState {
+    pub fn active(&self) -> bool {
+        matches!(self.phase.as_str(), "starting" | "waiting" | "verifying")
+    }
+
+    pub fn url(&self) -> Option<&str> {
+        match self.interaction.as_ref() {
+            Some(
+                AuthInteraction::Browser { url, .. } | AuthInteraction::DeviceCode { url, .. },
+            ) => Some(url),
+            _ => self.authorization_url.as_deref(),
+        }
+    }
+}
+
 /// Call tokens, above every other range.
 pub const TOKEN_BASE: u64 = 1 << 51;
 
@@ -247,18 +349,45 @@ pub fn base_instance(settings: &Value, instance_id: &str, driver: &str) -> Value
         .unwrap_or_else(|| json!({ "driver": driver }))
 }
 
-/// The drivers the Add provider dialog offers (the web's list minus the ACP registry flow).
-pub const DRIVERS: [&str; 10] = [
+/// The drivers the Add provider dialog offers before its "Show more" fold.
+pub const FEATURED_DRIVERS: [&str; 7] = [
     "codex",
     "claudeAgent",
     "cursor",
     "opencode",
-    "grok",
     "antigravity",
-    "kiro",
+    "muse",
+    "pi",
+];
+
+/// The drivers behind "Show more".
+pub const MORE_DRIVERS: [&str; 2] = ["fx", "kiro"];
+
+/// Every regular driver the Add provider dialog offers.
+pub const DRIVERS: [&str; 9] = [
+    "codex",
+    "claudeAgent",
+    "cursor",
+    "opencode",
+    "antigravity",
+    "muse",
     "pi",
     "fx",
-    "muse",
+    "kiro",
+];
+
+pub const ACP_REGISTRY_DRIVER: &str = "acpRegistry";
+
+/// Registry entries that already have a first-class driver, hidden like the web dialog does.
+pub const FIRST_CLASS_ACP_AGENTS: [&str; 8] = [
+    "codex-acp",
+    "claude-acp",
+    "cursor",
+    "grok-build",
+    "opencode",
+    "opencode-v2",
+    "antigravity-acp",
+    "pi-acp",
 ];
 
 const INSTANCE_ID_MAX: usize = 64;
@@ -343,7 +472,8 @@ pub fn derive_instance_id(
         .unwrap_or(base)
 }
 
-/// The `server.updateSettings` payload that adds an instance.
+/// The `server.updateSettings` payload that adds a plain instance.
+#[cfg(test)]
 pub fn create_payload(instance_id: &str, driver: &str, label: &str) -> Value {
     let mut instance = json!({ "driver": driver, "enabled": true });
     if !label.trim().is_empty() {
@@ -360,6 +490,67 @@ pub fn create_payload(instance_id: &str, driver: &str, label: &str) -> Value {
             "instance": instance,
         },
     })
+}
+
+/// The `server.updateSettings` payload that adds a fully configured instance.
+pub fn create_instance_payload(instance_id: &str, instance: &Value) -> Value {
+    json!({
+        "patch": {},
+        "providerInstanceMutation": {
+            "operation": "create",
+            "instanceId": instance_id,
+            "instance": instance,
+        },
+    })
+}
+
+/// The instance an Add provider wizard creates. Codex always uses an existing CLI home; managed
+/// ChatGPT profiles are a separate flow this client does not expose.
+pub fn new_instance(
+    driver: &str,
+    label: &str,
+    accent_color: &str,
+    config: &Value,
+    environment: &[Value],
+) -> Value {
+    let mut instance = json!({ "driver": driver, "enabled": true });
+    if !label.trim().is_empty() {
+        instance["displayName"] = json!(label.trim());
+    }
+    if let Some(accent) = crate::providers::normalize_accent(accent_color) {
+        instance["accentColor"] = json!(format!("#{accent:06x}"));
+    }
+    let mut config = config
+        .get("config")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if driver == "codex" {
+        config.insert("setupMode".into(), json!("existing"));
+    }
+    if !config.is_empty() {
+        instance["config"] = Value::Object(config);
+    }
+    if !environment.is_empty() {
+        instance["environment"] = Value::Array(environment.to_vec());
+    }
+    instance
+}
+
+/// The instance with its optional top-level accent marker set.
+pub fn with_accent_color(instance: &Value, accent_color: &str) -> Value {
+    let mut instance = instance.clone();
+    if let Some(object) = instance.as_object_mut() {
+        match crate::providers::normalize_accent(accent_color) {
+            Some(accent) => {
+                object.insert("accentColor".into(), json!(format!("#{accent:06x}")));
+            }
+            None => {
+                object.remove("accentColor");
+            }
+        }
+    }
+    instance
 }
 
 /// The `server.updateSettings` payload that removes an instance.
@@ -784,6 +975,62 @@ pub fn runtime_select_value(instance: &Value, field: &RuntimeField) -> String {
         .first()
         .map_or("", |option| option.value)
         .to_owned()
+}
+
+/// Whether a Runtime field belongs on the form for `driver` and the stored config.
+pub fn runtime_field_visible(driver: &str, stored: &Value, spec: &RuntimeField) -> bool {
+    if driver == ACP_REGISTRY_DRIVER && spec.key != "source" && spec.key != "commandPath" {
+        let local = runtime_fields(driver)
+            .iter()
+            .find(|candidate| candidate.key == "source")
+            .is_some_and(|source| runtime_select_value(stored, source) == "local");
+        if local {
+            return false;
+        }
+    }
+    let Some((controller, values)) = spec.visible_when else {
+        return true;
+    };
+    let configured = if spec.secret {
+        crate::secret_source::is_set(&runtime_secret_saved(stored, spec.key))
+    } else {
+        !runtime_value(stored, spec.key).is_empty()
+    };
+    if configured {
+        return true;
+    }
+    let Some(controller) = runtime_fields(driver)
+        .iter()
+        .find(|candidate| candidate.key == controller)
+    else {
+        return true;
+    };
+    values.contains(&runtime_select_value(stored, controller).as_str())
+}
+
+/// Whether another instance already uses this ACP Registry agent.
+pub fn acp_registry_agent_configured(settings: &Value, agent_id: &str) -> bool {
+    settings
+        .get("providerInstances")
+        .and_then(Value::as_object)
+        .is_some_and(|instances| {
+            instances.values().any(|instance| {
+                instance.get("driver").and_then(Value::as_str) == Some(ACP_REGISTRY_DRIVER)
+                    && instance["config"]["source"].as_str() != Some("local")
+                    && instance["config"]["agentId"].as_str() == Some(agent_id)
+            })
+        })
+}
+
+/// Only the official registry CDN may supply an agent icon.
+pub fn official_acp_registry_icon_url(icon: &str) -> Option<String> {
+    let url = url::Url::parse(icon).ok()?;
+    (url.scheme() == "https"
+        && url.host_str() == Some("cdn.agentclientprotocol.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then(|| url.to_string())
 }
 
 fn config_object(instance: &Value) -> Option<serde_json::Map<String, Value>> {
@@ -1482,5 +1729,124 @@ mod tests {
         let removed = with_environment_field(&set, field, None);
         assert!(environment_entry(&removed, "KIRO_API_KEY").is_none());
         assert!(environment_entry(&removed, "OTHER").is_some());
+    }
+
+    #[test]
+    fn the_add_wizard_lists_the_web_driver_groups() {
+        assert_eq!(
+            FEATURED_DRIVERS,
+            [
+                "codex",
+                "claudeAgent",
+                "cursor",
+                "opencode",
+                "antigravity",
+                "muse",
+                "pi"
+            ]
+        );
+        assert_eq!(MORE_DRIVERS, ["fx", "kiro"]);
+        assert!(DRIVERS.contains(&"cursor"));
+        assert!(!DRIVERS.contains(&"grok"));
+        assert!(!DRIVERS.contains(&ACP_REGISTRY_DRIVER));
+    }
+
+    #[test]
+    fn a_new_instance_carries_identity_accent_and_runtime_config() {
+        let config = json!({"config": {"binaryPath": "/opt/claude", "launchArgs": "--chrome"}});
+        let instance = new_instance("claudeAgent", " Work ", "#1d4ed8", &config, &[]);
+        assert_eq!(
+            instance,
+            json!({
+                "driver": "claudeAgent",
+                "enabled": true,
+                "displayName": "Work",
+                "accentColor": "#1d4ed8",
+                "config": {"binaryPath": "/opt/claude", "launchArgs": "--chrome"},
+            })
+        );
+        let payload = create_instance_payload("claudeAgent_work", &instance);
+        assert_eq!(payload["patch"], json!({}));
+        assert_eq!(
+            payload["providerInstanceMutation"],
+            json!({
+                "operation": "create",
+                "instanceId": "claudeAgent_work",
+                "instance": instance,
+            })
+        );
+    }
+
+    #[test]
+    fn codex_creates_always_use_the_existing_cli_home() {
+        let config = json!({"config": {"setupMode": "managed", "homePath": "~/.codex"}});
+        let instance = new_instance("codex", "", "", &config, &[]);
+        assert_eq!(instance["config"]["setupMode"], "existing");
+        assert_eq!(instance["config"]["homePath"], "~/.codex");
+        assert!(instance.get("displayName").is_none());
+        assert!(instance.get("accentColor").is_none());
+    }
+
+    #[test]
+    fn acp_fields_follow_the_selected_source() {
+        let registry = json!({"config": {"agentId": "devin"}});
+        let local = json!({"config": {"source": "local"}});
+        let agent = runtime_fields(ACP_REGISTRY_DRIVER)
+            .iter()
+            .find(|field| field.key == "agentId")
+            .unwrap();
+        let command = runtime_fields(ACP_REGISTRY_DRIVER)
+            .iter()
+            .find(|field| field.key == "commandPath")
+            .unwrap();
+        assert!(runtime_field_visible(ACP_REGISTRY_DRIVER, &registry, agent));
+        assert!(!runtime_field_visible(ACP_REGISTRY_DRIVER, &local, agent));
+        assert!(runtime_field_visible(ACP_REGISTRY_DRIVER, &local, command));
+    }
+
+    #[test]
+    fn auth_state_decodes_the_supported_interactions() {
+        let state: AuthState = serde_json::from_value(json!({
+            "instanceId": "codex_work",
+            "phase": "waiting",
+            "flowId": "flow-1",
+            "authorizationUrl": null,
+            "methods": [{"id": "chatgpt", "name": "ChatGPT", "description": null}],
+            "interaction": {
+                "type": "browser",
+                "id": "interaction-1",
+                "url": "https://example.com/sign-in",
+                "requiresConsent": true,
+                "acceptsCallback": true
+            }
+        }))
+        .unwrap();
+        assert!(state.active());
+        assert_eq!(state.url(), Some("https://example.com/sign-in"));
+        assert_eq!(state.methods.unwrap()[0].id, "chatgpt");
+        assert!(matches!(
+            state.interaction,
+            Some(AuthInteraction::Browser {
+                requires_consent: true,
+                accepts_callback: Some(true),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn registry_icons_are_limited_to_the_official_cdn() {
+        assert_eq!(
+            official_acp_registry_icon_url("https://cdn.agentclientprotocol.com/agent.svg"),
+            Some("https://cdn.agentclientprotocol.com/agent.svg".to_owned())
+        );
+        assert_eq!(
+            official_acp_registry_icon_url("https://example.com/agent.svg"),
+            None
+        );
+        assert_eq!(
+            official_acp_registry_icon_url("http://cdn.agentclientprotocol.com/agent.svg"),
+            None
+        );
     }
 }

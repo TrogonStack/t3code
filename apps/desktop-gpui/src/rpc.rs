@@ -613,6 +613,47 @@ untyped_method!(
     "server.updateProvider"
 );
 untyped_method!(
+    /// `server.searchAcpRegistry`: the compatible agents in the official registry.
+    ServerSearchAcpRegistry,
+    "server.searchAcpRegistry"
+);
+untyped_method!(
+    /// `server.prepareAcpRegistryAgent`: downloads a registry agent before an instance uses it.
+    ServerPrepareAcpRegistryAgent,
+    "server.prepareAcpRegistryAgent"
+);
+untyped_method!(
+    /// `provider.auth.start`: begins the selected account flow for one instance.
+    ProviderAuthStart,
+    "provider.auth.start"
+);
+untyped_method!(
+    /// `provider.auth.respond`: answers a browser, terminal, or credentials interaction.
+    ProviderAuthRespond,
+    "provider.auth.respond"
+);
+untyped_method!(
+    /// `provider.auth.complete`: hands a pasted callback URL to the provider.
+    ProviderAuthComplete,
+    "provider.auth.complete"
+);
+untyped_method!(
+    /// `provider.auth.cancel`: stops the active account flow.
+    ProviderAuthCancel,
+    "provider.auth.cancel"
+);
+
+/// `provider.auth.subscribe`: the current auth state, then every change for one instance.
+pub struct ProviderAuthSubscribe;
+
+impl Method for ProviderAuthSubscribe {
+    const TAG: &'static str = "provider.auth.subscribe";
+    const STREAMING: bool = true;
+    type Payload = Value;
+    type Success = Value;
+}
+
+untyped_method!(
     /// `server.acceptAcpRegistryUrlAuth`: consents to the pending ACP browser sign-in.
     ServerAcceptAcpRegistryUrlAuth,
     "server.acceptAcpRegistryUrlAuth"
