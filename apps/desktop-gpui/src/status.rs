@@ -4,6 +4,7 @@ use crate::keybindings::Keybindings;
 use crate::permissions::PermissionState;
 use crate::projects::{EnvironmentProjects, MachineKind, ProjectEntry, ThreadTitles};
 use crate::providers::Catalog;
+use crate::settings_access::AccessMutationResult;
 use crate::slow_requests::SlowRequest;
 use crate::strip::Branch;
 use crate::terminal;
@@ -104,6 +105,11 @@ pub enum Status {
     Call {
         token: u64,
         event: CallEvent,
+    },
+    /// The outcome of one scoped sharing/access HTTP mutation.
+    AccessMutation {
+        token: u64,
+        result: Result<AccessMutationResult, String>,
     },
 }
 
@@ -324,6 +330,7 @@ impl fmt::Display for Status {
             } => write!(f, "Terminal {terminal_id} of {thread_id}"),
             Self::Diff { cwd, .. } => write!(f, "Diff of {cwd}"),
             Self::Call { token, .. } => write!(f, "Call {token}"),
+            Self::AccessMutation { token, .. } => write!(f, "AccessMutation {token}"),
             Self::ProjectAdded(id) => write!(f, "ProjectAdded {id}"),
             Self::ProjectFailed(message) => write!(f, "ProjectFailed {message}"),
             Self::SlowRequests { requests, .. } => write!(f, "SlowRequests {}", requests.len()),

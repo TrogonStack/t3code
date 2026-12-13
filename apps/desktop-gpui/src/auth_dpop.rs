@@ -121,6 +121,40 @@ pub async fn get(
         .await?)
 }
 
+fn post_request(
+    client: &reqwest::Client,
+    http_base: &str,
+    session: &DpopSession,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<reqwest::RequestBuilder, AuthError> {
+    let url = format!("{}{path}", http_base.trim_end_matches('/'));
+    let request = client
+        .post(&url)
+        .header("authorization", format!("DPoP {}", session.access_token))
+        .header(
+            "dpop",
+            proof(&session.key, "POST", &url, Some(&session.access_token))?,
+        );
+    Ok(match body {
+        Some(body) => request.json(body),
+        None => request,
+    })
+}
+
+/// An authenticated POST on the environment, with a proof for this exact URL.
+pub async fn post(
+    client: &reqwest::Client,
+    http_base: &str,
+    session: &DpopSession,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<reqwest::Response, AuthError> {
+    Ok(post_request(client, http_base, session, path, body)?
+        .send()
+        .await?)
+}
+
 /// An RPC ticket bound to the key. A server without the `/:use` route answers 404 and gets the
 /// bare path, which needs its own proof because the proof names the path it signs.
 pub async fn issue_dpop_ws_ticket(

@@ -1,12 +1,14 @@
 //! Settings > Sharing & access: the environment whose access is shown, its session permissions,
-//! and the read-only authorized-client list (`ConnectionsSettings.tsx`, `useAccessEnvironment`,
-//! `SessionPermissions`, `AuthorizedClientsSettings`).
+//! authorized clients, and the scoped access-management requests
+//! (`ConnectionsSettings.tsx`, `useAccessEnvironment`, `SessionPermissions`,
+//! `AuthorizedClientsSettings`).
 
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings_labs::{Environment, ScopeData};
 use crate::usage::parse_timestamp;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Sharing & access call tokens live below Diagnostics.
@@ -89,6 +91,222 @@ pub const SCOPE_OPTIONS: &[(&str, &str)] = &[
     ("relay:write", "Manage relay"),
     ("relay:configure", "Configure relay (admin)"),
 ];
+
+/// `AuthStandardClientScopes` from packages/contracts/src/auth.ts.
+pub const STANDARD_CLIENT_SCOPES: &[&str] = &[
+    "orchestration:read",
+    "orchestration:operate",
+    "settings:write",
+    "providers:manage",
+    "environment:maintain",
+    "preview:operate",
+    "diagnostics:read",
+    "terminal:read",
+    "terminal:operate",
+    "source-control:write",
+    "filesystem:read",
+    "filesystem:write",
+    "relay:read",
+    "access:read",
+    "access:write",
+    "relay:write",
+];
+
+/// The Read only preset in `AuthorizedClientsSettings.tsx`.
+pub const READ_ONLY_SCOPES: &[&str] = &[
+    "orchestration:read",
+    "filesystem:read",
+    "diagnostics:read",
+    "terminal:read",
+];
+
+pub fn scope_description(scope: &str) -> &'static str {
+    match scope {
+        "orchestration:read" => "Read threads, status, checkpoints, and configuration.",
+        "orchestration:operate" => "Start, update, and stop tasks.",
+        "settings:write" => "Edit environment preferences and keybindings.",
+        "providers:manage" => {
+            "Configure, install, sign in to, and update providers and usage sources."
+        }
+        "environment:maintain" => "Update the server and control environment processes.",
+        "preview:operate" => "Open browser previews and host browser automation.",
+        "diagnostics:read" => "Read process diagnostics, resource history, and usage totals.",
+        "terminal:read" => "Read existing terminal output and status.",
+        "terminal:operate" => "Create terminals and send input to running shells.",
+        "source-control:write" => {
+            "Commit, push, manage branches and repositories, and change pull requests."
+        }
+        "filesystem:read" => "Browse host files, search workspaces, and inspect local changes.",
+        "filesystem:write" => "Edit workspace files and save plans to disk.",
+        "access:read" => "Inspect pairing links and authorized clients.",
+        "access:write" => "Issue and revoke credentials for other clients.",
+        "relay:read" => "Inspect managed relay connectivity.",
+        "relay:write" => "Update relay preferences or unlink T3 Connect.",
+        "relay:configure" => {
+            "Set up or replace T3 Connect, including its trusted pairing credential issuer."
+        }
+        _ => "",
+    }
+}
+
+pub fn preset_scopes(preset: &[&str], permission: &PermissionState) -> Vec<String> {
+    preset
+        .iter()
+        .filter(|scope| permission.grants_named(scope))
+        .map(|scope| (*scope).to_owned())
+        .collect()
+}
+
+/// `togglePairingScopeSelection`: terminal:operate always keeps terminal:read.
+pub fn toggle_scope(current: &[String], scope: &str, checked: bool) -> Vec<String> {
+    let without = |scopes: &[String]| {
+        scopes
+            .iter()
+            .filter(|candidate| candidate.as_str() != scope)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if !checked {
+        let mut next = without(current);
+        if scope == "terminal:read" {
+            next.retain(|candidate| candidate != "terminal:operate");
+        }
+        return next;
+    }
+    let mut next = without(current);
+    next.push(scope.to_owned());
+    if scope == "terminal:operate" && !next.iter().any(|candidate| candidate == "terminal:read") {
+        next.push("terminal:read".to_owned());
+    }
+    next
+}
+
+/// One mutation of the environment's auth-access HTTP API. Each payload matches
+/// `EnvironmentAuthHttpApi` in packages/contracts/src/environmentHttp.ts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccessMutation {
+    CreatePairing {
+        label: Option<String>,
+        scopes: Vec<String>,
+    },
+    RevokePairingLink {
+        id: String,
+    },
+    RevokeClient {
+        session_id: String,
+    },
+    RevokeOtherClients,
+}
+
+impl AccessMutation {
+    pub fn path(&self) -> &'static str {
+        match self {
+            Self::CreatePairing { .. } => "/api/auth/pairing-token",
+            Self::RevokePairingLink { .. } => "/api/auth/pairing-links/revoke",
+            Self::RevokeClient { .. } => "/api/auth/clients/revoke",
+            Self::RevokeOtherClients => "/api/auth/clients/revoke-others",
+        }
+    }
+
+    /// The HTTP payload, or none for the endpoint that declares no payload.
+    pub fn payload(&self) -> Option<Value> {
+        match self {
+            Self::CreatePairing { label, scopes } => {
+                let mut payload = json!({ "scopes": scopes });
+                if let Some(label) = label {
+                    payload["label"] = json!(label);
+                }
+                Some(payload)
+            }
+            Self::RevokePairingLink { id } => Some(json!({ "id": id })),
+            Self::RevokeClient { session_id } => Some(json!({ "sessionId": session_id })),
+            Self::RevokeOtherClients => None,
+        }
+    }
+
+    pub fn result(&self, value: Value) -> Result<AccessMutationResult, String> {
+        let field = |name: &str| {
+            value
+                .get(name)
+                .ok_or_else(|| "The environment's answer could not be read.".to_owned())
+        };
+        match self {
+            Self::CreatePairing { .. } => {
+                let credential: PairingCredential = serde_json::from_value(value)
+                    .map_err(|_| "The pairing credential could not be read.".to_owned())?;
+                Ok(AccessMutationResult::PairingCreated(credential))
+            }
+            Self::RevokePairingLink { .. } | Self::RevokeClient { .. } => {
+                let revoked = field("revoked")?
+                    .as_bool()
+                    .ok_or_else(|| "The environment's answer could not be read.".to_owned())?;
+                Ok(AccessMutationResult::Revoked(revoked))
+            }
+            Self::RevokeOtherClients => {
+                let count = field("revokedCount")?
+                    .as_u64()
+                    .ok_or_else(|| "The environment's answer could not be read.".to_owned())?;
+                Ok(AccessMutationResult::OtherClientsRevoked(count))
+            }
+        }
+    }
+}
+
+/// A one-time pairing credential. `Debug` never exposes the redeemable code.
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingCredential {
+    pub id: String,
+    pub credential: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    pub expires_at: String,
+}
+
+impl fmt::Debug for PairingCredential {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PairingCredential")
+            .field("id", &self.id)
+            .field("credential", &"<redacted>")
+            .field("label", &self.label)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccessMutationResult {
+    PairingCreated(PairingCredential),
+    Revoked(bool),
+    OtherClientsRevoked(u64),
+}
+
+/// The URL the web's `resolveDesktopPairingUrl` builds for an endpoint.
+pub fn pairing_url(base: &str, credential: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(base).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    url.set_path("/pair");
+    url.set_query(None);
+    url.set_fragment(Some(&format!("token={credential}")));
+    Some(url.to_string())
+}
+
+/// Loopback URLs would make another device dial itself, so they get code-only sharing.
+pub fn shareable_pairing_url(base: &str, credential: &str) -> Option<String> {
+    let url = reqwest::Url::parse(base).ok()?;
+    let host = url.host_str()?;
+    if host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+    {
+        return None;
+    }
+    pairing_url(base, credential)
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -269,10 +487,11 @@ impl AccessSnapshot {
         snapshot
     }
 
-    /// Applies one `AuthAccessStreamEvent`, including the incremental upserts.
-    pub fn apply_json(&mut self, value: Value) -> Result<(), String> {
+    /// Applies one `AuthAccessStreamEvent` and returns the ID of a removed pairing link.
+    pub fn apply_json(&mut self, value: Value) -> Result<Option<String>, String> {
         let event: AccessEvent = serde_json::from_value(value)
             .map_err(|_| "The access update could not be read.".to_owned())?;
+        let mut removed_link = None;
         match event {
             AccessEvent::Snapshot { payload } => {
                 *self = Self::from_wire(payload);
@@ -284,6 +503,7 @@ impl AccessSnapshot {
             }
             AccessEvent::PairingLinkRemoved { payload } => {
                 self.pairing_links.retain(|link| link.id != payload.id);
+                removed_link = Some(payload.id);
             }
             AccessEvent::ClientUpserted { payload } => {
                 let session = ClientSession::from_wire(payload);
@@ -297,7 +517,7 @@ impl AccessSnapshot {
             }
         }
         self.sort();
-        Ok(())
+        Ok(removed_link)
     }
 
     fn sort(&mut self) {
@@ -579,5 +799,118 @@ mod tests {
         let now = parse_timestamp("2026-01-01T00:05:00.000Z").unwrap();
         assert_eq!(session_age_label(&session, now), "Connected for 5m");
         assert_eq!(expires_label(&session.expires_at, now), "Expires in 55m");
+    }
+
+    #[test]
+    fn access_mutations_use_the_auth_http_contract_payloads() {
+        let create = AccessMutation::CreatePairing {
+            label: Some("Fixture iPad".to_owned()),
+            scopes: vec!["orchestration:read".to_owned(), "terminal:read".to_owned()],
+        };
+        assert_eq!(create.path(), "/api/auth/pairing-token");
+        assert_eq!(
+            create.payload(),
+            Some(json!({
+                "label": "Fixture iPad",
+                "scopes": ["orchestration:read", "terminal:read"],
+            }))
+        );
+
+        let without_label = AccessMutation::CreatePairing {
+            label: None,
+            scopes: vec!["access:read".to_owned()],
+        };
+        assert_eq!(
+            without_label.payload(),
+            Some(json!({"scopes": ["access:read"]}))
+        );
+
+        let revoke_link = AccessMutation::RevokePairingLink {
+            id: "link-1".into(),
+        };
+        assert_eq!(revoke_link.path(), "/api/auth/pairing-links/revoke");
+        assert_eq!(revoke_link.payload(), Some(json!({"id": "link-1"})));
+
+        let revoke_client = AccessMutation::RevokeClient {
+            session_id: "session-1".into(),
+        };
+        assert_eq!(revoke_client.path(), "/api/auth/clients/revoke");
+        assert_eq!(
+            revoke_client.payload(),
+            Some(json!({"sessionId": "session-1"}))
+        );
+
+        assert_eq!(
+            AccessMutation::RevokeOtherClients.path(),
+            "/api/auth/clients/revoke-others"
+        );
+        assert_eq!(AccessMutation::RevokeOtherClients.payload(), None);
+    }
+
+    #[test]
+    fn access_mutation_results_decode_and_redact_pairing_credentials() {
+        let mutation = AccessMutation::CreatePairing {
+            label: None,
+            scopes: vec!["access:read".to_owned()],
+        };
+        let result = mutation
+            .result(json!({
+                "id": "fixture-link",
+                "credential": "FIXTURE-CODE",
+                "expiresAt": "2099-01-01T00:00:00.000Z"
+            }))
+            .expect("pairing result");
+        let AccessMutationResult::PairingCreated(credential) = &result else {
+            panic!("expected pairing credential");
+        };
+        assert_eq!(credential.credential, "FIXTURE-CODE");
+        assert!(!format!("{result:?}").contains("FIXTURE-CODE"));
+
+        assert_eq!(
+            AccessMutation::RevokePairingLink { id: "l".into() }
+                .result(json!({"revoked": true}))
+                .expect("revoke result"),
+            AccessMutationResult::Revoked(true)
+        );
+        assert_eq!(
+            AccessMutation::RevokeOtherClients
+                .result(json!({"revokedCount": 2}))
+                .expect("revoke others result"),
+            AccessMutationResult::OtherClientsRevoked(2)
+        );
+    }
+
+    #[test]
+    fn pairing_links_are_shareable_only_when_another_device_can_reach_them() {
+        assert_eq!(
+            pairing_url("https://fixture.example/base?x=1", "FIXTURE-CODE").as_deref(),
+            Some("https://fixture.example/pair#token=FIXTURE-CODE")
+        );
+        assert_eq!(
+            shareable_pairing_url("https://fixture.example", "FIXTURE-CODE").as_deref(),
+            Some("https://fixture.example/pair#token=FIXTURE-CODE")
+        );
+        assert_eq!(
+            shareable_pairing_url("http://127.0.0.1:3773", "FIXTURE-CODE"),
+            None
+        );
+        assert_eq!(
+            shareable_pairing_url("http://localhost:3773", "FIXTURE-CODE"),
+            None
+        );
+    }
+
+    #[test]
+    fn terminal_scope_selection_keeps_read_with_operate() {
+        let both = vec!["terminal:read".to_owned(), "terminal:operate".to_owned()];
+        assert!(toggle_scope(&both, "terminal:read", false).is_empty());
+        assert_eq!(
+            toggle_scope(&[], "terminal:operate", true),
+            ["terminal:operate", "terminal:read"]
+        );
+        assert_eq!(
+            toggle_scope(&both, "terminal:operate", false),
+            ["terminal:read"]
+        );
     }
 }
