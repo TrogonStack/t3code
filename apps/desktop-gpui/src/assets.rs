@@ -399,6 +399,14 @@ const SOURCE_CONTROL_ICONS: &[(&str, &[u8])] = &[
         "source-control/jj.svg",
         include_bytes!("source-control-icons/jj.svg") as &[u8],
     ),
+    (
+        "source-control/tracker-linear.svg",
+        include_bytes!("source-control-icons/tracker-linear.svg") as &[u8],
+    ),
+    (
+        "source-control/tracker-jira.svg",
+        include_bytes!("source-control-icons/tracker-jira.svg") as &[u8],
+    ),
 ];
 
 /// The marks of the secret providers (`SecretProviderKindIcon`).

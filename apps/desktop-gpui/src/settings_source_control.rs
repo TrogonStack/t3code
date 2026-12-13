@@ -91,6 +91,11 @@ pub const SOURCE_CONTROL_ITEMS: &[SearchItem] = &[
         "Bitbucket accessToken email apiToken token credentials sign in",
     ),
     item(
+        "issue-trackers",
+        "Issue trackers",
+        "Linear Jira issues tracker team api key connect bind project",
+    ),
+    item(
         "source-control-writing-style",
         "Source control writing style",
         "repository conventions conventional commits custom instructions change descriptions request titles",
@@ -1377,7 +1382,11 @@ mod tests {
     }
 
     fn layers_of(field: Field, config: &SourceControlConfig) -> String {
-        layers(field, "Mac", false, None, config).last().unwrap().value.clone()
+        layers(field, "Mac", false, None, config)
+            .last()
+            .unwrap()
+            .value
+            .clone()
     }
 
     #[test]

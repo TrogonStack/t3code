@@ -977,6 +977,28 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.on_call(token, event, cx));
     }
 
+    pub fn set_issue_tracker_projects(
+        &mut self,
+        projects: crate::settings_scheduled_tasks::ProjectsByEnvironment,
+        cx: &mut Context<Self>,
+    ) {
+        self.source_control.update(cx, |panel, cx| {
+            panel.set_issue_tracker_projects(projects, cx)
+        });
+    }
+
+    pub fn set_issue_tracker_facts(
+        &mut self,
+        environment: String,
+        accounts: bool,
+        managed: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.source_control.update(cx, |panel, cx| {
+            panel.set_issue_tracker_facts(environment, accounts, managed, cx)
+        });
+    }
+
     pub fn set_threads_data(
         &mut self,
         config: crate::settings_source_control::SourceControlConfig,
@@ -1123,6 +1145,11 @@ impl SettingsDialog {
         });
         self.worktrees.update(cx, |panel, cx| {
             panel.set_environment_catalog(environment.clone(), Some(&catalog), cx)
+        });
+        let accounts = catalog.issue_tracker_accounts();
+        let managed = catalog.managed_issue_trackers_message();
+        self.source_control.update(cx, |panel, cx| {
+            panel.set_issue_tracker_facts(environment.clone(), accounts, managed, cx)
         });
         self.providers.update(cx, |panel, cx| {
             panel.set_environment_catalog(environment, catalog, cx)

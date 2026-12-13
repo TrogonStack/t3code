@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 mod hosts;
+mod trackers;
 
 /// `emerald-500` and `amber-500`, the `--success` and `--warning` tokens (index.css:1162-1165).
 const SUCCESS: u32 = 0x10b981;
@@ -87,11 +88,14 @@ pub struct SourceControlPanel {
     reveal_accounts: HashSet<String>,
     /// The open account select: host and highlighted row.
     account_menu: Option<(String, usize)>,
+    /// Standalone issue tracker accounts and project bindings, keyed by environment.
+    trackers: trackers::TrackerPanel,
     _subscriptions: Vec<Subscription>,
 }
 
 /// What the scope bar says about the environment the tab inspects.
 struct Ctx {
+    environment_id: Option<String>,
     in_project: bool,
     members: Vec<String>,
     label: String,
@@ -122,7 +126,10 @@ impl SourceControlPanel {
         });
         let hosts = hosts::HostForms::new(window, cx);
         let mut subscriptions = vec![
-            cx.observe(&scope, |_, _, cx| cx.notify()),
+            cx.observe(&scope, |this, _, cx| {
+                this.ensure_issue_trackers(cx);
+                cx.notify()
+            }),
             cx.subscribe_in(&custom, window, |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Blur) {
                     this.commit(Field::StyleInstructions, cx);
@@ -159,6 +166,7 @@ impl SourceControlPanel {
             checks: HashMap::new(),
             reveal_accounts: HashSet::new(),
             account_menu: None,
+            trackers: trackers::TrackerPanel::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -184,9 +192,32 @@ impl SourceControlPanel {
             changed = true;
         }
         self.ensure_scan(cx);
+        self.ensure_issue_trackers(cx);
         if changed {
             cx.notify();
         }
+    }
+
+    /// The projects of each environment, used by issue tracker bindings.
+    pub fn set_issue_tracker_projects(
+        &mut self,
+        projects: crate::settings_scheduled_tasks::ProjectsByEnvironment,
+        cx: &mut Context<Self>,
+    ) {
+        self.trackers.projects = projects;
+        cx.notify();
+    }
+
+    /// The tracker-account capability and managed-policy state of one environment.
+    pub fn set_issue_tracker_facts(
+        &mut self,
+        environment: String,
+        accounts: bool,
+        managed: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.trackers.set_facts(environment, accounts, managed);
+        cx.notify();
     }
 
     /// Closes menus and scans again, as the settings page opens.
@@ -197,14 +228,20 @@ impl SourceControlPanel {
         self.expanded.clear();
         self.reveal_accounts.clear();
         self.account_menu = None;
+        self.trackers.close_menu();
         self.requested = false;
         self.ensure_scan(cx);
+        self.ensure_issue_trackers(cx);
         cx.notify();
     }
 
     /// Closes an open menu; returns whether there was one, so Escape stops there.
     pub fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.account_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.trackers.close_menu() {
             cx.notify();
             return true;
         }
@@ -228,6 +265,7 @@ impl SourceControlPanel {
         if !self.requested && self.ctx(cx).connected {
             self.requested = true;
             self.scan(cx);
+            self.ensure_issue_trackers(cx);
         }
     }
 
@@ -252,6 +290,9 @@ impl SourceControlPanel {
 
     /// The outcome of a scan or of a write.
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        if self.on_tracker_call(token, event.clone(), cx) {
+            return;
+        }
         if self.checks.contains_key(&token) {
             self.checked(token, event, cx);
             return;
@@ -299,6 +340,7 @@ impl SourceControlPanel {
             .or(data.environments.first());
         let connected = data.environments.iter().filter(|e| e.connected).count();
         Ctx {
+            environment_id: environment.map(|environment| environment.id.clone()),
             in_project: matches!(resolved, Scope::Project(_)),
             members: search
                 .project
@@ -1475,6 +1517,9 @@ impl Render for SourceControlPanel {
             .child(self.repositories(&ctx, window, cx));
         for part in self.discovery(&ctx, window, cx) {
             page = page.child(part);
+        }
+        if let Some(trackers) = self.issue_tracker_section(&ctx, window, cx) {
+            page = page.child(trackers);
         }
         page.child(self.writing(&ctx, window, cx))
     }

@@ -486,6 +486,8 @@ struct EnvironmentCapabilities {
     project_worktree_cleanup: bool,
     #[serde(default, rename = "threadAutoSettlementScope")]
     thread_auto_settlement_scope: bool,
+    #[serde(default, rename = "issueTrackerAccounts")]
+    issue_tracker_accounts: bool,
 }
 
 #[derive(Deserialize)]
@@ -646,6 +648,10 @@ pub struct Catalog {
     thread_auto_settlement_scope: bool,
     /// `environment.capabilities.agentFeedback`.
     agent_feedback: bool,
+    /// `environment.capabilities.issueTrackerAccounts`.
+    issue_tracker_accounts: bool,
+    /// `managedPolicy.lockedSettings` names a tracker-account setting.
+    managed_issue_trackers: bool,
     pub managed_policy: Option<ManagedPolicy>,
     fast_worktree_checkout_supported: bool,
     /// The Maintenance tab's environment-wide settings, project overrides and policy.
@@ -1327,6 +1333,9 @@ impl Catalog {
             environment,
             managed_policy,
         } = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        let managed_issue_trackers = managed_policy.as_ref().is_some_and(|policy| {
+            policy.locks("issueTrackers") || policy.locks("issueTrackerAccounts")
+        });
         secrets.managed_policy = managed_policy.clone();
         Ok(Self {
             providers,
@@ -1368,6 +1377,10 @@ impl Catalog {
             agent_feedback: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.agent_feedback),
+            issue_tracker_accounts: environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.issue_tracker_accounts),
+            managed_issue_trackers,
             max_file_upload_bytes: environment
                 .and_then(|environment| environment.capabilities.file_attachments)
                 .map(|files| files.max_upload_bytes),
@@ -1468,6 +1481,29 @@ impl Catalog {
     /// Whether the Auto-settle Keep threads with a PR control can use its scope setting.
     pub fn thread_auto_settlement_scope(&self) -> bool {
         self.thread_auto_settlement_scope
+    }
+
+    /// Whether the attached environment keeps more than one account per tracker.
+    pub fn issue_tracker_accounts(&self) -> bool {
+        self.issue_tracker_accounts
+    }
+
+    /// Whether managed policy names an issue-tracker setting.
+    pub fn managed_issue_trackers(&self) -> bool {
+        self.managed_issue_trackers
+    }
+
+    /// The explanation for issue-tracker controls locked by managed policy.
+    pub fn managed_issue_trackers_message(&self) -> Option<String> {
+        if !self.managed_issue_trackers() {
+            return None;
+        }
+        Some(
+            self.managed_policy
+                .as_ref()
+                .map(|policy| policy.managed_message())
+                .unwrap_or_else(|| "This setting is managed by your organization.".to_owned()),
+        )
     }
 
     /// The attached environment's secret providers.
