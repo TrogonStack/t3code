@@ -48,6 +48,8 @@ pub(in crate::ui::settings) struct SecretField {
     menu: Option<usize>,
     trigger: FocusHandle,
     check: Check,
+    check_supported: bool,
+    check_allowed: bool,
     disabled: bool,
     /// A plain literal: no source select and a visible value.
     plain: bool,
@@ -161,6 +163,8 @@ impl SecretField {
             menu: None,
             trigger: cx.focus_handle().tab_stop(true),
             check: Check::Idle,
+            check_supported: true,
+            check_allowed: true,
             disabled: false,
             plain: false,
             mono: false,
@@ -181,6 +185,7 @@ impl SecretField {
     ) {
         if self.sources != sources {
             self.sources = sources.to_vec();
+            self.menu = None;
             cx.notify();
         }
     }
@@ -188,6 +193,10 @@ impl SecretField {
     pub(in crate::ui::settings) fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled != disabled {
             self.disabled = disabled;
+            if disabled {
+                self.menu = None;
+                self.check = Check::Idle;
+            }
             cx.notify();
         }
     }
@@ -195,6 +204,37 @@ impl SecretField {
     pub(in crate::ui::settings) fn set_check(&mut self, check: Check, cx: &mut Context<Self>) {
         self.check = check;
         cx.notify();
+    }
+
+    pub(super) fn set_check_access(
+        &mut self,
+        supported: bool,
+        allowed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if (self.check_supported, self.check_allowed) != (supported, allowed) {
+            self.check_supported = supported;
+            self.check_allowed = allowed;
+            self.set_check(Check::Idle, cx);
+        }
+    }
+
+    pub(super) fn settle_check(
+        &mut self,
+        provider: &str,
+        reference: &str,
+        outcome: Check,
+        cx: &mut Context<Self>,
+    ) {
+        if self.check == Check::Checking
+            && self.provider.as_deref() == Some(provider)
+            && self
+                .committed
+                .as_ref()
+                .is_some_and(|(p, r)| p == provider && r == reference)
+        {
+            self.set_check(outcome, cx);
+        }
     }
 
     /// A plain literal shows its text and offers no source; a sensitive one masks it.
@@ -421,6 +461,9 @@ impl SecretField {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
         let count = self.sources.len() + 1;
         match (event.keystroke.key.as_str(), self.menu) {
             ("enter" | "space" | "down" | "up", None) => {
@@ -500,8 +543,10 @@ impl SecretField {
         } else {
             theme.background
         };
+        let source_id = SharedString::from(format!("{}-source", self.id));
         let trigger = h_flex()
-            .id(SharedString::from(format!("{}-source", self.id)))
+            .id(source_id.clone())
+            .debug_selector(move || source_id.to_string())
             .track_focus(&self.trigger)
             .min_h(px(28.))
             .items_center()
@@ -596,14 +641,19 @@ impl SecretField {
     }
 
     fn check_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.check_supported {
+            return None;
+        }
         let (provider, reference) = self.committed.clone()?;
         if self.provider.as_ref() != Some(&provider) {
             return None;
         }
         let theme = Tokens::of(cx);
         let view = cx.entity();
-        let enabled = self.check != Check::Checking;
+        let can_check = !self.disabled && self.check_allowed;
+        let enabled = can_check && self.check != Check::Checking;
         let tip = match &self.check {
+            _ if !can_check => "You cannot check secrets on this environment".to_owned(),
             Check::Idle => "Check that the secret resolves".to_owned(),
             Check::Checking => "Checking the secret".to_owned(),
             Check::Resolved => "Secret resolved".to_owned(),
@@ -624,15 +674,12 @@ impl SecretField {
                 .text_color(theme.muted_foreground)
                 .into_any_element(),
         };
-        let button = icon_button(
-            SharedString::from(format!("{}-check", self.id)),
-            Variant::GhostMuted,
-            enabled,
-            cx,
-        )
-        .size(px(20.))
-        .tooltip(tooltip(tip))
-        .child(glyph);
+        let check_id = SharedString::from(format!("{}-check", self.id));
+        let button = icon_button(check_id.clone(), Variant::GhostMuted, enabled, cx)
+            .debug_selector(move || check_id.to_string())
+            .size(px(20.))
+            .tooltip(tooltip(tip))
+            .child(glyph);
         Some(if enabled {
             button
                 .on_click(move |_, _, cx| {

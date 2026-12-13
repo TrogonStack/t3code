@@ -47,6 +47,12 @@ struct Row {
     _subscriptions: Vec<Subscription>,
 }
 
+struct VariableCheck {
+    row: u64,
+    provider: String,
+    reference: String,
+}
+
 /// A driver's dedicated Setup environment field, kept out of the generic Variables list.
 struct SetupField {
     spec: model::EnvironmentField,
@@ -128,6 +134,7 @@ pub struct ProvidersPanel {
     settings: Value,
     instances: Vec<InstanceRow>,
     sources: Vec<SecretSource>,
+    secret_check_supported: bool,
     /// The newest server snapshot, applied once the in-flight writes settle.
     deferred: Option<(Config, Vec<InstanceRow>, Vec<SecretSource>)>,
     selected: Option<String>,
@@ -143,7 +150,7 @@ pub struct ProvidersPanel {
     /// ACP browser-auth consent in flight, by token, with the instance it authenticates.
     auths: HashMap<u64, PendingUrlAuth>,
     /// Secret checks in flight, with the row that asked.
-    checks: HashMap<u64, u64>,
+    checks: HashMap<u64, VariableCheck>,
     next_token: u64,
     next_row: u64,
     rows: Vec<Row>,
@@ -236,6 +243,7 @@ impl ProvidersPanel {
             settings: Value::Null,
             instances: Vec::new(),
             sources: Vec::new(),
+            secret_check_supported: false,
             deferred: None,
             selected: None,
             pending: HashMap::new(),
@@ -305,6 +313,12 @@ impl ProvidersPanel {
     ) {
         self.extras.set_restricted(config.providers_restricted);
         self.extras.set_agents(pickers, cx);
+        if self.secret_check_supported != config.check_supported {
+            self.secret_check_supported = config.check_supported;
+            self.checks.clear();
+            self.config_checks.clear();
+            cx.notify();
+        }
         if self.managed_policy != config.managed_policy {
             self.managed_policy = config.managed_policy.clone();
             cx.notify();
@@ -464,6 +478,8 @@ impl ProvidersPanel {
             _ => false,
         };
         self.scope_key = next;
+        self.checks.clear();
+        self.config_checks.clear();
         self.linked_reads
             .retain(|_, read| Some(&read.scope) == self.scope_key.as_ref());
         self.linked_refreshing
@@ -1181,7 +1197,10 @@ impl ProvidersPanel {
             cx.notify();
             return;
         }
-        if let Some(row) = self.checks.remove(&token) {
+        if self.checks.contains_key(&token) && matches!(event, CallEvent::Progress(_)) {
+            return;
+        }
+        if let Some(check) = self.checks.remove(&token) {
             let state = match event {
                 CallEvent::Done(value) if value["_tag"] == "Resolved" => Check::Resolved,
                 CallEvent::Done(value) => Check::Failed(
@@ -1193,8 +1212,12 @@ impl ProvidersPanel {
                 CallEvent::Failed(message) => Check::Failed(message),
                 CallEvent::Progress(_) => return,
             };
-            if let Some(row) = self.rows.iter().find(|r| r.id == row) {
-                row.field.update(cx, |field, cx| field.set_check(state, cx));
+            if self.can_check_secret_source(cx)
+                && let Some(row) = self.rows.iter().find(|r| r.id == check.row)
+            {
+                row.field.update(cx, |field, cx| {
+                    field.settle_check(&check.provider, &check.reference, state, cx);
+                });
             }
             return;
         }
@@ -1441,13 +1464,21 @@ impl ProvidersPanel {
     }
 
     fn check(&mut self, row: u64, provider: &str, reference: &str, cx: &mut Context<Self>) {
-        if !self.scope_allows_write("primary", cx) {
+        if !self.can_check_secret_source(cx) {
             return;
         }
+        self.checks.retain(|_, pending| pending.row != row);
         let payload = crate::secret_source::check_payload(provider, reference);
         match self.send(Call::CheckSecretSource, payload) {
             Some(token) => {
-                self.checks.insert(token, row);
+                self.checks.insert(
+                    token,
+                    VariableCheck {
+                        row,
+                        provider: provider.to_owned(),
+                        reference: reference.to_owned(),
+                    },
+                );
             }
             None => {
                 if let Some(row) = self.rows.iter().find(|r| r.id == row) {
@@ -1457,6 +1488,27 @@ impl ProvidersPanel {
                 }
             }
         }
+    }
+
+    fn can_check_secret_source(&self, cx: &App) -> bool {
+        self.secret_check_supported
+            && self.scope_allows_write("primary", cx)
+            && self
+                .scope
+                .read(cx)
+                .data()
+                .environments
+                .iter()
+                .any(|environment| {
+                    environment.id == "primary"
+                        && environment.connected
+                        && environment
+                            .permission
+                            .grants(ScopeRequirement::ProvidersManage)
+                        && environment
+                            .permission
+                            .grants(ScopeRequirement::SettingsWrite)
+                })
     }
 
     /// Loads the selected instance's variables when it changed, or the stored ones differ from
@@ -1768,7 +1820,7 @@ impl ProvidersPanel {
         reference: &str,
         cx: &mut Context<Self>,
     ) {
-        if !self.scope_allows_write("primary", cx) {
+        if !self.can_check_secret_source(cx) {
             return;
         }
         let payload = crate::secret_source::check_payload(provider, reference);
@@ -2333,14 +2385,13 @@ impl ProvidersPanel {
                 button.into_any_element()
             }
         });
-        let select = row
-            .field
-            .read(cx)
-            .has_source()
-            .then(|| row.field.update(cx, |field, cx| field.select(cx)));
-        let value = row
-            .field
-            .update(cx, |field, cx| field.value_element(lock, window, cx));
+        let can_check = self.can_check_secret_source(cx);
+        let (select, value) = row.field.update(cx, |field, cx| {
+            field.set_disabled(!editable, cx);
+            field.set_check_access(self.secret_check_supported, can_check, cx);
+            let select = field.has_source().then(|| field.select(cx));
+            (select, field.value_element(lock, window, cx))
+        });
         v_flex()
             .gap_2()
             .p_2()
@@ -2831,6 +2882,11 @@ impl ProvidersPanel {
                 });
                 let control = setup.field.update(cx, |field, cx| {
                     field.set_disabled(disabled, cx);
+                    field.set_check_access(
+                        self.secret_check_supported,
+                        self.can_check_secret_source(cx),
+                        cx,
+                    );
                     field.value_element(clear, window, cx)
                 });
                 let mut description = v_flex().gap_1().child(setup.spec.description);
@@ -3010,6 +3066,11 @@ impl ProvidersPanel {
                 });
                 field.update(cx, |field, cx| {
                     field.set_disabled(disabled, cx);
+                    field.set_check_access(
+                        self.secret_check_supported,
+                        self.can_check_secret_source(cx),
+                        cx,
+                    );
                     field.value_element(clear, window, cx)
                 })
             } else if spec.control == model::Control::Select {
@@ -3810,6 +3871,106 @@ mod tests {
                 .map(|scope| scope.as_str().to_owned())
                 .collect(),
         ))
+    }
+
+    #[gpui::test]
+    fn variable_secret_checks_follow_capability_permission_and_current_reference(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let granted = permissions(&[
+            ScopeRequirement::SettingsWrite,
+            ScopeRequirement::ProvidersManage,
+        ]);
+        let (panel, calls, cx) = open(cx, scope(granted));
+        cx.update(|window, cx| {
+            window.resize(gpui::size(px(800.), px(1400.)));
+            panel.update(cx, |panel, cx| panel.set_container(720., cx));
+        });
+        let apply_config = |supported, cx: &mut VisualTestContext| {
+            let catalog = Catalog::decode(json!({
+                "providers": [provider("codex", "codex", "Codex", Value::Null)],
+                "environment": {"capabilities": {"secretSourceCheck": supported}},
+                "secretReferences": true,
+                "settings": {
+                    "secretProviders": {"archive": {"kind": "openbao", "label": "Fixture vault"}},
+                    "providerInstances": {"codex": {"driver": "codex", "environment": [{
+                        "name": "BUILD_CREDENTIAL",
+                        "value": "",
+                        "secret": {"provider": "archive", "reference": "fixture/build#key"},
+                        "sensitive": true,
+                    }]}}
+                }
+            }))
+            .expect("provider config");
+            cx.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.set_data(
+                        catalog.secrets().clone(),
+                        catalog.instance_rows(),
+                        catalog.source_control().secret_sources().to_vec(),
+                        (Vec::new(), Vec::new()),
+                        cx,
+                    );
+                });
+            });
+            draw(cx);
+        };
+        const CHECK: &str = "provider-var-0-check";
+        apply_config(false, cx);
+        assert!(cx.debug_bounds("provider-var-0-source").is_some());
+        assert!(cx.debug_bounds(CHECK).is_none());
+
+        apply_config(true, cx);
+        click(cx, CHECK);
+        let (old, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::CheckSecretSource);
+        assert_eq!(
+            payload,
+            json!({"source": {"provider": "archive", "reference": "fixture/build#key"}})
+        );
+
+        cx.update(|window, cx| {
+            panel.read(cx).rows[0]
+                .field
+                .clone()
+                .update(cx, |field, cx| {
+                    field.show(
+                        Some(("archive".into(), "fixture/deploy#key".into())),
+                        false,
+                        "",
+                        window,
+                        cx,
+                    );
+                });
+        });
+        click(cx, CHECK);
+        let (current, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::CheckSecretSource);
+        assert_eq!(payload["source"]["reference"], "fixture/deploy#key");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(old, CallEvent::Done(json!({"_tag": "Resolved"})), cx);
+            });
+        });
+        click(cx, CHECK);
+        assert!(calls.try_recv().is_err());
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(current, CallEvent::Done(json!({"_tag": "Resolved"})), cx);
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_environment_permission(
+                        "primary",
+                        PermissionState::granted(ScopeRequirement::ProvidersManage),
+                        cx,
+                    );
+                });
+            });
+        });
+        draw(cx);
+        let check = cx.update(|_, cx| format!("provider-var-{}-check", panel.read(cx).rows[0].id));
+        click(cx, Box::leak(check.into_boxed_str()));
+        assert!(calls.try_recv().is_err());
     }
 
     fn scope_data(environments: Vec<Environment>) -> ScopeData {

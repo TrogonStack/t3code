@@ -1298,6 +1298,10 @@ impl Catalog {
         let mut secrets = crate::settings_secrets::Config {
             settings: value["settings"].clone(),
             manageable: value["secretProviderSettings"].as_bool() == Some(true),
+            check_supported: value
+                .pointer("/environment/capabilities/secretSourceCheck")
+                .and_then(Value::as_bool)
+                == Some(true),
             providers_restricted: !value["managedPolicy"]["limits"]["providers"]["allowedDrivers"]
                 .is_null(),
             managed_policy: None,
