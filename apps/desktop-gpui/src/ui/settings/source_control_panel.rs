@@ -6,21 +6,24 @@
 
 use super::components::{
     HoverHandler, KeyHandler, Menu, PickHandler, SelectTrigger, Toggle, disclosure, group,
-    reset_button_labeled, section, section_with_action, select_menu, switch,
+    reset_button_labeled, scoped_switch, section, section_with_action, select_menu, switch,
 };
 use super::devices_panel::widgets::{Variant, button, icon_button, note, spinner, warning};
+use super::model_chips::{ChipCtx, ChipHost, Chips, Slot};
 use super::scope_inheritance::{Marker, marker_row_with};
 use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
-use crate::settings_labs::{Scope, resolve};
+use crate::permissions::ScopeRequirement;
+use crate::providers::{Catalog, Pick as ModelChoice, PickerInstance};
+use crate::settings_labs::{Scope, ScopeSearch, resolve};
 use crate::settings_source_control::{
     self as sc, Badge, Discovery, Dot, Field, Item, MERGE_METHODS, STYLE_MODES,
     SourceControlConfig, Span,
 };
 use crate::status::CallEvent;
-use gpui::{FocusHandle, KeyDownEvent, Subscription};
+use gpui::{FocusHandle, KeyDownEvent, SharedString, Subscription};
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -28,6 +31,23 @@ use std::rc::Rc;
 
 mod hosts;
 mod trackers;
+
+/// One environment's slice of the scope, with the project ids it writes when the scope is a
+/// project group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopeTarget {
+    environment: String,
+    members: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct PendingWrite {
+    environment: String,
+    previous: SourceControlConfig,
+    generation: u64,
+    /// A settings snapshot that arrived while the write was in flight.
+    confirmed: Option<SourceControlConfig>,
+}
 
 /// `emerald-500` and `amber-500`, the `--success` and `--warning` tokens (index.css:1162-1165).
 const SUCCESS: u32 = 0x10b981;
@@ -63,12 +83,28 @@ pub struct SourceControlPanel {
     wide: bool,
     config: SourceControlConfig,
     projects: crate::settings_devices::ProjectIds,
+    /// Each linked environment's settings, read through its own connection.
+    configs: HashMap<String, SourceControlConfig>,
+    /// Every environment's project ids, keyed by scope environment id.
+    environment_projects: crate::settings_scheduled_tasks::ProjectsByEnvironment,
+    /// Provider catalogs by scope environment id, for the model pickers.
+    catalogs: HashMap<String, Catalog>,
+    /// The primary environment's text targets, including configured text generators.
+    text_targets: Vec<PickerInstance>,
+    /// `GetConfig` requests in flight, by token and environment.
+    config_requests: HashMap<u64, String>,
+    /// Linked environments whose config this panel already asked for.
+    config_attempted: HashSet<String>,
+    /// Bumped whenever an environment's config is replaced, so a late write response cannot
+    /// roll back a newer snapshot.
+    generations: HashMap<String, u64>,
+    chips: Chips,
     discovery: Option<Discovery>,
     scan_error: Option<String>,
     scan_token: Option<u64>,
     requested: bool,
     /// Settings writes in flight, with the config to fall back to.
-    pending: HashMap<u64, SourceControlConfig>,
+    pending: HashMap<u64, PendingWrite>,
     next_token: u64,
     menu: Option<(Pick, usize)>,
     triggers: [FocusHandle; 2],
@@ -77,6 +113,15 @@ pub struct SourceControlPanel {
     revealed: HashSet<usize>,
     custom: Entity<TextareaState>,
     review: Entity<TextareaState>,
+    review_mixed: Entity<TextareaState>,
+    all_instructions: Entity<TextareaState>,
+    editing_all: bool,
+    instruction_drafts: [Option<(ScopeSearch, String)>; 2],
+    all_instructions_edited: bool,
+    /// The trigger label and visibility the source control model rows ask the shared chips for.
+    chip_label: Option<SharedString>,
+    chip_preserves_current: bool,
+    chip_shows_traits: bool,
     /// Providers whose details are open.
     expanded: HashSet<String>,
     hosts: hosts::HostForms,
@@ -98,6 +143,10 @@ struct Ctx {
     environment_id: Option<String>,
     in_project: bool,
     members: Vec<String>,
+    /// The environment the representative row reads its settings from.
+    environment: Option<String>,
+    /// Every connected environment the scope writes, with its own project ids.
+    targets: Vec<ScopeTarget>,
     label: String,
     machine: crate::projects::MachineKind,
     connected: bool,
@@ -114,7 +163,9 @@ impl SourceControlPanel {
     ) -> Self {
         let custom = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Keep titles concise. Use short bullet points in descriptions.")
+                .placeholder(
+                    "Keep commit subjects under 60 characters. Keep pull request descriptions short and plain.",
+                )
                 .auto_grow(4, 4)
         });
         let review = cx.new(|cx| {
@@ -124,22 +175,55 @@ impl SourceControlPanel {
                 )
                 .auto_grow(4, 4)
         });
+        let review_mixed = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Mixed. Enter instructions to apply to all selected targets.")
+                .auto_grow(4, 4)
+        });
+        let all_instructions = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Write the instructions each selected environment should use.")
+                .auto_grow(4, 4)
+        });
+        let (chips, _) = Chips::new(window, cx);
         let hosts = hosts::HostForms::new(window, cx);
         let mut subscriptions = vec![
             cx.observe(&scope, |this, _, cx| {
+                this.sync_scope(cx);
                 this.ensure_issue_trackers(cx);
-                cx.notify()
+                cx.notify();
             }),
-            cx.subscribe_in(&custom, window, |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Blur) {
-                    this.commit(Field::StyleInstructions, cx);
-                }
-            }),
-            cx.subscribe_in(&review, window, |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Blur) {
-                    this.commit(Field::ReviewInstructions, cx);
-                }
-            }),
+            cx.subscribe_in(
+                &custom,
+                window,
+                |this, input, event: &InputEvent, window, cx| {
+                    this.instruction_event(Field::StyleInstructions, input, event, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &review,
+                window,
+                |this, input, event: &InputEvent, window, cx| {
+                    this.instruction_event(Field::ReviewInstructions, input, event, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &review_mixed,
+                window,
+                |this, input, event: &InputEvent, window, cx| {
+                    this.instruction_event(Field::ReviewInstructions, input, event, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &all_instructions,
+                window,
+                |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.all_instructions_edited = true;
+                        cx.notify();
+                    }
+                },
+            ),
         ];
         subscriptions.extend(hosts.subscribe(window, cx));
         Self {
@@ -148,6 +232,14 @@ impl SourceControlPanel {
             wide: true,
             config: SourceControlConfig::default(),
             projects: crate::settings_devices::ProjectIds::new(),
+            configs: HashMap::new(),
+            environment_projects: Default::default(),
+            catalogs: HashMap::new(),
+            text_targets: Vec::new(),
+            config_requests: HashMap::new(),
+            config_attempted: HashSet::new(),
+            generations: HashMap::new(),
+            chips,
             discovery: None,
             scan_error: None,
             scan_token: None,
@@ -160,6 +252,14 @@ impl SourceControlPanel {
             revealed: HashSet::new(),
             custom,
             review,
+            review_mixed,
+            all_instructions,
+            editing_all: false,
+            instruction_drafts: [None, None],
+            all_instructions_edited: false,
+            chip_label: None,
+            chip_preserves_current: true,
+            chip_shows_traits: true,
             expanded: HashSet::new(),
             hosts,
             host_writes: HashSet::new(),
@@ -187,10 +287,7 @@ impl SourceControlPanel {
     ) {
         let mut changed = self.projects != projects;
         self.projects = projects;
-        if self.pending.is_empty() && self.config != config {
-            self.config = config;
-            changed = true;
-        }
+        changed |= self.accept_config("primary", config, cx);
         self.ensure_scan(cx);
         self.ensure_issue_trackers(cx);
         if changed {
@@ -198,14 +295,18 @@ impl SourceControlPanel {
         }
     }
 
-    /// The projects of each environment, used by issue tracker bindings.
-    pub fn set_issue_tracker_projects(
+    /// Every environment's project ids, so a project group writes each checkout in its own
+    /// environment with that environment's ids.
+    pub fn set_environment_projects(
         &mut self,
         projects: crate::settings_scheduled_tasks::ProjectsByEnvironment,
         cx: &mut Context<Self>,
     ) {
-        self.trackers.projects = projects;
-        cx.notify();
+        if self.environment_projects != projects {
+            self.trackers.projects = projects.clone();
+            self.environment_projects = projects;
+            cx.notify();
+        }
     }
 
     /// The tracker-account capability and managed-policy state of one environment.
@@ -220,16 +321,662 @@ impl SourceControlPanel {
         cx.notify();
     }
 
+    /// The attached environment's provider catalog, for the model rows.
+    pub fn set_catalog(&mut self, catalog: Option<Catalog>, cx: &mut Context<Self>) {
+        let mut changed = false;
+        match catalog {
+            Some(catalog) => {
+                let config = catalog.source_control().clone();
+                if self.catalogs.get("primary") != Some(&catalog) {
+                    self.catalogs.insert("primary".to_owned(), catalog);
+                    changed = true;
+                }
+                changed |= self.accept_config("primary", config, cx);
+            }
+            None => changed |= self.catalogs.remove("primary").is_some(),
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn set_text_targets(&mut self, targets: Vec<PickerInstance>, cx: &mut Context<Self>) {
+        if self.text_targets != targets {
+            self.text_targets = targets;
+            cx.notify();
+        }
+    }
+
+    /// A linked environment's catalog and settings, delivered through its own connection.
+    pub fn set_environment_catalog(
+        &mut self,
+        environment: String,
+        catalog: Catalog,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_read_config(&environment, cx) {
+            return;
+        }
+        let config = catalog.source_control().clone();
+        let mut changed = self.catalogs.get(&environment) != Some(&catalog);
+        self.catalogs.insert(environment.clone(), catalog);
+        changed |= self.accept_config(&environment, config, cx);
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn set_linked_config(
+        &mut self,
+        environment: String,
+        config: SourceControlConfig,
+        cx: &mut Context<Self>,
+    ) {
+        if self.accept_config(&environment, config, cx) {
+            cx.notify();
+        }
+    }
+
+    fn config_for(&self, environment: &str) -> Option<&SourceControlConfig> {
+        if environment == "primary" {
+            Some(&self.config)
+        } else {
+            self.configs.get(environment)
+        }
+    }
+
+    fn config_for_mut(&mut self, environment: &str) -> Option<&mut SourceControlConfig> {
+        if environment == "primary" {
+            Some(&mut self.config)
+        } else {
+            self.configs.get_mut(environment)
+        }
+    }
+
+    fn can_read_config(&self, environment: &str, cx: &App) -> bool {
+        environment == "primary"
+            || self
+                .scope
+                .read(cx)
+                .data()
+                .environments
+                .iter()
+                .any(|candidate| {
+                    candidate.id == environment
+                        && candidate.connected
+                        && candidate
+                            .permission
+                            .grants(ScopeRequirement::OrchestrationRead)
+                })
+    }
+
+    /// Takes a settings snapshot for one environment. A snapshot that arrives while a write is
+    /// in flight is kept for when that write settles; a stale read cannot replace a newer one.
+    fn accept_config(&mut self, environment: &str, config: SourceControlConfig, cx: &App) -> bool {
+        if !self.can_read_config(environment, cx) {
+            return false;
+        }
+        self.config_requests
+            .retain(|_, pending| pending != environment);
+        if let Some(pending) = self
+            .pending
+            .values_mut()
+            .find(|pending| pending.environment == environment)
+        {
+            if pending.confirmed.as_ref() != Some(&config) {
+                pending.confirmed = Some(config);
+            }
+            return false;
+        }
+        let current = if environment == "primary" {
+            Some(&mut self.config)
+        } else {
+            Some(self.configs.entry(environment.to_owned()).or_default())
+        };
+        let Some(current) = current else {
+            return false;
+        };
+        if *current == config {
+            return false;
+        }
+        *current = config;
+        *self.generations.entry(environment.to_owned()).or_default() += 1;
+        true
+    }
+
+    fn bump_generation(&mut self, environment: &str) {
+        *self.generations.entry(environment.to_owned()).or_default() += 1;
+    }
+
+    fn generation(&self, environment: &str) -> u64 {
+        self.generations
+            .get(environment)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Reads a linked environment's settings through its own connection when it enters scope.
+    fn sync_scope(&mut self, cx: &mut Context<Self>) {
+        let data = self.scope.read(cx).data().clone();
+        let can_read = |id: &str| {
+            data.environments.iter().any(|environment| {
+                environment.id == id
+                    && environment.connected
+                    && environment
+                        .permission
+                        .grants(ScopeRequirement::OrchestrationRead)
+            })
+        };
+        self.configs.retain(|id, _| can_read(id));
+        self.catalogs
+            .retain(|id, _| id == "primary" || can_read(id));
+        self.config_attempted.retain(|id| can_read(id));
+        self.config_requests.retain(|_, id| can_read(id));
+        self.pending.retain(|_, pending| {
+            pending.environment == "primary" || can_read(&pending.environment)
+        });
+        for environment in self.selected_environment_ids(cx) {
+            if environment == "primary"
+                || self.configs.contains_key(&environment)
+                || self.config_attempted.contains(&environment)
+                || self.config_requests.values().any(|id| id == &environment)
+                || !can_read(&environment)
+            {
+                continue;
+            }
+            let Some(sender) = self.sender_for(&environment) else {
+                continue;
+            };
+            let token = self.next_token;
+            self.next_token += 1;
+            let action = Action::Call {
+                token,
+                call: Call::GetConfig,
+                payload: json!({}),
+            };
+            if sender.try_send(action).is_ok() {
+                self.config_attempted.insert(environment.clone());
+                self.config_requests.insert(token, environment);
+            }
+        }
+    }
+
+    fn selected_environment_ids(&self, cx: &App) -> Vec<String> {
+        let scope = self.scope.read(cx);
+        match resolve(scope.search(), scope.data()) {
+            Scope::All => scope
+                .data()
+                .environments
+                .iter()
+                .map(|environment| environment.id.clone())
+                .collect(),
+            Scope::Environment(id) => vec![id],
+            Scope::Project(ids) => ids,
+            Scope::Unavailable(_) => Vec::new(),
+        }
+    }
+
+    fn sender_for(&self, environment: &str) -> Option<ActionSender> {
+        if environment == "primary" {
+            Some(self.actions.clone())
+        } else {
+            crate::environments::sender(environment)
+        }
+    }
+
+    fn member_ids_for(&self, environment: &str, project: &str) -> Vec<String> {
+        if environment == "primary" {
+            self.projects.get(project).cloned().unwrap_or_default()
+        } else {
+            self.environment_projects
+                .get(environment)
+                .and_then(|projects| projects.get(project))
+                .cloned()
+                .unwrap_or_default()
+        }
+    }
+
+    /// Every connected environment the scope writes, with that environment's own project ids.
+    fn scope_targets(&self, cx: &App) -> Vec<ScopeTarget> {
+        let scope = self.scope.read(cx);
+        let (search, data) = (scope.search(), scope.data());
+        let resolved = resolve(search, data);
+        let ids = match &resolved {
+            Scope::All => data
+                .environments
+                .iter()
+                .map(|environment| environment.id.clone())
+                .collect(),
+            Scope::Environment(id) => vec![id.clone()],
+            Scope::Project(ids) => ids.clone(),
+            Scope::Unavailable(_) => Vec::new(),
+        };
+        let mut targets = Vec::new();
+        for environment in ids {
+            let Some(entry) = data
+                .environments
+                .iter()
+                .find(|entry| entry.id == environment)
+            else {
+                continue;
+            };
+            if !entry.connected || self.config_for(&environment).is_none() {
+                continue;
+            }
+            let members = match &resolved {
+                Scope::Project(_) => {
+                    self.member_ids_for(&environment, search.project.as_deref().unwrap_or_default())
+                }
+                _ => Vec::new(),
+            };
+            if matches!(resolved, Scope::Project(_)) && members.is_empty() {
+                continue;
+            }
+            targets.push(ScopeTarget {
+                environment,
+                members,
+            });
+        }
+        targets
+    }
+
+    fn representative_target_from<'a>(
+        &self,
+        targets: &'a [ScopeTarget],
+    ) -> Option<&'a ScopeTarget> {
+        targets
+            .iter()
+            .find(|target| target.environment == "primary")
+            .or_else(|| targets.first())
+    }
+
+    fn representative_target<'a>(&self, ctx: &'a Ctx) -> Option<&'a ScopeTarget> {
+        self.representative_target_from(&ctx.targets)
+    }
+
+    fn target_value(&self, field: Field, target: &ScopeTarget, in_project: bool) -> Value {
+        self.config_for(&target.environment)
+            .map(|config| config.effective(field, &target.members, in_project))
+            .unwrap_or_else(|| field.default_value())
+    }
+
+    fn value(&self, field: Field, ctx: &Ctx) -> Value {
+        self.representative_target(ctx).map_or_else(
+            || field.default_value(),
+            |target| self.target_value(field, target, ctx.in_project),
+        )
+    }
+
+    fn text(&self, field: Field, ctx: &Ctx) -> String {
+        self.value(field, ctx)
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    fn mixed_fields(&self, fields: &[Field], ctx: &Ctx) -> bool {
+        let mut values = ctx.targets.iter().map(|target| {
+            fields
+                .iter()
+                .map(|field| self.target_value(*field, target, ctx.in_project))
+                .collect::<Vec<_>>()
+        });
+        let Some(first) = values.next() else {
+            return false;
+        };
+        values.any(|value| value != first)
+    }
+
+    fn mixed(&self, field: Field, ctx: &Ctx) -> bool {
+        self.mixed_fields(std::slice::from_ref(&field), ctx)
+    }
+
+    fn write_targets(
+        &self,
+        fields: &[Field],
+        ctx: &Ctx,
+        cx: &App,
+    ) -> Result<Vec<ScopeTarget>, String> {
+        let scope = self.scope.read(cx);
+        let resolved = resolve(scope.search(), scope.data());
+        if let Scope::Unavailable(message) = &resolved {
+            return Err((*message).to_owned());
+        }
+        if ctx.in_project && fields.iter().any(|field| !field.project_scoped()) {
+            return Err("Environment-wide setting. Select an environment to change it.".to_owned());
+        }
+        if matches!(resolved, Scope::Environment(_))
+            && !scope
+                .data()
+                .environments
+                .iter()
+                .find(|environment| Some(&environment.id) == ctx.environment.as_ref())
+                .is_some_and(|environment| environment.connected)
+        {
+            return Err("Reconnect the selected environment to change this setting.".to_owned());
+        }
+        if ctx.targets.is_empty() {
+            return Err(if ctx.in_project {
+                "Connect the selected checkouts, or update their environments, to save a project override."
+                    .to_owned()
+            } else {
+                "Reconnect the selected environment to change this setting.".to_owned()
+            });
+        }
+        let mut data = scope.data().clone();
+        for environment in &mut data.environments {
+            environment.writable = environment.connected
+                && (environment.id == "primary"
+                    || crate::environments::sender(&environment.id).is_some());
+        }
+        let ids: Vec<String> = ctx
+            .targets
+            .iter()
+            .map(|target| target.environment.clone())
+            .collect();
+        let selected = self.selected_environment_ids(cx);
+        if let Some(environment) = data.environments.iter().find(|entry| {
+            entry.connected && selected.contains(&entry.id) && !ids.contains(&entry.id)
+        }) {
+            return Err(format!(
+                "Waiting for source control settings from {}.",
+                environment.label
+            ));
+        }
+        for id in &ids {
+            let environment = data
+                .environments
+                .iter()
+                .find(|environment| &environment.id == id);
+            if let Some(environment) = environment
+                && !environment.writable
+            {
+                return Err(format!(
+                    "Settings of {} cannot be changed from this app yet.",
+                    environment.label
+                ));
+            }
+        }
+        if let Some(message) = crate::settings_maintenance::permission_block(&data, &ids) {
+            return Err(message);
+        }
+        if self
+            .pending
+            .values()
+            .any(|pending| ids.contains(&pending.environment))
+        {
+            return Err("Saving source control settings…".to_owned());
+        }
+        Ok(ctx.targets.clone())
+    }
+
+    /// The selected scope's write targets, or `None` when the control should be inert.
+    fn gate(&self, field: Field, cx: &App) -> Option<String> {
+        let ctx = self.ctx(cx);
+        self.write_targets(std::slice::from_ref(&field), &ctx, cx)
+            .err()
+    }
+
+    /// An optimistic settings write to every environment the scope selects, each from its own
+    /// settings so a patch never carries another environment's values.
+    fn write(&mut self, changes: Vec<(Field, Option<Value>)>, cx: &mut Context<Self>) {
+        let ctx = self.ctx(cx);
+        let Ok(targets) = self.write_targets(
+            &changes.iter().map(|(field, _)| *field).collect::<Vec<_>>(),
+            &ctx,
+            cx,
+        ) else {
+            return;
+        };
+        for (field, value) in &changes {
+            if matches!(field, Field::WriterModel | Field::ReviewModel)
+                && let Some(choice) = value.as_ref().and_then(Self::selection_choice)
+            {
+                let instances = self.scoped_model_instances(*field, &ctx);
+                if !instances.iter().any(|instance| {
+                    instance.instance_id == choice.instance_id
+                        && instance.unavailable.is_none()
+                        && instance
+                            .models
+                            .iter()
+                            .any(|model| model.slug == choice.model)
+                }) {
+                    return;
+                }
+            }
+        }
+        for target in targets {
+            let Some(previous) = self.config_for(&target.environment).cloned() else {
+                continue;
+            };
+            let Some(sender) = self.sender_for(&target.environment) else {
+                continue;
+            };
+            let members = ctx.in_project.then_some(target.members.as_slice());
+            let patch = previous.patch(&changes, members);
+            let token = self.next_token;
+            self.next_token += 1;
+            let action = Action::Call {
+                token,
+                call: Call::UpdateSettings,
+                payload: patch,
+            };
+            if let Some(config) = self.config_for_mut(&target.environment) {
+                config.apply(&changes, members);
+            }
+            if sender.try_send(action).is_ok() {
+                self.pending.insert(
+                    token,
+                    PendingWrite {
+                        environment: target.environment.clone(),
+                        previous,
+                        generation: self.generation(&target.environment),
+                        confirmed: None,
+                    },
+                );
+            } else if let Some(config) = self.config_for_mut(&target.environment) {
+                *config = previous;
+            }
+        }
+        cx.notify();
+    }
+
+    fn reset_fields(&mut self, fields: Vec<Field>, cx: &mut Context<Self>) {
+        let ctx = self.ctx(cx);
+        if ctx.in_project {
+            let mut changes = Vec::new();
+            for field in fields {
+                if field.sub().is_some() {
+                    for style in [
+                        Field::StyleMode,
+                        Field::StyleInstructions,
+                        Field::FollowTemplates,
+                    ] {
+                        if !changes.contains(&style) {
+                            changes.push(style);
+                        }
+                    }
+                } else if !changes.contains(&field) {
+                    changes.push(field);
+                }
+            }
+            self.write(changes.into_iter().map(|field| (field, None)).collect(), cx);
+        } else {
+            self.write(fields.into_iter().map(|field| (field, None)).collect(), cx);
+        }
+    }
+
+    fn instruction_event(
+        &mut self,
+        field: Field,
+        input: &Entity<TextareaState>,
+        event: &InputEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let index = usize::from(field == Field::ReviewInstructions);
+        match event {
+            InputEvent::Change if input.read(cx).focus_handle(cx).is_focused(window) => {
+                let scope = self.scope.read(cx).search().clone();
+                let text = input.read(cx).value().trim().to_owned();
+                self.instruction_drafts[index] = Some((scope, text));
+            }
+            InputEvent::Blur => {
+                let Some((scope, value)) = self.instruction_drafts[index].take() else {
+                    return;
+                };
+                if &scope != self.scope.read(cx).search() {
+                    return;
+                }
+                let ctx = self.ctx(cx);
+                if self.mixed(field, &ctx) || value != self.text(field, &ctx) {
+                    self.write(vec![(field, Some(json!(value)))], cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts the setting's text into an unfocused text area, as the web's `key` remount does.
+    fn sync_inputs(&self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) {
+        let review_mixed = self.mixed(Field::ReviewInstructions, ctx);
+        let review_input = if review_mixed {
+            &self.review_mixed
+        } else {
+            &self.review
+        };
+        for (index, (input, field)) in [
+            (&self.custom, Field::StyleInstructions),
+            (review_input, Field::ReviewInstructions),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if self.instruction_drafts[index]
+                .as_ref()
+                .is_some_and(|(scope, _)| scope == self.scope.read(cx).search())
+            {
+                continue;
+            }
+            let want = if field == Field::ReviewInstructions && review_mixed {
+                String::new()
+            } else {
+                self.text(field, ctx)
+            };
+            let focused = input.read(cx).focus_handle(cx).is_focused(window);
+            if !focused && input.read(cx).value().as_ref() != want.as_str() {
+                input.update(cx, |state, cx| state.set_value(want, window, cx));
+            }
+        }
+    }
+
+    fn open_menu(&mut self, pick: Pick, selected: usize, cx: &mut Context<Self>) {
+        self.menu = Some((pick, selected));
+        cx.notify();
+    }
+
+    fn pick(&mut self, pick: Pick, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match pick {
+            Pick::Merge => self.write(vec![(Field::MergeMethod, Some(sc::merge_value(index)))], cx),
+            Pick::Style => {
+                let ctx = self.ctx(cx);
+                let mut changes = vec![(Field::StyleMode, Some(json!(STYLE_MODES[index].0)))];
+                if !self.mixed_fields(&[Field::StyleMode, Field::StyleInstructions], &ctx)
+                    && self.text(Field::StyleMode, &ctx) == "custom"
+                {
+                    let text = self.custom.read(cx).value().trim().to_owned();
+                    changes.push((Field::StyleInstructions, Some(json!(text))));
+                }
+                self.write(changes, cx);
+            }
+        }
+        self.close_menu(window, cx);
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pick, highlighted)) = self.menu else {
+            return;
+        };
+        let count = pick.count();
+        let next = match event.keystroke.key.as_str() {
+            "down" => (highlighted + 1) % count,
+            "up" => (highlighted + count - 1) % count,
+            "home" => 0,
+            "end" => count - 1,
+            "enter" | "space" => {
+                self.pick(pick, highlighted, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            _ => return,
+        };
+        self.menu = Some((pick, next));
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// A control that ignores the pointer, half transparent under the reason as its tooltip.
+    fn inert(id: &'static str, why: Option<String>, control: AnyElement) -> AnyElement {
+        match why {
+            None => control,
+            Some(why) => div()
+                .id((id, 1usize))
+                .opacity(0.5)
+                .tooltip(tooltip(why))
+                .child(control)
+                .into_any_element(),
+        }
+    }
+
+    fn marker(&self, id: &'static str, field: Field, ctx: &Ctx) -> Marker {
+        let project = self.representative_target(ctx).and_then(|target| {
+            self.config_for(&target.environment)
+                .and_then(|config| config.project_override(field, &target.members))
+        });
+        let environment_set = self
+            .representative_target(ctx)
+            .and_then(|target| self.config_for(&target.environment))
+            .is_some_and(|config| config.environment_set(field));
+        let (state, summary) = sc::inheritance(
+            field,
+            ctx.in_project,
+            project.is_some(),
+            environment_set,
+            &ctx.label,
+        );
+        Marker {
+            id,
+            state,
+            summary,
+            layers: sc::layers(
+                field,
+                &ctx.label,
+                ctx.in_project,
+                project.as_ref(),
+                self.config_for(ctx.environment.as_deref().unwrap_or("primary"))
+                    .unwrap_or(&self.config),
+            ),
+            machine: ctx.machine,
+            environment: ctx.label.clone(),
+            groups: Vec::new(),
+        }
+    }
     /// Closes menus and scans again, as the settings page opens.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
+        let _ = self.chips.close();
         self.advanced_open = false;
+        self.editing_all = false;
+        self.instruction_drafts = [None, None];
+        self.all_instructions_edited = false;
         self.revealed.clear();
         self.expanded.clear();
         self.reveal_accounts.clear();
         self.account_menu = None;
         self.trackers.close_menu();
         self.requested = false;
+        self.config_attempted.clear();
+        self.sync_scope(cx);
         self.ensure_scan(cx);
         self.ensure_issue_trackers(cx);
         cx.notify();
@@ -241,7 +988,7 @@ impl SourceControlPanel {
             cx.notify();
             return true;
         }
-        if self.trackers.close_menu() {
+        if self.trackers.close_menu() || self.chips.close() {
             cx.notify();
             return true;
         }
@@ -300,6 +1047,13 @@ impl SourceControlPanel {
         if matches!(event, CallEvent::Progress(_)) {
             return;
         }
+        if self
+            .chips
+            .settled(token, matches!(event, CallEvent::Failed(_)))
+        {
+            cx.notify();
+            return;
+        }
         if self.scan_token == Some(token) {
             self.scan_token = None;
             match event {
@@ -313,28 +1067,59 @@ impl SourceControlPanel {
             cx.notify();
             return;
         }
-        let Some(previous) = self.pending.remove(&token) else {
+        if let Some(environment) = self.config_requests.remove(&token) {
+            if let CallEvent::Done(value) = event {
+                match Catalog::decode(value.clone()) {
+                    Ok(catalog) => self.set_environment_catalog(environment, catalog, cx),
+                    Err(_) => {
+                        let config = SourceControlConfig::from_settings(&value["settings"]);
+                        self.accept_config(&environment, config, cx);
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
+        let Some(pending) = self.pending.remove(&token) else {
             return;
         };
-        if matches!(event, CallEvent::Failed(_)) {
+        if let Some(confirmed) = pending.confirmed {
             self.host_writes.remove(&token);
-            self.config = previous;
-            cx.notify();
+            if let Some(config) = self.config_for_mut(&pending.environment) {
+                *config = confirmed;
+            }
+            self.bump_generation(&pending.environment);
+        } else if matches!(event, CallEvent::Failed(_)) {
+            self.host_writes.remove(&token);
+            if self.generation(&pending.environment) == pending.generation {
+                if let Some(config) = self.config_for_mut(&pending.environment) {
+                    *config = pending.previous;
+                }
+                self.bump_generation(&pending.environment);
+            }
         } else {
             self.host_saved(token, cx);
-            cx.notify();
         }
+        cx.notify();
     }
 
     fn ctx(&self, cx: &App) -> Ctx {
         let scope = self.scope.read(cx);
         let (search, data) = (scope.search(), scope.data());
         let resolved = resolve(search, data);
+        let targets = self.scope_targets(cx);
+        let representative = self.representative_target_from(&targets);
         let selected = match &resolved {
             Scope::Environment(id) => data.environments.iter().find(|e| &e.id == id),
             _ => None,
         };
-        let environment = selected
+        let environment = representative
+            .and_then(|target| {
+                data.environments
+                    .iter()
+                    .find(|entry| entry.id == target.environment)
+            })
+            .or(selected)
             .or_else(|| data.environments.iter().find(|e| e.connected && e.writable))
             .or_else(|| data.environments.iter().find(|e| e.connected))
             .or(data.environments.first());
@@ -342,173 +1127,24 @@ impl SourceControlPanel {
         Ctx {
             environment_id: environment.map(|environment| environment.id.clone()),
             in_project: matches!(resolved, Scope::Project(_)),
-            members: search
-                .project
-                .as_ref()
-                .and_then(|key| self.projects.get(key))
-                .cloned()
+            members: representative
+                .map(|target| target.members.clone())
+                .or_else(|| {
+                    search
+                        .project
+                        .as_ref()
+                        .and_then(|key| self.projects.get(key))
+                        .cloned()
+                })
                 .unwrap_or_default(),
+            environment: representative
+                .map(|target| target.environment.clone())
+                .or_else(|| environment.map(|entry| entry.id.clone())),
+            targets,
             label: environment.map_or_else(|| "Environment".to_owned(), |e| e.label.clone()),
             machine: environment.map_or(crate::projects::MachineKind::Desktop, |e| e.machine),
             connected: environment.is_some_and(|e| e.connected),
             aggregate: !matches!(resolved, Scope::Environment(_)) && connected > 1,
-        }
-    }
-
-    /// Why a control is inert, or `None` when its write reaches the environment.
-    fn gate(&self, field: Field, cx: &App) -> Option<String> {
-        let scope = self.scope.read(cx);
-        sc::reach(field, scope.search(), scope.data()).err()
-    }
-
-    fn value(&self, field: Field, ctx: &Ctx) -> Value {
-        self.config.effective(field, &ctx.members, ctx.in_project)
-    }
-
-    fn text(&self, field: Field, ctx: &Ctx) -> String {
-        self.value(field, ctx)
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
-    }
-
-    /// A project scope writes the entry of every project of the group; anywhere else the
-    /// environment's value is written (`None` removes an override, or restores the default).
-    fn write(&mut self, changes: Vec<(Field, Option<Value>)>, cx: &mut Context<Self>) {
-        let ctx = self.ctx(cx);
-        if changes
-            .iter()
-            .any(|(field, _)| self.gate(*field, cx).is_some())
-            || (ctx.in_project && ctx.members.is_empty())
-        {
-            return;
-        }
-        let members = ctx.in_project.then_some(ctx.members.as_slice());
-        let patch = self.config.patch(&changes, members);
-        let previous = self.config.clone();
-        self.config.apply(&changes, members);
-        let token = self.next_token;
-        self.next_token += 1;
-        let action = Action::Call {
-            token,
-            call: Call::UpdateSettings,
-            payload: patch,
-        };
-        if self.actions.try_send(action).is_ok() {
-            self.pending.insert(token, previous);
-        } else {
-            self.config = previous;
-        }
-        cx.notify();
-    }
-
-    /// Saves a text area's trimmed content when it lost focus and differs from the setting.
-    fn commit(&mut self, field: Field, cx: &mut Context<Self>) {
-        let input = if field == Field::StyleInstructions {
-            &self.custom
-        } else {
-            &self.review
-        };
-        let value = input.read(cx).value().trim().to_owned();
-        let ctx = self.ctx(cx);
-        if value != self.text(field, &ctx) {
-            self.write(vec![(field, Some(json!(value)))], cx);
-        }
-    }
-
-    /// Puts the setting's text into an unfocused text area, as the web's `key` remount does.
-    fn sync_inputs(&self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) {
-        for (input, field) in [
-            (&self.custom, Field::StyleInstructions),
-            (&self.review, Field::ReviewInstructions),
-        ] {
-            let want = self.text(field, ctx);
-            let focused = input.read(cx).focus_handle(cx).is_focused(window);
-            if !focused && input.read(cx).value().as_ref() != want.as_str() {
-                input.update(cx, |state, cx| state.set_value(want, window, cx));
-            }
-        }
-    }
-
-    fn open_menu(&mut self, pick: Pick, selected: usize, cx: &mut Context<Self>) {
-        self.menu = Some((pick, selected));
-        cx.notify();
-    }
-
-    fn pick(&mut self, pick: Pick, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        match pick {
-            Pick::Merge => self.write(vec![(Field::MergeMethod, Some(sc::merge_value(index)))], cx),
-            Pick::Style => {
-                let ctx = self.ctx(cx);
-                let mut changes = vec![(Field::StyleMode, Some(json!(STYLE_MODES[index].0)))];
-                if self.text(Field::StyleMode, &ctx) == "custom" {
-                    let text = self.custom.read(cx).value().trim().to_owned();
-                    changes.push((Field::StyleInstructions, Some(json!(text))));
-                }
-                self.write(changes, cx);
-            }
-        }
-        self.close_menu(window, cx);
-    }
-
-    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((pick, highlighted)) = self.menu else {
-            return;
-        };
-        let count = pick.count();
-        let next = match event.keystroke.key.as_str() {
-            "down" => (highlighted + 1) % count,
-            "up" => (highlighted + count - 1) % count,
-            "home" => 0,
-            "end" => count - 1,
-            "enter" | "space" => {
-                self.pick(pick, highlighted, window, cx);
-                cx.stop_propagation();
-                return;
-            }
-            _ => return,
-        };
-        self.menu = Some((pick, next));
-        cx.stop_propagation();
-        cx.notify();
-    }
-
-    /// A control that ignores the pointer, half transparent under the reason as its tooltip.
-    fn inert(id: &'static str, why: Option<String>, control: AnyElement) -> AnyElement {
-        match why {
-            None => control,
-            Some(why) => div()
-                .id((id, 1usize))
-                .opacity(0.5)
-                .tooltip(tooltip(why))
-                .child(control)
-                .into_any_element(),
-        }
-    }
-
-    fn marker(&self, id: &'static str, field: Field, ctx: &Ctx) -> Marker {
-        let project = self.config.project_override(field, &ctx.members);
-        let (state, summary) = sc::inheritance(
-            field,
-            ctx.in_project,
-            project.is_some(),
-            self.config.environment_set(field),
-            &ctx.label,
-        );
-        Marker {
-            id,
-            state,
-            summary,
-            layers: sc::layers(
-                field,
-                &ctx.label,
-                ctx.in_project,
-                project.as_ref(),
-                &self.config,
-            ),
-            machine: ctx.machine,
-            environment: ctx.label.clone(),
-            groups: Vec::new(),
         }
     }
 
@@ -522,26 +1158,54 @@ impl SourceControlPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let dirty = fields.iter().any(|field| {
-            if ctx.in_project {
-                field.project_scoped()
-                    && self.config.project_override(*field, &ctx.members).is_some()
-            } else {
-                self.config.environment_set(*field)
-            }
-        });
+        let style = fields.iter().any(|field| field.sub().is_some());
+        let dirty = if ctx.in_project {
+            ctx.targets.iter().any(|target| {
+                let Some(config) = self.config_for(&target.environment) else {
+                    return false;
+                };
+                if style {
+                    config
+                        .project_override(Field::StyleMode, &target.members)
+                        .is_some()
+                        || config
+                            .project_override(Field::StyleInstructions, &target.members)
+                            .is_some()
+                        || config
+                            .project_override(Field::FollowTemplates, &target.members)
+                            .is_some()
+                } else {
+                    fields.iter().any(|field| {
+                        field.project_scoped()
+                            && config.project_override(*field, &target.members).is_some()
+                    })
+                }
+            })
+        } else if style {
+            ctx.targets.iter().any(|target| {
+                fields
+                    .iter()
+                    .any(|field| self.target_value(*field, target, false) != field.default_value())
+            })
+        } else {
+            let target = self.representative_target(ctx);
+            fields.iter().any(|field| {
+                target
+                    .and_then(|target| self.config_for(&target.environment))
+                    .is_some_and(|config| config.environment_set(*field))
+            })
+        };
         if !dirty || self.gate(fields[0], cx).is_some() {
             return None;
         }
         let view = cx.entity();
-        let changes: Vec<(Field, Option<Value>)> =
-            fields.iter().map(|field| (*field, None)).collect();
+        let fields = fields.to_vec();
         Some(reset_button_labeled(
             id,
             tooltip,
             move |_, _, cx| {
-                let changes = changes.clone();
-                view.update(cx, |this, cx| this.write(changes, cx))
+                let fields = fields.clone();
+                view.update(cx, |this, cx| this.reset_fields(fields, cx))
             },
             window,
             cx,
@@ -568,7 +1232,41 @@ impl SourceControlPanel {
                 })
             })
         };
-        Self::inert(id, why, switch(id, checked, toggle, window, cx))
+        let control = Self::inert(id, why, switch(id, checked, toggle, window, cx));
+        div()
+            .debug_selector(|| id.to_owned())
+            .child(control)
+            .into_any_element()
+    }
+
+    /// A switch whose thumb centers when the selected targets disagree, like the web's `mixed`.
+    fn flag_mixed(
+        &self,
+        id: &'static str,
+        field: Field,
+        mixed: bool,
+        ctx: &Ctx,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let checked = !mixed && self.value(field, ctx).as_bool().unwrap_or(false);
+        let state = if mixed { None } else { Some(checked) };
+        let why = self.gate(field, cx);
+        let view = cx.entity();
+        let toggle: Toggle = if why.is_some() {
+            Rc::new(|_, _| {})
+        } else {
+            Rc::new(move |_, cx| {
+                view.update(cx, |this, cx| {
+                    this.write(vec![(field, Some(json!(!checked)))], cx)
+                })
+            })
+        };
+        let control = Self::inert(id, why, scoped_switch(id, state, toggle, window, cx));
+        div()
+            .debug_selector(|| id.to_owned())
+            .child(control)
+            .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -607,6 +1305,7 @@ impl SourceControlPanel {
         selected: usize,
         width: f32,
         why: Option<String>,
+        mixed: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (id, popover, labels): (&'static str, &'static str, Vec<&'static str>) = match pick {
@@ -634,13 +1333,19 @@ impl SourceControlPanel {
                 }
             })
         };
+        let label: SharedString = if mixed {
+            "Mixed".into()
+        } else {
+            labels[selected].into()
+        };
         let trigger = SelectTrigger::new(
             id,
-            labels[selected],
+            label,
             width,
             self.triggers[pick.index()].clone(),
             on_key,
-        );
+        )
+        .debug_id(id);
         if why.is_some() {
             return Self::inert(id, why, trigger.into_any_element());
         }
@@ -693,7 +1398,7 @@ impl SourceControlPanel {
                         descriptions: Vec::new(),
                         id,
                         labels: labels.iter().map(|l| l.to_string().into()).collect(),
-                        selected,
+                        selected: if mixed { usize::MAX } else { selected },
                         highlighted,
                         width,
                         on_pick: on_pick.clone(),
@@ -809,7 +1514,7 @@ impl SourceControlPanel {
                     window,
                     cx,
                 ),
-                self.select(Pick::Merge, merge, 176., merge_why, cx),
+                self.select(Pick::Merge, merge, 176., merge_why, false, cx),
                 None,
                 ctx,
                 window,
@@ -1250,12 +1955,217 @@ impl SourceControlPanel {
         sections
     }
 
-    /// The model rows: a text for the model in use and a switch that turns a dedicated model on.
-    fn model_control(
+    fn catalog_for(&self, environment: &str) -> Option<&Catalog> {
+        self.catalogs.get(environment)
+    }
+
+    fn writer_instances_for(
         &self,
-        id: &'static str,
-        field: Field,
-        none: &'static str,
+        environment: &str,
+        in_project: bool,
+        members: &[String],
+    ) -> Vec<PickerInstance> {
+        let project = in_project
+            .then(|| members.first().map(String::as_str))
+            .flatten();
+        if environment == "primary" && !self.text_targets.is_empty() {
+            let mut targets = self.text_targets.clone();
+            if in_project {
+                if let Some(catalog) = self.catalog_for(environment) {
+                    let enabled = catalog.text_picker_for(project);
+                    targets.retain(|instance| {
+                        !catalog.has_provider(&instance.instance_id)
+                            || enabled
+                                .iter()
+                                .any(|candidate| candidate.instance_id == instance.instance_id)
+                    });
+                }
+            }
+            return targets;
+        }
+        self.catalog_for(environment)
+            .map(|catalog| catalog.text_picker_for(project))
+            .unwrap_or_default()
+    }
+
+    fn agent_instances_for(
+        &self,
+        environment: &str,
+        in_project: bool,
+        members: &[String],
+    ) -> Vec<PickerInstance> {
+        let project = in_project
+            .then(|| members.first().map(String::as_str))
+            .flatten();
+        self.catalog_for(environment)
+            .map(|catalog| catalog.agent_picker(project))
+            .unwrap_or_default()
+    }
+
+    fn keep_common_models(&self, field: Field, ctx: &Ctx, instances: &mut Vec<PickerInstance>) {
+        for target in &ctx.targets {
+            if ctx.environment.as_deref() == Some(target.environment.as_str()) {
+                continue;
+            }
+            let other = if field == Field::WriterModel {
+                self.writer_instances_for(&target.environment, ctx.in_project, &target.members)
+            } else {
+                self.agent_instances_for(&target.environment, ctx.in_project, &target.members)
+            };
+            instances.retain_mut(|instance| {
+                let Some(matching) = other.iter().find(|other| {
+                    other.instance_id == instance.instance_id
+                        && other.driver == instance.driver
+                        && other.unavailable.is_none()
+                }) else {
+                    return false;
+                };
+                instance
+                    .models
+                    .retain(|model| matching.models.iter().any(|other| other.slug == model.slug));
+                !instance.models.is_empty()
+            });
+        }
+    }
+
+    fn scoped_model_instances(&self, field: Field, ctx: &Ctx) -> Vec<PickerInstance> {
+        let Some(environment) = &ctx.environment else {
+            return Vec::new();
+        };
+        let mut instances = if field == Field::WriterModel {
+            self.writer_instances_for(environment, ctx.in_project, &ctx.members)
+        } else {
+            self.agent_instances_for(environment, ctx.in_project, &ctx.members)
+        };
+        self.keep_common_models(field, ctx, &mut instances);
+        instances
+    }
+
+    fn selection_choice(value: &Value) -> Option<ModelChoice> {
+        let instance = value
+            .get("instanceId")
+            .or_else(|| value.get("provider"))?
+            .as_str()?;
+        let model = value.get("model")?.as_str()?;
+        Some(ModelChoice {
+            instance_id: instance.to_owned(),
+            model: model.to_owned(),
+            options: value
+                .get("options")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        })
+    }
+
+    fn choice_in(instances: &[PickerInstance], saved: Option<ModelChoice>) -> Option<ModelChoice> {
+        let saved = saved?;
+        let instance = instances.iter().find(|instance| {
+            instance.instance_id == saved.instance_id && instance.unavailable.is_none()
+        })?;
+        let model = instance
+            .models
+            .iter()
+            .find(|model| model.slug == saved.model)
+            .or_else(|| instance.models.first())?;
+        Some(ModelChoice {
+            instance_id: saved.instance_id,
+            model: model.slug.clone(),
+            options: if model.slug == saved.model {
+                saved.options
+            } else {
+                Vec::new()
+            },
+        })
+    }
+
+    fn first_available_choice(instances: &[PickerInstance]) -> Option<ModelChoice> {
+        let instance = instances
+            .iter()
+            .find(|instance| instance.unavailable.is_none())?;
+        let model = instance.models.first()?;
+        Some(ModelChoice {
+            instance_id: instance.instance_id.clone(),
+            model: model.slug.clone(),
+            options: Vec::new(),
+        })
+    }
+
+    /// `resolveAppModelSelectionState` over the text-generation targets.
+    fn default_text_choice_for(
+        &self,
+        environment: &str,
+        in_project: bool,
+        members: &[String],
+    ) -> Option<ModelChoice> {
+        let instances = self.writer_instances_for(environment, in_project, members);
+        let saved = self
+            .config_for(environment)
+            .and_then(|config| config.text_generation(members, in_project))
+            .and_then(|value| Self::selection_choice(&value));
+        Self::choice_in(&instances, saved).or_else(|| Self::first_available_choice(&instances))
+    }
+
+    fn writer_choice_for(
+        &self,
+        environment: &str,
+        in_project: bool,
+        members: &[String],
+    ) -> Option<ModelChoice> {
+        let instances = self.writer_instances_for(environment, in_project, members);
+        let saved = self
+            .config_for(environment)
+            .map(|config| config.effective(Field::WriterModel, members, in_project))
+            .and_then(|value| Self::selection_choice(&value));
+        Self::choice_in(&instances, saved)
+            .or_else(|| self.default_text_choice_for(environment, in_project, members))
+    }
+
+    fn review_choice_for(
+        &self,
+        environment: &str,
+        in_project: bool,
+        members: &[String],
+    ) -> Option<ModelChoice> {
+        let agents = self.agent_instances_for(environment, in_project, members);
+        let saved = self
+            .config_for(environment)
+            .map(|config| config.effective(Field::ReviewModel, members, in_project))
+            .and_then(|value| Self::selection_choice(&value));
+        if let Some(choice) = Self::choice_in(&agents, saved) {
+            return Some(choice);
+        }
+        let writer = self.writer_choice_for(environment, in_project, members)?;
+        if agents
+            .iter()
+            .any(|instance| instance.instance_id == writer.instance_id)
+        {
+            return Some(writer);
+        }
+        Self::first_available_choice(&agents)
+    }
+
+    fn scoped_model_seed(&self, field: Field, ctx: &Ctx) -> Option<ModelChoice> {
+        let environment = ctx.environment.as_deref()?;
+        let instances = self.scoped_model_instances(field, ctx);
+        let preferred = if field == Field::WriterModel {
+            self.default_text_choice_for(environment, ctx.in_project, &ctx.members)
+        } else {
+            self.writer_choice_for(environment, ctx.in_project, &ctx.members)
+        };
+        Self::choice_in(&instances, preferred).or_else(|| Self::first_available_choice(&instances))
+    }
+
+    fn selection_value(choice: &ModelChoice) -> Value {
+        let mut value = json!({"instanceId": choice.instance_id, "model": choice.model});
+        if !choice.options.is_empty() {
+            value["options"] = json!(choice.options);
+        }
+        value
+    }
+
+    fn writer_control(
+        &mut self,
         ctx: &Ctx,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1265,73 +2175,222 @@ impl SourceControlPanel {
             return div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(none)
+                .child("Connect an environment to choose its source control writer model.")
                 .into_any_element();
         }
-        let current = self.value(field, ctx);
-        let dedicated = current.is_object();
-        let base = self.config.text_generation(&ctx.members, ctx.in_project);
-        let why = self.gate(field, cx);
-        let enabled = dedicated || base.is_some();
+        let uses = self.value(Field::WriterModel, ctx).is_object();
+        let mixed = self.mixed(Field::WriterModel, ctx);
+        let can = self.scoped_model_seed(Field::WriterModel, ctx).is_some();
+        let mut row = h_flex().flex_wrap().items_center().justify_end().gap_2();
+        if uses && !can {
+            row = row.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("No text generation providers available."),
+            );
+        }
+        if uses && can {
+            self.chip_label = mixed.then(|| SharedString::from("Mixed"));
+            self.chip_preserves_current = !mixed;
+            self.chip_shows_traits = !mixed;
+            row = row.child(self.model_chips(Slot::Writer, cx));
+        }
+        let why = self.gate(Field::WriterModel, cx);
+        let enabled = uses || can;
         let view = cx.entity();
         let toggle: Toggle = if why.is_some() || !enabled {
             Rc::new(|_, _| {})
         } else {
             Rc::new(move |_, cx| {
-                let next = if dedicated {
-                    Some(Value::Null)
-                } else {
-                    base.clone()
-                };
-                view.update(cx, |this, cx| this.write(vec![(field, next)], cx))
+                view.update(cx, |this, cx| {
+                    let ctx = this.ctx(cx);
+                    if uses {
+                        this.write(vec![(Field::WriterModel, Some(Value::Null))], cx);
+                    } else if let Some(seed) = this.scoped_model_seed(Field::WriterModel, &ctx) {
+                        this.write(
+                            vec![(Field::WriterModel, Some(Self::selection_value(&seed)))],
+                            cx,
+                        );
+                    }
+                })
             })
         };
-        let toggle = switch(id, dedicated, toggle, window, cx);
-        let toggle = if enabled {
-            toggle
+        let control = switch("settings-writer-model", uses, toggle, window, cx);
+        let control = if enabled {
+            control
         } else {
-            div().opacity(0.64).child(toggle).into_any_element()
+            div().opacity(0.64).child(control).into_any_element()
         };
-        h_flex()
-            .flex_wrap()
-            .items_center()
-            .justify_end()
-            .gap_2()
-            .children(sc::model_label(&current).map(|model| {
-                div()
-                    .max_w(px(220.))
-                    .truncate()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(model)
-            }))
-            .child(Self::inert(id, why, toggle))
-            .into_any_element()
+        let control = Self::inert("settings-writer-model", why, control);
+        row.child(
+            div()
+                .debug_selector(|| "settings-writer-model".to_owned())
+                .child(control),
+        )
+        .into_any_element()
     }
 
-    fn writing(&self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn review_model_control(
+        &mut self,
+        ctx: &Ctx,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Tokens::of(cx);
+        if !ctx.connected {
+            return div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("Connect an environment to choose its review guide model.")
+                .into_any_element();
+        }
+        let uses = self.value(Field::ReviewModel, ctx).is_object();
+        let mixed = self.mixed(Field::ReviewModel, ctx);
+        let can = self.scoped_model_seed(Field::ReviewModel, ctx).is_some();
+        let mut row = h_flex().flex_wrap().items_center().justify_end().gap_2();
+        if (uses || mixed) && can {
+            self.chip_label = mixed.then(|| SharedString::from("Mixed"));
+            self.chip_preserves_current = !mixed;
+            self.chip_shows_traits = uses && !mixed;
+            row = row.child(self.model_chips(Slot::ReviewGuide, cx));
+        }
+        let why = self.gate(Field::ReviewModel, cx);
+        let enabled = uses || can;
+        let checked = !mixed && uses;
+        let state = if mixed { None } else { Some(uses) };
+        let view = cx.entity();
+        let toggle: Toggle = if why.is_some() || !enabled {
+            Rc::new(|_, _| {})
+        } else {
+            Rc::new(move |_, cx| {
+                view.update(cx, |this, cx| {
+                    let ctx = this.ctx(cx);
+                    if checked {
+                        this.write(vec![(Field::ReviewModel, Some(Value::Null))], cx);
+                        return;
+                    }
+                    if let Some(seed) = this.scoped_model_seed(Field::ReviewModel, &ctx) {
+                        this.write(
+                            vec![(Field::ReviewModel, Some(Self::selection_value(&seed)))],
+                            cx,
+                        );
+                    }
+                })
+            })
+        };
+        let control = scoped_switch("settings-review-guide-model", state, toggle, window, cx);
+        let control = if enabled {
+            control
+        } else {
+            div().opacity(0.64).child(control).into_any_element()
+        };
+        let control = Self::inert("settings-review-guide-model", why, control);
+        row.child(
+            div()
+                .debug_selector(|| "settings-review-guide-model".to_owned())
+                .child(control),
+        )
+        .into_any_element()
+    }
+
+    fn writing(&mut self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let mode = self.text(Field::StyleMode, ctx);
+        let writing_mixed = self.mixed_fields(&[Field::StyleMode, Field::StyleInstructions], ctx);
         let custom_why = self.gate(Field::StyleInstructions, cx);
         let style_select = self.select(
             Pick::Style,
             sc::style_index(&json!(mode)),
             224.,
             self.gate(Field::StyleMode, cx),
+            writing_mixed,
             cx,
         );
-        let custom = (mode == "custom").then(|| {
-            self.text_area(
+        let custom = if writing_mixed {
+            let mut body = v_flex().mt_3().pb(px(14.)).max_w(px(TEXT_AREA_MAX)).gap_2();
+            if self.editing_all {
+                body = body.child(self.text_area(
+                    &self.all_instructions,
+                    "Custom commit and pull request instructions for all selected environments",
+                    custom_why.is_some(),
+                    window,
+                    cx,
+                ));
+                let view = cx.entity();
+                let enabled = self.all_instructions_edited && custom_why.is_none();
+                let apply = button(
+                    "settings-writing-style-apply-all",
+                    Variant::Outline,
+                    enabled,
+                    cx,
+                )
+                .child("Apply instructions to all")
+                .on_click(move |_, _, cx| {
+                    if !enabled {
+                        return;
+                    }
+                    view.update(cx, |this, cx| {
+                        let text = this.all_instructions.read(cx).value().trim().to_owned();
+                        this.write(
+                            vec![
+                                (Field::StyleMode, Some(json!("custom"))),
+                                (Field::StyleInstructions, Some(json!(text))),
+                            ],
+                            cx,
+                        );
+                        this.editing_all = false;
+                        cx.notify();
+                    })
+                });
+                body = body.child(
+                    div()
+                        .debug_selector(|| "settings-writing-style-apply-all".to_owned())
+                        .child(apply),
+                );
+            } else {
+                let view = cx.entity();
+                let enabled = custom_why.is_none();
+                let write_all = button(
+                    "settings-writing-style-write-all",
+                    Variant::Outline,
+                    enabled,
+                    cx,
+                )
+                .child("Write custom instructions for all")
+                .on_click(move |_, window, cx| {
+                    if !enabled {
+                        return;
+                    }
+                    view.update(cx, |this, cx| {
+                        this.editing_all = true;
+                        this.all_instructions_edited = false;
+                        this.all_instructions
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        cx.notify();
+                    })
+                });
+                body = body.child(
+                    div()
+                        .debug_selector(|| "settings-writing-style-write-all".to_owned())
+                        .child(write_all),
+                );
+            }
+            Some(body.into_any_element())
+        } else if mode == "custom" {
+            Some(self.text_area(
                 &self.custom,
-                "Custom source control writing instructions",
+                "Custom commit and pull request instructions",
                 custom_why.is_some(),
                 window,
                 cx,
-            )
-        });
+            ))
+        } else {
+            None
+        };
         let mut rows = vec![
             self.setting(
                 "source-control-writing-style",
-                "Source control writing style",
+                "Commit and pull request writing",
                 sc::style_description(&mode),
                 Field::StyleMode,
                 self.reset(
@@ -1354,26 +2413,27 @@ impl SourceControlPanel {
                 "Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review.",
                 Field::ReviewGuides,
                 None,
-                self.flag("settings-review-guides", Field::ReviewGuides, ctx, window, cx),
+                self.flag_mixed(
+                    "settings-review-guides",
+                    Field::ReviewGuides,
+                    self.mixed(Field::ReviewGuides, ctx),
+                    ctx,
+                    window,
+                    cx,
+                ),
                 None,
                 ctx,
                 window,
                 cx,
             ),
         ];
-        if self.value(Field::ReviewGuides, ctx).as_bool() == Some(true) {
-            let model = self.model_control(
-                "settings-review-guide-model",
-                Field::ReviewModel,
-                "Connect an environment to choose its review guide model.",
-                ctx,
-                window,
-                cx,
-            );
+        let review_guides_mixed = self.mixed(Field::ReviewGuides, ctx);
+        if self.value(Field::ReviewGuides, ctx).as_bool() == Some(true) || review_guides_mixed {
+            let model = self.review_model_control(ctx, window, cx);
             rows.push(self.setting(
                 "review-guide-model",
                 "Review guide model",
-                "Model that reads a pull request to write its review guide. It reads the change itself over many steps, so a stronger model helps. Off uses the source control writer model.",
+                "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator.",
                 Field::ReviewModel,
                 None,
                 model,
@@ -1382,8 +2442,14 @@ impl SourceControlPanel {
                 window,
                 cx,
             ));
+            let review_mixed = self.mixed(Field::ReviewInstructions, ctx);
+            let review_input = if review_mixed {
+                &self.review_mixed
+            } else {
+                &self.review
+            };
             let area = self.text_area(
-                &self.review,
+                review_input,
                 "Review guide instructions",
                 self.gate(Field::ReviewInstructions, cx).is_some(),
                 window,
@@ -1409,11 +2475,12 @@ impl SourceControlPanel {
                 cx,
             ));
         }
+        let templates_mixed = self.mixed(Field::FollowTemplates, ctx);
         let advanced = vec![
             self.setting(
                 "follow-change-request-templates",
-                "Follow change request templates",
-                "Use the repository's template for change request descriptions when available.",
+                "Follow pull request templates",
+                "Use the repository's pull request template when it has one.",
                 Field::FollowTemplates,
                 self.reset(
                     "settings-follow-templates-reset",
@@ -1423,9 +2490,10 @@ impl SourceControlPanel {
                     window,
                     cx,
                 ),
-                self.flag(
+                self.flag_mixed(
                     "settings-follow-templates",
                     Field::FollowTemplates,
+                    templates_mixed,
                     ctx,
                     window,
                     cx,
@@ -1436,18 +2504,11 @@ impl SourceControlPanel {
                 cx,
             ),
             {
-                let model = self.model_control(
-                    "settings-writer-model",
-                    Field::WriterModel,
-                    "Connect an environment to choose its source control writer model.",
-                    ctx,
-                    window,
-                    cx,
-                );
+                let model = self.writer_control(ctx, window, cx);
                 self.setting(
                     "source-control-writer-model",
                     "Source control writer model",
-                    "Model for source control text and branch or bookmark names. When disabled, use the text generation model configured for this environment.",
+                    "Model for commit messages, pull request text, and branch or bookmark names. When disabled, use the text generation model configured for this environment.",
                     Field::WriterModel,
                     None,
                     model,
@@ -1472,7 +2533,105 @@ impl SourceControlPanel {
             window,
             cx,
         ));
-        section("Writing & review", group(rows, cx))
+        section("Commits & pull requests", group(rows, cx))
+            .debug_selector(|| "source-control-text-generation".to_owned())
+    }
+}
+
+impl ChipHost for SourceControlPanel {
+    fn chips(&self) -> &Chips {
+        &self.chips
+    }
+
+    fn chips_mut(&mut self) -> &mut Chips {
+        &mut self.chips
+    }
+
+    fn chip_ctx(&self, cx: &App) -> ChipCtx {
+        let ctx = self.ctx(cx);
+        ChipCtx {
+            in_project: ctx.in_project,
+            members: ctx.members,
+            connected: ctx.connected,
+            environment: ctx.environment,
+        }
+    }
+
+    fn chip_config(&self) -> &SourceControlConfig {
+        &self.config
+    }
+
+    fn chip_write(&mut self, changes: Vec<(Field, Option<Value>)>, cx: &mut Context<Self>) {
+        self.write(changes, cx);
+    }
+
+    fn chip_call(&mut self, payload: Value, cx: &App) -> Option<u64> {
+        let environment = self.ctx(cx).environment?;
+        let scope = self.scope.read(cx);
+        let writable = scope.data().environments.iter().any(|entry| {
+            entry.id == environment
+                && entry.connected
+                && entry.permission.grants(ScopeRequirement::SettingsWrite)
+        });
+        if !writable {
+            return None;
+        }
+        let sender = self.sender_for(&environment)?;
+        let token = self.next_token;
+        self.next_token += 1;
+        sender
+            .try_send(Action::Call {
+                token,
+                call: Call::UpdateSettings,
+                payload,
+            })
+            .ok()
+            .map(|()| token)
+    }
+
+    fn chip_opened(&mut self) {
+        self.menu = None;
+    }
+
+    fn chip_catalog(&self, ctx: &ChipCtx) -> Option<&Catalog> {
+        ctx.environment
+            .as_deref()
+            .and_then(|environment| self.catalogs.get(environment))
+    }
+
+    fn chip_text_targets(&self, ctx: &ChipCtx) -> Vec<PickerInstance> {
+        let environment = ctx.environment.as_deref().unwrap_or("primary");
+        self.writer_instances_for(environment, ctx.in_project, &ctx.members)
+    }
+
+    fn filter_chip_instances(&self, slot: Slot, instances: &mut Vec<PickerInstance>, cx: &App) {
+        let field = match slot {
+            Slot::Writer => Field::WriterModel,
+            Slot::ReviewGuide => Field::ReviewModel,
+            _ => return,
+        };
+        self.keep_common_models(field, &self.ctx(cx), instances);
+    }
+
+    fn chip_choice(&self, slot: Slot, ctx: &ChipCtx) -> Option<ModelChoice> {
+        let environment = ctx.environment.as_deref().unwrap_or("primary");
+        match slot {
+            Slot::Writer => self.writer_choice_for(environment, ctx.in_project, &ctx.members),
+            Slot::ReviewGuide => self.review_choice_for(environment, ctx.in_project, &ctx.members),
+            _ => None,
+        }
+    }
+
+    fn chip_label(&self, _slot: Slot, _ctx: &ChipCtx) -> Option<SharedString> {
+        self.chip_label.clone()
+    }
+
+    fn chip_shows_traits(&self, _slot: Slot, _ctx: &ChipCtx) -> bool {
+        self.chip_shows_traits
+    }
+
+    fn chip_preserves_current(&self, _slot: Slot, _ctx: &ChipCtx) -> bool {
+        self.chip_preserves_current
     }
 }
 
@@ -1522,5 +2681,848 @@ impl Render for SourceControlPanel {
             page = page.child(trackers);
         }
         page.child(self.writing(&ctx, window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{self, environment, expect_call};
+    use super::*;
+    use crate::permissions::{PermissionState, SessionGrants};
+    use crate::projects::ProjectIcon;
+    use crate::settings_labs::{Environment, Project, ScopeData, ScopeSearch};
+    use gpui::{Entity, EntityInputHandler};
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    const PRIMARY: &str = "primary";
+    struct Host(Entity<SourceControlPanel>);
+
+    impl gpui::Render for Host {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            div().relative().size_full().child(self.0.clone())
+        }
+    }
+
+    fn grants(permissions: &[&str]) -> PermissionState {
+        PermissionState::Known(SessionGrants::from_permissions(
+            permissions
+                .iter()
+                .map(|permission| (*permission).to_owned())
+                .collect(),
+        ))
+    }
+
+    fn read_write() -> PermissionState {
+        grants(&["orchestration:read", "settings:write"])
+    }
+
+    fn project(key: &str, environments: &[&str]) -> Project {
+        Project {
+            key: key.to_owned(),
+            name: "Repo".to_owned(),
+            root: "/work/repo".to_owned(),
+            icon: ProjectIcon::for_title("Repo"),
+            archived: false,
+            environments: environments
+                .iter()
+                .map(|environment| (*environment).to_owned())
+                .collect(),
+        }
+    }
+
+    fn scope(environments: Vec<Environment>, projects: Vec<Project>) -> ScopeData {
+        ScopeData {
+            ready: true,
+            environments,
+            projects,
+        }
+    }
+
+    fn catalog(settings: Value) -> Catalog {
+        Catalog::decode(json!({
+            "providers": [
+                {
+                    "instanceId": "codex",
+                    "driver": "codex",
+                    "status": "ready",
+                    "enabled": true,
+                    "installed": true,
+                    "models": [
+                        {"slug": "a", "name": "A", "isCustom": false},
+                        {"slug": "b", "name": "B", "isCustom": false}
+                    ]
+                },
+                {
+                    "instanceId": "claudeAgent",
+                    "driver": "claudeAgent",
+                    "status": "ready",
+                    "enabled": true,
+                    "installed": true,
+                    "models": [
+                        {"slug": "claude-a", "name": "Claude A", "isCustom": false}
+                    ]
+                }
+            ],
+            "settings": settings,
+        }))
+        .unwrap()
+    }
+
+    fn config(settings: Value) -> SourceControlConfig {
+        SourceControlConfig::from_settings(&settings)
+    }
+
+    fn open(
+        cx: &mut gpui::TestAppContext,
+        data: ScopeData,
+        config: SourceControlConfig,
+        projects: crate::settings_devices::ProjectIds,
+    ) -> (
+        Entity<SourceControlPanel>,
+        async_channel::Receiver<Action>,
+        &mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| ScopeBar::new(window, cx));
+            scope.update(cx, |scope, cx| scope.set_data(data, cx));
+            Host(cx.new(|cx| SourceControlPanel::new(actions.clone(), scope, window, cx)))
+        });
+        let panel = cx.update(|_, cx| host.read(cx).0.clone());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| panel.set_data(config, projects, cx));
+        });
+        cx.update(|window, _| {
+            window.resize(gpui::size(gpui::px(1200.), gpui::px(2400.)));
+        });
+        (panel, calls, cx)
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        test_support::draw(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        draw(cx);
+        test_support::click_target(cx, selector);
+        draw(cx);
+    }
+
+    fn set_scope(
+        panel: &Entity<SourceControlPanel>,
+        cx: &mut gpui::VisualTestContext,
+        project: Option<&str>,
+        machine: Option<&str>,
+    ) {
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_search_for_test(
+                    ScopeSearch {
+                        project: project.map(str::to_owned),
+                        machine: machine.map(str::to_owned),
+                    },
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+    }
+
+    fn set_text(cx: &mut gpui::VisualTestContext, input: &Entity<TextareaState>, text: &str) {
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.select_all(window, cx);
+                state.replace_text_in_range(None, text, window, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn update_settings_payloads(calls: &async_channel::Receiver<Action>) -> Vec<Value> {
+        let mut payloads = Vec::new();
+        while let Ok(action) = calls.try_recv() {
+            if let Action::Call {
+                call: Call::UpdateSettings,
+                payload,
+                ..
+            } = action
+            {
+                payloads.push(payload);
+            }
+        }
+        payloads
+    }
+
+    fn answer(
+        panel: &Entity<SourceControlPanel>,
+        cx: &mut gpui::VisualTestContext,
+        token: u64,
+        event: CallEvent,
+    ) {
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| panel.on_call(token, event, cx));
+        });
+        draw(cx);
+    }
+
+    fn style() -> Value {
+        json!({
+            "mode": "repo_conventions",
+            "customInstructions": "Keep this.",
+            "followChangeRequestTemplates": false
+        })
+    }
+
+    #[gpui::test]
+    fn commits_section_renders_the_web_rows(cx: &mut gpui::TestAppContext) {
+        let settings = json!({
+            "sourceControlWritingStyle": style(),
+            "reviewGuidesEnabled": true,
+            "reviewGuideInstructions": "Prefer short summaries.",
+            "reviewGuideModelSelection": {"instanceId": "codex", "model": "a"},
+            "sourceControlWriterModelSelection": {"instanceId": "codex", "model": "a"},
+            "textGenerationModelSelection": {"instanceId": "codex", "model": "a"}
+        });
+        let (panel, _calls, cx) = open(
+            cx,
+            scope(
+                vec![environment(PRIMARY, "Primary", read_write())],
+                Vec::new(),
+            ),
+            config(settings.clone()),
+            HashMap::new(),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_catalog(Some(catalog(settings)), cx)
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("source-control-text-generation").is_some());
+        assert!(
+            cx.debug_bounds("settings-source-control-writing-style")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("settings-review-guide-model").is_some());
+        assert!(cx.debug_bounds("settings-model-pill-3").is_some());
+        assert!(
+            cx.debug_bounds("settings-review-instructions-reset")
+                .is_some()
+        );
+
+        click(cx, "settings-source-control-advanced");
+        assert!(cx.debug_bounds("follow-change-request-templates").is_some());
+        assert!(cx.debug_bounds("settings-follow-templates").is_some());
+        assert!(cx.debug_bounds("source-control-writer-model").is_some());
+        assert!(cx.debug_bounds("settings-writer-model").is_some());
+        assert!(cx.debug_bounds("settings-model-pill-4").is_some());
+    }
+
+    #[gpui::test]
+    fn writing_style_select_preserves_style_siblings(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open(
+            cx,
+            scope(
+                vec![environment(PRIMARY, "Primary", read_write())],
+                Vec::new(),
+            ),
+            config(json!({"sourceControlWritingStyle": style()})),
+            HashMap::new(),
+        );
+        draw(cx);
+        while calls.try_recv().is_ok() {}
+        click(cx, "settings-source-control-writing-style");
+        click(cx, "settings-source-control-writing-style-1");
+        let (token, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"sourceControlWritingStyle": {"mode": "conventional_commits"}}})
+        );
+        let (mode, instructions, templates) = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            (
+                panel.config.environment_value(Field::StyleMode),
+                panel.config.environment_value(Field::StyleInstructions),
+                panel.config.environment_value(Field::FollowTemplates),
+            )
+        });
+        assert_eq!(mode, json!("conventional_commits"));
+        assert_eq!(instructions, json!("Keep this."));
+        assert_eq!(templates, json!(false));
+        answer(&panel, cx, token, CallEvent::Done(json!({})));
+    }
+
+    #[gpui::test]
+    fn custom_instructions_commit_the_draft_on_blur(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open(
+            cx,
+            scope(
+                vec![environment(PRIMARY, "Primary", read_write())],
+                Vec::new(),
+            ),
+            config(json!({
+                "sourceControlWritingStyle": {
+                    "mode": "custom",
+                    "customInstructions": "Old instructions",
+                    "followChangeRequestTemplates": false,
+                },
+                "reviewGuidesEnabled": true,
+            })),
+            HashMap::new(),
+        );
+        draw(cx);
+        while calls.try_recv().is_ok() {}
+        let (custom, review) = cx.update(|window, cx| {
+            let panel = panel.read(cx);
+            let custom = panel.custom.clone();
+            let review = panel.review.clone();
+            window.focus(&custom.focus_handle(cx), cx);
+            (custom, review)
+        });
+        set_text(cx, &custom, "New instructions");
+        cx.update(|window, cx| window.focus(&review.focus_handle(cx), cx));
+        draw(cx);
+        let (_, update) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            update,
+            json!({"patch": {"sourceControlWritingStyle": {"customInstructions": "New instructions"}}})
+        );
+    }
+
+    #[gpui::test]
+    fn project_style_write_sends_the_whole_style_object(cx: &mut gpui::TestAppContext) {
+        let project_id = "p-primary";
+        let projects = HashMap::from([("repo".to_owned(), vec![project_id.to_owned()])]);
+        let settings = json!({
+            "sourceControlWritingStyle": {
+                "mode": "repo_conventions",
+                "customInstructions": "",
+                "followChangeRequestTemplates": true
+            },
+            "projectSettingsOverrides": {
+                project_id: {"sourceControlWritingStyle": style()}
+            }
+        });
+        let (panel, calls, cx) = open(
+            cx,
+            scope(
+                vec![environment(PRIMARY, "Primary", read_write())],
+                vec![project("repo", &[PRIMARY])],
+            ),
+            config(settings),
+            projects,
+        );
+        set_scope(&panel, cx, Some("repo"), Some(PRIMARY));
+        while calls.try_recv().is_ok() {}
+        click(cx, "settings-source-control-writing-style");
+        click(cx, "settings-source-control-writing-style-1");
+        let (_, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["projectSettingsOverrides"][project_id]["sourceControlWritingStyle"],
+            json!({
+                "mode": "conventional_commits",
+                "customInstructions": "Keep this.",
+                "followChangeRequestTemplates": false
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn mixed_style_applies_instructions_to_every_target(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-mixed";
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let (panel, primary_calls, cx) = open(
+            cx,
+            scope(
+                vec![
+                    environment(PRIMARY, "Primary", read_write()),
+                    environment(linked, "Linked", read_write()),
+                ],
+                Vec::new(),
+            ),
+            config(json!({"sourceControlWritingStyle": style()})),
+            HashMap::new(),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_linked_config(
+                    linked.to_owned(),
+                    config(json!({"sourceControlWritingStyle": {
+                        "mode": "conventional_commits",
+                        "customInstructions": "",
+                        "followChangeRequestTemplates": true
+                    }})),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        while primary_calls.try_recv().is_ok() {}
+        while linked_calls.try_recv().is_ok() {}
+        assert!(
+            cx.debug_bounds("settings-writing-style-write-all")
+                .is_some()
+        );
+        click(cx, "settings-writing-style-write-all");
+        let input = cx.update(|_, cx| panel.read(cx).all_instructions.clone());
+        set_text(cx, &input, "Be terse.");
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-writing-style-apply-all")
+                .is_some()
+        );
+        click(cx, "settings-writing-style-apply-all");
+        let primary = expect_call(&primary_calls, Call::UpdateSettings).1;
+        let linked_payload = expect_call(&linked_calls, Call::UpdateSettings).1;
+        let expected = json!({"patch": {"sourceControlWritingStyle": {
+            "mode": "custom",
+            "customInstructions": "Be terse."
+        }}});
+        assert_eq!(primary, expected);
+        assert_eq!(linked_payload, expected);
+        let (primary_templates, linked_templates) = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            (
+                panel.config.environment_value(Field::FollowTemplates),
+                panel.configs[linked].environment_value(Field::FollowTemplates),
+            )
+        });
+        assert_eq!(primary_templates, json!(false));
+        assert_eq!(linked_templates, json!(true));
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn aggregate_review_guide_uses_a_model_both_machines_support(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-compatible-review";
+        let (panel, calls, cx) = open(
+            cx,
+            scope(
+                vec![
+                    environment(PRIMARY, "Primary", read_write()),
+                    environment(linked, "Linked", read_write()),
+                ],
+                Vec::new(),
+            ),
+            SourceControlConfig::default(),
+            HashMap::new(),
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let linked_catalog = Catalog::decode(json!({
+            "providers": [{
+                "instanceId": "claudeAgent",
+                "driver": "claudeAgent",
+                "status": "ready",
+                "enabled": true,
+                "installed": true,
+                "models": [{"slug": "claude-a", "name": "Claude A", "isCustom": false}]
+            }],
+            "settings": {"reviewGuidesEnabled": true}
+        }))
+        .unwrap();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_catalog(
+                    Some(catalog(json!({
+                        "reviewGuidesEnabled": true,
+                        "textGenerationModelSelection": {"instanceId": "codex", "model": "a"}
+                    }))),
+                    cx,
+                );
+                panel.set_environment_catalog(linked.to_owned(), linked_catalog, cx);
+            })
+        });
+        click(cx, "settings-review-guide-model");
+        let expected = json!({"patch": {"reviewGuideModelSelection": {
+            "instanceId": "claudeAgent",
+            "model": "claude-a"
+        }}});
+        assert_eq!(update_settings_payloads(&calls), [expected.clone()]);
+        assert_eq!(update_settings_payloads(&linked_calls), [expected]);
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn review_guide_model_switch_and_picker_write_a_dedicated_model(cx: &mut gpui::TestAppContext) {
+        let settings = json!({
+            "reviewGuidesEnabled": true,
+            "textGenerationModelSelection": {"instanceId": "codex", "model": "a"}
+        });
+        let (panel, calls, cx) = open(
+            cx,
+            scope(
+                vec![environment(PRIMARY, "Primary", read_write())],
+                Vec::new(),
+            ),
+            config(settings.clone()),
+            HashMap::new(),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_catalog(Some(catalog(settings)), cx)
+            })
+        });
+        draw(cx);
+        while calls.try_recv().is_ok() {}
+        click(cx, "settings-review-guide-model");
+        let (token, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"reviewGuideModelSelection": {"instanceId": "codex", "model": "a"}}})
+        );
+        answer(&panel, cx, token, CallEvent::Done(json!({})));
+        let settings = json!({
+            "reviewGuidesEnabled": true,
+            "textGenerationModelSelection": {"instanceId": "codex", "model": "a"},
+            "reviewGuideModelSelection": {"instanceId": "codex", "model": "a"}
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_data(config(settings), HashMap::new(), cx)
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("settings-model-pill-3").is_some());
+        click(cx, "settings-model-pill-3");
+        assert!(cx.debug_bounds("model-row-0").is_some());
+        click(cx, "model-row-1");
+        let (token, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"reviewGuideModelSelection": {"instanceId": "codex", "model": "b"}}})
+        );
+        answer(&panel, cx, token, CallEvent::Done(json!({})));
+        let settings = json!({
+            "reviewGuidesEnabled": true,
+            "textGenerationModelSelection": {"instanceId": "codex", "model": "a"},
+            "reviewGuideModelSelection": {"instanceId": "codex", "model": "b"}
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_data(config(settings), HashMap::new(), cx)
+            })
+        });
+        draw(cx);
+        click(cx, "settings-review-guide-model");
+        let (_, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"reviewGuideModelSelection": null}})
+        );
+    }
+
+    #[gpui::test]
+    fn writer_model_switch_and_picker_write_a_dedicated_model(cx: &mut gpui::TestAppContext) {
+        let settings = json!({
+            "textGenerationModelSelection": {"instanceId": "codex", "model": "a"}
+        });
+        let (panel, calls, cx) = open(
+            cx,
+            scope(
+                vec![environment(PRIMARY, "Primary", read_write())],
+                Vec::new(),
+            ),
+            config(settings.clone()),
+            HashMap::new(),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_catalog(Some(catalog(settings)), cx)
+            })
+        });
+        draw(cx);
+        while calls.try_recv().is_ok() {}
+        click(cx, "settings-source-control-advanced");
+        click(cx, "settings-writer-model");
+        let (token, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"sourceControlWriterModelSelection": {"instanceId": "codex", "model": "a"}}})
+        );
+        answer(&panel, cx, token, CallEvent::Done(json!({})));
+        let settings = json!({
+            "textGenerationModelSelection": {"instanceId": "codex", "model": "a"},
+            "sourceControlWriterModelSelection": {"instanceId": "codex", "model": "a"}
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_data(config(settings), HashMap::new(), cx)
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("settings-model-pill-4").is_some());
+        click(cx, "settings-model-pill-4");
+        click(cx, "model-row-1");
+        let (token, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"sourceControlWriterModelSelection": {"instanceId": "codex", "model": "b"}}})
+        );
+        answer(&panel, cx, token, CallEvent::Done(json!({})));
+        let settings = json!({
+            "textGenerationModelSelection": {"instanceId": "codex", "model": "a"},
+            "sourceControlWriterModelSelection": {"instanceId": "codex", "model": "b"}
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_data(config(settings), HashMap::new(), cx)
+            })
+        });
+        draw(cx);
+        click(cx, "settings-writer-model");
+        let (_, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"sourceControlWriterModelSelection": null}})
+        );
+    }
+
+    #[gpui::test]
+    fn project_model_switches_store_null_and_keep_other_overrides(cx: &mut gpui::TestAppContext) {
+        let project_id = "p-primary";
+        let projects = HashMap::from([("repo".to_owned(), vec![project_id.to_owned()])]);
+        let settings = json!({
+            "reviewGuidesEnabled": true,
+            "textGenerationModelSelection": {"instanceId": "codex", "model": "a"},
+            "sourceControlWritingStyle": style(),
+            "projectSettingsOverrides": {
+                project_id: {
+                    "sourceControlWritingStyle": style(),
+                    "reviewGuideModelSelection": {"instanceId": "codex", "model": "a"},
+                    "sourceControlWriterModelSelection": {"instanceId": "codex", "model": "a"}
+                }
+            }
+        });
+        let (panel, calls, cx) = open(
+            cx,
+            scope(
+                vec![environment(PRIMARY, "Primary", read_write())],
+                vec![project("repo", &[PRIMARY])],
+            ),
+            config(settings.clone()),
+            projects,
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_catalog(Some(catalog(settings)), cx)
+            })
+        });
+        set_scope(&panel, cx, Some("repo"), Some(PRIMARY));
+        draw(cx);
+        while calls.try_recv().is_ok() {}
+        click(cx, "settings-review-guide-model");
+        let (token, payload) = expect_call(&calls, Call::UpdateSettings);
+        let entry = &payload["patch"]["projectSettingsOverrides"][project_id];
+        assert_eq!(entry["reviewGuideModelSelection"], Value::Null);
+        assert_eq!(
+            entry["sourceControlWritingStyle"],
+            json!({
+                "mode": "repo_conventions",
+                "customInstructions": "Keep this.",
+                "followChangeRequestTemplates": false
+            })
+        );
+        answer(&panel, cx, token, CallEvent::Done(json!({})));
+        click(cx, "settings-source-control-advanced");
+        click(cx, "settings-writer-model");
+        let (_, payload) = expect_call(&calls, Call::UpdateSettings);
+        let entry = &payload["patch"]["projectSettingsOverrides"][project_id];
+        assert_eq!(entry["sourceControlWriterModelSelection"], Value::Null);
+        assert_eq!(
+            entry["sourceControlWritingStyle"]["customInstructions"],
+            json!("Keep this.")
+        );
+    }
+
+    #[gpui::test]
+    fn read_only_scope_blocks_writes_and_stale_config_is_ignored(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-read-only";
+        let read_only = Environment {
+            writable: true,
+            ..environment(linked, "Linked", grants(&["orchestration:read"]))
+        };
+        let (panel, primary_calls, cx) = open(
+            cx,
+            scope(
+                vec![environment(PRIMARY, "Primary", read_write()), read_only],
+                Vec::new(),
+            ),
+            config(json!({"reviewGuidesEnabled": false})),
+            HashMap::new(),
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_linked_config(
+                    linked.to_owned(),
+                    config(json!({"reviewGuidesEnabled": true})),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        while primary_calls.try_recv().is_ok() {}
+        while linked_calls.try_recv().is_ok() {}
+        click(cx, "settings-review-guides");
+        assert!(update_settings_payloads(&primary_calls).is_empty());
+        assert!(update_settings_payloads(&linked_calls).is_empty());
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn stale_write_response_does_not_roll_back_a_newer_config(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open(
+            cx,
+            scope(
+                vec![environment(PRIMARY, "Primary", read_write())],
+                Vec::new(),
+            ),
+            config(json!({"reviewGuidesEnabled": false})),
+            HashMap::new(),
+        );
+        draw(cx);
+        while calls.try_recv().is_ok() {}
+        click(cx, "settings-review-guides");
+        let (token, _) = expect_call(&calls, Call::UpdateSettings);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_data(
+                    config(json!({"reviewGuidesEnabled": false, "defaultAutoPull": true})),
+                    HashMap::new(),
+                    cx,
+                );
+            });
+        });
+        answer(&panel, cx, token, CallEvent::Failed("no".to_owned()));
+        let (review_guides, auto_pull) = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            (
+                panel.config.environment_value(Field::ReviewGuides),
+                panel.config.environment_value(Field::AutoPull),
+            )
+        });
+        assert_eq!(review_guides, json!(false));
+        assert_eq!(auto_pull, json!(true));
+    }
+
+    #[gpui::test]
+    fn follow_templates_switch_and_reset_preserve_style_siblings(cx: &mut gpui::TestAppContext) {
+        let settings = json!({"sourceControlWritingStyle": style()});
+        let (panel, calls, cx) = open(
+            cx,
+            scope(
+                vec![environment(PRIMARY, "Primary", read_write())],
+                Vec::new(),
+            ),
+            config(settings),
+            HashMap::new(),
+        );
+        draw(cx);
+        while calls.try_recv().is_ok() {}
+        click(cx, "settings-source-control-advanced");
+        assert!(cx.debug_bounds("settings-follow-templates-reset").is_some());
+        click(cx, "settings-follow-templates-reset");
+        let (token, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"sourceControlWritingStyle": {
+                "followChangeRequestTemplates": true
+            }}})
+        );
+        let (mode, instructions) = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            (
+                panel.config.environment_value(Field::StyleMode),
+                panel.config.environment_value(Field::StyleInstructions),
+            )
+        });
+        assert_eq!(mode, json!("repo_conventions"));
+        assert_eq!(instructions, json!("Keep this."));
+        answer(&panel, cx, token, CallEvent::Done(json!({})));
+
+        let settings = json!({"sourceControlWritingStyle": style()});
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_data(config(settings), HashMap::new(), cx)
+            })
+        });
+        draw(cx);
+        click(cx, "settings-follow-templates");
+        let (_, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"sourceControlWritingStyle": {
+                "followChangeRequestTemplates": true
+            }}})
+        );
+    }
+
+    #[gpui::test]
+    fn stale_linked_config_responses_are_ignored(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-stale-config";
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let (panel, _calls, cx) = open(
+            cx,
+            scope(
+                vec![
+                    environment(PRIMARY, "Primary", read_write()),
+                    environment(linked, "Linked", read_write()),
+                ],
+                Vec::new(),
+            ),
+            config(json!({})),
+            HashMap::new(),
+        );
+        set_scope(&panel, cx, None, None);
+        let (token, _) = expect_call(&linked_calls, Call::GetConfig);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_linked_config(
+                    linked.to_owned(),
+                    config(json!({"reviewGuidesEnabled": true})),
+                    cx,
+                );
+            });
+        });
+        answer(
+            &panel,
+            cx,
+            token,
+            CallEvent::Done(json!({"settings": {"reviewGuidesEnabled": false}})),
+        );
+        let review_guides = cx
+            .update(|_, cx| panel.read(cx).configs[linked].environment_value(Field::ReviewGuides));
+        assert_eq!(review_guides, json!(true));
+
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission(linked, PermissionState::denied(), cx)
+            });
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_linked_config(
+                    linked.to_owned(),
+                    config(json!({"reviewGuidesEnabled": false})),
+                    cx,
+                );
+            });
+        });
+        assert!(cx.update(|_, cx| !panel.read(cx).configs.contains_key(linked)));
+        crate::environments::set_sender_for_test(linked, None);
     }
 }

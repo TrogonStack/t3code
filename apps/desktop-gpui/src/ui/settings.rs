@@ -498,6 +498,8 @@ impl SettingsDialog {
         let text_targets = cx.observe(&providers, |this, providers, cx| {
             let targets = providers.read(cx).text_targets();
             this.threads
+                .update(cx, |panel, cx| panel.set_text_targets(targets.clone(), cx));
+            this.source_control
                 .update(cx, |panel, cx| panel.set_text_targets(targets, cx));
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
@@ -621,7 +623,10 @@ impl SettingsDialog {
         let generators = self
             .providers
             .update(cx, |panel, _| panel.warm_text_targets());
-        self.threads
+        self.threads.update(cx, |panel, cx| {
+            panel.set_text_targets(generators.clone(), cx)
+        });
+        self.source_control
             .update(cx, |panel, cx| panel.set_text_targets(generators, cx));
         self.projects.update(cx, |panel, cx| panel.reload(cx));
         self.keybindings.update(cx, |panel, cx| panel.reload(cx));
@@ -994,6 +999,15 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.set_data(config, projects, cx));
     }
 
+    pub fn set_source_control_catalog(
+        &mut self,
+        catalog: Option<crate::providers::Catalog>,
+        cx: &mut Context<Self>,
+    ) {
+        self.source_control
+            .update(cx, |panel, cx| panel.set_catalog(catalog, cx));
+    }
+
     pub fn on_source_control_call(
         &mut self,
         token: u64,
@@ -1004,14 +1018,13 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.on_call(token, event, cx));
     }
 
-    pub fn set_issue_tracker_projects(
+    pub fn set_source_control_projects(
         &mut self,
         projects: crate::settings_scheduled_tasks::ProjectsByEnvironment,
         cx: &mut Context<Self>,
     ) {
-        self.source_control.update(cx, |panel, cx| {
-            panel.set_issue_tracker_projects(projects, cx)
-        });
+        self.source_control
+            .update(cx, |panel, cx| panel.set_environment_projects(projects, cx));
     }
 
     pub fn set_issue_tracker_facts(
@@ -1180,6 +1193,9 @@ impl SettingsDialog {
             panel.set_issue_tracker_facts(environment.clone(), accounts, managed, cx)
         });
         self.providers.update(cx, |panel, cx| {
+            panel.set_environment_catalog(environment.clone(), catalog.clone(), cx)
+        });
+        self.source_control.update(cx, |panel, cx| {
             panel.set_environment_catalog(environment, catalog, cx)
         });
     }
@@ -1191,6 +1207,9 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         self.projects.update(cx, |panel, cx| {
+            panel.set_linked_config(environment.clone(), config.clone(), cx)
+        });
+        self.source_control.update(cx, |panel, cx| {
             panel.set_linked_config(environment, config, cx)
         });
     }

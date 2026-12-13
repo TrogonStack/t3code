@@ -97,12 +97,12 @@ pub const SOURCE_CONTROL_ITEMS: &[SearchItem] = &[
     ),
     item(
         "source-control-writing-style",
-        "Source control writing style",
+        "Commit and pull request writing",
         "repository conventions conventional commits custom instructions change descriptions request titles",
     ),
     item(
         "follow-change-request-templates",
-        "Follow change request templates",
+        "Follow pull request templates",
         "repository pr pull request description structure",
     ),
     item(
@@ -223,7 +223,7 @@ impl Field {
     }
 
     /// The key inside the writing style object.
-    fn sub(self) -> Option<&'static str> {
+    pub fn sub(self) -> Option<&'static str> {
         match self {
             Self::StyleMode => Some("mode"),
             Self::StyleInstructions => Some("customInstructions"),
@@ -247,6 +247,15 @@ impl Field {
                 | Self::WorktreesDir
                 | Self::StorageCleanup
                 | Self::SpeechCleanupModel
+        )
+    }
+
+    /// `isNullableProjectSettingsOverride`: null is an override value, not a removal. The model
+    /// rows turn a dedicated model off by storing null in the project's entry.
+    pub fn nullable_project_override(self) -> bool {
+        matches!(
+            self,
+            Self::MergeMethod | Self::ReviewModel | Self::WriterModel | Self::DefaultModel
         )
     }
 
@@ -623,24 +632,99 @@ impl SourceControlConfig {
         selection_of(selection)
     }
 
+    /// A project's entry after `changes`, built the way `planScopedSettingsPatch` builds it: the
+    /// style object is completed from the effective value because an entry replaces the whole
+    /// setting. A reset removes the key, so its fields inherit again.
+    fn project_entry_after(
+        &self,
+        id: &str,
+        changes: &[(Field, Option<Value>)],
+    ) -> Option<Map<String, Value>> {
+        let mut entry = self.overrides.get(id).cloned().unwrap_or_default();
+        let member = [id.to_owned()];
+        if changes.iter().any(|(field, _)| field.sub().is_some()) {
+            let reset = changes
+                .iter()
+                .filter(|(field, _)| field.sub().is_some())
+                .all(|(_, value)| value.is_none());
+            if reset {
+                entry.remove(Field::StyleMode.wire());
+            } else {
+                let mut style = Map::new();
+                for field in [
+                    Field::StyleMode,
+                    Field::StyleInstructions,
+                    Field::FollowTemplates,
+                ] {
+                    let value = changes
+                        .iter()
+                        .find(|(candidate, _)| *candidate == field)
+                        .and_then(|(_, value)| value.clone())
+                        .unwrap_or_else(|| self.effective(field, &member, true));
+                    let Some(sub) = field.sub() else { continue };
+                    style.insert(sub.to_owned(), value);
+                }
+                entry.insert(Field::StyleMode.wire().to_owned(), Value::Object(style));
+            }
+        }
+        for (field, value) in changes {
+            if field.sub().is_some() {
+                continue;
+            }
+            match value {
+                Some(value) => {
+                    entry.insert(field.wire().to_owned(), value.clone());
+                }
+                None if field.nullable_project_override() => {
+                    entry.insert(field.wire().to_owned(), Value::Null);
+                }
+                None => {
+                    entry.remove(field.wire());
+                }
+            }
+        }
+        (!entry.is_empty()).then_some(entry)
+    }
+
     /// Puts the change in the environment's value, or in the entry of every member.
     pub fn apply(&mut self, changes: &[(Field, Option<Value>)], members: Option<&[String]>) {
-        for (field, value) in changes {
-            match members {
-                Some(members) if field.project_scoped() => {
-                    for id in members {
-                        write(
-                            self.overrides.entry(id.clone()).or_default(),
-                            *field,
-                            value.clone(),
-                        );
+        match members {
+            Some(members) => {
+                let project_changes: Vec<_> = changes
+                    .iter()
+                    .filter(|(field, _)| field.project_scoped())
+                    .cloned()
+                    .collect();
+                let updates: Vec<_> = members
+                    .iter()
+                    .map(|id| (id.clone(), self.project_entry_after(id, &project_changes)))
+                    .collect();
+                for (id, entry) in updates {
+                    match entry {
+                        Some(entry) => {
+                            self.overrides.insert(id, entry);
+                        }
+                        None => {
+                            self.overrides.remove(&id);
+                        }
                     }
                 }
-                _ => write(
-                    &mut self.environment,
-                    *field,
-                    Some(value.clone().unwrap_or_else(|| field.default_value())),
-                ),
+                for (field, value) in changes.iter().filter(|(field, _)| !field.project_scoped()) {
+                    write(
+                        &mut self.environment,
+                        *field,
+                        Some(value.clone().unwrap_or_else(|| field.default_value())),
+                    );
+                }
+            }
+            None => {
+                for (field, value) in changes {
+                    write(
+                        &mut self.environment,
+                        *field,
+                        Some(value.clone().unwrap_or_else(|| field.default_value())),
+                    );
+                }
             }
         }
     }
@@ -650,16 +734,13 @@ impl SourceControlConfig {
     pub fn patch(&self, changes: &[(Field, Option<Value>)], members: Option<&[String]>) -> Value {
         match members {
             Some(members) if changes.iter().all(|(field, _)| field.project_scoped()) => {
-                let mut after = self.clone();
-                after.apply(changes, Some(members));
                 devices::merge_override_patches(
                     members
                         .iter()
                         .map(|id| {
-                            let entry = match after.overrides.get(id) {
-                                Some(entry) if !entry.is_empty() => Value::Object(entry.clone()),
-                                _ => Value::Null,
-                            };
+                            let entry = self
+                                .project_entry_after(id, changes)
+                                .map_or(Value::Null, Value::Object);
                             json!({"patch": {"projectSettingsOverrides": {id: entry}}})
                         })
                         .collect(),
@@ -748,12 +829,14 @@ pub fn merge_value(index: usize) -> Value {
 pub fn style_description(mode: &str) -> &'static str {
     match mode {
         "conventional_commits" => {
-            "Use Conventional Commit prefixes and keep change request text concise."
+            "Conventional Commit prefixes, with short pull request titles and descriptions."
         }
         "custom" => {
-            "Use your instructions for change descriptions and change requests in every project."
+            "Your instructions shape commit messages and pull request titles and descriptions."
         }
-        _ => "In each project, matches recent change descriptions and change request titles.",
+        _ => {
+            "Commit messages and pull request titles and descriptions match each project's history."
+        }
     }
 }
 

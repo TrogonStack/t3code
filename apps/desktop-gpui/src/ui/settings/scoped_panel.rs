@@ -1990,6 +1990,7 @@ impl ChipHost for ScopedPanel {
             in_project: ctx.in_project,
             members: ctx.members,
             connected: ctx.connected,
+            environment: None,
         }
     }
 
@@ -2001,7 +2002,7 @@ impl ChipHost for ScopedPanel {
         self.write(changes, cx);
     }
 
-    fn chip_call(&mut self, payload: Value) -> Option<u64> {
+    fn chip_call(&mut self, payload: Value, _cx: &App) -> Option<u64> {
         let token = self.next_token;
         self.next_token += 1;
         let action = Action::Call {

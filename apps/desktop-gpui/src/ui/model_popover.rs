@@ -432,6 +432,7 @@ impl Panel {
         };
         h_flex()
             .id(("model-row", index))
+            .debug_selector(|| format!("model-row-{index}"))
             .group(group)
             .h(px(ROW_HEIGHT))
             .w_full()

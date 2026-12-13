@@ -456,7 +456,11 @@ pub(super) fn marker_row_with_status(
     } else {
         v_flex().gap_3().child(text).child(control)
     };
-    let framed = div().id(id).group(id).px_4();
+    let framed = div()
+        .id(id)
+        .debug_selector(|| id.to_owned())
+        .group(id)
+        .px_4();
     let framed = if preview.is_some() {
         framed.pt_3().pb_1()
     } else {
