@@ -160,6 +160,7 @@ pub(crate) fn confirm_dialog(
             confirm_enabled,
             cx,
         )
+        .debug_selector(|| format!("{id}-confirm"))
         .track_focus(&confirm_focus)
         .relative()
         .h(px(32.))
