@@ -13,6 +13,7 @@ use crate::permissions::PermissionState;
 use crate::projects::{self, EnvironmentProjects, MachineKind, NewProject, ProjectEntry};
 use crate::providers::{self, Catalog, Mark, Pick, Trigger};
 use crate::send::{self, Primary};
+use crate::settings::{NavigationEntries, NavigationEntry};
 use crate::settings_appearance::{self, EnvironmentIdentification, Stage, StageArtwork};
 use crate::sidebar_row_layout::{
     self, Form as RowForm, ItemId as RowItem, Line as RowLine, Token as RowToken,
@@ -343,6 +344,8 @@ pub struct MainView {
     usage: Entity<usage_dialog::UsageDialog>,
     add_to_machine: Entity<add_to_machine::AddToMachine>,
     settings: Entity<settings::SettingsDialog>,
+    /// Optional sidebar links hidden by this device's General settings.
+    navigation_entries: NavigationEntries,
     /// The slow requests toast; kept after the user dismisses it, like the web coordinator.
     slow_toast: Option<ToastId>,
     /// The main area's width at the last render, for fitting the details card.
@@ -481,6 +484,9 @@ impl MainView {
                     environment,
                     thread_id,
                 } => this.open_sandbox_thread(environment, thread_id, window, cx),
+                settings::SettingsEvent::NavigationEntriesChanged(entries) => {
+                    this.set_navigation_entries(*entries, cx)
+                }
             },
         )
         .detach();
@@ -573,6 +579,7 @@ impl MainView {
             usage: cx.new(|cx| usage_dialog::UsageDialog::new(actions.clone(), cx)),
             add_to_machine,
             settings,
+            navigation_entries: crate::settings::DeviceSettings::load().navigation_entries,
             slow_toast: None,
             main_width: Cell::new(0.),
             sending: None,
@@ -628,12 +635,23 @@ impl MainView {
                     environment,
                     thread_id,
                 } => this.open_sandbox_thread(environment, thread_id, window, cx),
+                settings::SettingsEvent::NavigationEntriesChanged(entries) => {
+                    this.set_navigation_entries(*entries, cx)
+                }
             },
         )
         .detach();
         self.sync_labs(cx);
         self.settings
             .update(cx, |settings, cx| settings.open(window, cx));
+        cx.notify();
+    }
+
+    fn set_navigation_entries(&mut self, entries: NavigationEntries, cx: &mut Context<Self>) {
+        if self.navigation_entries == entries {
+            return;
+        }
+        self.navigation_entries = entries;
         cx.notify();
     }
 
@@ -3234,34 +3252,44 @@ impl MainView {
 
     /// The web's `SidebarChromeFooter`: utility buttons left, the update control right.
     fn sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let navigation = self.navigation_entries;
         h_flex()
             .pt_1()
             .gap_px()
             .child(
                 footer_button("settings", Icon::new(IconName::Settings), "Settings", cx)
+                    .debug_selector(|| "sidebar-settings".to_owned())
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
             )
-            .child(
-                footer_button(
-                    "pull-requests",
-                    Icon::new(Icons::GitPullRequest),
-                    "Pull requests",
-                    cx,
+            .when(
+                navigation.is_visible(NavigationEntry::PullRequests),
+                |footer| {
+                    footer.child(
+                        footer_button(
+                            "pull-requests",
+                            Icon::new(Icons::GitPullRequest),
+                            "Pull requests",
+                            cx,
+                        )
+                        .debug_selector(|| "sidebar-pull-requests".to_owned())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pull_requests_open = true;
+                            this.sidebar_overlay_open = false;
+                            this.pull_requests_page.update(cx, |page, cx| page.open(cx));
+                            cx.notify();
+                        })),
+                    )
+                },
+            )
+            .when(navigation.is_visible(NavigationEntry::Usage), |footer| {
+                footer.child(
+                    footer_button("usage", Icon::new(Icons::ChartNoAxesColumn), "Usage", cx)
+                        .debug_selector(|| "sidebar-usage".to_owned())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.usage.update(cx, |usage, cx| usage.open(window, cx));
+                        })),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.pull_requests_open = true;
-                    this.sidebar_overlay_open = false;
-                    this.pull_requests_page.update(cx, |page, cx| page.open(cx));
-                    cx.notify();
-                })),
-            )
-            .child(
-                footer_button("usage", Icon::new(Icons::ChartNoAxesColumn), "Usage", cx).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.usage.update(cx, |usage, cx| usage.open(window, cx));
-                    }),
-                ),
-            )
+            })
             .child(div().flex_1())
             .child(update_button(cx))
     }
@@ -7473,6 +7501,71 @@ fn sandbox_thread_url(base: &str, environment: &str, thread: &str) -> Option<url
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn sidebar_footer_follows_the_navigation_entry_settings(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (actions, _calls) = async_channel::unbounded();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            window.resize(gpui::size(px(1100.), px(780.)));
+            MainView::new(Status::NotConnected, actions, window, cx)
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("sidebar-settings").is_some());
+        assert!(cx.debug_bounds("sidebar-pull-requests").is_some());
+        assert!(cx.debug_bounds("sidebar-usage").is_some());
+
+        cx.update(|window, cx| view.update(cx, |this, cx| this.open_settings(window, cx)));
+        click(cx, "settings-navigation-entries");
+        click(cx, "settings-navigation-entry-pullRequests");
+        let navigation = cx.update(|_, cx| view.read(cx).navigation_entries);
+        assert!(navigation.is_hidden(NavigationEntry::PullRequests));
+        assert!(navigation.is_visible(NavigationEntry::Usage));
+
+        let settings = cx.update(|_, cx| view.read(cx).settings.clone());
+        cx.update(|window, cx| settings.update(cx, |settings, cx| settings.close(window, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("sidebar-settings").is_some());
+        assert!(cx.debug_bounds("sidebar-pull-requests").is_none());
+        assert!(cx.debug_bounds("sidebar-usage").is_some());
+
+        let mut hidden = navigation;
+        hidden.set_hidden(NavigationEntry::Usage, true);
+        cx.update(|_, cx| view.update(cx, |this, cx| this.set_navigation_entries(hidden, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("sidebar-settings").is_some());
+        assert!(cx.debug_bounds("sidebar-pull-requests").is_none());
+        assert!(cx.debug_bounds("sidebar-usage").is_none());
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_navigation_entries(NavigationEntries::default(), cx)
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("sidebar-pull-requests").is_some());
+        assert!(cx.debug_bounds("sidebar-usage").is_some());
+    }
 
     #[test]
     fn sandbox_thread_links_scope_and_encode_both_route_segments() {

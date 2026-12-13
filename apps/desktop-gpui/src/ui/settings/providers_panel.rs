@@ -2577,8 +2577,35 @@ impl ProvidersPanel {
         let models = self.models_section_for(environment, instance, editable, window, cx);
         v_flex()
             .gap_6()
+            .children(self.grok_account_note(instance, editable, cx))
             .child(section("Models", models))
             .into_any_element()
+    }
+
+    fn grok_account_note(
+        &self,
+        instance: &InstanceRow,
+        editable: bool,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        (editable
+            && instance.driver == "cursor"
+            && instance.setup.as_ref().is_some_and(|setup| {
+                !setup.can_authenticate && !setup.can_install
+            }))
+        .then(|| {
+            div()
+                .debug_selector(|| "provider-grok-account-note".to_owned())
+                .child(row(
+                    "Grok Build account",
+                    "Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.",
+                    None,
+                    div().into_any_element(),
+                    self.wide,
+                    cx,
+                ))
+                .into_any_element()
+        })
     }
 
     fn editor(
@@ -2733,6 +2760,7 @@ impl ProvidersPanel {
             identity
                 .push(row("Authentication", detail, None, control, wide, cx).into_any_element());
         }
+        identity.extend(self.grok_account_note(instance, editable, cx));
         if let Some(reason) = self.enable_lock(instance) {
             identity.push(
                 row(
@@ -3879,6 +3907,24 @@ mod tests {
                 .map(|scope| scope.as_str().to_owned())
                 .collect(),
         ))
+    }
+
+    #[gpui::test]
+    fn grok_account_note_follows_the_server_authentication_capability(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, _calls, cx) =
+            open(cx, scope(permissions(&[ScopeRequirement::ProvidersManage])));
+        let mut grok = provider("cursor", "cursor", "Grok Build", Value::Null);
+        grok["setup"] = json!({"canAuthenticate": false, "canInstall": false});
+        seed(&panel, cx, json!([grok.clone()]), json!({}), None);
+        draw(cx);
+        assert!(cx.debug_bounds("provider-grok-account-note").is_some());
+
+        grok["setup"]["canAuthenticate"] = json!(true);
+        seed(&panel, cx, json!([grok]), json!({}), None);
+        draw(cx);
+        assert!(cx.debug_bounds("provider-grok-account-note").is_none());
     }
 
     #[gpui::test]

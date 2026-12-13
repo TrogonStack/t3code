@@ -38,6 +38,7 @@ enum EnvironmentAction {
         requested: MachineKind,
         previous: MachineKind,
     },
+    PreviewTunnel(bool),
 }
 
 #[derive(Clone)]
@@ -1204,6 +1205,28 @@ impl AccessPanel {
                         self.notice("Could not change the icon", Some(message), true, cx);
                     }
                 }
+                EnvironmentAction::PreviewTunnel(enabled) if current => match event {
+                    crate::status::CallEvent::Done(settings)
+                        if settings["enablePreviewTunnel"].as_bool() == Some(enabled) =>
+                    {
+                        self.devices
+                            .update(cx, |devices, cx| devices.set_preview_tunnel(enabled, cx));
+                    }
+                    crate::status::CallEvent::Done(_) => self.notice(
+                        "Could not update the preview tunnel",
+                        Some("The environment did not confirm the new setting.".to_owned()),
+                        true,
+                        cx,
+                    ),
+                    crate::status::CallEvent::Failed(message) => self.notice(
+                        "Could not update the preview tunnel",
+                        Some(message),
+                        true,
+                        cx,
+                    ),
+                    crate::status::CallEvent::Progress(_) => {}
+                },
+                EnvironmentAction::PreviewTunnel(_) => {}
             }
             cx.notify();
             return;
@@ -1440,6 +1463,9 @@ impl AccessPanel {
         }
         if let Some(mcp) = self.mcp_url_row(environment, cx) {
             rows.push(mcp);
+        }
+        if let Some(preview) = self.preview_tunnel_row(environment, &facts, window, cx) {
+            rows.push(preview);
         }
         rows.push(self.permissions_trigger(cx));
         if self.permissions_open {
@@ -1795,6 +1821,110 @@ impl AccessPanel {
                 .child(container)
                 .into_any_element(),
         )
+    }
+
+    fn preview_tunnel_block(
+        &self,
+        environment: &Environment,
+        facts: &ConfigFacts,
+    ) -> Option<String> {
+        if let Some(policy) = &facts.managed_policy
+            && (policy.preview_tunnel_disabled() || policy.locks("enablePreviewTunnel"))
+        {
+            return Some(policy.managed_message());
+        }
+        if !settings_access::can_write(&environment.permission, environment.connected) {
+            return Some("Your session does not have permission to manage access.".to_owned());
+        }
+        self.environment_pending
+            .values()
+            .any(|pending| {
+                pending.environment == environment.id
+                    && matches!(pending.action, EnvironmentAction::PreviewTunnel(_))
+            })
+            .then(|| "Saving…".to_owned())
+    }
+
+    fn toggle_preview_tunnel(&mut self, cx: &mut Context<Self>) {
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        let facts = self.devices.read(cx).config_facts();
+        let Some(enabled) = facts.preview_tunnel else {
+            return;
+        };
+        if self.preview_tunnel_block(&environment, &facts).is_some() {
+            return;
+        }
+        let token = settings_access::next_token();
+        let sent = self.sender_for(&environment.id).is_some_and(|sender| {
+            sender
+                .try_send(Action::Call {
+                    token,
+                    call: Call::UpdateSettings,
+                    payload: json!({"patch": {"enablePreviewTunnel": !enabled}}),
+                })
+                .is_ok()
+        });
+        if sent {
+            self.environment_pending.insert(
+                token,
+                PendingEnvironmentAction {
+                    environment: environment.id,
+                    generation: self.generation,
+                    action: EnvironmentAction::PreviewTunnel(!enabled),
+                },
+            );
+        } else {
+            self.notice(
+                "Could not update the preview tunnel",
+                Some("The environment's connection is unavailable.".to_owned()),
+                true,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    fn preview_tunnel_row(
+        &self,
+        environment: &Environment,
+        facts: &ConfigFacts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let configured = facts.preview_tunnel?;
+        let policy_disabled = facts
+            .managed_policy
+            .as_ref()
+            .is_some_and(|policy| policy.preview_tunnel_disabled());
+        let blocked = self.preview_tunnel_block(environment, facts);
+        let view = cx.entity();
+        let toggle: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, cx| {
+            view.update(cx, |this, cx| this.toggle_preview_tunnel(cx));
+        });
+        let control = div()
+            .id("settings-access-preview-tunnel")
+            .debug_selector(|| "settings-access-preview-tunnel".to_owned())
+            .when_some(blocked, |control, reason| {
+                control.opacity(0.55).tooltip(tooltip(reason))
+            })
+            .child(switch(
+                "settings-access-preview-tunnel-toggle",
+                configured && !policy_disabled,
+                toggle,
+                window,
+                cx,
+            ))
+            .into_any_element();
+        Some(row(
+            "Preview tunnel",
+            "Lets other devices open this machine's local servers: browser tabs loaded on the device, Open on this device, and port forwarding. Off: browser tabs stream from this machine.",
+            None,
+            control,
+            true,
+            cx,
+        ).into_any_element())
     }
 
     fn scope_summary(&self, key: String, scopes: &[String], cx: &mut Context<Self>) -> AnyElement {
@@ -3492,6 +3622,85 @@ mod tests {
                 }
             ));
         }
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn preview_tunnel_writes_only_the_selected_environment_and_respects_policy(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-preview-tunnel";
+        let (sender, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(sender));
+        let (panel, _scope, primary_calls, cx) = open_panel(
+            cx,
+            scope_data(vec![
+                environment("primary", true, full_permission()),
+                environment(linked, true, full_permission()),
+            ]),
+        );
+        let (primary_stream, _, _) = next_action(&primary_calls);
+        prime_config(
+            &panel,
+            &primary_calls,
+            cx,
+            primary_stream,
+            config_payload(false, true, true, false),
+        );
+        assert!(cx.debug_bounds("settings-access-preview-tunnel").is_none());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment(linked.to_owned(), cx)
+            });
+        });
+        let (stream, _, _) = next_action(&linked_calls);
+        let mut config = config_payload(false, true, true, false);
+        config["environment"]["capabilities"]["previewTunnelSetting"] = json!(true);
+        config["settings"]["enablePreviewTunnel"] = json!(true);
+        prime_config(&panel, &linked_calls, cx, stream, config.clone());
+        click(cx, "settings-access-preview-tunnel");
+        let (token, call, payload) = next_action(&linked_calls);
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(payload, json!({"patch": {"enablePreviewTunnel": false}}));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    crate::status::CallEvent::Done(json!({"enablePreviewTunnel": false})),
+                    cx,
+                )
+            });
+        });
+        assert_eq!(
+            cx.update(|_, cx| panel
+                .read(cx)
+                .devices
+                .read(cx)
+                .config_facts()
+                .preview_tunnel),
+            Some(false)
+        );
+        while let Ok(action) = primary_calls.try_recv() {
+            assert!(!matches!(
+                action,
+                Action::Call {
+                    call: Call::UpdateSettings,
+                    ..
+                }
+            ));
+        }
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment("primary".to_owned(), cx)
+            });
+        });
+        let (stream, _, _) = next_action(&primary_calls);
+        config["managedPolicy"] =
+            json!({"organization": "Fixture", "limits": {"previewTunnel": false}});
+        prime_config(&panel, &primary_calls, cx, stream, config);
+        click(cx, "settings-access-preview-tunnel");
+        assert!(primary_calls.try_recv().is_err());
         crate::environments::set_sender_for_test(linked, None);
     }
 
