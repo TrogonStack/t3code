@@ -639,8 +639,10 @@ fn socket_url_with(
             ("clientDeviceType", "desktop"),
             ("clientAppVersion", env!("CARGO_PKG_VERSION")),
             ("connectionMethod", connection_method),
-            // Without it the server shows every secret reference as a redacted literal.
-            ("clientCapabilities", "settingsSecretReferences"),
+            (
+                "clientCapabilities",
+                "settingsSecretReferences,httpUsageLimitSources",
+            ),
         ],
     )
     .map_err(|error| error.to_string())
@@ -2256,7 +2258,7 @@ mod tests {
         assert!(pairs.contains(&("wsTicket".into(), "a b&c".into())));
         assert!(pairs.contains(&(
             "clientCapabilities".into(),
-            "settingsSecretReferences".into()
+            "settingsSecretReferences,httpUsageLimitSources".into()
         )));
     }
 

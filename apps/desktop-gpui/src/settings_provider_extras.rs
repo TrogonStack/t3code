@@ -27,6 +27,7 @@ fn entries(settings: &Value, key: &str) -> Vec<(String, Value)> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageSource {
     pub id: String,
+    pub kind: String,
     pub label: String,
     pub url: String,
     pub enabled: bool,
@@ -39,9 +40,13 @@ impl UsageSource {
         if label.is_empty() { &self.url } else { label }.to_owned()
     }
 
-    /// `CLI Proxy`, then ` · Disabled`, then the URL unless the title already is it.
+    /// `HTTP quota source` or `CLI Proxy`, then ` · Disabled`, then the URL unless the title is it.
     pub fn description(&self) -> String {
-        let mut out = String::from("CLI Proxy");
+        let mut out = String::from(if self.kind == "http" {
+            "HTTP quota source"
+        } else {
+            "CLI Proxy"
+        });
         if !self.enabled {
             out.push_str(" \u{b7} Disabled");
         }
@@ -57,6 +62,10 @@ pub fn usage_sources(settings: &Value) -> Vec<UsageSource> {
     entries(settings, "usageLimitSources")
         .into_iter()
         .map(|(id, source)| UsageSource {
+            kind: {
+                let kind = text(&source, "kind");
+                if kind.is_empty() { "cliproxy" } else { kind }.to_owned()
+            },
             label: text(&source, "label").to_owned(),
             url: text(&source, "url").to_owned(),
             enabled: flag(&source, "enabled"),
@@ -93,9 +102,12 @@ fn host_of(url: &str) -> Option<String> {
     (!host.is_empty()).then_some(host)
 }
 
-/// `sourceIdFromUrl`: the id of the hub already at `url`, else a free `cliproxy-<host>` id.
-pub fn source_id_from_url(url: &str, sources: &[UsageSource]) -> String {
-    if let Some(existing) = sources.iter().find(|source| source.url == url) {
+/// `sourceIdFromUrl`: the id of the source of `kind` already at `url`, else a free `<kind>-<host>`.
+pub fn source_id_from_url(url: &str, sources: &[UsageSource], kind: &str) -> String {
+    if let Some(existing) = sources
+        .iter()
+        .find(|source| source.kind == kind && source.url == url)
+    {
         return existing.id.clone();
     }
     let host = host_of(url)
@@ -103,7 +115,7 @@ pub fn source_id_from_url(url: &str, sources: &[UsageSource]) -> String {
         .to_lowercase();
     let slug = collapse_runs(&host);
     let slug = slug.trim_matches('-');
-    let base = format!("cliproxy-{}", if slug.is_empty() { "hub" } else { slug });
+    let base = format!("{kind}-{}", if slug.is_empty() { "source" } else { slug });
     let taken: HashSet<&str> = sources.iter().map(|source| source.id.as_str()).collect();
     let mut id = base.clone();
     let mut n = 2;
@@ -130,9 +142,15 @@ fn collapse_runs(text: &str) -> String {
     out
 }
 
-pub fn add_usage_source_patch(id: &str, url: &str, label: &str, management_key: Value) -> Value {
+pub fn add_usage_source_patch(
+    id: &str,
+    kind: &str,
+    url: &str,
+    label: &str,
+    management_key: Value,
+) -> Value {
     let mut source = Map::new();
-    source.insert("kind".into(), json!("cliproxy"));
+    source.insert("kind".into(), json!(kind));
     let label = label.trim();
     if !label.is_empty() {
         source.insert("label".into(), json!(label));
@@ -141,6 +159,16 @@ pub fn add_usage_source_patch(id: &str, url: &str, label: &str, management_key: 
     source.insert("managementKey".into(), management_key);
     source.insert("enabled".into(), json!(true));
     json!({"usageLimitSources": {id: source}})
+}
+
+/// The HTTP quota dialog's `canSave`: an http(s) URL with a host and no credentials.
+pub fn valid_http_source_url(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
 }
 
 pub fn remove_usage_source_patch(id: &str) -> Value {
@@ -701,7 +729,7 @@ pub fn apply_patch(settings: &mut Value, patch: &Value) {
 fn merge(target: &mut Value, patch: &Value, key: Option<&str>) {
     let Some(patch_map) = patch.as_object() else {
         *target = match (key, patch) {
-            (Some("apiKey" | "managementKey"), Value::String(_)) => {
+            (Some("apiKey" | "managementKey"), Value::String(secret)) if !secret.is_empty() => {
                 json!(crate::secret_source::REDACTED)
             }
             _ => patch.clone(),
@@ -717,6 +745,11 @@ fn merge(target: &mut Value, patch: &Value, key: Option<&str>) {
     for (name, value) in patch_map {
         if value.is_null() {
             map.remove(name);
+        } else if matches!(key, Some("usageLimitSources" | "textGenerators")) {
+            // These maps merge per entry, and each entry is replaced whole.
+            let mut replacement = json!({});
+            merge(&mut replacement, value, None);
+            map.insert(name.clone(), replacement);
         } else {
             merge(
                 map.entry(name.clone()).or_insert(Value::Null),
@@ -734,6 +767,7 @@ mod tests {
     fn source(id: &str, url: &str) -> UsageSource {
         UsageSource {
             id: id.into(),
+            kind: "cliproxy".into(),
             label: String::new(),
             url: url.into(),
             enabled: true,
@@ -743,15 +777,22 @@ mod tests {
     #[test]
     fn hub_ids_follow_the_host() {
         assert_eq!(
-            source_id_from_url("https://Hub.Example.ts.net:8318/x", &[]),
+            source_id_from_url("https://Hub.Example.ts.net:8318/x", &[], "cliproxy"),
             "cliproxy-hub.example.ts.net-8318"
         );
         assert_eq!(
-            source_id_from_url("https://hub.test/", &[]),
+            source_id_from_url("https://hub.test/", &[], "cliproxy"),
             "cliproxy-hub.test"
         );
-        assert_eq!(source_id_from_url("not a url", &[]), "cliproxy-not-a-url");
-        assert_eq!(source_id_from_url("", &[]), "cliproxy-hub");
+        assert_eq!(
+            source_id_from_url("not a url", &[], "cliproxy"),
+            "cliproxy-not-a-url"
+        );
+        assert_eq!(source_id_from_url("", &[], "cliproxy"), "cliproxy-source");
+        assert_eq!(
+            source_id_from_url("https://quota.test/v1", &[], "http"),
+            "http-quota.test"
+        );
     }
 
     #[test]
@@ -760,9 +801,16 @@ mod tests {
             source("mine", "https://a.test"),
             source("cliproxy-b.test", "https://x"),
         ];
-        assert_eq!(source_id_from_url("https://a.test", &known), "mine");
         assert_eq!(
-            source_id_from_url("https://b.test", &known),
+            source_id_from_url("https://a.test", &known, "cliproxy"),
+            "mine"
+        );
+        assert_eq!(
+            source_id_from_url("https://a.test", &known, "http"),
+            "http-a.test"
+        );
+        assert_eq!(
+            source_id_from_url("https://b.test", &known, "cliproxy"),
             "cliproxy-b.test-2"
         );
     }
@@ -779,22 +827,36 @@ mod tests {
             hub.description(),
             "CLI Proxy \u{b7} Disabled \u{b7} https://a.test"
         );
+        let http = UsageSource {
+            kind: "http".into(),
+            ..source("q", "https://quota.test")
+        };
+        assert_eq!(http.description(), "HTTP quota source");
     }
 
     #[test]
-    fn hub_patches() {
+    fn usage_source_patches_keep_their_kind() {
         assert_eq!(
-            add_usage_source_patch("h", "https://a.test", "  ", json!("k")),
+            add_usage_source_patch("h", "cliproxy", "https://a.test", "  ", json!("k")),
             json!({"usageLimitSources": {"h": {"kind": "cliproxy", "url": "https://a.test", "managementKey": "k", "enabled": true}}})
         );
         assert_eq!(
-            add_usage_source_patch("h", "u", " L ", json!("k"))["usageLimitSources"]["h"]["label"],
+            add_usage_source_patch("h", "cliproxy", "u", " L ", json!("k"))["usageLimitSources"]["h"]
+                ["label"],
             "L"
+        );
+        assert_eq!(
+            add_usage_source_patch("q", "http", "https://quota.test", "", json!("")),
+            json!({"usageLimitSources": {"q": {"kind": "http", "url": "https://quota.test", "managementKey": "", "enabled": true}}})
         );
         assert_eq!(
             remove_usage_source_patch("h"),
             json!({"usageLimitSources": {"h": null}})
         );
+        assert!(valid_http_source_url("https://quota.test/v1?x=1"));
+        assert!(!valid_http_source_url("ftp://quota.test"));
+        assert!(!valid_http_source_url("https://user:pass@quota.test"));
+        assert!(!valid_http_source_url("not a url"));
     }
 
     #[test]
@@ -1019,6 +1081,72 @@ mod tests {
         assert_eq!(
             settings["backgroundActivity"]["overrides"],
             json!({"automaticGitFetchInterval": 2})
+        );
+    }
+
+    #[test]
+    fn usage_source_writes_keep_sibling_secrets_and_values() {
+        let redacted = crate::secret_source::REDACTED;
+        let reference = json!({"provider": "vault", "reference": "quota#token"});
+        let mut settings = json!({
+            "usageLimitSources": {
+                "cliproxy-hub": {
+                    "kind": "cliproxy",
+                    "url": "https://hub.test",
+                    "managementKey": redacted,
+                    "enabled": false
+                },
+                "http-quota": {
+                    "kind": "http",
+                    "label": "Quota",
+                    "url": "https://quota.test",
+                    "managementKey": reference.clone(),
+                    "enabled": true
+                }
+            }
+        });
+        apply_patch(
+            &mut settings,
+            &add_usage_source_patch("http-new", "http", "https://new.test", "", json!("token")),
+        );
+        assert_eq!(
+            settings["usageLimitSources"]["cliproxy-hub"]["managementKey"],
+            redacted
+        );
+        assert_eq!(
+            settings["usageLimitSources"]["cliproxy-hub"]["enabled"],
+            false
+        );
+        assert_eq!(
+            settings["usageLimitSources"]["http-quota"]["managementKey"],
+            reference
+        );
+        assert_eq!(
+            settings["usageLimitSources"]["http-new"]["managementKey"],
+            redacted
+        );
+        apply_patch(
+            &mut settings,
+            &add_usage_source_patch("http-new", "http", "https://new.test", "", json!("")),
+        );
+        assert!(
+            settings["usageLimitSources"]["http-new"]
+                .get("label")
+                .is_none()
+        );
+        assert_eq!(
+            settings["usageLimitSources"]["http-new"]["managementKey"],
+            ""
+        );
+        apply_patch(&mut settings, &remove_usage_source_patch("http-quota"));
+        assert!(settings["usageLimitSources"].get("http-quota").is_none());
+        assert_eq!(
+            settings["usageLimitSources"]["cliproxy-hub"]["managementKey"],
+            redacted
+        );
+        assert_eq!(
+            settings["usageLimitSources"]["http-new"]["managementKey"],
+            ""
         );
     }
 }
