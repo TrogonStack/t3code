@@ -621,6 +621,10 @@ impl ScopeBar {
         self.pick(Axis::Project, key, cx);
     }
 
+    pub(super) fn show_all_environments(&mut self, cx: &mut Context<Self>) {
+        self.pick(Axis::Environment, ALL, cx);
+    }
+
     #[cfg(test)]
     pub fn set_search_for_test(&mut self, search: ScopeSearch, cx: &mut Context<Self>) {
         self.search = search;
