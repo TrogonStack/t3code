@@ -6,6 +6,7 @@
 //! writes; what this device remembers per environment lives in `environment_prefs`.
 
 mod add;
+mod rename;
 
 use super::components::{group, section, section_with_action, switch};
 use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
@@ -21,16 +22,34 @@ use crate::connection_diagnosis::{self as diagnosis, Diagnosis, HopResult, Input
 use crate::environment_prefs::{self, Prefs, Sharing};
 use crate::environment_presentation::{self as presentation, Tone};
 use crate::environment_state::{self, EnvState, Phase};
+use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::projects::MachineKind;
 use crate::settings_broker_sandboxes::EnvironmentSummary as BrokerEnvironmentSummary;
 use crate::settings_load_balancing::{LoadBalancing, Preference, summarize};
 use crate::ui::add_to_machine::Notice;
-use gpui::{Anchor, ClipboardItem, ElementId};
+use gpui::{Anchor, ClipboardItem, DragMoveEvent, ElementId};
 use gpui_component::popover::Popover;
 use std::collections::HashMap;
 use std::time::Duration;
 
 const ICON_SIZE: f32 = 16.;
+const ROUTE_ROW_HEIGHT: f32 = 40.;
+
+/// The panel's `server.updateSettings` calls live below OpenTelemetry export's range.
+pub(crate) const TOKEN_BASE: u64 = 1 << 34;
+pub(crate) const TOKEN_LIMIT: u64 = crate::settings_telemetry_export::TOKEN_BASE;
+
+pub(crate) fn owns(token: u64) -> bool {
+    (TOKEN_BASE..TOKEN_LIMIT).contains(&token)
+}
+
+fn next_token() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(TOKEN_BASE);
+    let token = NEXT.fetch_add(1, Ordering::Relaxed);
+    debug_assert!(owns(token), "connections token range exhausted");
+    token
+}
 
 /// `EnvironmentMachineKind` choices of the Icon submenu, in the web's order.
 const MACHINES: [(MachineKind, &str); 7] = [
@@ -74,6 +93,12 @@ enum Menu {
 enum Confirm {
     Local,
     Remove(String),
+    RemoveRoute {
+        environment: String,
+        route: String,
+        label: String,
+        address: String,
+    },
 }
 
 pub struct ConnectionsPanel {
@@ -93,6 +118,9 @@ pub struct ConnectionsPanel {
     balancing_open: bool,
     sharing_open: bool,
     add: Option<add::AddDialog>,
+    rename: Option<rename::RenameDialog>,
+    pending: HashMap<u64, Pending>,
+    route_drag: Option<RouteDragState>,
     _sandboxes_subscription: Subscription,
 }
 
@@ -104,50 +132,80 @@ pub(super) enum ConnectionsEvent {
     OpenSandboxes(String),
 }
 
+#[derive(Clone)]
+pub(super) enum Pending {
+    Rename,
+    Icon {
+        environment: String,
+        previous: MachineKind,
+    },
+}
+
+#[derive(Clone)]
+struct RouteDrag {
+    route: String,
+}
+
+struct RouteDragState {
+    environment: String,
+    route: String,
+    last_y: Option<f32>,
+}
+
+impl Render for RouteDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().child(self.route.clone())
+    }
+}
+
 impl ConnectionsPanel {
     pub fn new(sandboxes: Entity<SandboxesPanel>, cx: &mut Context<Self>) -> Self {
         let sandboxes_subscription = cx.observe(&sandboxes, |_, _, cx| cx.notify());
         let mut changes = cloud::service().subscribe();
         let state = changes.borrow_and_update().clone();
-        cx.spawn(async move |this, cx| {
-            while changes.changed().await.is_ok() {
-                let state = changes.borrow_and_update().clone();
-                if this
-                    .update(cx, |panel, cx| {
-                        panel.cloud = state;
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-        let mut envs = environment_state::subscribe();
-        cx.spawn(async move |this, cx| {
-            while envs.changed().await.is_ok() {
-                if this.update(cx, |panel, cx| panel.refresh(cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
-        // The "retrying in Ns" clause counts down; nothing else here moves on its own.
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let alive = this.update(cx, |panel, cx| {
-                    if panel.envs.iter().any(|env| env.retry_at_ms.is_some()) {
-                        cx.notify();
+        if !cfg!(test) {
+            cx.spawn(async move |this, cx| {
+                while changes.changed().await.is_ok() {
+                    let state = changes.borrow_and_update().clone();
+                    if this
+                        .update(cx, |panel, cx| {
+                            panel.cloud = state;
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
                     }
-                });
-                if alive.is_err() {
-                    break;
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
+        let mut envs = environment_state::subscribe();
+        if !cfg!(test) {
+            cx.spawn(async move |this, cx| {
+                while envs.changed().await.is_ok() {
+                    if this.update(cx, |panel, cx| panel.refresh(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            // The "retrying in Ns" clause counts down; nothing else here moves on its own.
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let alive = this.update(cx, |panel, cx| {
+                        if panel.envs.iter().any(|env| env.retry_at_ms.is_some()) {
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         Self {
             cloud: state,
             wide: true,
@@ -164,6 +222,9 @@ impl ConnectionsPanel {
             balancing_open: false,
             sharing_open: false,
             add: None,
+            rename: None,
+            pending: HashMap::new(),
+            route_drag: None,
             sandboxes,
             _sandboxes_subscription: sandboxes_subscription,
         }
@@ -216,6 +277,13 @@ impl ConnectionsPanel {
             }
             return true;
         }
+        if self.rename.is_some() {
+            if !self.rename.as_ref().is_some_and(|rename| rename.busy) {
+                self.rename = None;
+                cx.notify();
+            }
+            return true;
+        }
         if self.confirm.is_some() && !self.local_busy && self.removing.is_none() {
             self.confirm = None;
             self.local_error = None;
@@ -233,6 +301,171 @@ impl ConnectionsPanel {
     fn set_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
         environment_prefs::set_enabled(id, enabled);
         self.refresh(cx);
+    }
+
+    fn set_pinned(&mut self, id: &str, pinned: bool, cx: &mut Context<Self>) {
+        environment_prefs::set_pinned(id, pinned);
+        self.refresh(cx);
+    }
+
+    fn move_route(&mut self, environment: &str, route: &str, delta: isize, cx: &mut Context<Self>) {
+        let Some(env) = self.envs.iter().find(|env| env.id == environment) else {
+            return;
+        };
+        let prefs = environment_prefs::load();
+        let mut order: Vec<String> = presentation::routes_with_prefs(env, &prefs)
+            .iter()
+            .map(|route| route.id.to_owned())
+            .collect();
+        let Some(position) = order.iter().position(|id| id == route) else {
+            return;
+        };
+        let target = (position as isize + delta).clamp(0, order.len() as isize - 1) as usize;
+        if target == position {
+            return;
+        }
+        order.swap(position, target);
+        environment_prefs::set_route_order(environment, order);
+        self.refresh(cx);
+    }
+
+    fn drag_route_to(&mut self, y: f32, cx: &mut Context<Self>) {
+        let Some(state) = &self.route_drag else {
+            return;
+        };
+        let (environment, route, last_y) =
+            (state.environment.clone(), state.route.clone(), state.last_y);
+        let Some(last_y) = last_y else {
+            if let Some(state) = &mut self.route_drag {
+                state.last_y = Some(y);
+            }
+            return;
+        };
+        let steps = ((y - last_y) / ROUTE_ROW_HEIGHT).trunc() as isize;
+        if steps == 0 {
+            return;
+        }
+        if let Some(state) = &mut self.route_drag {
+            state.last_y = Some(last_y + steps as f32 * ROUTE_ROW_HEIGHT);
+        }
+        self.move_route(&environment, &route, steps, cx);
+    }
+
+    /// `EnvironmentIconMenu`'s write. `null` restores the detected machine.
+    fn set_icon(&mut self, environment: &str, kind: MachineKind, cx: &mut Context<Self>) {
+        let Some(env) = environment_state::get(environment) else {
+            return;
+        };
+        if icon_block(&env).is_some() {
+            return;
+        }
+        if self.pending.values().any(|pending| {
+            matches!(pending, Pending::Icon { environment, .. } if environment == &env.id)
+        }) {
+            return;
+        }
+        let detected = env.detected_machine.unwrap_or(MachineKind::Server);
+        let value = if kind == detected {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!(kind.wire())
+        };
+        let Some(sender) = crate::environments::sender(&env.id) else {
+            self.notice(
+                "Could not change the icon",
+                Some("Connect to this environment to change its icon.".into()),
+                true,
+                cx,
+            );
+            return;
+        };
+        let token = next_token();
+        let action = crate::connection::Action::Call {
+            token,
+            call: crate::connection::Call::UpdateSettings,
+            payload: serde_json::json!({ "patch": { "environmentIcon": value } }),
+        };
+        if sender.try_send(action).is_err() {
+            self.notice(
+                "Could not change the icon",
+                Some("This environment is not connected.".into()),
+                true,
+                cx,
+            );
+            return;
+        }
+        let previous = env.machine;
+        environment_state::update(&env.id, |state| state.machine = kind);
+        self.pending.insert(
+            token,
+            Pending::Icon {
+                environment: env.id.clone(),
+                previous,
+            },
+        );
+        self.menu = None;
+        self.icon_menu = false;
+        self.refresh(cx);
+    }
+
+    /// Removes one route, leaving the other route entries and the live session alone.
+    fn remove_route(&mut self, environment: &str, route: &str, cx: &mut Context<Self>) {
+        let Some(env) = self.envs.iter().find(|env| env.id == environment).cloned() else {
+            return;
+        };
+        let prefs = environment_prefs::load();
+        let visible = presentation::routes_with_prefs(&env, &prefs);
+        let signed_in = cloud::service().subscribe().borrow().signed_in;
+        let Some(target) = visible.iter().find(|row| row.id == route) else {
+            return;
+        };
+        if !can_remove_route(&env, &visible, &target.id, signed_in) {
+            return;
+        }
+        environment_prefs::set_route_hidden(environment, route, true);
+        if route == "direct" {
+            if let Some((store, runtime)) = crate::environments::services() {
+                let id = environment.to_owned();
+                runtime.spawn(async move {
+                    let _ = crate::pairing::forget(&store, &id).await;
+                });
+            }
+        }
+        self.refresh(cx);
+    }
+
+    pub fn on_call(&mut self, token: u64, event: crate::status::CallEvent, cx: &mut Context<Self>) {
+        if matches!(event, crate::status::CallEvent::Progress(_)) {
+            return;
+        }
+        let Some(pending) = self.pending.remove(&token) else {
+            return;
+        };
+        match (pending, event) {
+            (Pending::Rename, crate::status::CallEvent::Done(_)) => {
+                self.rename = None;
+            }
+            (Pending::Rename, crate::status::CallEvent::Failed(message)) => {
+                if let Some(rename) = &mut self.rename {
+                    rename.busy = false;
+                    rename.error = Some(message.clone());
+                }
+                self.notice("Could not rename environment", Some(message), true, cx);
+            }
+            (
+                Pending::Icon {
+                    environment,
+                    previous,
+                },
+                crate::status::CallEvent::Failed(message),
+            ) => {
+                environment_state::update(&environment, |state| state.machine = previous);
+                self.notice("Could not change the icon", Some(message), true, cx);
+            }
+            (Pending::Icon { .. }, crate::status::CallEvent::Done(_)) => {}
+            (_, crate::status::CallEvent::Progress(_)) => {}
+        }
+        cx.notify();
     }
 
     fn remove(&mut self, id: String, cx: &mut Context<Self>) {
@@ -313,6 +546,52 @@ fn eid(prefix: &str, id: &str) -> ElementId {
     ElementId::Name(format!("{prefix}-{id}").into())
 }
 
+fn section_label(label: &'static str, id: &'static str, cx: &App) -> AnyElement {
+    let theme = Tokens::of(cx);
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .px_3()
+        .py(px(6.))
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .bg(theme.muted.opacity(0.35))
+        .text_color(theme.muted_foreground)
+        .child(label)
+        .into_any_element()
+}
+
+/// A route this app could actually connect through. A relay route needs the account signed in;
+/// the direct route needs its saved pairing.
+fn route_usable(env: &EnvState, route: &presentation::RouteRow, signed_in: bool) -> bool {
+    if route.relay { signed_in } else { env.saved }
+}
+
+fn icon_block(env: &EnvState) -> Option<&'static str> {
+    if env.phase != Phase::Connected {
+        Some("Connect to this environment to change its icon.")
+    } else if !env.environment_icon {
+        Some("Update T3 Code on this environment to change its icon.")
+    } else if !env.permission.grants(ScopeRequirement::SettingsWrite) {
+        Some("Your session on this environment cannot change its settings.")
+    } else {
+        None
+    }
+}
+
+/// `canRemoveRoute` for the routes GPUI can represent: removing one must leave a route this app
+/// can still use.
+fn can_remove_route(
+    env: &EnvState,
+    routes: &[presentation::RouteRow],
+    route: &str,
+    signed_in: bool,
+) -> bool {
+    routes
+        .iter()
+        .any(|other| other.id != route && route_usable(env, other, signed_in))
+}
+
 fn small_link(
     id: ElementId,
     label: impl Into<SharedString>,
@@ -353,7 +632,21 @@ impl Render for ConnectionsPanel {
         let this_app = section("This app", group(vec![local], cx));
 
         let mut rows: Vec<AnyElement> = Vec::new();
-        for env in &envs {
+        let any_pinned = envs.iter().any(|env| self.prefs.pinned(&env.id));
+        let (pinned, others): (Vec<_>, Vec<_>) =
+            envs.iter().partition(|env| self.prefs.pinned(&env.id));
+        if any_pinned {
+            rows.push(section_label("Pinned", "pinned-environments", cx));
+            for env in pinned {
+                rows.push(self.env_row(env, &view, window, cx));
+            }
+            rows.push(section_label(
+                "Other environments",
+                "other-environments",
+                cx,
+            ));
+        }
+        for env in others {
             rows.push(self.env_row(env, &view, window, cx));
         }
         if rows.is_empty() {
@@ -495,7 +788,7 @@ impl ConnectionsPanel {
             None
         };
         let (status, tone) = presentation::status(env, enabled_pref);
-        let routes = presentation::routes(env);
+        let routes = presentation::routes_with_prefs(env, &self.prefs);
         let subtitle = presentation::subtitle(env, enabled_pref, diag.is_some());
 
         let title = h_flex().items_center().gap_2().min_w_0().child(
@@ -535,7 +828,11 @@ impl ConnectionsPanel {
                     Some(expanded.routes),
                     cx,
                 )
-                .on_click(click),
+                .on_click(click)
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("routes-{id}")
+                }),
             );
         }
         let click = {
@@ -553,7 +850,11 @@ impl ConnectionsPanel {
                 Some(expanded.permissions),
                 cx,
             )
-            .on_click(click),
+            .on_click(click)
+            .debug_selector({
+                let id = id.clone();
+                move || format!("permissions-{id}")
+            }),
         );
 
         let summary = diag
@@ -571,6 +872,27 @@ impl ConnectionsPanel {
             detail = detail.child(self.permissions(env, routes.len() > 1, cx));
         }
 
+        let pin = {
+            let (view, target) = (view.clone(), id.clone());
+            let pinned = self.prefs.pinned(&id);
+            icon_button(eid("env-pin", &id), Variant::GhostMuted, !removing, cx)
+                .size(px(24.))
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("env-pin-{id}")
+                })
+                .child(Icon::new(Icons::Pin).size(px(14.)).text_color(if pinned {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground.opacity(0.55)
+                }))
+                .when(!removing, |pin| {
+                    pin.on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| this.set_pinned(&target, !pinned, cx))
+                    })
+                })
+        };
+
         let toggle = {
             let (view, target) = (view.clone(), id.clone());
             let on = enabled;
@@ -586,12 +908,20 @@ impl ConnectionsPanel {
                 cx,
             );
             div()
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("env-switch-{id}")
+                })
                 .when(blocked || removing, |control| control.opacity(0.5))
                 .child(control)
         };
 
         let menu_trigger = icon_button(eid("env-menu", &id), Variant::GhostMuted, !removing, cx)
             .size(px(24.))
+            .debug_selector({
+                let id = id.clone();
+                move || format!("env-menu-{id}")
+            })
             .child(Icon::new(Icons::Ellipsis).size(px(16.)));
         let menu = self.row_menu(env, menu_trigger, view);
 
@@ -614,10 +944,21 @@ impl ConnectionsPanel {
                     .child(line)
                     .children(summary),
             )
-            .child(h_flex().items_center().gap_1().child(toggle).child(menu));
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(pin)
+                    .child(toggle)
+                    .child(menu),
+            );
         let summary = self.sandbox_summary(&id, cx);
         let _ = status;
         v_flex()
+            .debug_selector({
+                let id = id.clone();
+                move || format!("environment-row-{id}")
+            })
             .px_3()
             .py(px(10.))
             .child(top)
@@ -663,8 +1004,14 @@ impl ConnectionsPanel {
                 .child(format!("attempt {}", env.attempt))
                 .child("\u{b7}");
         }
-        second = second
-            .child(small_link(eid("details", &env.id), "Details", Some(open), cx).on_click(click));
+        second = second.child(
+            small_link(eid("details", &env.id), "Details", Some(open), cx)
+                .on_click(click)
+                .debug_selector({
+                    let id = env.id.clone();
+                    move || format!("details-{id}")
+                }),
+        );
         v_flex()
             .child(
                 div()
@@ -781,11 +1128,16 @@ impl ConnectionsPanel {
                 h_flex()
                     .flex_wrap()
                     .gap_2()
-                    // "Retry now" needs a wake-up the follower does not have yet.
-                    .child(
-                        xs_button(eid("retry-now", &env.id), Variant::Outline, false, cx)
-                            .child("Retry now"),
-                    )
+                    .child({
+                        let id = env.id.clone();
+                        xs_button(eid("retry-now", &env.id), Variant::Outline, true, cx)
+                            .debug_selector({
+                                let id = env.id.clone();
+                                move || format!("retry-now-{id}")
+                            })
+                            .child("Retry now")
+                            .on_click(move |_, _, _| crate::environments::retry_now(&id))
+                    })
                     .child(copy)
                     .children(add_direct),
             )
@@ -812,7 +1164,113 @@ impl ConnectionsPanel {
                     .text_color(gpui::rgb(if theme.dark { 0x4ade80 } else { 0x15803d }))
                     .child("In use")
             });
+            let signed_in = cloud::service().subscribe().borrow().signed_in;
+            let removable = can_remove_route(env, routes, route.id, signed_in);
+            let remove = removable.then(|| {
+                let (view, environment, route_id) = (view.clone(), env.id.clone(), route.id);
+                let (label, address) = (route.label.clone(), route.address.clone());
+                icon_button(
+                    eid("route-remove", &format!("{}-{route_id}", env.id)),
+                    Variant::GhostMuted,
+                    true,
+                    cx,
+                )
+                .size(px(22.))
+                .debug_selector({
+                    let id = format!("route-remove-{}-{route_id}", env.id);
+                    move || id.clone()
+                })
+                .child(Icon::new(Icons::X).size(px(12.)))
+                .on_click(move |_, _, cx| {
+                    let environment = environment.clone();
+                    let route_id = route_id.to_owned();
+                    view.update(cx, |this, cx| {
+                        this.confirm = Some(Confirm::RemoveRoute {
+                            environment,
+                            route: route_id,
+                            label: label.clone(),
+                            address: address.clone(),
+                        });
+                        cx.notify();
+                    })
+                })
+            });
+            let move_button = |up: bool, enabled: bool| {
+                let (view, environment) = (view.clone(), env.id.clone());
+                let route_id = route.id.to_owned();
+                icon_button(
+                    eid(
+                        if up { "route-up" } else { "route-down" },
+                        &format!("{}-{}", env.id, route.id),
+                    ),
+                    Variant::GhostMuted,
+                    enabled,
+                    cx,
+                )
+                .size(px(20.))
+                .debug_selector({
+                    let id = format!(
+                        "route-{}-{}-{}",
+                        if up { "up" } else { "down" },
+                        env.id,
+                        route.id
+                    );
+                    move || id.clone()
+                })
+                .child(Icon::new(if up { Icons::ArrowUp } else { Icons::ArrowDown }).size(px(11.)))
+                .when(enabled, |button| {
+                    button.on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.move_route(&environment, &route_id, if up { -1 } else { 1 }, cx)
+                        });
+                    })
+                })
+            };
+            let grip = {
+                let (view, environment, route_id) = (view.clone(), env.id.clone(), route.id);
+                let drag = RouteDrag {
+                    route: route_id.to_owned(),
+                };
+                div()
+                    .id(eid("route-grip", &format!("{}-{route_id}", env.id)))
+                    .debug_selector({
+                        let id = format!("route-grip-{}-{route_id}", env.id);
+                        move || id.clone()
+                    })
+                    .cursor_pointer()
+                    .on_drag(drag, {
+                        let (view, environment, route_id) =
+                            (view.clone(), environment.clone(), route_id.to_owned());
+                        move |_, _, _, cx| {
+                            let (environment, route_id) = (environment.clone(), route_id.clone());
+                            let (state_environment, state_route) =
+                                (environment.clone(), route_id.clone());
+                            view.update(cx, |this, cx| {
+                                this.route_drag = Some(RouteDragState {
+                                    environment: state_environment,
+                                    route: state_route,
+                                    last_y: None,
+                                });
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                            cx.new(|_| RouteDrag {
+                                route: route_id.clone(),
+                            })
+                        }
+                    })
+                    .on_drag_move({
+                        let view = view.clone();
+                        move |event: &DragMoveEvent<RouteDrag>, _, cx| {
+                            let y = f32::from(event.event.position.y);
+                            view.update(cx, |this, cx| this.drag_route_to(y, cx));
+                        }
+                    })
+                    .text_color(theme.muted_foreground.opacity(0.4))
+                    .child(Icon::new(Icons::GripVertical).size(px(14.)))
+            };
             h_flex()
+                .h(px(ROUTE_ROW_HEIGHT))
                 .items_center()
                 .gap_2()
                 .py(px(4.))
@@ -841,11 +1299,10 @@ impl ConnectionsPanel {
                                 .child(route.address.clone()),
                         ),
                 )
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground.opacity(0.4))
-                        .child(Icon::new(Icons::GripVertical).size(px(14.))),
-                )
+                .child(move_button(true, index > 0))
+                .child(move_button(false, index + 1 < routes.len()))
+                .child(grip)
+                .children(remove)
                 .id(("route", index))
         });
         let add_route = {
@@ -874,42 +1331,64 @@ impl ConnectionsPanel {
     /// `SessionPermissions`.
     fn permissions(&self, env: &EnvState, route_context: bool, cx: &App) -> AnyElement {
         let theme = Tokens::of(cx);
-        let body = if env.phase == Phase::Connected {
-            let intro = if route_context {
-                "These permissions apply to your active route. Other routes may have different permissions."
-            } else {
-                "These permissions apply to this client\u{2019}s current connection."
-            };
-            v_flex()
-                .gap_3()
-                .child(div().text_color(theme.muted_foreground).child(intro))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_x(px(24.))
-                        .gap_y(px(8.))
-                        .children(SCOPES.iter().map(|title| {
-                            h_flex()
-                                .w(px(260.))
-                                .items_start()
-                                .justify_between()
-                                .gap_3()
-                                .child(div().child(*title))
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Unknown"),
-                                )
-                        })),
-                )
-                .into_any_element()
-        } else {
-            div()
+        let body = match (env.phase, &env.permission) {
+            (Phase::Connected, PermissionState::Known(grants)) if grants.authenticated() => {
+                let intro = if route_context {
+                    "These permissions apply to your active route. Other routes may have different permissions."
+                } else {
+                    "These permissions apply to this client\u{2019}s current connection."
+                };
+                v_flex()
+                    .gap_3()
+                    .child(div().text_color(theme.muted_foreground).child(intro))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(px(24.))
+                            .gap_y(px(8.))
+                            .children(SCOPES.iter().map(|(title, scope)| {
+                                let granted = grants.grants_named(scope);
+                                h_flex()
+                                    .w(px(260.))
+                                    .items_start()
+                                    .justify_between()
+                                    .gap_3()
+                                    .child(div().child(*title))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "permission-{}",
+                                                scope.replace(':', "-")
+                                            )))
+                                            .debug_selector({
+                                                let selector = format!(
+                                                    "permission-{}-{}",
+                                                    scope.replace(':', "-"),
+                                                    if granted { "allowed" } else { "not-granted" }
+                                                );
+                                                move || selector.clone()
+                                            })
+                                            .flex_shrink_0()
+                                            .text_color(theme.muted_foreground)
+                                            .child(if granted { "Allowed" } else { "Not granted" }),
+                                    )
+                            })),
+                    )
+                    .into_any_element()
+            }
+            (Phase::Connected, PermissionState::Known(_)) => div()
+                .text_color(theme.muted_foreground)
+                .child("This environment did not accept your session. Reconnect to try again.")
+                .into_any_element(),
+            (Phase::Connected, PermissionState::Unknown) => div()
+                .text_color(theme.muted_foreground)
+                .child("Checking permissions\u{2026}")
+                .into_any_element(),
+            _ => div()
                 .text_color(theme.muted_foreground)
                 .child("Connect to this environment to view this session\u{2019}s permissions.")
-                .into_any_element()
+                .into_any_element(),
         };
         div()
             .mt_2()
@@ -933,14 +1412,15 @@ impl ConnectionsPanel {
         let menu = Menu::Row(env.id.clone());
         let icon_open = self.icon_menu;
         let expanded = self.expanded.get(&env.id).copied().unwrap_or_default();
-        let routes = presentation::routes(&env);
+        let routes = presentation::routes_with_prefs(&env, &self.prefs);
         let mcp = presentation::mcp_url(&env);
         let trace = env
             .failure
             .as_ref()
             .and_then(|failure| failure.trace_id.clone());
-        let connected = env.phase == Phase::Connected;
         let removable = env.saved;
+        let icon_lock = icon_block(&env);
+        let pinned = self.prefs.pinned(&env.id);
         let panel = view.clone();
         self.popup(
             eid("env-menu-popup", &env.id).to_string(),
@@ -950,9 +1430,38 @@ impl ConnectionsPanel {
             move |_, cx| {
                 let theme = Tokens::of(cx);
                 let mut items = popup_shell(cx).w(px(224.)).p_1();
+                let pin_label = if pinned { "Unpin" } else { "Pin" };
+                let pin_item = {
+                    let panel = panel.clone();
+                    let id = env.id.clone();
+                    menu_item(eid("menu-pin", &env.id), pin_label, false, cx)
+                        .debug_selector({
+                            let id = env.id.clone();
+                            move || format!("menu-pin-{id}")
+                        })
+                        .child(
+                            Icon::new(if pinned {
+                                Icons::PinOff
+                            } else {
+                                Icons::Pin
+                            })
+                            .size(px(14.)),
+                        )
+                        .on_click(move |_, _, cx| {
+                            panel.update(cx, |this, cx| {
+                                this.set_pinned(&id, !pinned, cx);
+                                this.open_menu(None, cx);
+                            })
+                        })
+                };
+                items = items.child(pin_item);
                 let toggle_icon = {
                     let panel = panel.clone();
                     menu_item(eid("menu-icon", &env.id), "Icon", false, cx)
+                        .debug_selector({
+                            let id = env.id.clone();
+                            move || format!("menu-icon-{id}")
+                        })
                         .justify_between()
                         .child(Icon::new(Icons::ChevronRight).size(px(14.)))
                         .on_click(move |_, _, cx| {
@@ -964,18 +1473,25 @@ impl ConnectionsPanel {
                 };
                 items = items.child(toggle_icon);
                 if icon_open {
-                    let lock = if connected {
-                        "Your session on this environment cannot change its settings."
-                    } else {
-                        "Connect to this environment to change its icon."
-                    };
-                    items = items
-                        .child(div().px_2().py_1().text_xs().text_color(theme.muted_foreground).child(lock))
-                        .child(div().h(px(1.)).my_1().bg(theme.border.opacity(0.5)));
+                    if let Some(lock) = icon_lock {
+                        items = items
+                            .child(div().px_2().py_1().text_xs().text_color(theme.muted_foreground).child(lock))
+                            .child(div().h(px(1.)).my_1().bg(theme.border.opacity(0.5)));
+                    }
+                    let detected_kind = env.detected_machine.unwrap_or(MachineKind::Server);
                     for (kind, label) in MACHINES {
-                        let detected = kind == env.machine;
+                        let detected = kind == detected_kind;
+                        let selected = kind == env.machine;
+                        let enabled = icon_lock.is_none();
+                        let panel = panel.clone();
+                        let environment = env.id.clone();
                         items = items.child(
                             h_flex()
+                                .id((SharedString::from(format!("icon-{}-{}", env.id, kind.wire())), 0usize))
+                                .debug_selector({
+                                    let id = format!("icon-{}-{}", env.id, kind.wire());
+                                    move || id.clone()
+                                })
                                 .min_h(px(28.))
                                 .items_center()
                                 .gap_2()
@@ -983,18 +1499,52 @@ impl ConnectionsPanel {
                                 .py_1()
                                 .pl(px(16.))
                                 .text_sm()
-                                .opacity(0.64)
+                                .when(selected, |row| row.bg(theme.foreground.opacity(0.08)))
+                                .when(enabled, |row| {
+                                    row.cursor_pointer().hover(|style| {
+                                        style.bg(theme.accent)
+                                    })
+                                })
+                                .when(!enabled, |row| row.opacity(0.64))
                                 .child(Icon::new(machine_icon(kind)).size(px(14.)))
                                 .child(label)
                                 .when(detected, |row| {
                                     row.child(
-                                        div().text_xs().text_color(theme.muted_foreground).child("detected"),
+                                        div().text_xs().text_color(theme.muted_foreground).child(
+                                            if env.detected_machine.is_some() {
+                                                "detected"
+                                            } else {
+                                                "default"
+                                            },
+                                        ),
                                     )
+                                })
+                                .when(enabled, |row| {
+                                    row.on_click(move |_, _, cx| {
+                                        panel.update(cx, |this, cx| {
+                                            this.set_icon(&environment, kind, cx)
+                                        })
+                                    })
                                 }),
                         );
                     }
                     items = items.child(div().h(px(1.)).my_1().bg(theme.border.opacity(0.5)));
                 }
+                items = items.child({
+                    let panel = panel.clone();
+                    let environment = env.clone();
+                    menu_item(eid("menu-rename", &env.id), "Rename…", false, cx)
+                        .debug_selector({
+                            let id = env.id.clone();
+                            move || format!("menu-rename-{id}")
+                        })
+                        .child(Icon::new(Icons::SquarePen).size(px(14.)))
+                        .on_click(move |_, window, cx| {
+                            panel.update(cx, |this, cx| {
+                                this.open_rename(&environment, window, cx)
+                            })
+                        })
+                });
                 if !routes.is_empty() {
                     let panel = panel.clone();
                     let id = env.id.clone();
@@ -1574,7 +2124,43 @@ impl ConnectionsPanel {
                         cx,
                     )
                 }
+                Confirm::RemoveRoute {
+                    environment,
+                    route,
+                    label,
+                    address,
+                } => {
+                    let message = if address.is_empty() {
+                        format!("Remove {label} route?")
+                    } else {
+                        format!("Remove {label} route?\n{address}")
+                    };
+                    let (accept, dismiss) = (view.clone(), view.clone());
+                    confirm_dialog(
+                        ConfirmSpec::from_message("remove-route", &message)
+                            .destructive()
+                            .confirm_label("Confirm"),
+                        move |_, cx| {
+                            accept.update(cx, |this, cx| {
+                                this.remove_route(&environment, &route, cx);
+                                this.confirm = None;
+                                cx.notify();
+                            })
+                        },
+                        move |_, cx| {
+                            dismiss.update(cx, |this, cx| {
+                                this.confirm = None;
+                                cx.notify();
+                            })
+                        },
+                        window,
+                        cx,
+                    )
+                }
             });
+        }
+        if self.rename.is_some() {
+            return Some(self.rename_view(&view, window, cx));
         }
         self.add.as_ref()?;
         Some(self.add_view(&view, window, cx))
@@ -1646,29 +2232,33 @@ impl ConnectionsPanel {
     }
 }
 
-/// `AUTH_SCOPE_OPTIONS` titles (packages/shared authScopeOptions).
-const SCOPES: [&str; 16] = [
-    "View environment",
-    "Operate tasks",
-    "Change environment settings",
-    "Manage providers",
-    "Maintain environment",
-    "Control previews",
-    "View diagnostics and usage",
-    "View terminals",
-    "Use terminals",
-    "Change source control",
-    "Read files",
-    "Write files",
-    "View access",
-    "Manage access",
-    "View relay",
-    "Manage relay",
+/// `AUTH_SCOPE_OPTIONS` titles and scopes (packages/shared authScopeOptions).
+const SCOPES: [(&str, &str); 17] = [
+    ("View environment", "orchestration:read"),
+    ("Operate tasks", "orchestration:operate"),
+    ("Change environment settings", "settings:write"),
+    ("Manage providers", "providers:manage"),
+    ("Maintain environment", "environment:maintain"),
+    ("Control previews", "preview:operate"),
+    ("View diagnostics and usage", "diagnostics:read"),
+    ("View terminals", "terminal:read"),
+    ("Use terminals", "terminal:operate"),
+    ("Change source control", "source-control:write"),
+    ("Read files", "filesystem:read"),
+    ("Write files", "filesystem:write"),
+    ("View access", "access:read"),
+    ("Manage access", "access:write"),
+    ("View relay", "relay:read"),
+    ("Manage relay", "relay:write"),
+    ("Configure relay (admin)", "relay:configure"),
 ];
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::{click, draw, expect_call};
     use super::*;
+    use crate::connection::Call;
+    use crate::connection_diagnosis::{Failure, Reason};
     use crate::permissions::ScopeRequirement;
     use crate::settings_broker_sandboxes::{
         BrokerSandboxList, BrokerSandboxResource, ResourceState,
@@ -1683,6 +2273,254 @@ mod tests {
             projects: Vec::new(),
             workspaces: Vec::new(),
         }
+    }
+
+    struct Harness {
+        panel: Entity<ConnectionsPanel>,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let overlay = self.panel.update(cx, |panel, cx| panel.overlay(window, cx));
+            div().child(self.panel.clone()).children(overlay)
+        }
+    }
+
+    fn remote(id: &str, label: &str) -> EnvState {
+        let mut env = EnvState::new(id.to_owned(), label.to_owned());
+        env.url = format!("http://{id}.example:3773");
+        env.saved = true;
+        env.phase = Phase::Connected;
+        env.via = Some(Via::Direct);
+        env.machine = MachineKind::Desktop;
+        env.detected_machine = Some(MachineKind::Desktop);
+        env.environment_name = true;
+        env.environment_icon = true;
+        env.permission = PermissionState::granted(ScopeRequirement::SettingsWrite);
+        env
+    }
+
+    #[test]
+    fn only_a_route_that_leaves_another_usable_route_can_be_removed() {
+        let env = remote("can-remove", "Can Remove");
+        let direct = presentation::RouteRow {
+            id: "direct",
+            label: "LAN".into(),
+            address: env.url.clone(),
+            in_use: true,
+            relay: false,
+        };
+        let relay = presentation::RouteRow {
+            id: "relay",
+            label: "T3 Connect".into(),
+            address: "https://relay.example/env".into(),
+            in_use: false,
+            relay: true,
+        };
+        let routes = vec![direct, relay];
+        assert!(!can_remove_route(&env, &routes, "direct", false));
+        assert!(can_remove_route(&env, &routes, "direct", true));
+        assert!(can_remove_route(&env, &routes, "relay", false));
+        assert!(!can_remove_route(&env, &routes[..1], "direct", false));
+    }
+
+    #[test]
+    fn connection_replies_have_a_separate_token_range() {
+        let token = next_token();
+        assert!(owns(token));
+        assert!(!crate::settings_resource_monitor::owns(token));
+        assert!(!crate::settings_telemetry_export::owns(token));
+        assert!(!crate::settings_access::owns(token));
+    }
+
+    fn open<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        envs: Vec<EnvState>,
+    ) -> (Entity<ConnectionsPanel>, &'a mut gpui::VisualTestContext) {
+        cx.update(gpui_component::init);
+        for env in envs {
+            environment_state::put(env);
+        }
+        let mut panel = None;
+        let (_harness, cx) = cx.add_window_view(|window, cx| {
+            let (actions, _calls) = async_channel::unbounded();
+            let scope = cx.new(|cx| ScopeBar::new(window, cx));
+            let sandboxes = cx.new(|cx| SandboxesPanel::new(actions, scope, cx));
+            let entity = cx.new(|cx| ConnectionsPanel::new(sandboxes, cx));
+            panel = Some(entity.clone());
+            Harness { panel: entity }
+        });
+        draw(cx);
+        (panel.expect("panel"), cx)
+    }
+
+    #[gpui::test]
+    fn pin_persists_and_orders_saved_environments_first(cx: &mut gpui::TestAppContext) {
+        let (panel, cx) = open(cx, vec![remote("pin-b", "Pin B"), remote("pin-a", "Pin A")]);
+        click(cx, "env-pin-pin-a");
+        assert!(environment_prefs::load().pinned("pin-a"));
+        draw(cx);
+        let a = cx.debug_bounds("environment-row-pin-a").expect("a row");
+        let b = cx.debug_bounds("environment-row-pin-b").expect("b row");
+        assert!(a.origin.y < b.origin.y);
+        click(cx, "env-pin-pin-a");
+        assert!(!environment_prefs::load().pinned("pin-a"));
+        let _ = panel;
+        environment_state::remove("pin-a");
+        environment_state::remove("pin-b");
+    }
+
+    #[gpui::test]
+    fn enable_switch_persists_and_wakes_followers(cx: &mut gpui::TestAppContext) {
+        let (_panel, cx) = open(cx, vec![remote("enable-c", "Enable C")]);
+        let changes = environment_prefs::subscribe();
+        click(cx, "env-switch-enable-c");
+        assert!(!environment_prefs::load().enabled("enable-c"));
+        assert!(changes.has_changed().is_ok_and(|changed| changed));
+        click(cx, "env-switch-enable-c");
+        assert!(environment_prefs::load().enabled("enable-c"));
+        environment_state::remove("enable-c");
+    }
+
+    #[gpui::test]
+    fn rename_dispatches_environment_name_and_closes_on_success(cx: &mut gpui::TestAppContext) {
+        let env = remote("rename-d", "Rename D");
+        let (actions, calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("rename-d", Some(actions));
+        let (panel, cx) = open(cx, vec![env]);
+        click(cx, "env-menu-rename-d");
+        click(cx, "menu-rename-rename-d");
+        assert!(cx.debug_bounds("rename-environment-name").is_some());
+        cx.simulate_keystrokes("cmd-a r e n a m e d");
+        cx.run_until_parked();
+        click(cx, "rename-environment-save");
+        let (token, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            serde_json::json!({ "patch": { "environmentName": "renamed" } })
+        );
+        panel.update(cx, |panel, cx| {
+            panel.on_call(
+                token,
+                crate::status::CallEvent::Done(serde_json::json!({})),
+                cx,
+            )
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("rename-environment-save").is_none());
+        crate::environments::set_sender_for_test("rename-d", None);
+        environment_state::remove("rename-d");
+    }
+
+    #[gpui::test]
+    fn icon_choice_dispatches_and_rolls_back_on_failure(cx: &mut gpui::TestAppContext) {
+        let env = remote("icon-e", "Icon E");
+        let (actions, calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("icon-e", Some(actions));
+        let (_panel, cx) = open(cx, vec![env]);
+        click(cx, "env-menu-icon-e");
+        click(cx, "menu-icon-icon-e");
+        click(cx, "icon-icon-e-laptop");
+        let (token, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            serde_json::json!({ "patch": { "environmentIcon": "laptop" } })
+        );
+        assert_eq!(
+            environment_state::get("icon-e").map(|env| env.machine),
+            Some(MachineKind::Laptop)
+        );
+        _panel.update(cx, |panel, cx| {
+            panel.on_call(token, crate::status::CallEvent::Failed("denied".into()), cx)
+        });
+        assert_eq!(
+            environment_state::get("icon-e").map(|env| env.machine),
+            Some(MachineKind::Desktop)
+        );
+        crate::environments::set_sender_for_test("icon-e", None);
+        environment_state::remove("icon-e");
+    }
+
+    #[gpui::test]
+    fn permissions_show_live_grants(cx: &mut gpui::TestAppContext) {
+        let mut env = remote("perm-f", "Perm F");
+        env.permission = PermissionState::granted(ScopeRequirement::SettingsWrite);
+        let (_panel, cx) = open(cx, vec![env]);
+        click(cx, "permissions-perm-f");
+        assert!(
+            cx.debug_bounds("permission-settings-write-allowed")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("permission-orchestration-read-not-granted")
+                .is_some()
+        );
+        environment_state::remove("perm-f");
+    }
+
+    #[gpui::test]
+    fn retry_now_wakes_the_connection(cx: &mut gpui::TestAppContext) {
+        let mut env = remote("retry-g", "Retry G");
+        env.phase = Phase::Error;
+        env.failure = Some(Failure::new(Reason::Network, "no answer"));
+        let (_panel, cx) = open(cx, vec![env]);
+        click(cx, "details-retry-g");
+        click(cx, "retry-now-retry-g");
+        assert!(
+            crate::connection::retry_requests_for_test()
+                .iter()
+                .any(|id| id == "retry-g")
+        );
+        environment_state::remove("retry-g");
+    }
+
+    #[gpui::test]
+    fn route_order_and_removal_preserve_the_other_route(cx: &mut gpui::TestAppContext) {
+        let mut env = remote("route-h", "Route H");
+        env.relay_listed = true;
+        env.relay_url = Some("https://relay.example/env".into());
+        let (_panel, cx) = open(cx, vec![env]);
+        click(cx, "routes-route-h");
+        assert!(cx.debug_bounds("route-remove-route-h-direct").is_none());
+        assert!(cx.debug_bounds("route-remove-route-h-relay").is_some());
+        click(cx, "route-down-route-h-direct");
+        assert_eq!(
+            environment_prefs::load().route_order("route-h"),
+            vec!["relay".to_owned(), "direct".to_owned()]
+        );
+        click(cx, "route-remove-route-h-relay");
+        click(cx, "remove-route-confirm");
+        assert!(environment_prefs::load().route_visible("route-h", "direct"));
+        assert!(!environment_prefs::load().route_visible("route-h", "relay"));
+        assert!(cx.debug_bounds("route-remove-route-h-direct").is_none());
+        environment_state::remove("route-h");
+    }
+
+    #[gpui::test]
+    fn dragging_a_route_updates_its_saved_order(cx: &mut gpui::TestAppContext) {
+        let mut env = remote("route-drag", "Route Drag");
+        env.relay_listed = true;
+        env.relay_url = Some("https://relay.example/env".into());
+        let (_panel, cx) = open(cx, vec![env]);
+        click(cx, "routes-route-drag");
+        let grip = cx
+            .debug_bounds("route-grip-route-drag-direct")
+            .expect("direct route drag handle")
+            .center();
+        let button = gpui::MouseButton::Left;
+        let modifiers = gpui::Modifiers::default();
+        cx.simulate_mouse_down(grip, button, modifiers);
+        for offset in [8., 16., 64.] {
+            cx.simulate_mouse_move(grip + gpui::point(px(0.), px(offset)), button, modifiers);
+            draw(cx);
+        }
+        cx.simulate_mouse_up(grip + gpui::point(px(0.), px(64.)), button, modifiers);
+        assert_eq!(
+            environment_prefs::load().route_order("route-drag"),
+            ["relay", "direct"]
+        );
+        environment_prefs::forget("route-drag");
+        environment_state::remove("route-drag");
     }
 
     #[gpui::test]

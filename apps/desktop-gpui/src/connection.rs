@@ -56,6 +56,7 @@ use crate::wire::{
 use futures_util::stream::SplitSink;
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
@@ -66,12 +67,62 @@ const PING_INTERVAL: Duration = Duration::from_secs(5);
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
 const ORCHESTRATION_PROTOCOL_VERSION: &str = "2";
 
+fn retry_signals() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Notify>>> {
+    static SIGNALS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Notify>>>> = OnceLock::new();
+    SIGNALS.get_or_init(Mutex::default)
+}
+
+#[cfg(test)]
+fn retry_log() -> &'static Mutex<Vec<String>> {
+    static LOG: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    LOG.get_or_init(Mutex::default)
+}
+
+/// The wake-up a connection waits on between attempts. One per environment id, kept for the
+/// process so a retry requested before the next wait is not lost.
+pub(crate) fn retry_signal(environment_id: &str) -> Arc<tokio::sync::Notify> {
+    retry_signals()
+        .lock()
+        .expect("retry signals")
+        .entry(environment_id.to_owned())
+        .or_default()
+        .clone()
+}
+
+/// `EnvironmentRegistry.retryNow`: skip the remaining backoff and dial again. A live session is
+/// left alone.
+pub fn retry_now(environment_id: &str) {
+    #[cfg(test)]
+    if let Ok(mut log) = retry_log().lock() {
+        log.push(environment_id.to_owned());
+    }
+    if let Ok(signals) = retry_signals().lock()
+        && let Some(signal) = signals.get(environment_id)
+    {
+        signal.notify_one();
+    }
+}
+
+#[cfg(test)]
+pub fn retry_requests_for_test() -> Vec<String> {
+    retry_log()
+        .lock()
+        .map(|log| log.clone())
+        .unwrap_or_default()
+}
+
 /// What the connection needs to know about the server it dialed.
 pub struct Environment {
     pub id: String,
     pub label: String,
     /// The machine icon the server's descriptor reports (`platform.machine`).
     pub machine: MachineKind,
+    /// `platform.machine` itself; `None` when the descriptor omits it.
+    pub detected_machine: Option<MachineKind>,
+    /// `capabilities.environmentName`.
+    pub environment_name: bool,
+    /// `capabilities.environmentIcon`.
+    pub environment_icon: bool,
     /// The server keeps `pinned` from `project.update` (`capabilities.projectOrganization`).
     pub project_organization: bool,
 }
@@ -715,6 +766,8 @@ fn socket_url_with(
 pub enum Ended {
     /// The server answered 401 to a saved session (revoked or expired); pairing again is the fix.
     SessionRejected,
+    /// The saved route was removed or another route became preferred; the follower chooses again.
+    RouteUnavailable,
 }
 
 /// Connects and stays connected until cancelled, reporting through `status`. A saved
@@ -723,6 +776,7 @@ pub async fn run(
     http_base: &str,
     credential: &Credential,
     environment: &Environment,
+    route: Option<crate::routes::Route>,
     actions: &ActionReceiver,
     status: &StatusSender,
 ) -> Ended {
@@ -735,6 +789,8 @@ pub async fn run(
     let mut watched: Option<String> = None;
     let mut terminal: Vec<Target> = Vec::new();
     let mut backoff = Backoff::new();
+    let retry = retry_signal(&environment.id);
+    let route_order = route.map(|_| crate::environment_prefs::load().route_order(&environment.id));
     loop {
         let generation = permissions::next_connection_generation();
         publish(status, Status::Connecting);
@@ -801,7 +857,19 @@ pub async fn run(
             Err(ConnectError::Failed(message)) => message,
         };
         publish(status, Status::Failed(format!("Reconnecting: {failure}")));
-        sleep(backoff.next_delay()).await;
+        if let Some(route) = route {
+            let prefs = crate::environment_prefs::load();
+            let preferred = prefs.route_order(&environment.id);
+            let no_longer_preferred = route_order.as_ref() != Some(&preferred)
+                && preferred.first().is_some_and(|first| first != route.id());
+            if !prefs.route_visible(&environment.id, route.id()) || no_longer_preferred {
+                return Ended::RouteUnavailable;
+            }
+        }
+        tokio::select! {
+            _ = sleep(backoff.next_delay()) => {}
+            _ = retry.notified() => {}
+        }
     }
 }
 
@@ -1927,6 +1995,19 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn retry_now_wakes_the_backoff_wait() {
+        let signal = retry_signal("connection-retry-test");
+        let waiter = tokio::spawn(async move {
+            signal.notified().await;
+        });
+        retry_now("connection-retry-test");
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
+            .await
+            .expect("retry wakes the waiter")
+            .expect("waiter task");
+    }
+
+    #[tokio::test]
     async fn connecting_status_precedes_the_new_permission_generation() {
         let (_actions, requests) = async_channel::unbounded();
         let (status, events) = async_channel::unbounded();
@@ -1938,8 +2019,12 @@ mod tests {
                     id: "linked".to_owned(),
                     label: "Linked environment".to_owned(),
                     machine: MachineKind::Server,
+                    detected_machine: Some(MachineKind::Server),
+                    environment_name: false,
+                    environment_icon: false,
                     project_organization: false,
                 },
+                None,
                 &requests,
                 &status,
             )

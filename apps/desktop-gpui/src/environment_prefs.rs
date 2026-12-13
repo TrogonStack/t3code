@@ -1,12 +1,13 @@
 //! What this device remembers per saved environment beyond its pairing: whether it is switched
-//! off (`savedEnvironmentRegistry` `enabled`) and the pull request sharing permission
-//! (`pullRequestRoutingPermissions`). Kept in `environment-prefs.json` beside
-//! `client-settings.json`.
+//! off (`savedEnvironmentRegistry` `enabled`), its pin, the pull request sharing permission
+//! (`pullRequestRoutingPermissions`), and the route order and routes the user removed. Kept in
+//! `environment-prefs.json` beside `client-settings.json`.
 
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
+use tokio::sync::watch;
 
 /// `PullRequestRoutingPermission` ("off" is the absence of an entry).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +44,12 @@ impl Sharing {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prefs {
     pub disabled: BTreeSet<String>,
+    pub pinned: BTreeSet<String>,
     pub sharing: BTreeMap<String, Sharing>,
+    /// The saved route order of each environment, by route id (`routes.ts` order).
+    pub route_order: BTreeMap<String, Vec<String>>,
+    /// Routes the user removed while another route kept the environment usable.
+    pub hidden_routes: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Prefs {
@@ -51,8 +57,23 @@ impl Prefs {
         !self.disabled.contains(id)
     }
 
+    pub fn pinned(&self, id: &str) -> bool {
+        self.pinned.contains(id)
+    }
+
     pub fn sharing_of(&self, id: &str) -> Sharing {
         self.sharing.get(id).copied().unwrap_or(Sharing::Off)
+    }
+
+    pub fn route_order(&self, id: &str) -> Vec<String> {
+        self.route_order.get(id).cloned().unwrap_or_default()
+    }
+
+    pub fn route_visible(&self, id: &str, route: &str) -> bool {
+        !self
+            .hidden_routes
+            .get(id)
+            .is_some_and(|hidden| hidden.contains(route))
     }
 
     pub fn parse(text: &str) -> Self {
@@ -61,6 +82,16 @@ impl Prefs {
         };
         let disabled = map
             .get("disabled")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pinned = map
+            .get("pinned")
             .and_then(Value::as_array)
             .map(|ids| {
                 ids.iter()
@@ -82,7 +113,32 @@ impl Prefs {
                     .collect()
             })
             .unwrap_or_default();
-        Self { disabled, sharing }
+        let route_order = string_arrays(&map, "routeOrder");
+        let hidden_routes = map
+            .get("hiddenRoutes")
+            .and_then(Value::as_object)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|(id, value)| {
+                        let routes: BTreeSet<String> = value
+                            .as_array()?
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect();
+                        (!routes.is_empty()).then(|| (id.clone(), routes))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            disabled,
+            pinned,
+            sharing,
+            route_order,
+            hidden_routes,
+        }
     }
 
     pub fn to_json(&self) -> String {
@@ -91,8 +147,45 @@ impl Prefs {
             .iter()
             .map(|(id, sharing)| (id.clone(), json!(sharing.wire())))
             .collect();
-        json!({ "disabled": self.disabled, "pullRequestRouting": routing }).to_string()
+        let order: Map<String, Value> = self
+            .route_order
+            .iter()
+            .map(|(id, order)| (id.clone(), json!(order)))
+            .collect();
+        let hidden: Map<String, Value> = self
+            .hidden_routes
+            .iter()
+            .map(|(id, routes)| (id.clone(), json!(routes)))
+            .collect();
+        json!({
+            "disabled": self.disabled,
+            "pinned": self.pinned,
+            "pullRequestRouting": routing,
+            "routeOrder": order,
+            "hiddenRoutes": hidden,
+        })
+        .to_string()
     }
+}
+
+fn string_arrays(map: &Map<String, Value>, key: &str) -> BTreeMap<String, Vec<String>> {
+    map.get(key)
+        .and_then(Value::as_object)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|(id, value)| {
+                    let values: Vec<String> = value
+                        .as_array()?
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    (!values.is_empty()).then(|| (id.clone(), values))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn path() -> Option<PathBuf> {
@@ -106,29 +199,40 @@ fn cache() -> &'static Mutex<Option<Prefs>> {
     CACHE.get_or_init(Mutex::default)
 }
 
+fn read() -> Prefs {
+    path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| Prefs::parse(&text))
+        .unwrap_or_default()
+}
+
 pub fn load() -> Prefs {
     let Ok(mut cached) = cache().lock() else {
         return Prefs::default();
     };
-    cached
-        .get_or_insert_with(|| {
-            path()
-                .and_then(|path| std::fs::read_to_string(path).ok())
-                .map(|text| Prefs::parse(&text))
-                .unwrap_or_default()
-        })
-        .clone()
+    cached.get_or_insert_with(read).clone()
 }
 
 pub fn update(edit: impl FnOnce(&mut Prefs)) {
-    let mut prefs = load();
-    edit(&mut prefs);
+    let Ok(mut cached) = cache().lock() else {
+        return;
+    };
+    let prefs = cached.get_or_insert_with(read);
+    edit(prefs);
     if let Some(path) = path() {
         let _ = std::fs::write(path, prefs.to_json());
     }
-    if let Ok(mut cached) = cache().lock() {
-        *cached = Some(prefs);
-    }
+    drop(cached);
+    changes().send_modify(|version| *version += 1);
+}
+
+pub fn subscribe() -> watch::Receiver<u64> {
+    changes().subscribe()
+}
+
+fn changes() -> &'static watch::Sender<u64> {
+    static CHANGES: OnceLock<watch::Sender<u64>> = OnceLock::new();
+    CHANGES.get_or_init(|| watch::channel(0).0)
 }
 
 pub fn set_enabled(id: &str, enabled: bool) {
@@ -137,6 +241,40 @@ pub fn set_enabled(id: &str, enabled: bool) {
             prefs.disabled.remove(id);
         } else {
             prefs.disabled.insert(id.to_owned());
+        }
+    });
+}
+
+pub fn set_pinned(id: &str, pinned: bool) {
+    update(|prefs| {
+        if pinned {
+            prefs.pinned.insert(id.to_owned());
+        } else {
+            prefs.pinned.remove(id);
+        }
+    });
+}
+
+pub fn set_route_order(id: &str, order: Vec<String>) {
+    update(|prefs| {
+        if order.is_empty() {
+            prefs.route_order.remove(id);
+        } else {
+            prefs.route_order.insert(id.to_owned(), order);
+        }
+    });
+}
+
+pub fn set_route_hidden(id: &str, route: &str, hidden: bool) {
+    update(|prefs| {
+        let routes = prefs.hidden_routes.entry(id.to_owned()).or_default();
+        if hidden {
+            routes.insert(route.to_owned());
+        } else {
+            routes.remove(route);
+        }
+        if routes.is_empty() {
+            prefs.hidden_routes.remove(id);
         }
     });
 }
@@ -155,7 +293,10 @@ pub fn set_sharing(id: &str, sharing: Sharing) {
 pub fn forget(id: &str) {
     update(|prefs| {
         prefs.disabled.remove(id);
+        prefs.pinned.remove(id);
         prefs.sharing.remove(id);
+        prefs.route_order.remove(id);
+        prefs.hidden_routes.remove(id);
     });
 }
 
@@ -182,5 +323,32 @@ mod tests {
     fn garbage_reads_as_defaults() {
         assert_eq!(Prefs::parse("nope"), Prefs::default());
         assert_eq!(Prefs::parse("[]"), Prefs::default());
+    }
+
+    #[test]
+    fn pins_and_route_mutations_round_trip() {
+        let mut prefs = Prefs::default();
+        prefs.pinned.insert("a".into());
+        prefs
+            .route_order
+            .insert("a".into(), vec!["relay".to_owned(), "direct".to_owned()]);
+        prefs
+            .hidden_routes
+            .insert("a".into(), BTreeSet::from(["direct".to_owned()]));
+        let back = Prefs::parse(&prefs.to_json());
+        assert_eq!(back, prefs);
+        assert!(back.pinned("a"));
+        assert!(!back.route_visible("a", "direct"));
+        assert!(back.route_visible("a", "relay"));
+        assert_eq!(back.route_order("a"), ["relay", "direct"]);
+    }
+
+    #[test]
+    fn updates_wake_subscribers() {
+        let mut changes = subscribe();
+        let before = *changes.borrow();
+        set_pinned("prefs-wake-test", true);
+        assert!(changes.has_changed().is_ok_and(|changed| changed));
+        assert_ne!(*changes.borrow_and_update(), before);
     }
 }

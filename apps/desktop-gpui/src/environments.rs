@@ -43,6 +43,11 @@ pub fn sender(environment_id: &str) -> Option<ActionSender> {
     senders().lock().ok()?.get(environment_id).cloned()
 }
 
+/// Skips the remaining reconnect backoff for one environment (`retryNow`).
+pub fn retry_now(environment_id: &str) {
+    connection::retry_now(environment_id);
+}
+
 /// Registers (or removes) a sender for tests that exercise another environment's writes.
 #[cfg(test)]
 pub fn set_sender_for_test(environment_id: &str, sender: Option<ActionSender>) {
@@ -338,8 +343,14 @@ async fn open(
         ));
     }
     let machine = described.machine;
+    // The server names itself; an empty name would fall back to the machine's name, not the
+    // label this device saved at pairing time.
     let environment = connection::Environment {
-        label: target.label.clone(),
+        label: if described.label.is_empty() {
+            target.label.clone()
+        } else {
+            described.label.clone()
+        },
         ..described
     };
     Ok((
@@ -355,12 +366,22 @@ async fn open(
 /// Waits until this environment is switched off or removed from the device.
 async fn stopped(id: &str) {
     let mut changes = environment_state::subscribe();
+    let mut prefs = environment_prefs::subscribe();
     loop {
         if environment_state::get(id).is_none() || !environment_prefs::load().enabled(id) {
             return;
         }
-        if changes.changed().await.is_err() {
-            return std::future::pending().await;
+        tokio::select! {
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return std::future::pending().await;
+                }
+            }
+            changed = prefs.changed() => {
+                if changed.is_err() {
+                    return std::future::pending().await;
+                }
+            }
         }
     }
 }
@@ -368,6 +389,7 @@ async fn stopped(id: &str) {
 /// Waits until this environment is switched on again; false when it was removed instead.
 async fn resumed(id: &str) -> bool {
     let mut changes = environment_state::subscribe();
+    let mut prefs = environment_prefs::subscribe();
     loop {
         if environment_state::get(id).is_none() {
             return false;
@@ -375,8 +397,17 @@ async fn resumed(id: &str) -> bool {
         if environment_prefs::load().enabled(id) {
             return true;
         }
-        if changes.changed().await.is_err() {
-            return false;
+        tokio::select! {
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+            }
+            changed = prefs.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+            }
         }
     }
 }
@@ -393,7 +424,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
     }
     let machine = Arc::new(Mutex::new(MachineKind::Server));
     let id = target.id.clone();
-    let label = target.label.clone();
+    let label = Arc::new(Mutex::new(target.label.clone()));
     let url = Arc::new(Mutex::new(
         target
             .saved
@@ -407,7 +438,10 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
             })
             .unwrap_or_default(),
     ));
-    let mut initial = EnvState::new(id.clone(), label.clone());
+    let mut initial = EnvState::new(
+        id.clone(),
+        label.lock().map(|label| label.clone()).unwrap_or_default(),
+    );
     initial.url = url.lock().map(|url| url.clone()).unwrap_or_default();
     initial.saved = target.saved.is_some();
     initial.relay_listed = target.relay.is_some();
@@ -426,16 +460,42 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
         let mut archive_hidden: Option<Vec<String>> = None;
         let mut archive_live: Arc<[crate::settings_archive::Thread]> = Arc::default();
         while let Ok(update) = own_rx.recv().await {
-            if matches!(&update, Status::Permissions { .. }) {
+            if matches!(&update, Status::Call { .. } | Status::AccessMutation { .. }) {
                 publish(&status, update);
                 continue;
             }
-            if matches!(&update, Status::Call { .. } | Status::AccessMutation { .. }) {
+            if let Status::Permissions {
+                generation, state, ..
+            } = &update
+            {
+                environment_state::update(&id, |current| {
+                    if *generation >= current.permission_generation {
+                        current.permission_generation = *generation;
+                        current.permission = state.clone();
+                    }
+                });
                 publish(&status, update);
                 continue;
             }
             let (projects, thread_titles, connected) = match update {
                 Status::Providers(catalog) => {
+                    environment_state::update(&id, |state| {
+                        if let Some(label) = catalog.environment_label() {
+                            state.label = label.to_owned();
+                        }
+                        if let Some(icon) = catalog.environment_icon() {
+                            state.machine = icon;
+                        } else if let Some(detected) = state.detected_machine {
+                            state.machine = detected;
+                        }
+                        state.environment_name |= catalog.environment_name_supported();
+                        state.environment_icon |= catalog.environment_icon_supported();
+                    });
+                    if let Some(resolved) = environment_state::get(&id).map(|state| state.machine)
+                        && let Ok(mut machine) = machine.lock()
+                    {
+                        *machine = resolved;
+                    }
                     let hidden = catalog.hidden_thread_tags();
                     if hidden != archive_hidden {
                         archive_hidden = hidden;
@@ -524,6 +584,11 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 }
                 _ => continue,
             };
+            if let Ok(mut live) = label.lock() {
+                if let Some(next) = environment_state::get(&id).map(|state| state.label) {
+                    *live = next;
+                }
+            }
             if connected {
                 environment_state::update(&id, |state| {
                     state.phase = Phase::Connected;
@@ -537,7 +602,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
             }
             let next = EnvironmentProjects {
                 id: id.clone(),
-                label: label.clone(),
+                label: label.lock().map(|label| label.clone()).unwrap_or_default(),
                 url: url.lock().map(|url| url.clone()).unwrap_or_default(),
                 connected,
                 machine: machine
@@ -556,6 +621,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
     let session = async {
         let mut backoff = connection::Backoff::new();
         let mut last_error: Option<String> = None;
+        let retry = connection::retry_signal(&id);
         loop {
             let mut pause = None;
             if environment_state::get(&id).is_none() {
@@ -573,7 +639,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     &status,
                     Status::Environment(EnvironmentProjects {
                         id: id.clone(),
-                        label: label.clone(),
+                        label: label.lock().map(|label| label.clone()).unwrap_or_default(),
                         url: url.lock().map(|url| url.clone()).unwrap_or_default(),
                         connected: false,
                         machine: machine
@@ -591,7 +657,19 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 continue;
             }
             let signed_in = cloud::service().subscribe().borrow().signed_in;
-            let routes = routes::select(target.saved.is_some(), target.relay.is_some(), signed_in);
+            let prefs = environment_prefs::load();
+            let hidden: std::collections::BTreeSet<String> = ["direct", "relay"]
+                .into_iter()
+                .filter(|route| !prefs.route_visible(&id, route))
+                .map(str::to_owned)
+                .collect();
+            let routes = routes::select_with_prefs(
+                target.saved.is_some(),
+                target.relay.is_some(),
+                signed_in,
+                &prefs.route_order(&id),
+                &hidden,
+            );
             if routes.is_empty() {
                 break;
             }
@@ -609,8 +687,16 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         if let Ok(mut url) = url.lock() {
                             url.clone_from(&ready.http_base);
                         }
+                        target.label.clone_from(&ready.environment.label);
+                        if let Ok(mut live) = label.lock() {
+                            *live = ready.environment.label.clone();
+                        }
                         environment_state::update(&id, |state| {
+                            state.label.clone_from(&ready.environment.label);
                             state.machine = described;
+                            state.detected_machine = ready.environment.detected_machine;
+                            state.environment_name = ready.environment.environment_name;
+                            state.environment_icon = ready.environment.environment_icon;
                             state.url.clone_from(&ready.http_base);
                             state.via = Some(match route {
                                 Route::Direct => Via::Direct,
@@ -622,34 +708,41 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                                 &ready.http_base,
                                 &ready.credential,
                                 &ready.environment,
+                            Some(route),
                                 &actions_rx,
                                 &own_tx,
                             ) => Some(ended),
                             () = stopped(&id) => None,
                         };
-                        let Some(Ended::SessionRejected) = ended else {
+                        match ended {
+                            Some(Ended::SessionRejected) => {
+                                if route == Route::Direct {
+                                    // The session is dead for good, so forget it; it shows again once paired.
+                                    let _ = pairing::forget(&store, &target.id).await;
+                                    target.saved = None;
+                                    environment_state::update(&id, |state| {
+                                        state.saved = false;
+                                        let mut failure = Failure::new(
+                                            Reason::Authentication,
+                                            "the saved pairing was rejected",
+                                        );
+                                        failure.hop = Some(Hop::Server);
+                                        failure.via = Some(Via::Direct);
+                                        state.failure = Some(failure);
+                                        state.phase = Phase::Error;
+                                    });
+                                    eprintln!(
+                                        "[environments] {} rejected its saved pairing; forgot it",
+                                        target.label
+                                    );
+                                }
+                            }
+                            // The route was removed or a preferred one replaced it; choose again.
+                            Some(Ended::RouteUnavailable) => {
+                                pause = Some(std::time::Duration::ZERO);
+                            }
                             // Switched off or removed: the loop head handles which.
-                            break;
-                        };
-                        if route == Route::Direct {
-                            // The session is dead for good, so forget it; it shows again once paired.
-                            let _ = pairing::forget(&store, &target.id).await;
-                            target.saved = None;
-                            environment_state::update(&id, |state| {
-                                state.saved = false;
-                                let mut failure = Failure::new(
-                                    Reason::Authentication,
-                                    "the saved pairing was rejected",
-                                );
-                                failure.hop = Some(Hop::Server);
-                                failure.via = Some(Via::Direct);
-                                state.failure = Some(failure);
-                                state.phase = Phase::Error;
-                            });
-                            eprintln!(
-                                "[environments] {} rejected its saved pairing; forgot it",
-                                target.label
-                            );
+                            None => {}
                         }
                         break;
                     }
@@ -670,7 +763,17 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     }
                 }
             }
-            sleep(pause.unwrap_or_else(|| backoff.next_delay())).await;
+            if environment_state::get(&id).is_none() {
+                break;
+            }
+            if !environment_prefs::load().enabled(&id) {
+                continue;
+            }
+            let delay = pause.unwrap_or_else(|| backoff.next_delay());
+            tokio::select! {
+                _ = sleep(delay) => {}
+                _ = retry.notified() => {}
+            }
         }
         // Close the channel so `forward` ends and the badges clear.
         own_tx.close();

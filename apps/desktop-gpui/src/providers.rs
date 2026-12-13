@@ -3,6 +3,7 @@
 //! `ChatView.logic.ts`, `ComposerModelEffort.tsx`). Decoded by hand from `server.getConfig`,
 //! which the generated wire types do not cover.
 
+use crate::projects::MachineKind;
 use crate::settings_models::{self, CustomModel, ProviderModel, REASONING_DESCRIPTOR_IDS};
 use crate::strip::Defaults;
 use crate::usage::Limits;
@@ -432,6 +433,9 @@ struct Settings {
     hidden_thread_tags: Vec<String>,
     #[serde(default)]
     hide_tagged_threads: bool,
+    /// The environment-wide icon (contracts settings.ts).
+    #[serde(default)]
+    environment_icon: Option<String>,
 }
 
 fn default_workflow_skipped_runs_kept() -> u32 {
@@ -454,6 +458,8 @@ struct Config {
 
 #[derive(Default, Deserialize)]
 struct EnvironmentConfig {
+    #[serde(default)]
+    label: String,
     #[serde(default)]
     capabilities: EnvironmentCapabilities,
 }
@@ -488,6 +494,10 @@ struct EnvironmentCapabilities {
     thread_auto_settlement_scope: bool,
     #[serde(default, rename = "issueTrackerAccounts")]
     issue_tracker_accounts: bool,
+    #[serde(default, rename = "environmentName")]
+    environment_name: bool,
+    #[serde(default, rename = "environmentIcon")]
+    environment_icon: bool,
 }
 
 #[derive(Deserialize)]
@@ -652,6 +662,12 @@ pub struct Catalog {
     issue_tracker_accounts: bool,
     /// `managedPolicy.lockedSettings` names a tracker-account setting.
     managed_issue_trackers: bool,
+    /// The server-reported environment name, when the config carries a descriptor.
+    environment_label: Option<String>,
+    /// `settings.environmentIcon`, resolved against the detected machine by the caller.
+    environment_icon: Option<MachineKind>,
+    environment_name_supported: bool,
+    environment_icon_supported: bool,
     pub managed_policy: Option<ManagedPolicy>,
     fast_worktree_checkout_supported: bool,
     /// The Maintenance tab's environment-wide settings, project overrides and policy.
@@ -1333,6 +1349,20 @@ impl Catalog {
             policy.locks("issueTrackers") || policy.locks("issueTrackerAccounts")
         });
         secrets.managed_policy = managed_policy.clone();
+        let environment_label = environment
+            .as_ref()
+            .map(|environment| environment.label.clone())
+            .filter(|label| !label.is_empty());
+        let environment_icon = settings
+            .environment_icon
+            .as_deref()
+            .map(crate::projects::MachineKind::parse);
+        let environment_name_supported = environment
+            .as_ref()
+            .is_some_and(|environment| environment.capabilities.environment_name);
+        let environment_icon_supported = environment
+            .as_ref()
+            .is_some_and(|environment| environment.capabilities.environment_icon);
         Ok(Self {
             providers,
             settings,
@@ -1377,10 +1407,32 @@ impl Catalog {
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.issue_tracker_accounts),
             managed_issue_trackers,
+            environment_label,
+            environment_icon,
+            environment_name_supported,
+            environment_icon_supported,
             max_file_upload_bytes: environment
                 .and_then(|environment| environment.capabilities.file_attachments)
                 .map(|files| files.max_upload_bytes),
         })
+    }
+
+    /// The server-reported environment name (`environment.label`).
+    pub fn environment_label(&self) -> Option<&str> {
+        self.environment_label.as_deref()
+    }
+
+    /// The chosen icon (`settings.environmentIcon`), or `None` to follow the detected machine.
+    pub fn environment_icon(&self) -> Option<MachineKind> {
+        self.environment_icon
+    }
+
+    pub fn environment_name_supported(&self) -> bool {
+        self.environment_name_supported
+    }
+
+    pub fn environment_icon_supported(&self) -> bool {
+        self.environment_icon_supported
     }
 
     /// The environment's prices and mappings as the prices dialog reads them
