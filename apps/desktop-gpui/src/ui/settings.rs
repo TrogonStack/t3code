@@ -22,6 +22,7 @@ mod mcp_sign_in_dialog;
 mod model_chips;
 mod projects_panel;
 mod providers_panel;
+mod resource_monitor_panel;
 mod sandboxes_panel;
 mod scheduled_tasks_panel;
 mod scope_inheritance;
@@ -64,6 +65,7 @@ use maintenance_panel::{MaintenanceEvent, MaintenancePanel};
 pub use projects_panel::ProjectsData;
 use projects_panel::ProjectsPanel;
 use providers_panel::ProvidersPanel;
+use resource_monitor_panel::ResourceMonitorPanel;
 use sandboxes_panel::{SandboxesEvent, SandboxesPanel};
 use scheduled_tasks_panel::ScheduledTasksPanel;
 use scope_pickers::ScopeBar;
@@ -242,6 +244,7 @@ pub struct SettingsDialog {
     labs: Entity<LabsPanel>,
     maintenance: Entity<MaintenancePanel>,
     diagnostics: Entity<DiagnosticsPanel>,
+    resource_monitor: Entity<ResourceMonitorPanel>,
     devices: Entity<DevicesPanel>,
     source_control: Entity<SourceControlPanel>,
     threads: Entity<ScopedPanel>,
@@ -267,6 +270,7 @@ pub struct SettingsDialog {
     _maintenance_events: Subscription,
     _maintenance_navigation: Subscription,
     _diagnostics_events: Subscription,
+    _resource_monitor_events: Subscription,
     _sandboxes_events: Subscription,
     _connections_events: Subscription,
     _text_targets: Subscription,
@@ -395,7 +399,8 @@ impl SettingsDialog {
         .detach();
         let maintenance =
             cx.new(|cx| MaintenancePanel::new(actions.clone(), scope.clone(), window, cx));
-        let diagnostics = cx.new(|cx| DiagnosticsPanel::new(actions, scope.clone(), cx));
+        let diagnostics = cx.new(|cx| DiagnosticsPanel::new(actions.clone(), scope.clone(), cx));
+        let resource_monitor = cx.new(|cx| ResourceMonitorPanel::new(actions, scope.clone(), cx));
         let tools_events = cx.subscribe_in(
             &tools,
             window,
@@ -431,6 +436,14 @@ impl SettingsDialog {
                 error: notice.error,
             });
         });
+        let resource_monitor_events =
+            cx.subscribe(&resource_monitor, |_, _, notice: &Notice, cx| {
+                cx.emit(Notice {
+                    title: notice.title.clone(),
+                    description: notice.description.clone(),
+                    error: notice.error,
+                });
+            });
         let sandboxes_events = cx.subscribe_in(
             &sandboxes,
             window,
@@ -495,6 +508,7 @@ impl SettingsDialog {
             labs,
             maintenance,
             diagnostics,
+            resource_monitor,
             devices,
             source_control,
             threads,
@@ -520,6 +534,7 @@ impl SettingsDialog {
             _maintenance_events: maintenance_events,
             _maintenance_navigation: maintenance_navigation,
             _diagnostics_events: diagnostics_events,
+            _resource_monitor_events: resource_monitor_events,
             _sandboxes_events: sandboxes_events,
             _connections_events: connections_events,
             _text_targets: text_targets,
@@ -556,6 +571,9 @@ impl SettingsDialog {
             panel.set_active(self.section == Section::Tools, cx)
         });
         self.diagnostics.update(cx, |panel, cx| {
+            panel.set_active(self.section == Section::Diagnostics, cx)
+        });
+        self.resource_monitor.update(cx, |panel, cx| {
             panel.set_active(self.section == Section::Diagnostics, cx)
         });
         self.access.update(cx, |panel, cx| {
@@ -607,6 +625,8 @@ impl SettingsDialog {
         self.tools
             .update(cx, |panel, cx| panel.set_active(false, cx));
         self.diagnostics
+            .update(cx, |panel, cx| panel.set_active(false, cx));
+        self.resource_monitor
             .update(cx, |panel, cx| panel.set_active(false, cx));
         self.access
             .update(cx, |panel, cx| panel.set_active(false, cx));
@@ -747,6 +767,16 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         self.diagnostics
+            .update(cx, |panel, cx| panel.on_call(token, event, cx));
+    }
+
+    pub fn on_resource_monitor_call(
+        &mut self,
+        token: u64,
+        event: crate::status::CallEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.resource_monitor
             .update(cx, |panel, cx| panel.on_call(token, event, cx));
     }
 
@@ -1278,6 +1308,9 @@ impl SettingsDialog {
         self.diagnostics.update(cx, |panel, cx| {
             panel.set_active(section == Section::Diagnostics, cx)
         });
+        self.resource_monitor.update(cx, |panel, cx| {
+            panel.set_active(section == Section::Diagnostics, cx)
+        });
         match section {
             Section::Diffs => self.diffs.update(cx, |p, cx| p.reload(cx)),
             Section::Appearance => {
@@ -1309,6 +1342,12 @@ impl SettingsDialog {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .resource_monitor
+            .update(cx, |panel, cx| panel.close_overlay(cx))
+        {
+            return;
+        }
         if self.about.update(cx, |panel, cx| panel.close_menu(cx)) {
             return;
         }
@@ -1587,6 +1626,14 @@ impl Render for SettingsDialog {
         let maintenance = self
             .maintenance
             .update(cx, |panel, cx| panel.overlay(window, cx));
+        let resource_monitor = self.section == Section::Diagnostics
+            && self.resource_monitor.read(cx).confirming_signal();
+        let resource_monitor = resource_monitor
+            .then(|| {
+                self.resource_monitor
+                    .update(cx, |panel, cx| panel.overlay(window, cx))
+            })
+            .flatten();
         let tools = self.tools.update(cx, |panel, cx| panel.overlay(window, cx));
         let sandboxes = self
             .sandboxes
@@ -1666,6 +1713,7 @@ impl Render for SettingsDialog {
             .children(snapshot)
             .children(archive)
             .children(maintenance)
+            .children(resource_monitor)
             .children(tools)
             .children(sandboxes)
             .children(access)
@@ -2088,7 +2136,10 @@ impl SettingsDialog {
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));
             vec![self.maintenance.clone().into_any_element()]
         } else if self.section == Section::Diagnostics {
-            vec![self.diagnostics.clone().into_any_element()]
+            vec![
+                self.resource_monitor.clone().into_any_element(),
+                self.diagnostics.clone().into_any_element(),
+            ]
         } else if self.section == Section::Devices {
             self.devices
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));

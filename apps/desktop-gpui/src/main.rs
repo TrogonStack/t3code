@@ -61,6 +61,7 @@ mod settings_models;
 mod settings_projects;
 mod settings_provider_extras;
 mod settings_providers;
+mod settings_resource_monitor;
 mod settings_sandboxes;
 mod settings_scheduled_task_editor;
 mod settings_scheduled_tasks;

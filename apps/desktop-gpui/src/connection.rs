@@ -16,12 +16,13 @@ use crate::rpc::{
     OrchestrationDispatchCommand, OrchestrationLaunchThread, PING_FRAME, PreviewClearProfile,
     ProjectsMutate, ProviderConsumeResetCredit, ReviewGetDiffPreview, SandboxesCreate,
     SandboxesList, ServerAcceptAcpRegistryUrlAuth, ServerCheckSecretSource,
-    ServerDiscoverSourceControl, ServerGetConfig, ServerGetUsageSummary,
-    ServerListOnePasswordAccounts, ServerListTextGeneratorModels, ServerRefreshProviders,
-    ServerRefreshUsageRates, ServerUpdateProvider, ServerUpdateSettings, Session,
-    ShellOpenInEditor, SubscribeShell, SubscribeThread, SubscribeVcsStatus, TerminalAttach,
-    TerminalClose, TerminalResize, TerminalWrite, ToolsAgentMcpServers, VcsCreateRef, VcsListRefs,
-    VcsPull, VcsRefreshStatus, VcsSwitchRef,
+    ServerDiscoverSourceControl, ServerGetConfig, ServerGetResourceTelemetryHistory,
+    ServerGetUsageSummary, ServerListOnePasswordAccounts, ServerListTextGeneratorModels,
+    ServerRefreshProviders, ServerRefreshUsageRates, ServerRetryResourceTelemetry,
+    ServerSignalProcess, ServerUpdateProvider, ServerUpdateSettings, Session, ShellOpenInEditor,
+    SubscribeResourceTelemetry, SubscribeShell, SubscribeThread, SubscribeVcsStatus,
+    TerminalAttach, TerminalClose, TerminalResize, TerminalWrite, ToolsAgentMcpServers,
+    VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus, VcsSwitchRef,
 };
 use crate::rpc::{
     ProjectCloneStart, ProjectsListIgnoredFiles, ProjectsMutateJson, ProjectsReadFile,
@@ -202,6 +203,10 @@ pub enum Call {
     ListOnePasswordAccounts,
     GetConfig,
     GetTraceDiagnostics,
+    GetResourceTelemetryHistory,
+    RetryResourceTelemetry,
+    SubscribeResourceTelemetry,
+    SignalProcess,
     GetSandboxInventory,
     SubscribeAuthAccess,
     SandboxesList,
@@ -303,6 +308,10 @@ impl Call {
             Self::ListOnePasswordAccounts => "list the 1Password accounts",
             Self::GetConfig => "load the server settings",
             Self::GetTraceDiagnostics => "load trace diagnostics",
+            Self::GetResourceTelemetryHistory => "load resource history",
+            Self::RetryResourceTelemetry => "retry the resource monitor",
+            Self::SubscribeResourceTelemetry => "watch resource telemetry",
+            Self::SignalProcess => "signal the process",
             Self::GetSandboxInventory => "load sandbox inventory",
             Self::SubscribeAuthAccess => "load authorized clients",
             Self::SandboxesList => "load E2B sandboxes",
@@ -392,6 +401,16 @@ impl Call {
             Self::GetTraceDiagnostics => {
                 session.request::<crate::rpc::ServerGetTraceDiagnostics>(payload)
             }
+            Self::GetResourceTelemetryHistory => {
+                session.request::<ServerGetResourceTelemetryHistory>(payload)
+            }
+            Self::RetryResourceTelemetry => {
+                session.request::<ServerRetryResourceTelemetry>(payload)
+            }
+            Self::SubscribeResourceTelemetry => {
+                session.request::<SubscribeResourceTelemetry>(payload)
+            }
+            Self::SignalProcess => session.request::<ServerSignalProcess>(payload),
             Self::GetSandboxInventory => {
                 session.request::<crate::rpc::ServerGetSandboxInventory>(payload)
             }

@@ -311,6 +311,43 @@ impl Method for ServerGetTraceDiagnostics {
     type Success = Value;
 }
 
+/// `server.getTraceDiagnostics`' sibling for the resource monitor's retained window.
+pub struct ServerGetResourceTelemetryHistory;
+
+impl Method for ServerGetResourceTelemetryHistory {
+    const TAG: &'static str = "server.getResourceTelemetryHistory";
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `server.retryResourceTelemetry`, which restarts a failed native collector.
+pub struct ServerRetryResourceTelemetry;
+
+impl Method for ServerRetryResourceTelemetry {
+    const TAG: &'static str = "server.retryResourceTelemetry";
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `subscribeResourceTelemetry`, a stream of native snapshots.
+pub struct SubscribeResourceTelemetry;
+
+impl Method for SubscribeResourceTelemetry {
+    const TAG: &'static str = "subscribeResourceTelemetry";
+    const STREAMING: bool = true;
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `server.signalProcess`, the same identity-checked process action as the web.
+pub struct ServerSignalProcess;
+
+impl Method for ServerSignalProcess {
+    const TAG: &'static str = "server.signalProcess";
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `server.getSandboxInventory`, a unary call. The wire types are not generated; the
 /// Sandboxes tab decodes its contract directly from the JSON.
 pub struct ServerGetSandboxInventory;
