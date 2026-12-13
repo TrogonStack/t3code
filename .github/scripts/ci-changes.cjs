@@ -110,6 +110,7 @@ function readWorkspace() {
       name: manifest.name,
       dir,
       hasTest: Boolean(manifest.scripts?.test),
+      hasTypecheck: Boolean(manifest.scripts?.typecheck),
       deps: Object.keys(deps).filter(
         (dep) =>
           String(deps[dep]).startsWith("workspace:") &&

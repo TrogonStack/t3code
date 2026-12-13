@@ -2,6 +2,7 @@ interface WorkspacePackage {
   readonly name: string;
   readonly dir: string;
   readonly hasTest: boolean;
+  readonly hasTypecheck: boolean;
   readonly deps: ReadonlyArray<string>;
 }
 
