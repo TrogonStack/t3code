@@ -484,6 +484,8 @@ struct EnvironmentCapabilities {
     storage_cleanup: bool,
     #[serde(default, rename = "projectWorktreeCleanup")]
     project_worktree_cleanup: bool,
+    #[serde(default, rename = "threadAutoSettlementScope")]
+    thread_auto_settlement_scope: bool,
 }
 
 #[derive(Deserialize)]
@@ -517,6 +519,8 @@ struct ManagedPolicyLimits {
     telemetry: Option<bool>,
     #[serde(default)]
     providers: Option<ManagedProviderLimits>,
+    #[serde(default, rename = "maxRuntimeMode")]
+    max_runtime_mode: Option<crate::strip::RuntimeMode>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -538,6 +542,12 @@ pub struct ManagedInstanceLocks {
 }
 
 impl ManagedPolicy {
+    pub fn runtime_mode_ceiling(&self) -> Option<crate::strip::RuntimeMode> {
+        self.limits
+            .as_ref()
+            .and_then(|limits| limits.max_runtime_mode)
+    }
+
     pub fn locks_exactly(&self, path: &str) -> bool {
         self.locked_settings.iter().any(|locked| locked == path)
     }
@@ -632,6 +642,8 @@ pub struct Catalog {
     storage_cleanup: bool,
     /// `environment.capabilities.projectWorktreeCleanup`.
     project_worktree_cleanup: bool,
+    /// `environment.capabilities.threadAutoSettlementScope`.
+    thread_auto_settlement_scope: bool,
     /// `environment.capabilities.agentFeedback`.
     agent_feedback: bool,
     pub managed_policy: Option<ManagedPolicy>,
@@ -1350,6 +1362,9 @@ impl Catalog {
             project_worktree_cleanup: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.project_worktree_cleanup),
+            thread_auto_settlement_scope: environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.thread_auto_settlement_scope),
             agent_feedback: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.agent_feedback),
@@ -1448,6 +1463,11 @@ impl Catalog {
     /// Whether the attached environment supports project worktree cleanup (`capabilities.projectWorktreeCleanup`).
     pub fn project_worktree_cleanup(&self) -> bool {
         self.project_worktree_cleanup
+    }
+
+    /// Whether the Auto-settle Keep threads with a PR control can use its scope setting.
+    pub fn thread_auto_settlement_scope(&self) -> bool {
+        self.thread_auto_settlement_scope
     }
 
     /// The attached environment's secret providers.

@@ -147,6 +147,30 @@ pub fn runtime_mode(value: &str) -> Option<&'static RuntimeMode> {
     RUNTIME_MODES.iter().find(|mode| mode.value == value)
 }
 
+/// `managedRuntimeModeDenial`: why a permissions menu row is unavailable under any target's
+/// policy ceiling.
+pub fn managed_runtime_mode_denial(
+    policy: Option<&crate::providers::ManagedPolicy>,
+    mode: &str,
+) -> Option<String> {
+    let policy = policy?;
+    let ceiling = policy.runtime_mode_ceiling()?;
+    let mode = crate::strip::RuntimeMode::parse(mode)?;
+    let rank = |candidate: crate::strip::RuntimeMode| {
+        crate::strip::RuntimeMode::ALL
+            .iter()
+            .position(|item| *item == candidate)
+            .unwrap_or(0)
+    };
+    (rank(mode) > rank(ceiling)).then(|| {
+        format!(
+            "{} limits threads to {}.",
+            policy.organization,
+            ceiling.label()
+        )
+    })
+}
+
 /// The select's row of a runtime mode (the default for a value the list does not hold).
 pub fn runtime_mode_index(value: &str) -> usize {
     RUNTIME_MODES

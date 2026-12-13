@@ -9,6 +9,100 @@ use crate::settings_threads as threads;
 pub(super) const RESET: &str = "Reset to default";
 
 impl ScopedPanel {
+    /// The selected environments, and those currently connected, for the Threads rows. The
+    /// scope itself decides what counts, so a project-only environment is not skipped.
+    fn thread_scope_ids(&self, cx: &App) -> Vec<String> {
+        let scope = self.scope.read(cx);
+        crate::settings_worktrees::scope_environment_ids(scope.search(), scope.data())
+    }
+
+    fn thread_connected_ids(&self, cx: &App) -> Vec<String> {
+        let data = self.scope.read(cx).data();
+        self.thread_scope_ids(cx)
+            .into_iter()
+            .filter(|id| {
+                data.environments
+                    .iter()
+                    .find(|environment| &environment.id == id)
+                    .is_some_and(|environment| environment.connected)
+            })
+            .collect()
+    }
+
+    /// The representative environment the web's scoped settings target uses.
+    pub(super) fn thread_target(&self, cx: &App) -> Option<String> {
+        let connected = self.thread_connected_ids(cx);
+        let loaded = |id: &String| {
+            self.worktree_environments
+                .get(id)
+                .is_some_and(|settings| settings.config_loaded)
+        };
+        connected
+            .iter()
+            .find(|id| id.as_str() == "primary" && loaded(id))
+            .cloned()
+            .or_else(|| connected.iter().find(|id| loaded(id)).cloned())
+    }
+
+    /// `supportsAutoSettlementScope`: every connected environment must advertise the scope
+    /// capability, or the web hides Keep threads with a PR.
+    pub(super) fn thread_auto_settlement_scope(&self, cx: &App) -> bool {
+        let connected = self.thread_connected_ids(cx);
+        !connected.is_empty()
+            && connected.iter().all(|id| {
+                self.worktree_environments.get(id).is_some_and(|settings| {
+                    settings.config_loaded
+                        && settings.capabilities_known
+                        && settings.thread_auto_settlement_scope
+                })
+            })
+    }
+
+    /// `firstManagedDenial` over the connected environments, in scope order.
+    pub(super) fn permission_denials(&self, cx: &App) -> Vec<Option<String>> {
+        let mut denials = vec![None; threads::RUNTIME_MODES.len()];
+        for environment in self.thread_connected_ids(cx) {
+            let policy = self
+                .worktree_environments
+                .get(&environment)
+                .filter(|settings| settings.config_loaded)
+                .and_then(|settings| settings.managed_policy.as_ref());
+            for (index, mode) in threads::RUNTIME_MODES.iter().enumerate() {
+                if denials[index].is_none() {
+                    denials[index] = threads::managed_runtime_mode_denial(policy, mode.value);
+                }
+            }
+        }
+        denials
+    }
+
+    fn permissions_selection(&self, ctx: &Ctx, cx: &App) -> usize {
+        let mode = self.value(Field::RuntimeMode, ctx);
+        let differs = self.thread_connected_ids(cx).iter().any(|environment| {
+            let Some(settings) = self.worktree_environments.get(environment) else {
+                return false;
+            };
+            if ctx.in_project {
+                self.checkout_ids(environment, ctx.project.as_deref())
+                    .iter()
+                    .any(|id| {
+                        settings.config.effective(
+                            Field::RuntimeMode,
+                            std::slice::from_ref(id),
+                            true,
+                        ) != mode
+                    })
+            } else {
+                settings.config.environment_value(Field::RuntimeMode) != mode
+            }
+        });
+        if differs {
+            usize::MAX
+        } else {
+            Pick::Permissions.selected(&mode)
+        }
+    }
+
     pub(super) fn threads(
         &mut self,
         ctx: &Ctx,
@@ -130,7 +224,6 @@ impl ScopedPanel {
                 cx,
             ));
         }
-        let mode = self.value(Field::RuntimeMode, ctx);
         rows.push(self.setting(
             ids!("default-permissions"),
             "Permissions",
@@ -150,7 +243,7 @@ impl ScopedPanel {
             ),
             self.select(
                 Pick::Permissions,
-                Pick::Permissions.selected(&mode),
+                self.permissions_selection(ctx, cx),
                 192.,
                 self.gate(Field::RuntimeMode, cx),
                 cx,
@@ -315,24 +408,26 @@ impl ScopedPanel {
                 window,
                 cx,
             ));
-            rows.push(self.setting(
-                ids!("keep-threads-with-pull-requests"),
-                "Keep threads with a PR",
-                "Inactivity does not settle threads with a pull request. Merge and close still do.",
-                Field::SettleKeepPr,
-                None,
-                self.flag(
-                    "settings-keep-threads-with-pull-requests",
+            if self.thread_auto_settlement_scope(cx) {
+                rows.push(self.setting(
+                    ids!("keep-threads-with-pull-requests"),
+                    "Keep threads with a PR",
+                    "Inactivity does not settle threads with a pull request. Merge and close still do.",
                     Field::SettleKeepPr,
+                    None,
+                    self.flag(
+                        "settings-keep-threads-with-pull-requests",
+                        Field::SettleKeepPr,
+                        ctx,
+                        window,
+                        cx,
+                    ),
+                    None,
                     ctx,
                     window,
                     cx,
-                ),
-                None,
-                ctx,
-                window,
-                cx,
-            ));
+                ));
+            }
         }
         section("Auto-settle", group(rows, cx)).into_any_element()
     }
@@ -437,5 +532,552 @@ impl ScopedPanel {
             cx,
         ));
         section("Text generation", group(rows, cx)).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permissions::{PermissionState, ScopeRequirement};
+    use crate::projects::{MachineKind, ProjectIcon};
+    use crate::providers::Catalog;
+    use crate::settings_labs::{Environment, Project, ScopeData, ScopeSearch};
+    use gpui::{Entity, Modifiers};
+    use serde_json::json;
+
+    fn environment(id: &str, connected: bool) -> Environment {
+        Environment {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            address: format!("{id}.example:3773"),
+            display_url: String::new(),
+            machine: MachineKind::Desktop,
+            connected,
+            writable: false,
+            permission: PermissionState::Known(
+                crate::permissions::SessionGrants::from_permissions(vec![
+                    ScopeRequirement::OrchestrationRead.as_str().to_owned(),
+                    ScopeRequirement::SettingsWrite.as_str().to_owned(),
+                ]),
+            ),
+        }
+    }
+
+    fn catalog(capabilities: Value, settings: Value, managed_policy: Option<Value>) -> Catalog {
+        let mut value = json!({
+            "settings": settings,
+            "environment": {"capabilities": capabilities},
+        });
+        if let Some(policy) = managed_policy {
+            value["managedPolicy"] = policy;
+        }
+        Catalog::decode(value).expect("catalog decodes")
+    }
+
+    fn thread_capability(enabled: bool) -> Value {
+        json!({"threadAutoSettlementScope": enabled})
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_click(point, Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn keys(cx: &mut gpui::VisualTestContext, keys: &str) {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn open_pick(panel: &Entity<ScopedPanel>, pick: Pick, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.focus(&panel.read(cx).triggers[pick.index()].clone(), cx);
+        });
+        keys(cx, "enter");
+    }
+
+    fn update_settings_payloads(calls: &async_channel::Receiver<Action>) -> Vec<Value> {
+        let mut payloads = Vec::new();
+        while let Ok(action) = calls.try_recv() {
+            if let Action::Call {
+                call: Call::UpdateSettings,
+                payload,
+                ..
+            } = action
+            {
+                payloads.push(payload);
+            }
+        }
+        payloads
+    }
+
+    fn open_panel_with<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        environments: Vec<Environment>,
+        projects: Vec<Project>,
+        catalogs: Vec<(&'static str, Catalog)>,
+    ) -> (
+        Entity<ScopedPanel>,
+        &'a mut gpui::VisualTestContext,
+        async_channel::Receiver<Action>,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut bar = ScopeBar::new(window, cx);
+                bar.set_data(
+                    ScopeData {
+                        ready: true,
+                        environments,
+                        projects,
+                    },
+                    cx,
+                );
+                bar
+            });
+            ScopedPanel::new(Page::Threads, 0, actions.clone(), scope, window, cx)
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                for (id, catalog) in catalogs {
+                    if id == "primary" {
+                        panel.set_data(
+                            catalog.source_control().clone(),
+                            crate::settings_devices::ProjectIds::new(),
+                            cx,
+                        );
+                        panel.set_catalog(Some(catalog), cx);
+                    } else {
+                        panel.set_environment_catalog(id.to_owned(), Some(&catalog), cx);
+                    }
+                }
+            });
+        });
+        draw(cx);
+        (panel, cx, calls)
+    }
+
+    fn select_project(panel: &Entity<ScopedPanel>, cx: &mut gpui::VisualTestContext) {
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        scope.update(cx, |bar, cx| bar.select_project("group", cx));
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn clone_layout_writes_every_writable_environment_in_scope(cx: &mut gpui::TestAppContext) {
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-clone", Some(linked_actions));
+        let (_panel, cx, calls) = open_panel_with(
+            cx,
+            vec![
+                environment("primary", true),
+                environment("linked-clone", true),
+                environment("offline", false),
+            ],
+            Vec::new(),
+            vec![
+                (
+                    "primary",
+                    catalog(json!({}), json!({"ghqCloneLayout": false}), None),
+                ),
+                (
+                    "linked-clone",
+                    catalog(json!({}), json!({"ghqCloneLayout": false}), None),
+                ),
+            ],
+        );
+
+        click(cx, "settings-ghq-clone-layout");
+
+        let expected = vec![json!({"patch": {"ghqCloneLayout": true}})];
+        assert_eq!(update_settings_payloads(&calls), expected);
+        assert_eq!(update_settings_payloads(&linked_calls), expected);
+        crate::environments::set_sender_for_test("linked-clone", None);
+    }
+
+    #[gpui::test]
+    fn clone_layout_environment_scope_writes_only_the_selected_linked_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-only", Some(linked_actions));
+        let (panel, cx, calls) = open_panel_with(
+            cx,
+            vec![
+                environment("primary", true),
+                environment("linked-only", true),
+            ],
+            Vec::new(),
+            vec![
+                (
+                    "primary",
+                    catalog(json!({}), json!({"ghqCloneLayout": false}), None),
+                ),
+                (
+                    "linked-only",
+                    catalog(json!({}), json!({"ghqCloneLayout": false}), None),
+                ),
+            ],
+        );
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        scope.update(cx, |bar, cx| {
+            bar.set_scope(
+                ScopeSearch {
+                    project: None,
+                    machine: Some("linked-only".to_owned()),
+                },
+                cx,
+            )
+        });
+        draw(cx);
+
+        click(cx, "settings-ghq-clone-layout");
+
+        assert!(update_settings_payloads(&calls).is_empty());
+        assert_eq!(
+            update_settings_payloads(&linked_calls),
+            vec![json!({"patch": {"ghqCloneLayout": true}})]
+        );
+        click(cx, "settings-ghq-clone-layout");
+        assert!(update_settings_payloads(&linked_calls).is_empty());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                let token = *panel
+                    .worktree_pending
+                    .keys()
+                    .next()
+                    .expect("pending clone write");
+                let latest = catalog(
+                    json!({}),
+                    json!({"ghqCloneLayout": false}),
+                    Some(json!({
+                        "organization": "Linked Corp",
+                        "limits": {"maxRuntimeMode": "approval-required"},
+                    })),
+                );
+                panel.set_environment_catalog("linked-only".to_owned(), Some(&latest), cx);
+                panel.on_call(token, CallEvent::Failed("Write rejected".to_owned()), cx);
+                assert_eq!(
+                    panel.value(Field::CloneHostLayout, &panel.ctx(cx)),
+                    json!(false)
+                );
+                assert!(panel.permission_denials(cx)[3].is_some());
+            });
+        });
+        crate::environments::set_sender_for_test("linked-only", None);
+    }
+
+    #[gpui::test]
+    fn clone_layout_waits_for_known_write_permission_on_every_target(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-checking", Some(linked_actions));
+        let mut linked = environment("linked-checking", true);
+        linked.permission = PermissionState::Unknown;
+        let (_panel, cx, calls) = open_panel_with(
+            cx,
+            vec![environment("primary", true), linked],
+            Vec::new(),
+            vec![
+                (
+                    "primary",
+                    catalog(json!({}), json!({"ghqCloneLayout": false}), None),
+                ),
+                (
+                    "linked-checking",
+                    catalog(json!({}), json!({"ghqCloneLayout": false}), None),
+                ),
+            ],
+        );
+
+        click(cx, "settings-ghq-clone-layout");
+
+        assert!(update_settings_payloads(&calls).is_empty());
+        assert!(update_settings_payloads(&linked_calls).is_empty());
+        crate::environments::set_sender_for_test("linked-checking", None);
+    }
+
+    #[gpui::test]
+    fn permission_modes_above_the_managed_ceiling_are_disabled(cx: &mut gpui::TestAppContext) {
+        let policy = json!({
+            "organization": "Example Corp",
+            "lockedSettings": [],
+            "limits": {"maxRuntimeMode": "auto-accept-edits"},
+        });
+        let (_panel, cx, calls) = open_panel_with(
+            cx,
+            vec![environment("primary", true)],
+            Vec::new(),
+            vec![(
+                "primary",
+                catalog(
+                    json!({}),
+                    json!({"defaultRuntimeMode": "auto"}),
+                    Some(policy),
+                ),
+            )],
+        );
+
+        open_pick(&_panel, Pick::Permissions, cx);
+        click(cx, "settings-default-permissions-3");
+
+        assert!(update_settings_payloads(&calls).is_empty());
+    }
+
+    #[gpui::test]
+    fn permission_menu_keeps_web_icons_descriptions_and_denials_from_every_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (linked_actions, _linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-policy", Some(linked_actions));
+        let (panel, cx, _calls) = open_panel_with(
+            cx,
+            vec![
+                environment("primary", true),
+                environment("linked-policy", true),
+            ],
+            Vec::new(),
+            vec![
+                (
+                    "primary",
+                    catalog(
+                        json!({}),
+                        json!({"defaultRuntimeMode": "full-access"}),
+                        Some(json!({
+                            "organization": "Primary Corp",
+                            "lockedSettings": [],
+                            "limits": {"maxRuntimeMode": "full-access"},
+                        })),
+                    ),
+                ),
+                (
+                    "linked-policy",
+                    catalog(
+                        json!({}),
+                        json!({"defaultRuntimeMode": "full-access"}),
+                        Some(json!({
+                            "organization": "Linked Corp",
+                            "lockedSettings": [],
+                            "limits": {"maxRuntimeMode": "auto-accept-edits"},
+                        })),
+                    ),
+                ),
+            ],
+        );
+
+        let (icons, descriptions, denials) = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            (
+                panel.menu_icons(Pick::Permissions, cx),
+                panel.menu_descriptions(Pick::Permissions, cx),
+                panel.permission_denials(cx),
+            )
+        });
+        assert_eq!(
+            icons,
+            vec![
+                Some(Icons::Lock),
+                Some(Icons::PenLine),
+                Some(Icons::ShieldCheck),
+                Some(Icons::ShieldOff),
+            ]
+        );
+        assert_eq!(
+            descriptions[0].as_ref().map(ToString::to_string).as_deref(),
+            Some("Ask before commands and file changes.")
+        );
+        assert_eq!(
+            descriptions[2].as_ref().map(ToString::to_string).as_deref(),
+            Some("Linked Corp limits threads to Auto-accept edits.")
+        );
+        assert_eq!(denials[0], None);
+        assert_eq!(
+            denials[2].as_deref(),
+            Some("Linked Corp limits threads to Auto-accept edits.")
+        );
+        assert_eq!(
+            denials[3].as_deref(),
+            Some("Linked Corp limits threads to Auto-accept edits.")
+        );
+        crate::environments::set_sender_for_test("linked-policy", None);
+    }
+
+    #[gpui::test]
+    fn keep_threads_with_a_pr_needs_the_scope_capability_on_every_connected_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, cx, _calls) = open_panel_with(
+            cx,
+            vec![
+                environment("primary", true),
+                environment("linked-scope", true),
+            ],
+            Vec::new(),
+            vec![
+                (
+                    "primary",
+                    catalog(
+                        thread_capability(true),
+                        json!({"sidebarAutoSettleAfterDays": 7}),
+                        None,
+                    ),
+                ),
+                (
+                    "linked-scope",
+                    catalog(
+                        thread_capability(false),
+                        json!({"sidebarAutoSettleAfterDays": 7}),
+                        None,
+                    ),
+                ),
+            ],
+        );
+
+        assert!(
+            cx.debug_bounds("settings-keep-threads-with-pull-requests")
+                .is_none()
+        );
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.worktree_environments.insert(
+                    "linked-scope".to_owned(),
+                    WorktreeEnvironmentSettings::from_catalog(&catalog(
+                        thread_capability(true),
+                        json!({"sidebarAutoSettleAfterDays": 7}),
+                        None,
+                    )),
+                );
+                cx.notify();
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-keep-threads-with-pull-requests")
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn project_permissions_write_each_environments_project_ids_and_keep_sibling_overrides(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-project", Some(linked_actions));
+        let (panel, cx, calls) = open_panel_with(
+            cx,
+            vec![
+                environment("primary", true),
+                environment("linked-project", true),
+            ],
+            vec![Project {
+                key: "group".to_owned(),
+                name: "Group".to_owned(),
+                root: "/project".to_owned(),
+                icon: ProjectIcon::for_title("Group"),
+                archived: false,
+                environments: vec!["primary".to_owned(), "linked-project".to_owned()],
+            }],
+            vec![
+                (
+                    "primary",
+                    catalog(
+                        json!({}),
+                        json!({
+                            "defaultRuntimeMode": "full-access",
+                            "projectSettingsOverrides": {
+                                "local-id": {
+                                    "defaultRuntimeMode": "auto",
+                                    "defaultAutoPull": true
+                                }
+                            }
+                        }),
+                        None,
+                    ),
+                ),
+                (
+                    "linked-project",
+                    catalog(
+                        json!({}),
+                        json!({
+                            "defaultRuntimeMode": "full-access",
+                            "projectSettingsOverrides": {
+                                "remote-id": {
+                                    "defaultRuntimeMode": "approval-required",
+                                    "defaultThreadEnvMode": "worktree"
+                                }
+                            }
+                        }),
+                        None,
+                    ),
+                ),
+            ],
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_data(
+                    panel.config.clone(),
+                    [("group".to_owned(), vec!["local-id".to_owned()])].into(),
+                    cx,
+                );
+                panel.set_worktree_projects(
+                    [(
+                        "linked-project".to_owned(),
+                        [("group".to_owned(), vec!["remote-id".to_owned()])].into(),
+                    )]
+                    .into(),
+                    cx,
+                );
+            });
+        });
+        select_project(&panel, cx);
+        let effective = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let ctx = panel.ctx(cx);
+            (
+                panel.value(Field::RuntimeMode, &ctx),
+                panel.permissions_selection(&ctx, cx),
+            )
+        });
+        assert_eq!(effective, (json!("auto"), usize::MAX));
+
+        open_pick(&panel, Pick::Permissions, cx);
+        click(cx, "settings-default-permissions-1");
+
+        let primary = update_settings_payloads(&calls);
+        let linked = update_settings_payloads(&linked_calls);
+        crate::environments::set_sender_for_test("linked-project", None);
+        let local = json!({
+            "defaultRuntimeMode": "auto-accept-edits",
+            "defaultAutoPull": true
+        });
+        let remote = json!({
+            "defaultRuntimeMode": "auto-accept-edits",
+            "defaultThreadEnvMode": "worktree"
+        });
+        assert_eq!(
+            primary,
+            vec![json!({"patch": {"projectSettingsOverrides": {"local-id": local}}})]
+        );
+        assert_eq!(
+            linked,
+            vec![json!({"patch": {"projectSettingsOverrides": {"remote-id": remote}}})]
+        );
     }
 }

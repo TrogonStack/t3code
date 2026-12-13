@@ -951,7 +951,10 @@ impl SettingsDialog {
         projects: crate::settings_scheduled_tasks::ProjectsByEnvironment,
         cx: &mut Context<Self>,
     ) {
-        self.worktrees
+        self.worktrees.update(cx, |panel, cx| {
+            panel.set_worktree_projects(projects.clone(), cx)
+        });
+        self.threads
             .update(cx, |panel, cx| panel.set_worktree_projects(projects, cx));
     }
 
@@ -1045,6 +1048,12 @@ impl SettingsDialog {
         catalog: crate::providers::Catalog,
         cx: &mut Context<Self>,
     ) {
+        self.threads.update(cx, |panel, cx| {
+            panel.set_environment_catalog(environment.clone(), Some(&catalog), cx)
+        });
+        self.worktrees.update(cx, |panel, cx| {
+            panel.set_environment_catalog(environment.clone(), Some(&catalog), cx)
+        });
         self.providers.update(cx, |panel, cx| {
             panel.set_environment_catalog(environment, catalog, cx)
         });

@@ -85,12 +85,23 @@ impl ScopedPanel {
     }
 
     /// The muted second line of a menu item (the permissions select's `runtimeModeConfig` text).
-    pub(super) fn menu_descriptions(&self, pick: Pick) -> Vec<Option<SharedString>> {
+    pub(super) fn menu_descriptions(&self, pick: Pick, cx: &App) -> Vec<Option<SharedString>> {
         match pick {
-            Pick::Permissions => crate::settings_threads::RUNTIME_MODES
-                .iter()
-                .map(|mode| Some(mode.description.into()))
-                .collect(),
+            Pick::Permissions => {
+                let denials = self.permission_denials(cx);
+                crate::settings_threads::RUNTIME_MODES
+                    .iter()
+                    .enumerate()
+                    .map(|(index, mode)| {
+                        Some(
+                            denials[index]
+                                .clone()
+                                .map(SharedString::from)
+                                .unwrap_or_else(|| mode.description.into()),
+                        )
+                    })
+                    .collect()
+            }
             _ => Vec::new(),
         }
     }

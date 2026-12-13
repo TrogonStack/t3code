@@ -5,7 +5,7 @@
 
 use super::components::{
     HoverHandler, KeyHandler, Menu, PickHandler, SelectTrigger, Toggle, group,
-    reset_button_labeled, section, select_menu, switch, switch_with_focus,
+    reset_button_labeled, section, select_menu_with_disabled_rows, switch, switch_with_focus,
 };
 use super::model_chips::{ChipCtx, ChipHost, Chips};
 use super::scope_inheritance::{Marker, marker_row_with};
@@ -350,22 +350,26 @@ struct Ctx {
     worktree_target: Option<String>,
     /// The selected machines disagree on `worktreesDirectory`.
     worktree_directory_mixed: bool,
+    /// The environment whose values the Threads rows show.
+    thread_target: Option<String>,
 }
 
-/// One environment's decoded `server.getConfig` for the Worktrees tab.
+/// One environment's decoded `server.getConfig` for scoped settings tabs.
 #[derive(Clone, Debug, Default)]
 struct WorktreeEnvironmentSettings {
     config: SourceControlConfig,
     capabilities: crate::settings_worktrees::Capabilities,
     config_loaded: bool,
     capabilities_known: bool,
+    thread_auto_settlement_scope: bool,
+    managed_policy: Option<crate::providers::ManagedPolicy>,
 }
 
-/// A Worktrees write in flight; the settings to restore when it fails.
+/// A scoped write in flight; the settings to restore when it fails.
 #[derive(Clone, Debug)]
 struct PendingWorktreeWrite {
     environment: String,
-    previous: WorktreeEnvironmentSettings,
+    previous: SourceControlConfig,
 }
 
 /// Which dictionary an editor changes.
@@ -431,7 +435,7 @@ pub struct ScopedPanel {
     chips: Chips,
     snooze: snooze::Snooze,
     browser: browser::State,
-    /// Per-environment settings and capabilities for the Worktrees tab.
+    /// Per-environment settings and capabilities for the Worktrees and Threads tabs.
     worktree_environments: HashMap<String, WorktreeEnvironmentSettings>,
     /// `GetConfig` requests in flight, by token and environment.
     worktree_config_requests: HashMap<u64, String>,
@@ -660,7 +664,7 @@ impl ScopedPanel {
             self.config = config;
             changed = true;
         }
-        if self.page == Page::Worktrees {
+        if matches!(self.page, Page::Worktrees | Page::Threads) {
             self.sync_worktree_environments(cx);
         }
         if changed {
@@ -711,7 +715,7 @@ impl ScopedPanel {
                 editor.alias_for = None;
             }
         }
-        if self.page == Page::Worktrees {
+        if matches!(self.page, Page::Worktrees | Page::Threads) {
             self.worktree_config_failed.clear();
             self.sync_worktree_environments(cx);
         }
@@ -796,11 +800,14 @@ impl ScopedPanel {
                     }
                 }
                 CallEvent::Failed(_) => {
-                    if pending.environment == "primary" {
-                        self.config = pending.previous.config.clone();
+                    if let Some(environment) =
+                        self.worktree_environments.get_mut(&pending.environment)
+                    {
+                        environment.config = pending.previous;
+                        if pending.environment == "primary" {
+                            self.config = environment.config.clone();
+                        }
                     }
-                    self.worktree_environments
-                        .insert(pending.environment, pending.previous);
                 }
                 CallEvent::Progress(_) => {}
             }
@@ -846,9 +853,14 @@ impl ScopedPanel {
         let worktree_target = (self.page == Page::Worktrees)
             .then(|| self.worktree_representative(cx))
             .flatten();
+        let thread_target = (self.page == Page::Threads)
+            .then(|| self.thread_target(cx))
+            .flatten();
+        let scoped_target = worktree_target.as_ref().or(thread_target.as_ref());
         let worktree_directory_mixed =
             (self.page == Page::Worktrees) && self.worktree_directory_mixed(cx);
         let environment = selected
+            .or_else(|| scoped_target.and_then(|id| data.environments.iter().find(|e| &e.id == id)))
             .or_else(|| data.environments.iter().find(|e| e.connected && e.writable))
             .or_else(|| data.environments.iter().find(|e| e.connected))
             .or(data.environments.first());
@@ -857,7 +869,7 @@ impl ScopedPanel {
             project: search.project.clone(),
             members: self
                 .checkout_ids(
-                    worktree_target.as_deref().unwrap_or("primary"),
+                    scoped_target.map_or("primary", String::as_str),
                     search.project.as_deref(),
                 )
                 .to_vec(),
@@ -866,6 +878,7 @@ impl ScopedPanel {
             connected,
             worktree_target,
             worktree_directory_mixed,
+            thread_target,
         }
     }
 
@@ -875,12 +888,46 @@ impl ScopedPanel {
         cx: &mut Context<Self>,
     ) {
         let changed = self.chips.set_catalog(catalog);
-        if self.page == Page::Worktrees {
+        if matches!(self.page, Page::Worktrees | Page::Threads) {
             self.sync_worktree_environments(cx);
         }
         if changed {
             cx.notify();
         }
+    }
+
+    /// A linked environment's full `server.getConfig`, already decoded by the environment
+    /// follower. This is the same lane `GetConfig` fills for a scope that has no follower.
+    pub fn set_environment_catalog(
+        &mut self,
+        environment: String,
+        catalog: Option<&crate::providers::Catalog>,
+        cx: &mut Context<Self>,
+    ) {
+        self.worktree_config_requests
+            .retain(|_, pending| pending != &environment);
+        self.worktree_config_failed.remove(&environment);
+        match catalog {
+            Some(catalog) => {
+                let mut settings = WorktreeEnvironmentSettings::from_catalog(catalog);
+                if self
+                    .worktree_pending
+                    .values()
+                    .any(|pending| pending.environment == environment)
+                    && let Some(current) = self.worktree_environments.get(&environment)
+                {
+                    settings.config = current.config.clone();
+                }
+                self.worktree_environments.insert(environment, settings);
+            }
+            None => {
+                self.worktree_environments.remove(&environment);
+            }
+        }
+        if matches!(self.page, Page::Worktrees | Page::Threads) {
+            self.sync_worktree_environments(cx);
+        }
+        cx.notify();
     }
 
     pub fn set_text_targets(
@@ -903,6 +950,13 @@ impl ScopedPanel {
             }
             return self.worktree_write_targets(cx).err();
         }
+        if self.page == Page::Threads {
+            let data = self.writable_scope_data(cx);
+            if let Err(why) = sc::reach(field, scope.search(), &data) {
+                return Some(why);
+            }
+            return self.worktree_write_targets(cx).err();
+        }
         sc::reach(field, scope.search(), scope.data()).err()
     }
 
@@ -911,11 +965,16 @@ impl ScopedPanel {
             .effective(field, &ctx.members, ctx.in_project)
     }
 
-    /// The Worktrees rows read the representative environment; other tabs only have the
+    /// Worktrees and Threads read their representative environment; other tabs only have the
     /// attached environment's config.
     fn environment_config(&self, ctx: &Ctx) -> &SourceControlConfig {
-        if self.page == Page::Worktrees {
-            if let Some(environment) = ctx.worktree_target.as_ref()
+        if self.page == Page::Worktrees || self.page == Page::Threads {
+            let target = if self.page == Page::Worktrees {
+                ctx.worktree_target.as_ref()
+            } else {
+                ctx.thread_target.as_ref()
+            };
+            if let Some(environment) = target
                 && let Some(settings) = self.worktree_environments.get(environment)
                 && settings.config_loaded
             {
@@ -942,7 +1001,7 @@ impl ScopedPanel {
     /// A project scope writes the entry of every project of the group; anywhere else the
     /// environment's value is written (`None` removes an override, or restores the default).
     fn write(&mut self, changes: Vec<(Field, Option<Value>)>, cx: &mut Context<Self>) {
-        if self.page == Page::Worktrees {
+        if matches!(self.page, Page::Worktrees | Page::Threads) {
             return self.write_worktree(changes, None, cx);
         }
         let ctx = self.ctx(cx);
@@ -1373,6 +1432,9 @@ impl ScopedPanel {
     }
 
     fn pick(&mut self, pick: Pick, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_disabled(pick, cx).get(index) == Some(&true) {
+            return;
+        }
         let ctx = self.ctx(cx);
         match pick {
             Pick::Shortcut | Pick::Destination | Pick::Prompt => {
@@ -1397,6 +1459,17 @@ impl ScopedPanel {
             _ => self.write(vec![(pick.field(ctx.in_project), pick.value(index))], cx),
         }
         self.close_menu(window, cx);
+    }
+
+    fn menu_disabled(&self, pick: Pick, cx: &App) -> Vec<bool> {
+        if pick == Pick::Permissions {
+            self.permission_denials(cx)
+                .into_iter()
+                .map(|denial| denial.is_some())
+                .collect()
+        } else {
+            Vec::new()
+        }
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1533,7 +1606,15 @@ impl ScopedPanel {
                 })
             })
         };
-        Self::inert(id, why, switch(id, checked, toggle, window, cx))
+        let control = Self::inert(id, why, switch(id, checked, toggle, window, cx));
+        #[cfg(test)]
+        let control = div()
+            .w(px(30.))
+            .h(px(18.))
+            .debug_selector(|| id.to_owned())
+            .child(control)
+            .into_any_element();
+        control
     }
 
     /// A switch whose on state writes `on` and whose off state writes `off`.
@@ -1558,7 +1639,15 @@ impl ScopedPanel {
                 view.update(cx, |this, cx| this.write(vec![(field, Some(next))], cx))
             })
         };
-        Self::inert(id, why, switch(id, checked, toggle, window, cx))
+        let control = Self::inert(id, why, switch(id, checked, toggle, window, cx));
+        #[cfg(test)]
+        let control = div()
+            .w(px(30.))
+            .h(px(18.))
+            .debug_selector(|| id.to_owned())
+            .child(control)
+            .into_any_element();
+        control
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1657,7 +1746,8 @@ impl ScopedPanel {
             width,
             self.triggers[pick.index()].clone(),
             on_key,
-        );
+        )
+        .debug_id(id);
         if let Some(icon) = self.trigger_icon(pick, selected) {
             trigger = trigger.leading(
                 div()
@@ -1672,7 +1762,8 @@ impl ScopedPanel {
             );
         }
         let (icons, headings) = (self.menu_icons(pick, cx), self.menu_headings(pick, cx));
-        let descriptions = self.menu_descriptions(pick);
+        let descriptions = self.menu_descriptions(pick, cx);
+        let disabled = self.menu_disabled(pick, cx);
         if why.is_some() {
             return Self::inert(id, why, trigger.into_any_element());
         }
@@ -1718,7 +1809,7 @@ impl ScopedPanel {
             })
             .trigger(trigger)
             .content(move |_, _, cx| {
-                select_menu(
+                select_menu_with_disabled_rows(
                     &Menu {
                         icons: icons.clone(),
                         headings: headings.clone(),
@@ -1736,6 +1827,7 @@ impl ScopedPanel {
                         on_pick: on_pick.clone(),
                         on_hover: on_hover.clone(),
                     },
+                    &disabled,
                     cx,
                 )
             })
