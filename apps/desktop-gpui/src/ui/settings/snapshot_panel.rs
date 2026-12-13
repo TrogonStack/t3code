@@ -20,6 +20,8 @@ use gpui::{
     ClickEvent, FocusHandle, KeyDownEvent, Keystroke, Subscription, linear_color_stop,
     linear_gradient, rgb, svg,
 };
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -27,16 +29,101 @@ use std::time::Duration;
 const POLL: Duration = Duration::from_millis(1500);
 const SOUND_MENU: &str = "snap-shot-sound-menu";
 
+type EffectFuture<T> = Pin<Box<dyn Future<Output = T> + 'static>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SetupOperation {
+    Open,
+    Permission,
+    Enable,
+    SaveShortcut,
+    Finish,
+    Close,
+    RetryShortcut,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingOperation {
+    id: u64,
+    operation: SetupOperation,
+}
+
+/// The native work setup waits on. Tests replace it with gated futures; production keeps the
+/// permission and persistence work on the same paths the rest of the panel uses.
+trait SnapShotEffects {
+    fn load_settings(&mut self) -> SnapShotSettings;
+    fn persist_settings(&mut self, settings: &SnapShotSettings);
+    fn current_permissions(&mut self) -> Option<MacPermissions>;
+    fn refresh_permissions(&mut self, cx: &mut App) -> EffectFuture<Option<MacPermissions>>;
+    fn request_screen_recording(
+        &mut self,
+        cx: &mut App,
+    ) -> EffectFuture<Result<Option<MacPermissions>, String>>;
+    fn open_accessibility(
+        &mut self,
+        cx: &mut App,
+    ) -> EffectFuture<Result<Option<MacPermissions>, String>>;
+    fn save_settings(&mut self, settings: SnapShotSettings) -> EffectFuture<Result<(), String>>;
+}
+
+struct SystemSnapShotEffects;
+
+impl SnapShotEffects for SystemSnapShotEffects {
+    fn load_settings(&mut self) -> SnapShotSettings {
+        SnapShotSettings::load()
+    }
+
+    fn persist_settings(&mut self, settings: &SnapShotSettings) {
+        settings.save();
+    }
+
+    fn current_permissions(&mut self) -> Option<MacPermissions> {
+        mac_permissions::current()
+    }
+
+    fn refresh_permissions(&mut self, _: &mut App) -> EffectFuture<Option<MacPermissions>> {
+        Box::pin(async move { mac_permissions::current() })
+    }
+
+    fn request_screen_recording(
+        &mut self,
+        cx: &mut App,
+    ) -> EffectFuture<Result<Option<MacPermissions>, String>> {
+        if !mac_permissions::request_screen_recording() {
+            cx.open_url(mac_permissions::SCREEN_RECORDING_URL);
+        }
+        let permissions = self.current_permissions();
+        Box::pin(async move { Ok(permissions) })
+    }
+
+    fn open_accessibility(
+        &mut self,
+        cx: &mut App,
+    ) -> EffectFuture<Result<Option<MacPermissions>, String>> {
+        cx.open_url(mac_permissions::ACCESSIBILITY_URL);
+        let permissions = self.current_permissions();
+        Box::pin(async move { Ok(permissions) })
+    }
+
+    fn save_settings(&mut self, settings: SnapShotSettings) -> EffectFuture<Result<(), String>> {
+        Box::pin(async move {
+            settings.save();
+            Ok(())
+        })
+    }
+}
+
 struct Wizard {
     step: Step,
     was_enabled: bool,
-    error: bool,
+    error: Option<String>,
     advanced: bool,
 }
 
 pub struct SnapShotPanel {
     settings: SnapShotSettings,
     permissions: Option<MacPermissions>,
+    effects: Box<dyn SnapShotEffects>,
     rules: Vec<Rule>,
     wide: bool,
     /// The recorded shortcut that is not saved yet (`candidate`).
@@ -46,14 +133,24 @@ pub struct SnapShotPanel {
     menu: Option<usize>,
     sound_trigger: FocusHandle,
     wizard: Option<Wizard>,
+    pending: Option<PendingOperation>,
+    operation_seq: u64,
+    setup_error: Option<String>,
     epoch: u64,
 }
 
 impl SnapShotPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::with_effects(Box::new(SystemSnapShotEffects), cx)
+    }
+
+    fn with_effects(mut effects: Box<dyn SnapShotEffects>, cx: &mut Context<Self>) -> Self {
+        let settings = effects.load_settings();
+        let permissions = effects.current_permissions();
         Self {
-            settings: SnapShotSettings::load(),
-            permissions: mac_permissions::current(),
+            settings,
+            permissions,
+            effects,
             rules: Vec::new(),
             wide: true,
             candidate: None,
@@ -62,19 +159,25 @@ impl SnapShotPanel {
             menu: None,
             sound_trigger: cx.focus_handle().tab_stop(true),
             wizard: None,
+            pending: None,
+            operation_seq: 0,
+            setup_error: None,
             epoch: 0,
         }
     }
 
     /// Re-reads the file and closes everything open, as the dialog does when it opens.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.settings = SnapShotSettings::load();
-        self.permissions = mac_permissions::current();
+        self.pending = None;
+        self.operation_seq = self.operation_seq.wrapping_add(1);
+        self.settings = self.effects.load_settings();
+        self.permissions = self.effects.current_permissions();
         self.candidate = None;
         self.recording = false;
         self._keys = None;
         self.menu = None;
         self.wizard = None;
+        self.setup_error = None;
         cx.notify();
     }
 
@@ -104,6 +207,9 @@ impl SnapShotPanel {
             return true;
         }
         if self.wizard.is_some() {
+            if self.pending.is_some() {
+                return true;
+            }
             self.close_setup(false, cx);
             return true;
         }
@@ -121,16 +227,112 @@ impl SnapShotPanel {
 
     fn save(&mut self, change: impl FnOnce(&mut SnapShotSettings), cx: &mut Context<Self>) {
         change(&mut self.settings);
-        self.settings.save();
+        self.effects.persist_settings(&self.settings);
+        self.setup_error = None;
         cx.notify();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let permissions = mac_permissions::current();
+        let permissions = self.effects.current_permissions();
         if permissions != self.permissions {
             self.permissions = permissions;
             cx.notify();
         }
+    }
+
+    fn is_pending(&self, id: u64) -> bool {
+        self.pending.is_some_and(|pending| pending.id == id)
+    }
+
+    fn begin_operation(
+        &mut self,
+        operation: SetupOperation,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        if self.pending.is_some() {
+            return None;
+        }
+        self.operation_seq = self.operation_seq.wrapping_add(1);
+        let id = self.operation_seq;
+        self.pending = Some(PendingOperation { id, operation });
+        self.setup_error = None;
+        cx.notify();
+        Some(id)
+    }
+
+    fn settle_operation(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.is_pending(id) {
+            self.pending = None;
+            cx.notify();
+        }
+    }
+
+    fn fail_operation(&mut self, id: u64, error: String, cx: &mut Context<Self>) {
+        if !self.is_pending(id) {
+            return;
+        }
+        if let Some(wizard) = &mut self.wizard {
+            wizard.error = Some(error);
+        } else {
+            self.setup_error = Some(error);
+        }
+        self.settle_operation(id, cx);
+    }
+
+    fn status_line(&self, state: &State) -> String {
+        if self.pending.is_some() && self.wizard.is_none() {
+            "Updating capture settings…".to_owned()
+        } else if let Some(error) = &self.setup_error {
+            error.clone()
+        } else {
+            snap::status(Some(state), self.settings.enabled)
+        }
+    }
+
+    fn wizard_busy_label(&self) -> &'static str {
+        match self.pending.map(|pending| pending.operation) {
+            Some(SetupOperation::SaveShortcut | SetupOperation::Finish) => "Saving…",
+            _ => "Checking…",
+        }
+    }
+
+    /// `SnapShotSetupDialog`'s macOS details: the setup failure, then the bridge's message.
+    fn advanced_details(&self, step: Step) -> Vec<String> {
+        let mut details = Vec::new();
+        if let Some(error) = self.wizard.as_ref().and_then(|wizard| wizard.error.clone()) {
+            details.push(error);
+        }
+        if step == Step::Access
+            && let Some(message) = self.state().message
+            && !details.contains(&message)
+        {
+            details.push(message);
+        }
+        details
+    }
+
+    fn await_permissions(
+        &mut self,
+        id: u64,
+        cx: &mut Context<Self>,
+        future: EffectFuture<Result<Option<MacPermissions>, String>>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = future.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.is_pending(id) {
+                    return;
+                }
+                match result {
+                    Ok(permissions) => {
+                        this.permissions = permissions;
+                        this.settle_operation(id, cx);
+                    }
+                    Err(error) => this.fail_operation(id, error, cx),
+                }
+            });
+        })
+        .detach();
     }
 
     fn display_shortcut(&self) -> Shortcut {
@@ -168,6 +370,9 @@ impl SnapShotPanel {
     }
 
     fn start_recording(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
         if self.recording {
             self.stop_recording(cx);
             return;
@@ -192,6 +397,9 @@ impl SnapShotPanel {
 
     /// A global shortcut without a modifier would take that key from every app, so one is required.
     fn record(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
         if keystroke.key == "escape" {
             self.stop_recording(cx);
             return;
@@ -209,7 +417,7 @@ impl SnapShotPanel {
 
     /// Both sides of one modifier: both Shift keys, or a pair of another modifier.
     fn record_pair(&mut self, cx: &mut Context<Self>) {
-        if !self.recording {
+        if !self.recording || self.pending.is_some() {
             return;
         }
         if let Some(modifier) = crate::mac_keys::held_pair() {
@@ -222,6 +430,9 @@ impl SnapShotPanel {
     }
 
     fn cancel_shortcut(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
         self.stop_recording(cx);
         self.candidate = None;
         cx.notify();
@@ -231,12 +442,37 @@ impl SnapShotPanel {
         let Some(candidate) = self.candidate.clone().filter(|_| self.can_save_shortcut()) else {
             return false;
         };
-        self.save(|settings| settings.shortcut = candidate, cx);
-        self.candidate = None;
-        self.state().shortcut_registered
+        let mut settings = self.settings.clone();
+        settings.shortcut = candidate;
+        let registered = State::compute(&settings, self.permissions).shortcut_registered;
+        let Some(id) = self.begin_operation(SetupOperation::SaveShortcut, cx) else {
+            return false;
+        };
+        let future = self.effects.save_settings(settings.clone());
+        cx.spawn(async move |this, cx| {
+            let result = future.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.is_pending(id) {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        this.settings = settings;
+                        this.candidate = None;
+                        this.settle_operation(id, cx);
+                    }
+                    Err(error) => this.fail_operation(id, error, cx),
+                }
+            });
+        })
+        .detach();
+        registered
     }
 
     fn toggle_enabled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
         if self.settings.enabled {
             self.save(|settings| settings.enabled = false, cx);
         } else {
@@ -262,34 +498,91 @@ impl SnapShotPanel {
     }
 
     fn open_setup(&mut self, requested: Requested, window: &mut Window, cx: &mut Context<Self>) {
-        self.refresh(cx);
-        let step = snap::initial_step(&self.state(), requested);
-        self.wizard = Some(Wizard {
-            step,
-            was_enabled: self.settings.enabled,
-            error: false,
-            advanced: false,
-        });
-        self.poll(step, window, cx);
-        cx.notify();
+        if self.pending.is_some() {
+            return;
+        }
+        self.stop_recording(cx);
+        let Some(id) = self.begin_operation(SetupOperation::Open, cx) else {
+            return;
+        };
+        let future = self.effects.refresh_permissions(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let permissions = future.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.is_pending(id) {
+                    return;
+                }
+                this.permissions = permissions;
+                let step = snap::initial_step(&this.state(), requested);
+                this.wizard = Some(Wizard {
+                    step,
+                    was_enabled: this.settings.enabled,
+                    error: None,
+                    advanced: false,
+                });
+                this.settle_operation(id, cx);
+                this.poll(step, window, cx);
+            });
+        })
+        .detach();
     }
 
     fn close_setup(&mut self, completed: bool, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let disable = self
+            .wizard
+            .as_ref()
+            .is_some_and(|wizard| snap::should_disable_on_close(wizard.was_enabled, completed));
+        if !disable {
+            self.close_setup_now(completed, cx);
+            return;
+        }
+        let Some(id) = self.begin_operation(SetupOperation::Close, cx) else {
+            return;
+        };
+        let mut settings = self.settings.clone();
+        settings.enabled = false;
+        let future = self.effects.save_settings(settings.clone());
+        cx.spawn(async move |this, cx| {
+            let result = future.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.is_pending(id) {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        this.settings = settings;
+                        this.settle_operation(id, cx);
+                        this.close_setup_now(completed, cx);
+                    }
+                    Err(error) => this.fail_operation(id, error, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close_setup_now(&mut self, completed: bool, cx: &mut Context<Self>) {
         self.stop_recording(cx);
         self.epoch += 1;
         if let Some(wizard) = self.wizard.take()
             && snap::should_disable_on_close(wizard.was_enabled, completed)
         {
-            self.save(|settings| settings.enabled = false, cx);
+            self.settings.enabled = false;
         }
         cx.notify();
     }
 
     fn change_step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
         self.stop_recording(cx);
         if let Some(wizard) = &mut self.wizard {
             wizard.step = step;
-            wizard.error = false;
+            wizard.error = None;
         }
         self.poll(step, window, cx);
         cx.notify();
@@ -327,41 +620,133 @@ impl SnapShotPanel {
     }
 
     fn allow_screen_recording(&mut self, cx: &mut Context<Self>) {
-        if !mac_permissions::request_screen_recording() {
-            cx.open_url(mac_permissions::SCREEN_RECORDING_URL);
-        }
-        self.refresh(cx);
+        let Some(id) = self.begin_operation(SetupOperation::Permission, cx) else {
+            return;
+        };
+        let future = self.effects.request_screen_recording(cx);
+        self.await_permissions(id, cx, future);
     }
 
     fn allow_accessibility(&mut self, cx: &mut Context<Self>) {
-        cx.open_url(mac_permissions::ACCESSIBILITY_URL);
-        self.refresh(cx);
+        let Some(id) = self.begin_operation(SetupOperation::Permission, cx) else {
+            return;
+        };
+        let future = self.effects.open_accessibility(cx);
+        self.await_permissions(id, cx, future);
     }
 
-    /// `enableForSetup`: the capture test, then turning snapshots on.
-    fn enable_for_setup(&mut self, cx: &mut Context<Self>) -> bool {
-        self.refresh(cx);
-        if self.permissions.is_some_and(|p| !p.screen_recording) {
-            mac_permissions::request_screen_recording();
-            self.refresh(cx);
-        }
+    fn retry_shortcut(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.begin_operation(SetupOperation::RetryShortcut, cx) else {
+            return;
+        };
+        let future = self.effects.refresh_permissions(cx);
+        cx.spawn(async move |this, cx| {
+            let permissions = future.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.is_pending(id) {
+                    return;
+                }
+                this.permissions = permissions;
+                this.settle_operation(id, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// `enableForSetup`: re-read permissions and, when needed, make the native request.
+    fn enable_for_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.begin_operation(SetupOperation::Enable, cx) else {
+            return;
+        };
+        let refresh = self.effects.refresh_permissions(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let permissions = refresh.await;
+            let request = this
+                .update_in(cx, |this, window, cx| {
+                    if !this.is_pending(id) {
+                        return None;
+                    }
+                    this.permissions = permissions;
+                    if this.permissions.is_some_and(|p| !p.screen_recording) {
+                        Some(this.effects.request_screen_recording(cx))
+                    } else {
+                        this.settle_enable(id, window, cx);
+                        None
+                    }
+                })
+                .ok()
+                .flatten();
+            let Some(request) = request else {
+                return;
+            };
+            let result = request.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.is_pending(id) {
+                    return;
+                }
+                match result {
+                    Ok(permissions) => {
+                        this.permissions = permissions;
+                        this.settle_enable(id, window, cx);
+                    }
+                    Err(error) => this.fail_operation(id, error, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn settle_enable(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let ready = snap::access_ready(&self.state());
         if let Some(wizard) = &mut self.wizard {
-            wizard.error = !ready;
+            wizard.error = (!ready).then(|| "Capture access is not ready.".to_owned());
         }
-        ready
+        self.settle_operation(id, cx);
+        if ready {
+            self.change_step(Step::Shortcut, window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn finish(&mut self, cx: &mut Context<Self>) {
-        if self.shortcut_changed() && !self.save_shortcut(cx) {
+        if self.pending.is_some() || self.wizard.is_none() {
+            return;
+        }
+        if self.shortcut_changed() && !self.can_save_shortcut() {
             if let Some(wizard) = &mut self.wizard {
-                wizard.error = true;
+                wizard.error = Some("Capture shortcut cannot be saved.".to_owned());
             }
             cx.notify();
             return;
         }
-        self.save(|settings| settings.enabled = true, cx);
-        self.close_setup(true, cx);
+        let mut settings = self.settings.clone();
+        settings.enabled = true;
+        if let Some(candidate) = &self.candidate {
+            settings.shortcut = candidate.clone();
+        }
+        let Some(id) = self.begin_operation(SetupOperation::Finish, cx) else {
+            return;
+        };
+        let future = self.effects.save_settings(settings.clone());
+        cx.spawn(async move |this, cx| {
+            let result = future.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.is_pending(id) {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        this.settings = settings;
+                        this.candidate = None;
+                        this.settle_operation(id, cx);
+                        this.close_setup_now(true, cx);
+                    }
+                    Err(error) => this.fail_operation(id, error, cx),
+                }
+            });
+        })
+        .detach();
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -424,6 +809,7 @@ impl SnapShotPanel {
     fn recorder(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = "snap-shot-recorder";
         let handle = tab_stop(&id.into(), window, cx);
+        let enabled = self.pending.is_none();
         let content = if self.recording {
             div().child("Press shortcut\u{2026}").into_any_element()
         } else {
@@ -435,18 +821,21 @@ impl SnapShotPanel {
         } else {
             outline_button(id, cx)
         };
-        button
-            .track_focus(&handle)
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_recording(cx)))
-            .on_modifiers_changed(cx.listener(|this, _, _, cx| this.record_pair(cx)))
-            .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                    view.update(cx, |this, cx| this.start_recording(cx));
-                }
-            })
-            .child(content)
-            .into_any_element()
+        let button = button.track_focus(&handle).debug_selector(|| id.to_owned());
+        let button = if enabled {
+            button
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_recording(cx)))
+                .on_modifiers_changed(cx.listener(|this, _, _, cx| this.record_pair(cx)))
+                .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        view.update(cx, |this, cx| this.start_recording(cx));
+                    }
+                })
+        } else {
+            button
+        };
+        disabled_dim(enabled, button.child(content).into_any_element())
     }
 
     fn sound_label(&self, cx: &App) -> AnyElement {
@@ -640,47 +1029,62 @@ impl Render for SnapShotPanel {
         let available = state.mode != snap::Mode::Unavailable;
         let wide = self.wide;
         let enabled = self.settings.enabled;
+        let busy = self.pending.is_some();
         let view = cx.entity();
 
         let setup =
             (enabled && !snap::setup_complete(Some(&state), self.settings.include_accessibility))
                 .then(|| {
-                    outline_button("snap-shot-setup", cx)
+                    let button = outline_button("snap-shot-setup", cx)
                         .child(snap::setup_button_label(Some(&state)))
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .debug_selector(|| "snap-shot-setup".to_owned());
+                    let button = if busy {
+                        button
+                    } else {
+                        button.on_click(cx.listener(|this, _, window, cx| {
                             this.open_setup(Requested::Resume, window, cx)
                         }))
-                        .into_any_element()
+                    };
+                    disabled_dim(!busy, button.into_any_element())
                 });
         let toggle: Toggle = {
             let view = view.clone();
             Rc::new(move |window, cx| {
-                if available {
+                if available && !busy {
                     view.update(cx, |this, cx| this.toggle_enabled(window, cx))
                 }
             })
         };
         let checked = enabled;
         let main_switch = disabled_dim(
-            available,
+            available && !busy,
             switch("snap-shot-enabled", checked, toggle, window, cx),
         );
-        let mut rows = vec![
-            row_with_status(
-                "SnapShots",
-                snap::DESCRIPTION,
-                Some(snap::status(Some(&state), enabled).into()),
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .children(setup)
-                    .child(main_switch)
-                    .into_any_element(),
-                wide,
-                cx,
-            )
-            .into_any_element(),
-        ];
+        let main_switch = div()
+            .debug_selector(|| "snap-shot-enabled-switch".to_owned())
+            .child(main_switch)
+            .into_any_element();
+        let main_row = row_with_status(
+            "SnapShots",
+            snap::DESCRIPTION,
+            Some(self.status_line(&state).into()),
+            h_flex()
+                .items_center()
+                .gap_2()
+                .children(setup)
+                .child(main_switch)
+                .into_any_element(),
+            wide,
+            cx,
+        );
+        let main_row = if busy && self.wizard.is_none() {
+            main_row
+                .debug_selector(|| "snap-shot-busy-status".to_owned())
+                .into_any_element()
+        } else {
+            main_row.into_any_element()
+        };
+        let mut rows = vec![main_row];
         if enabled && available {
             let accessibility = {
                 let view = view.clone();
@@ -691,7 +1095,7 @@ impl Render for SnapShotPanel {
                 switch("snap-shot-accessibility", on, toggle, window, cx)
             };
             let changed = self.shortcut_changed();
-            let can_save = self.can_save_shortcut();
+            let can_save = self.can_save_shortcut() && !busy;
             let shortcut_control = h_flex()
                 .items_center()
                 .gap_2()
@@ -700,22 +1104,30 @@ impl Render for SnapShotPanel {
                     controls
                         .child(
                             primary_button("snap-shot-save-shortcut", can_save, true, cx)
-                                .child("Save")
+                                .child(if busy { "Saving…" } else { "Save" })
+                                .debug_selector(|| "snap-shot-save-shortcut".to_owned())
                                 .when(can_save, |button| {
                                     button.on_click(cx.listener(|this, _, _, cx| {
                                         this.save_shortcut(cx);
                                     }))
                                 }),
                         )
-                        .child(
+                        .child(disabled_dim(
+                            !busy,
                             ghost_button("snap-shot-cancel-shortcut", true, cx)
                                 .h(px(24.))
                                 .px(px(7.))
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .child("Cancel")
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel_shortcut(cx))),
-                        )
+                                .debug_selector(|| "snap-shot-cancel-shortcut".to_owned())
+                                .when(!busy, |button| {
+                                    button.on_click(
+                                        cx.listener(|this, _, _, cx| this.cancel_shortcut(cx)),
+                                    )
+                                })
+                                .into_any_element(),
+                        ))
                 })
                 .into_any_element();
             let sound = self.sound_select(available, cx);
@@ -799,9 +1211,10 @@ impl SnapShotPanel {
         let (step, was_enabled, failed, advanced) = (
             wizard.step,
             wizard.was_enabled,
-            wizard.error,
+            wizard.error.is_some(),
             wizard.advanced,
         );
+        let busy = self.pending.is_some();
         let theme = Tokens::of(cx);
         let state = self.state();
         let include = self.settings.include_accessibility;
@@ -879,13 +1292,22 @@ impl SnapShotPanel {
                                 .child(status)
                         }))
                         .children(retry.then(|| {
-                            ghost_button("snap-shot-retry", true, cx)
-                                .h(px(28.))
-                                .px(px(9.))
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child("Try again")
-                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                            disabled_dim(
+                                !busy,
+                                ghost_button("snap-shot-retry", true, cx)
+                                    .h(px(28.))
+                                    .px(px(9.))
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Try again")
+                                    .debug_selector(|| "snap-shot-retry".to_owned())
+                                    .when(!busy, |button| {
+                                        button.on_click(
+                                            cx.listener(|this, _, _, cx| this.retry_shortcut(cx)),
+                                        )
+                                    })
+                                    .into_any_element(),
+                            )
                         })),
                 );
             }
@@ -904,12 +1326,8 @@ impl SnapShotPanel {
                     .child("Couldn't finish this step. Try again or check Advanced for help."),
             );
         }
-        let details: Vec<String> = if step == Step::Access {
-            state.message.clone().into_iter().collect()
-        } else {
-            Vec::new()
-        };
-        if !details.is_empty() || failed {
+        let details = self.advanced_details(step);
+        if !details.is_empty() {
             body = body.child(self.advanced(&details, advanced, cx));
         }
         let panel = div()
@@ -931,25 +1349,45 @@ impl SnapShotPanel {
             .px_6()
             .py_4()
             .children((step == Step::Shortcut).then(|| {
-                wizard_ghost("snap-shot-back", cx).child("Back").on_click(
-                    cx.listener(|this, _, window, cx| this.change_step(Step::Access, window, cx)),
+                disabled_dim(
+                    !busy,
+                    wizard_ghost("snap-shot-back", cx)
+                        .child("Back")
+                        .debug_selector(|| "snap-shot-back".to_owned())
+                        .when(!busy, |button| {
+                            button.on_click(cx.listener(|this, _, window, cx| {
+                                this.change_step(Step::Access, window, cx)
+                            }))
+                        })
+                        .into_any_element(),
                 )
             }))
-            .child(
+            .child(disabled_dim(
+                !busy,
                 wizard_ghost("snap-shot-close-setup", cx)
                     .child(if was_enabled { "Close" } else { "Finish later" })
-                    .on_click(cx.listener(|this, _, _, cx| this.close_setup(false, cx))),
-            )
+                    .debug_selector(|| "snap-shot-close-setup".to_owned())
+                    .when(!busy, |button| {
+                        button.on_click(cx.listener(|this, _, _, cx| this.close_setup(false, cx)))
+                    })
+                    .into_any_element(),
+            ))
             .child(match step {
-                Step::Access => primary_button("snap-shot-continue", permissions_ready, false, cx)
-                    .child("Test capture and continue")
-                    .when(permissions_ready, |button| {
-                        button.on_click(cx.listener(|this, _, window, cx| {
-                            if this.enable_for_setup(cx) {
-                                this.change_step(Step::Shortcut, window, cx);
-                            }
-                        }))
-                    }),
+                Step::Access => {
+                    let enabled = permissions_ready && !busy;
+                    primary_button("snap-shot-continue", enabled, false, cx)
+                        .child(if busy {
+                            self.wizard_busy_label()
+                        } else {
+                            "Test capture and continue"
+                        })
+                        .debug_selector(|| "snap-shot-continue".to_owned())
+                        .when(enabled, |button| {
+                            button.on_click(cx.listener(|this, _, window, cx| {
+                                this.enable_for_setup(window, cx);
+                            }))
+                        })
+                }
                 Step::Shortcut => {
                     let ready = access_ready
                         && if changed {
@@ -957,15 +1395,32 @@ impl SnapShotPanel {
                         } else {
                             snap::shortcut_ready(&state, changed)
                         };
-                    primary_button("snap-shot-done", ready, false, cx)
-                        .child(if changed { "Save and finish" } else { "Done" })
-                        .when(ready, |button| {
+                    let enabled = ready && !busy;
+                    primary_button("snap-shot-done", enabled, false, cx)
+                        .child(if busy {
+                            self.wizard_busy_label()
+                        } else if changed {
+                            "Save and finish"
+                        } else {
+                            "Done"
+                        })
+                        .debug_selector(|| "snap-shot-done".to_owned())
+                        .when(enabled, |button| {
                             button.on_click(cx.listener(|this, _, _, cx| this.finish(cx)))
                         })
                 }
             });
 
         let dismiss = cx.entity();
+        let close =
+            close_button("snap-shot-close-x", cx).debug_selector(|| "snap-shot-close-x".to_owned());
+        let close = if busy {
+            disabled_dim(false, close.into_any_element())
+        } else {
+            close
+                .on_click(cx.listener(|this, _, _, cx| this.close_setup(false, cx)))
+                .into_any_element()
+        };
         Some(
             div()
                 .absolute()
@@ -1016,11 +1471,7 @@ impl SnapShotPanel {
                                 .child(header)
                                 .child(panel)
                                 .child(footer)
-                                .child(div().absolute().top(px(8.)).right(px(8.)).child(
-                                    close_button("snap-shot-close-x", cx).on_click(
-                                        cx.listener(|this, _, _, cx| this.close_setup(false, cx)),
-                                    ),
-                                )),
+                                .child(div().absolute().top(px(8.)).right(px(8.)).child(close)),
                         ),
                 )
                 .into_any_element(),
@@ -1031,6 +1482,7 @@ impl SnapShotPanel {
     /// step. Steps up to the current one are buttons.
     fn steps(&self, current: Step, cx: &mut Context<Self>) -> AnyElement {
         let theme = Tokens::of(cx);
+        let busy = self.pending.is_some();
         let index_of = |step: Step| usize::from(step == Step::Shortcut);
         let current_index = index_of(current);
         let ring = if theme.dark {
@@ -1048,7 +1500,7 @@ impl SnapShotPanel {
                 let index = index_of(step);
                 let is_current = index == current_index;
                 let done = index < current_index;
-                let clickable = index <= current_index && !is_current;
+                let clickable = !busy && index <= current_index && !is_current;
                 let card = theme.card;
                 let (circle_bg, circle_text, circle_ring) = if done {
                     (theme.primary, gpui::white(), theme.primary)
@@ -1089,6 +1541,7 @@ impl SnapShotPanel {
                     });
                 div()
                     .id(("snap-shot-step", index))
+                    .debug_selector(move || format!("snap-shot-step-{index}"))
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -1211,10 +1664,16 @@ impl SnapShotPanel {
                 .child("Allowed")
                 .into_any_element()
         } else {
-            outline_button(id, cx)
+            let enabled = self.pending.is_none();
+            let button = outline_button(id, cx)
                 .child("Allow")
-                .on_click(cx.listener(move |this, _, _, cx| allow(this, cx)))
-                .into_any_element()
+                .debug_selector(|| id.to_owned());
+            let button = if enabled {
+                button.on_click(cx.listener(move |this, _, _, cx| allow(this, cx)))
+            } else {
+                button
+            };
+            disabled_dim(enabled, button.into_any_element())
         };
         h_flex()
             .items_center()
@@ -1246,6 +1705,7 @@ impl SnapShotPanel {
         let muted = Tokens::of(cx).muted_foreground;
         let summary = h_flex()
             .id("snap-shot-advanced")
+            .debug_selector(|| "snap-shot-advanced".to_owned())
             .gap_1()
             .items_center()
             .cursor_pointer()
@@ -1272,7 +1732,13 @@ impl SnapShotPanel {
                     v_flex()
                         .mt_3()
                         .gap_3()
-                        .children(details.iter().map(|detail| div().child(detail.clone()))),
+                        .children(details.iter().enumerate().map(|(index, detail)| {
+                            div()
+                                .debug_selector(move || {
+                                    format!("snap-shot-advanced-detail-{index}")
+                                })
+                                .child(detail.clone())
+                        })),
                 )
             })
             .into_any_element()
@@ -1286,4 +1752,357 @@ fn wizard_ghost(id: &'static str, cx: &App) -> gpui::Stateful<gpui::Div> {
         .px(px(11.))
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Clone)]
+    struct TestControls {
+        settings: SnapShotSettings,
+        permissions: Rc<Cell<Option<MacPermissions>>>,
+        persisted: Rc<RefCell<Vec<SnapShotSettings>>>,
+        refresh_calls: Rc<RefCell<Vec<async_channel::Sender<Option<MacPermissions>>>>>,
+        permission_calls:
+            Rc<RefCell<Vec<async_channel::Sender<Result<Option<MacPermissions>, String>>>>>,
+        save_calls: Rc<RefCell<Vec<async_channel::Sender<Result<(), String>>>>>,
+    }
+
+    impl TestControls {
+        fn new(settings: SnapShotSettings, permissions: Option<MacPermissions>) -> Self {
+            Self {
+                settings,
+                permissions: Rc::new(Cell::new(permissions)),
+                persisted: Rc::new(RefCell::new(Vec::new())),
+                refresh_calls: Rc::new(RefCell::new(Vec::new())),
+                permission_calls: Rc::new(RefCell::new(Vec::new())),
+                save_calls: Rc::new(RefCell::new(Vec::new())),
+            }
+        }
+
+        fn send_refresh(&self, permissions: Option<MacPermissions>) {
+            self.refresh_calls
+                .borrow_mut()
+                .remove(0)
+                .try_send(permissions)
+                .unwrap();
+        }
+
+        fn send_permission(&self, result: Result<Option<MacPermissions>, String>) {
+            self.permission_calls
+                .borrow_mut()
+                .remove(0)
+                .try_send(result)
+                .unwrap();
+        }
+
+        fn send_save(&self, result: Result<(), String>) {
+            self.save_calls
+                .borrow_mut()
+                .remove(0)
+                .try_send(result)
+                .unwrap();
+        }
+    }
+
+    struct TestEffects {
+        controls: TestControls,
+    }
+
+    impl SnapShotEffects for TestEffects {
+        fn load_settings(&mut self) -> SnapShotSettings {
+            self.controls.settings.clone()
+        }
+
+        fn persist_settings(&mut self, settings: &SnapShotSettings) {
+            self.controls.persisted.borrow_mut().push(settings.clone());
+        }
+
+        fn current_permissions(&mut self) -> Option<MacPermissions> {
+            self.controls.permissions.get()
+        }
+
+        fn refresh_permissions(&mut self, _: &mut App) -> EffectFuture<Option<MacPermissions>> {
+            let (sender, receiver) = async_channel::bounded(1);
+            self.controls.refresh_calls.borrow_mut().push(sender);
+            Box::pin(async move { receiver.recv().await.unwrap_or(None) })
+        }
+
+        fn request_screen_recording(
+            &mut self,
+            _: &mut App,
+        ) -> EffectFuture<Result<Option<MacPermissions>, String>> {
+            let (sender, receiver) = async_channel::bounded(1);
+            self.controls.permission_calls.borrow_mut().push(sender);
+            Box::pin(async move {
+                receiver
+                    .recv()
+                    .await
+                    .unwrap_or_else(|_| Err("effect canceled".to_owned()))
+            })
+        }
+
+        fn open_accessibility(
+            &mut self,
+            _: &mut App,
+        ) -> EffectFuture<Result<Option<MacPermissions>, String>> {
+            let (sender, receiver) = async_channel::bounded(1);
+            self.controls.permission_calls.borrow_mut().push(sender);
+            Box::pin(async move {
+                receiver
+                    .recv()
+                    .await
+                    .unwrap_or_else(|_| Err("effect canceled".to_owned()))
+            })
+        }
+
+        fn save_settings(
+            &mut self,
+            settings: SnapShotSettings,
+        ) -> EffectFuture<Result<(), String>> {
+            let (sender, receiver) = async_channel::bounded(1);
+            self.controls.save_calls.borrow_mut().push(sender);
+            let persisted = self.controls.persisted.clone();
+            Box::pin(async move {
+                let result = receiver
+                    .recv()
+                    .await
+                    .unwrap_or_else(|_| Err("effect canceled".to_owned()));
+                if result.is_ok() {
+                    persisted.borrow_mut().push(settings);
+                }
+                result
+            })
+        }
+    }
+
+    struct Host {
+        panel: Entity<SnapShotPanel>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let overlay = self.panel.update(cx, |panel, cx| panel.overlay(window, cx));
+            div()
+                .relative()
+                .w(px(900.))
+                .h(px(700.))
+                .child(self.panel.clone())
+                .children(overlay)
+        }
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_click(point, Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn open<'a>(
+        cx: &'a mut TestAppContext,
+        settings: SnapShotSettings,
+        permissions: Option<MacPermissions>,
+    ) -> (
+        Entity<SnapShotPanel>,
+        TestControls,
+        &'a mut VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let controls = TestControls::new(settings, permissions);
+        let effects = TestEffects {
+            controls: controls.clone(),
+        };
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let panel = cx.new(|cx| SnapShotPanel::with_effects(Box::new(effects), cx));
+            Host { panel }
+        });
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        draw(cx);
+        (panel, controls, cx)
+    }
+
+    fn pending(
+        cx: &mut VisualTestContext,
+        panel: &Entity<SnapShotPanel>,
+    ) -> Option<PendingOperation> {
+        cx.update(|_, cx| panel.read(cx).pending)
+    }
+
+    fn status(cx: &mut VisualTestContext, panel: &Entity<SnapShotPanel>) -> String {
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let state = panel.state();
+            panel.status_line(&state)
+        })
+    }
+
+    fn details(
+        cx: &mut VisualTestContext,
+        panel: &Entity<SnapShotPanel>,
+        step: Step,
+    ) -> Vec<String> {
+        cx.update(|_, cx| panel.read(cx).advanced_details(step))
+    }
+
+    #[gpui::test]
+    fn advanced_shows_and_toggles_the_macos_permission_detail(cx: &mut TestAppContext) {
+        let permissions = Some(MacPermissions::default());
+        let (panel, controls, cx) = open(cx, SnapShotSettings::default(), permissions);
+
+        click(cx, "snap-shot-enabled-switch");
+        assert_eq!(
+            pending(cx, &panel).map(|pending| pending.operation),
+            Some(SetupOperation::Open)
+        );
+        controls.send_refresh(permissions);
+        draw(cx);
+
+        let expected = snap::mac_permission_message(MacPermissions::default(), true)
+            .expect("missing permissions have macOS detail")
+            .to_owned();
+        assert_eq!(details(cx, &panel, Step::Access), [expected.clone()]);
+        assert!(cx.debug_bounds("snap-shot-advanced").is_some());
+        assert!(cx.debug_bounds("snap-shot-advanced-detail-0").is_none());
+
+        click(cx, "snap-shot-advanced");
+        assert!(cx.debug_bounds("snap-shot-advanced-detail-0").is_some());
+        click(cx, "snap-shot-advanced");
+        assert!(cx.debug_bounds("snap-shot-advanced-detail-0").is_none());
+
+        click(cx, "snap-shot-advanced");
+        click(cx, "snap-shot-allow-screen");
+        assert_eq!(
+            pending(cx, &panel).map(|pending| pending.operation),
+            Some(SetupOperation::Permission)
+        );
+        controls.send_permission(Err("Screen Recording request failed.".to_owned()));
+        draw(cx);
+        assert_eq!(
+            details(cx, &panel, Step::Access),
+            ["Screen Recording request failed.".to_owned(), expected]
+        );
+        assert!(cx.debug_bounds("snap-shot-advanced-detail-1").is_some());
+        click(cx, "snap-shot-advanced");
+        assert!(cx.debug_bounds("snap-shot-advanced-detail-0").is_none());
+    }
+
+    #[gpui::test]
+    fn opening_setup_is_busy_until_the_permission_read_settles(cx: &mut TestAppContext) {
+        let permissions = Some(MacPermissions::default());
+        let settings = SnapShotSettings {
+            enabled: true,
+            ..SnapShotSettings::default()
+        };
+        let (panel, controls, cx) = open(cx, settings, permissions);
+
+        click(cx, "snap-shot-setup");
+        assert_eq!(
+            pending(cx, &panel).map(|pending| pending.operation),
+            Some(SetupOperation::Open)
+        );
+        assert_eq!(status(cx, &panel), "Updating capture settings…");
+        assert!(cx.debug_bounds("snap-shot-busy-status").is_some());
+        assert_eq!(controls.refresh_calls.borrow().len(), 1);
+
+        click(cx, "snap-shot-setup");
+        click(cx, "snap-shot-enabled-switch");
+        assert_eq!(controls.refresh_calls.borrow().len(), 1);
+        assert_eq!(controls.persisted.borrow().len(), 0);
+        assert!(cx.update(|_, cx| panel.read(cx).settings.enabled));
+
+        controls.send_refresh(permissions);
+        draw(cx);
+        assert_eq!(pending(cx, &panel), None);
+        assert!(cx.debug_bounds("snap-shot-busy-status").is_none());
+        assert!(cx.update(|_, cx| panel.read(cx).wizard.is_some()));
+    }
+
+    #[gpui::test]
+    fn setup_actions_stay_busy_until_each_effect_settles(cx: &mut TestAppContext) {
+        let permissions = Some(MacPermissions {
+            screen_recording: false,
+            accessibility: true,
+        });
+        let (panel, controls, cx) = open(cx, SnapShotSettings::default(), permissions);
+        click(cx, "snap-shot-enabled-switch");
+        controls.send_refresh(permissions);
+        draw(cx);
+
+        click(cx, "snap-shot-allow-screen");
+        assert_eq!(
+            pending(cx, &panel).map(|pending| pending.operation),
+            Some(SetupOperation::Permission)
+        );
+        assert_eq!(controls.permission_calls.borrow().len(), 1);
+        click(cx, "snap-shot-allow-screen");
+        assert_eq!(controls.permission_calls.borrow().len(), 1);
+
+        let all = MacPermissions {
+            screen_recording: true,
+            accessibility: true,
+        };
+        controls.send_permission(Ok(Some(all)));
+        draw(cx);
+        assert_eq!(pending(cx, &panel), None);
+
+        click(cx, "snap-shot-continue");
+        assert_eq!(
+            pending(cx, &panel).map(|pending| pending.operation),
+            Some(SetupOperation::Enable)
+        );
+        assert_eq!(controls.refresh_calls.borrow().len(), 1);
+        click(cx, "snap-shot-continue");
+        assert_eq!(controls.refresh_calls.borrow().len(), 1);
+        controls.send_refresh(Some(all));
+        draw(cx);
+        assert_eq!(pending(cx, &panel), None);
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).wizard.as_ref().map(|wizard| wizard.step)),
+            Some(Step::Shortcut)
+        );
+
+        click(cx, "snap-shot-done");
+        assert_eq!(
+            pending(cx, &panel).map(|pending| pending.operation),
+            Some(SetupOperation::Finish)
+        );
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).wizard_busy_label()),
+            "Saving…"
+        );
+        assert_eq!(controls.save_calls.borrow().len(), 1);
+        click(cx, "snap-shot-done");
+        assert_eq!(controls.save_calls.borrow().len(), 1);
+
+        controls.send_save(Ok(()));
+        draw(cx);
+        assert_eq!(pending(cx, &panel), None);
+        assert!(cx.update(|_, cx| panel.read(cx).wizard.is_none()));
+        assert!(cx.update(|_, cx| panel.read(cx).settings.enabled));
+        assert!(
+            controls
+                .persisted
+                .borrow()
+                .last()
+                .is_some_and(|settings| settings.enabled)
+        );
+    }
 }
