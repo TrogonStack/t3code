@@ -31,6 +31,8 @@ mod secret_field;
 mod secrets_panel;
 mod snapshot_panel;
 mod source_control_panel;
+#[cfg(test)]
+mod test_support;
 pub(crate) mod tokens;
 mod tools_panel;
 mod wizard;
