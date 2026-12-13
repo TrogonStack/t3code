@@ -4,7 +4,8 @@ use super::model_chips::Slot;
 use super::*;
 use crate::settings_source_control as sc;
 use crate::ui::settings::components::{
-    HoverHandler, KeyHandler, Menu, PickHandler, SelectTrigger, popup_shell, select_menu,
+    HoverHandler, KeyHandler, Menu, PickHandler, SelectTrigger, popup_shell, row_with_preview,
+    select_menu,
 };
 use crate::ui::settings::scope_inheritance::{Marker, marker_row_with};
 use gpui::{Anchor, ElementId, KeyDownEvent};
@@ -296,6 +297,91 @@ impl ProjectsPanel {
             })
     }
 
+    /// The connected environments of an all/environment scope whose settings this panel holds,
+    /// the web's `resolveScopedSettingsTargets` for a scope without a project.
+    fn scope_action_targets(&self, cx: &App) -> Vec<String> {
+        self.scope_environment_ids(cx)
+            .into_iter()
+            .filter(|id| {
+                self.environment(id, cx)
+                    .is_some_and(|environment| environment.connected)
+            })
+            .collect()
+    }
+
+    /// `useScopedSettingsWriteAllowed` for the no-project Actions section.
+    fn scope_actions_can_write(&self, cx: &App) -> bool {
+        let targets = self.scope_action_targets(cx);
+        !targets.is_empty()
+            && targets.iter().all(|environment_id| {
+                self.can_write_settings(environment_id, cx)
+                    && self.config_for(environment_id).is_some()
+                    && self.sender_for(environment_id).is_some()
+            })
+    }
+
+    fn scope_action_scripts(&self, cx: &App) -> Vec<model::Script> {
+        let targets = self.scope_action_targets(cx);
+        let representative = targets
+            .iter()
+            .find(|id| id.as_str() == "primary")
+            .or_else(|| targets.first());
+        representative
+            .and_then(|id| self.config_for(id))
+            .map(|config| model::decode_scripts(&config.effective(Field::Scripts, &[], false)))
+            .unwrap_or_default()
+    }
+
+    fn scope_actions_mixed(&self, cx: &App) -> bool {
+        let mut lists = self.scope_action_targets(cx).into_iter().filter_map(|id| {
+            self.config_for(&id)
+                .map(|config| model::decode_scripts(&config.effective(Field::Scripts, &[], false)))
+        });
+        let Some(first) = lists.next() else {
+            return false;
+        };
+        lists.any(|scripts| scripts != first)
+    }
+
+    fn can_edit_actions(&self, cx: &App) -> bool {
+        if self.scope.read(cx).search().project.is_some() {
+            self.can_edit_scripts(cx)
+        } else {
+            self.saves.is_empty() && self.scope_actions_can_write(cx)
+        }
+    }
+
+    /// An environment-level `defaultProjectScripts` write to every scope target, as the web's
+    /// no-project Actions section does.
+    fn write_scope_scripts(
+        &mut self,
+        update: impl Fn(&[model::Script]) -> Vec<model::Script>,
+        failure: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        if !self.saves.is_empty() || !self.scope_actions_can_write(cx) {
+            return None;
+        }
+        let mut primary_write = None;
+        for environment_id in self.scope_action_targets(cx) {
+            let Some(previous) = self.config_for(&environment_id).cloned() else {
+                continue;
+            };
+            let scripts = model::decode_scripts(&previous.environment_value(Field::Scripts));
+            let value = Value::Array(update(&scripts).iter().map(model::Script::encode).collect());
+            let changes = [(Field::Scripts, Some(value))];
+            let patch = previous.patch(&changes, None);
+            if let Some(config) = self.config_for_mut(&environment_id) {
+                config.apply(&changes, None);
+            }
+            let token = self.send_settings_patch_to(&environment_id, patch, previous, failure, cx);
+            if environment_id == "primary" {
+                primary_write = token;
+            }
+        }
+        primary_write
+    }
+
     fn all_script_ids(&self) -> Vec<String> {
         let mut ids = self.config.script_ids();
         for config in self.configs.values() {
@@ -388,12 +474,16 @@ impl ProjectsPanel {
 
     /// Whether a connected environment lets this app write keybindings.
     pub(super) fn can_write_keys(&self, cx: &App) -> bool {
-        self.scope
-            .read(cx)
-            .data()
-            .environments
+        self.scope_environment_ids(cx)
             .iter()
-            .any(|e| e.id == "primary" && e.connected && e.writable)
+            .any(|id| id == "primary")
+            && self
+                .scope
+                .read(cx)
+                .data()
+                .environments
+                .iter()
+                .any(|e| e.id == "primary" && e.connected && e.writable)
     }
 
     fn record_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) {
@@ -604,12 +694,12 @@ impl ProjectsPanel {
     /// A choice made in an open select.
     fn choose(&mut self, kind: MenuKind, index: usize, cx: &mut Context<Self>) {
         self.menu = None;
-        let Some(entry) = self.selected_primary(cx).cloned() else {
-            return;
-        };
         match kind {
             MenuKind::ImportScripts => {}
             MenuKind::Workspace => {
+                let Some(entry) = self.selected_primary(cx).cloned() else {
+                    return;
+                };
                 let Some((mode, _)) = WORKSPACES.get(index) else {
                     return;
                 };
@@ -621,10 +711,11 @@ impl ProjectsPanel {
                 );
             }
             MenuKind::Grouping(member) => {
-                let Some(member) = entry.members.get(member) else {
+                let checkouts = self.checkouts(cx);
+                let Some(checkout) = checkouts.get(member) else {
                     return;
                 };
-                let key = model::grouping_key(&self.environment_id, &member.root);
+                let key = model::grouping_key(&checkout.environment_id, &checkout.member.root);
                 let mode = index.checked_sub(1).and_then(|i| GROUPINGS.get(i)).copied();
                 DeviceSettings::save_grouping_override(&key, mode);
                 self.grouping = DeviceSettings::grouping_overrides();
@@ -963,64 +1054,162 @@ impl ProjectsPanel {
         section("Actions", group(rows, cx)).into_any_element()
     }
 
-    pub(super) fn checkouts_section(
+    /// The no-project Actions section: the scope's environment-wide `defaultProjectScripts`,
+    /// which is what `ProjectActionsSettings` edits when there is no project scope.
+    pub(super) fn scope_actions_section(
         &mut self,
-        entry: &ProjectEntry,
-        editable: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = Tokens::of(cx);
-        let wide = self.wide;
-        let many = entry.members.len() > 1;
-        let mut rows = Vec::new();
-        for (index, member) in entry.members.iter().enumerate() {
-            let key = model::grouping_key(&self.environment_id, &member.root);
-            let own = self.grouping.get(&key).copied();
-            let mut labels = vec![default_label(self.global_grouping)];
-            labels.extend(GROUPINGS.iter().map(|mode| mode.label()));
-            let selected = own
-                .and_then(|mode| GROUPINGS.iter().position(|m| *m == mode))
-                .map_or(0, |i| i + 1);
-            let select = self.pick(
-                MenuKind::Grouping(index),
-                ElementId::from(("project-grouping", index)),
-                "project-grouping-item",
-                labels,
-                selected,
-                224.,
+        let scripts = self.scope_action_scripts(cx);
+        let mixed = self.scope_actions_mixed(cx);
+        let can_write = self.can_edit_actions(cx);
+        let add = xs_button("project-action-add", Variant::Outline, can_write, cx)
+            .debug_selector(|| "project-action-add".to_owned())
+            .child(Icon::new(Icons::Plus).size(px(14.)))
+            .child("Add action")
+            .on_click(cx.listener(|this, _, window, cx| this.open_editor(None, window, cx)));
+        let controls = h_flex()
+            .items_center()
+            .gap_2()
+            .child(add)
+            .into_any_element();
+        let reset = (can_write
+            && self.scope_action_targets(cx).iter().any(|id| {
+                self.config_for(id)
+                    .is_some_and(|config| config.environment_set(Field::Scripts))
+            }))
+        .then(|| {
+            reset_button_labeled(
+                "scope-project-actions-reset",
+                "Reset actions",
+                cx.listener(|this, _, _, cx| {
+                    this.write_scope_scripts(|_| Vec::new(), "Failed to reset actions", cx);
+                }),
                 window,
                 cx,
-            );
-            let mut controls = h_flex().gap_2().items_center().child(select);
-            if many && editable {
-                let target = member.clone();
-                let label: SharedString = format!("Remove checkout {}", member.root).into();
-                controls = controls.child(
-                    button(
-                        ("project-checkout-remove", index),
-                        Variant::Outline,
-                        self.removal.is_none(),
-                        cx,
-                    )
-                    .text_color(theme.destructive)
-                    .child("Remove")
-                    .aria_label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm = Some(vec![target.clone()]);
-                        cx.notify();
-                    })),
-                );
-            }
+            )
+        });
+        let mut rows = vec![
+            marker_row_with(
+                "project-actions",
+                "Actions",
+                "Commands that run in this project's checkout or its worktree, with optional shortcuts.",
+                None,
+                None,
+                controls,
+                reset,
+                self.wide,
+                window,
+                cx,
+            )
+            .into_any_element(),
+        ];
+        if mixed {
             rows.push(
                 row(
-                    self.environment.clone(),
-                    member.root.clone(),
+                    "Different actions across checkouts",
+                    "Narrow the selection above to one checkout to view its list. Adding an action here adds it to every selected checkout.",
                     None,
-                    controls.into_any_element(),
+                    div().into_any_element(),
+                    self.wide,
+                    cx,
+                )
+                .debug_selector(|| "project-actions-mixed".to_owned())
+                .into_any_element(),
+            );
+        } else {
+            if scripts.is_empty() {
+                rows.push(note_row("No actions configured.", false, cx).into_any_element());
+            }
+            for (index, script) in scripts.iter().enumerate() {
+                rows.push(self.script_row(script, index, can_write, cx));
+            }
+        }
+        section("Actions", group(rows, cx))
+            .debug_selector(|| "project-actions-section".to_owned())
+            .into_any_element()
+    }
+
+    pub(super) fn checkouts_section(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let wide = self.wide;
+        let checkouts = self.checkouts(cx);
+        let many = checkouts.len() > 1;
+        let mut grouped: Vec<(String, Vec<(usize, Checkout)>)> = Vec::new();
+        for (index, checkout) in checkouts.into_iter().enumerate() {
+            match grouped
+                .iter_mut()
+                .find(|(environment, _)| *environment == checkout.environment)
+            {
+                Some((_, members)) => members.push((index, checkout)),
+                None => grouped.push((checkout.environment.clone(), vec![(index, checkout)])),
+            }
+        }
+        let multiple_environments = grouped.len() > 1;
+        let mut rows = Vec::new();
+        for (_, members) in grouped {
+            if !multiple_environments {
+                for (index, checkout) in members {
+                    rows.push(self.checkout_row(checkout, index, many, window, cx));
+                }
+                continue;
+            }
+            let (first_index, first) = members[0].clone();
+            let has_multiple = members.len() > 1;
+            let title = div()
+                .debug_selector(|| format!("project-checkout-environment-{first_index}"))
+                .child(first.label.clone());
+            let mut description = v_flex().gap_1();
+            if !first.secondary.is_empty() {
+                description = description.child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .text_color(Tokens::of(cx).muted_foreground)
+                        .child(first.secondary.clone()),
+                );
+            }
+            if !has_multiple {
+                description = description.child(self.checkout_path(&first, first_index, cx));
+            }
+            let control = if has_multiple {
+                div().into_any_element()
+            } else {
+                self.checkout_controls(&first, first_index, many, window, cx)
+            };
+            let mut preview = v_flex().gap_3();
+            if has_multiple {
+                for (index, checkout) in members {
+                    preview = preview.child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(self.checkout_path(&checkout, index, cx)),
+                            )
+                            .child(self.checkout_controls(&checkout, index, many, window, cx)),
+                    );
+                }
+            }
+            rows.push(
+                row_with_preview(
+                    title,
+                    description,
+                    None,
+                    control,
+                    preview.into_any_element(),
                     wide,
                     cx,
                 )
+                .debug_selector(|| format!("project-checkout-row-{first_index}"))
                 .into_any_element(),
             );
         }
@@ -1035,24 +1224,117 @@ impl ProjectsPanel {
         section("Checkouts", group(all, cx)).into_any_element()
     }
 
+    fn checkout_row(
+        &mut self,
+        checkout: Checkout,
+        index: usize,
+        many: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = div()
+            .debug_selector(|| format!("project-checkout-environment-{index}"))
+            .child(checkout.label.clone());
+        let description = v_flex()
+            .gap_1()
+            .when(!checkout.secondary.is_empty(), |stack| {
+                stack.child(div().truncate().child(checkout.secondary.clone()))
+            })
+            .child(self.checkout_path(&checkout, index, cx));
+        let controls = self.checkout_controls(&checkout, index, many, window, cx);
+        row(title, description, None, controls, self.wide, cx)
+            .debug_selector(|| format!("project-checkout-row-{index}"))
+            .into_any_element()
+    }
+
+    fn checkout_path(&self, checkout: &Checkout, index: usize, cx: &App) -> AnyElement {
+        div()
+            .id(("project-checkout-path", index))
+            .debug_selector(|| format!("project-checkout-path-{index}"))
+            .truncate()
+            .text_xs()
+            .line_height(px(18.))
+            .text_color(Tokens::of(cx).muted_foreground)
+            .tooltip(tooltip(checkout.member.root.clone()))
+            .child(checkout.member.root.clone())
+            .into_any_element()
+    }
+
+    fn checkout_controls(
+        &mut self,
+        checkout: &Checkout,
+        index: usize,
+        many: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let key = model::grouping_key(&checkout.environment_id, &checkout.member.root);
+        let own = self.grouping.get(&key).copied();
+        let mut labels = vec![default_label(self.global_grouping)];
+        labels.extend(GROUPINGS.iter().map(|mode| mode.label()));
+        let selected = own
+            .and_then(|mode| GROUPINGS.iter().position(|m| *m == mode))
+            .map_or(0, |i| i + 1);
+        let select = self.pick(
+            MenuKind::Grouping(index),
+            ElementId::from(("project-grouping", index)),
+            "project-grouping-item",
+            labels,
+            selected,
+            224.,
+            window,
+            cx,
+        );
+        let mut controls = h_flex().gap_2().items_center().child(select);
+        if many {
+            let target = checkout.clone();
+            let label: SharedString = format!("Remove checkout {}", checkout.member.root).into();
+            let enabled = self.can_operate(&checkout.environment, cx) && self.removal.is_none();
+            controls = controls.child(
+                button(
+                    ("project-checkout-remove", index),
+                    Variant::Outline,
+                    enabled,
+                    cx,
+                )
+                .debug_selector(|| format!("project-checkout-remove-{index}"))
+                .text_color(theme.destructive)
+                .child("Remove")
+                .aria_label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirm = Some(vec![target.clone()]);
+                    cx.notify();
+                })),
+            );
+        }
+        controls.into_any_element()
+    }
+
     pub(super) fn open_editor(
         &mut self,
         id: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_edit_scripts(cx) {
+        if !self.can_edit_actions(cx) {
             return;
         }
-        let Some(entry) = self.selected_primary(cx).cloned() else {
+        let project = self.scope.read(cx).search().project.is_some();
+        let entry = project
+            .then(|| self.selected_primary(cx).cloned())
+            .flatten();
+        if project && entry.is_none() {
             return;
-        };
+        }
         let form = id
             .as_ref()
             .and_then(|id| {
-                self.effective_scripts(&entry, cx)
-                    .into_iter()
-                    .find(|script| &script.id == id)
+                let scripts = match &entry {
+                    Some(entry) => self.effective_scripts(entry, cx),
+                    None => self.scope_action_scripts(cx),
+                };
+                scripts.into_iter().find(|script| &script.id == id)
             })
             .unwrap_or_else(model::Script::blank);
         self.script_name.update(cx, |state, cx| {
@@ -1096,12 +1378,16 @@ impl ProjectsPanel {
     }
 
     fn save_script(&mut self, cx: &mut Context<Self>) {
-        if !self.can_edit_scripts(cx) {
+        if !self.can_edit_actions(cx) {
             return;
         }
-        let Some(entry) = self.selected_primary(cx).cloned() else {
+        let project = self.scope.read(cx).search().project.is_some();
+        let entry = project
+            .then(|| self.selected_primary(cx).cloned())
+            .flatten();
+        if project && entry.is_none() {
             return;
-        };
+        }
         let name = self.script_name.read(cx).value().trim().to_owned();
         let command = self.script_command.read(cx).value().trim().to_owned();
         let preview = self.script_preview.read(cx).value().trim().to_owned();
@@ -1131,8 +1417,6 @@ impl ProjectsPanel {
             form.id = model::next_script_id(&form.name, &self.all_script_ids());
         }
         let script_id = form.id.clone();
-        let updated = model::saved_scripts(&self.effective_scripts(&entry, cx), form);
-        let value = Value::Array(updated.iter().map(model::Script::encode).collect());
         let writes = if writes_key {
             let next = (!key.is_empty()).then_some(key.as_str());
             self.shortcut_writes(&script_id, next, false)
@@ -1141,41 +1425,72 @@ impl ProjectsPanel {
         };
         self._keys = None;
         self.editor = None;
-        if let Some(token) = self.write_settings(
-            &entry,
-            vec![(Field::Scripts, Some(value))],
-            "Failed to save action",
-            cx,
-        ) && !writes.is_empty()
+        let token = match &entry {
+            Some(entry) => {
+                let current = self.effective_scripts(entry, cx);
+                let value = Value::Array(
+                    model::saved_scripts(&current, form)
+                        .iter()
+                        .map(model::Script::encode)
+                        .collect(),
+                );
+                self.write_settings(
+                    entry,
+                    vec![(Field::Scripts, Some(value))],
+                    "Failed to save action",
+                    cx,
+                )
+            }
+            None => self.write_scope_scripts(
+                |current| model::saved_scripts(current, form.clone()),
+                "Failed to save action",
+                cx,
+            ),
+        };
+        if let Some(token) = token
+            && !writes.is_empty()
         {
             self.follow.insert(token, writes);
         }
     }
 
     fn delete_confirmed(&mut self, cx: &mut Context<Self>) {
-        if !self.can_edit_scripts(cx) {
+        if !self.can_edit_actions(cx) {
             return;
         }
         let Some((id, _)) = self.delete_script.take() else {
             return;
         };
-        let Some(entry) = self.selected_primary(cx).cloned() else {
+        let project = self.scope.read(cx).search().project.is_some();
+        let entry = project
+            .then(|| self.selected_primary(cx).cloned())
+            .flatten();
+        if project && entry.is_none() {
             return;
+        }
+        let remove = |current: &[model::Script]| {
+            current
+                .iter()
+                .filter(|script| script.id != id)
+                .cloned()
+                .collect::<Vec<_>>()
         };
-        let remaining: Vec<Value> = self
-            .effective_scripts(&entry, cx)
-            .iter()
-            .filter(|script| script.id != id)
-            .map(model::Script::encode)
-            .collect();
         self._keys = None;
         self.editor = None;
-        if let Some(token) = self.write_settings(
-            &entry,
-            vec![(Field::Scripts, Some(Value::Array(remaining)))],
-            "Failed to delete action",
-            cx,
-        ) {
+        let token = match &entry {
+            Some(entry) => {
+                let remaining = remove(&self.effective_scripts(entry, cx));
+                let changes = vec![(
+                    Field::Scripts,
+                    Some(Value::Array(
+                        remaining.iter().map(model::Script::encode).collect(),
+                    )),
+                )];
+                self.write_settings(entry, changes, "Failed to delete action", cx)
+            }
+            None => self.write_scope_scripts(remove, "Failed to delete action", cx),
+        };
+        if let Some(token) = token {
             let retained = self.all_script_ids().contains(&id);
             let writes = self.shortcut_writes(&id, None, retained);
             if !writes.is_empty() {
@@ -1407,6 +1722,7 @@ impl ProjectsPanel {
         let cancel = view.clone();
         footer.push(
             button("project-action-cancel", Variant::Outline, true, cx)
+                .debug_selector(|| "project-action-cancel".to_owned())
                 .child("Cancel")
                 .on_click(move |_, _, cx| {
                     cancel.update(cx, |this, cx| {
@@ -1418,6 +1734,7 @@ impl ProjectsPanel {
         );
         footer.push(
             button("project-action-save", Variant::Primary, true, cx)
+                .debug_selector(|| "project-action-save".to_owned())
                 .child(if editing.is_some() {
                     "Save changes"
                 } else {

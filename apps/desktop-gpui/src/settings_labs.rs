@@ -739,13 +739,27 @@ pub(crate) fn environment_secondary(environment: &Environment, all: &[Environmen
     environment.address.clone()
 }
 
+/// `settingsScopeEnvironmentLabels`: the label, and the text that tells two environments with
+/// the same label apart.
+pub struct EnvironmentLabels {
+    pub primary: String,
+    pub secondary: String,
+}
+
+pub fn environment_labels(environment: &Environment, all: &[Environment]) -> EnvironmentLabels {
+    EnvironmentLabels {
+        primary: environment.label.clone(),
+        secondary: environment_secondary(environment, all),
+    }
+}
+
 /// `settingsScopeEnvironmentLabel`: `label · secondary` when the label is shared.
 pub fn environment_label(environment: &Environment, all: &[Environment]) -> String {
-    let secondary = environment_secondary(environment, all);
-    if secondary.is_empty() {
-        environment.label.clone()
+    let labels = environment_labels(environment, all);
+    if labels.secondary.is_empty() {
+        labels.primary
     } else {
-        format!("{} · {secondary}", environment.label)
+        format!("{} · {}", labels.primary, labels.secondary)
     }
 }
 

@@ -74,7 +74,7 @@ struct Editor {
 
 /// Members still to remove, one `project.delete` at a time as the web does.
 struct Removal {
-    queue: VecDeque<Member>,
+    queue: VecDeque<Checkout>,
     current: Option<(u64, String)>,
     whole_group: bool,
 }
@@ -92,6 +92,19 @@ struct ProjectFileRead {
 struct ScopeTarget {
     environment_id: String,
     entry: ProjectEntry,
+}
+
+/// One checkout of the selected project, with the environment that owns it. The web's
+/// `SidebarProjectGroupMember` carries the same pairing.
+#[derive(Clone, Debug)]
+pub(super) struct Checkout {
+    /// The scope bar's environment id (`primary` for the attached one).
+    pub environment: String,
+    /// The environment id a grouping override is stored under.
+    pub environment_id: String,
+    pub label: String,
+    pub secondary: String,
+    pub member: Member,
 }
 
 /// A settings write in flight, with the environment it went to and what to put back.
@@ -153,8 +166,8 @@ pub struct ProjectsPanel {
     pending: HashMap<u64, &'static str>,
     removal: Option<Removal>,
     error: Option<String>,
-    /// The members the removal confirmation asks about.
-    confirm: Option<Vec<Member>>,
+    /// The checkouts the removal confirmation asks about.
+    confirm: Option<Vec<Checkout>>,
     project_file: Option<ProjectFileRead>,
     _subscriptions: Vec<Subscription>,
 }
@@ -403,6 +416,95 @@ impl ProjectsPanel {
             .collect()
     }
 
+    /// The environments the scope selects, whether it is a project, one environment, all of
+    /// them, or unavailable.
+    pub(super) fn scope_environment_ids(&self, cx: &App) -> Vec<String> {
+        let scope = self.scope.read(cx);
+        match crate::settings_labs::resolve(scope.search(), scope.data()) {
+            crate::settings_labs::Scope::All => scope
+                .data()
+                .environments
+                .iter()
+                .map(|environment| environment.id.clone())
+                .collect(),
+            crate::settings_labs::Scope::Environment(id) => vec![id],
+            crate::settings_labs::Scope::Project(ids) => ids,
+            crate::settings_labs::Scope::Unavailable(_) => Vec::new(),
+        }
+    }
+
+    /// Every checkout the scope selects, grouped by environment in scope order. The detail's
+    /// `entry` is only one environment's copy of the group; the web renders all of them.
+    pub(super) fn checkouts(&self, cx: &App) -> Vec<Checkout> {
+        let targets = self.scope_targets(cx);
+        let data = self.scope.read(cx).data();
+        targets
+            .into_iter()
+            .flat_map(|target| {
+                let labels = data
+                    .environments
+                    .iter()
+                    .find(|environment| environment.id == target.environment_id)
+                    .map(|environment| {
+                        crate::settings_labs::environment_labels(environment, &data.environments)
+                    })
+                    .unwrap_or_else(|| crate::settings_labs::EnvironmentLabels {
+                        primary: "Environment".to_owned(),
+                        secondary: target.environment_id.clone(),
+                    });
+                let environment_id = if target.environment_id == "primary" {
+                    self.environment_id.clone()
+                } else {
+                    target.environment_id.clone()
+                };
+                target
+                    .entry
+                    .members
+                    .into_iter()
+                    .map(move |member| Checkout {
+                        environment: target.environment_id.clone(),
+                        environment_id: environment_id.clone(),
+                        label: labels.primary.clone(),
+                        secondary: labels.secondary.clone(),
+                        member,
+                    })
+            })
+            .collect()
+    }
+
+    pub(super) fn can_operate(&self, environment_id: &str, cx: &App) -> bool {
+        self.environment(environment_id, cx)
+            .is_some_and(|environment| {
+                environment.connected
+                    && environment
+                        .permission
+                        .grants(crate::permissions::ScopeRequirement::OrchestrationOperate)
+            })
+    }
+
+    /// `canEditGroup`: every checkout in the current scope must allow project writes.
+    pub(super) fn can_edit_group(&self, cx: &App) -> bool {
+        let checkouts = self.checkouts(cx);
+        !checkouts.is_empty()
+            && checkouts
+                .iter()
+                .all(|checkout| self.can_operate(&checkout.environment, cx))
+    }
+
+    /// The web's project permission note: the shared-checkout copy for a multi-checkout group,
+    /// the single-checkout copy otherwise.
+    pub(super) fn permission_note(&self, cx: &App) -> Option<&'static str> {
+        let checkouts = self.checkouts(cx);
+        if checkouts.is_empty() || self.can_edit_group(cx) {
+            return None;
+        }
+        Some(if checkouts.len() > 1 {
+            "Shared settings require permission to change every checkout in this group."
+        } else {
+            "This connection cannot change this project."
+        })
+    }
+
     /// The scope's targets that are connected and have their settings loaded, the web's
     /// `targets`. An offline or still-loading environment is not in this list.
     fn configured_targets(&self, cx: &App) -> Vec<ScopeTarget> {
@@ -457,18 +559,26 @@ impl ProjectsPanel {
         }
         self.saves
             .retain(|_, save| save.environment_id == "primary" || can_read(&save.environment_id));
-        for target in self.scope_targets(cx) {
-            if target.environment_id == "primary"
-                || self.configs.contains_key(&target.environment_id)
-                || self.config_attempted.contains(&target.environment_id)
+        let scoped_environments = if scope.search().project.is_some() {
+            self.scope_targets(cx)
+                .into_iter()
+                .map(|target| target.environment_id)
+                .collect()
+        } else {
+            self.scope_environment_ids(cx)
+        };
+        for environment_id in scoped_environments {
+            if environment_id == "primary"
+                || self.configs.contains_key(&environment_id)
+                || self.config_attempted.contains(&environment_id)
                 || self
                     .config_requests
                     .values()
-                    .any(|id| id == &target.environment_id)
+                    .any(|id| id == &environment_id)
             {
                 continue;
             }
-            let Some(environment) = self.environment(&target.environment_id, cx) else {
+            let Some(environment) = self.environment(&environment_id, cx) else {
                 continue;
             };
             if !Self::can_read_config(&environment) {
@@ -596,19 +706,31 @@ impl ProjectsPanel {
     }
 
     fn send(&mut self, project_id: &str, payload: Value, failure: &str) -> Option<u64> {
+        self.send_to("primary", project_id, payload, failure)
+    }
+
+    fn send_to(
+        &mut self,
+        environment_id: &str,
+        project_id: &str,
+        payload: Value,
+        failure: &str,
+    ) -> Option<u64> {
         let token = model::next_token();
         let action = Action::Call {
             token,
             call: Call::ProjectsMutate,
             payload,
         };
-        match self.actions.try_send(action) {
-            Ok(()) => Some(token),
-            Err(_) => {
-                self.error = Some(format!("{failure}: could not send the request"));
-                eprintln!("[projects] could not send the update for {project_id}");
-                None
-            }
+        let sent = self
+            .sender_for(environment_id)
+            .is_some_and(|sender| sender.try_send(action).is_ok());
+        if sent {
+            Some(token)
+        } else {
+            self.error = Some(format!("{failure}: could not send the request"));
+            eprintln!("[projects] could not send the update for {project_id} on {environment_id}");
+            None
         }
     }
 
@@ -620,11 +742,13 @@ impl ProjectsPanel {
         failure: &'static str,
         cx: &mut Context<Self>,
     ) {
-        if !self.selected_primary(cx).is_some_and(|entry| {
-            members
-                .iter()
-                .all(|member| entry.member_ids.contains(&member.id))
-        }) {
+        if !self.can_edit_group(cx)
+            || !self.selected_primary(cx).is_some_and(|entry| {
+                members
+                    .iter()
+                    .all(|member| entry.member_ids.contains(&member.id))
+            })
+        {
             return;
         }
         self.error = None;
@@ -763,7 +887,7 @@ impl ProjectsPanel {
         let Some(removal) = self.removal.as_mut() else {
             return;
         };
-        let Some(member) = removal.queue.pop_front() else {
+        let Some(checkout) = removal.queue.pop_front() else {
             let whole_group = removal.whole_group;
             self.removal = None;
             if whole_group {
@@ -772,9 +896,17 @@ impl ProjectsPanel {
             }
             return;
         };
+        let member = checkout.member;
         let payload = model::delete_payload(&member.id, command_id());
         let failure = format!("Failed to remove \"{}\"", member.title);
-        match self.send(&member.id, payload, &failure) {
+        if !self.can_operate(&checkout.environment, cx) {
+            self.removal = None;
+            self.error = Some(format!(
+                "{failure}: this connection cannot change the checkout"
+            ));
+            return;
+        }
+        match self.send_to(&checkout.environment, &member.id, payload, &failure) {
             Some(token) => {
                 if let Some(removal) = self.removal.as_mut() {
                     removal.current = Some((token, member.title));
@@ -846,16 +978,14 @@ impl ProjectsPanel {
 
     /// Removes the confirmed members, `removeMembers`: one `project.delete` with `force` each.
     fn remove(&mut self, cx: &mut Context<Self>) {
-        let Some(members) = self.confirm.take() else {
+        let Some(checkouts) = self.confirm.take() else {
             return;
         };
-        let Some(entry) = self.selected_primary(cx).cloned() else {
-            return;
-        };
+        let whole_group = checkouts.len() == self.checkouts(cx).len();
         self.error = None;
         self.removal = Some(Removal {
-            whole_group: members.len() == entry.members.len(),
-            queue: members.into(),
+            whole_group,
+            queue: checkouts.into(),
             current: None,
         });
         self.next_removal(cx);
@@ -938,6 +1068,7 @@ impl ProjectsPanel {
         };
         h_flex()
             .id(("settings-project-row", index))
+            .debug_selector(|| format!("settings-project-row-{index}"))
             .relative()
             .track_focus(&focus)
             .items_center()
@@ -1043,7 +1174,18 @@ impl ProjectsPanel {
         let name_field = div()
             .w(px(256.))
             .child(sm_field(&self.name, false, false, !editable, window, cx));
-        let mut rows = vec![
+        let mut rows = Vec::new();
+        if let Some(text) = self.permission_note(cx) {
+            rows.push(
+                div()
+                    .px_4()
+                    .py_2()
+                    .child(note(text, cx))
+                    .debug_selector(|| "project-permission-note".to_owned())
+                    .into_any_element(),
+            );
+        }
+        rows.push(
             row(
                 "Name",
                 "The shared name for this project group in the sidebar and thread lists.",
@@ -1053,7 +1195,7 @@ impl ProjectsPanel {
                 cx,
             )
             .into_any_element(),
-        ];
+        );
 
         if let Some(member) = single.clone() {
             let change = button("project-location-change", Variant::Outline, editable, cx)
@@ -1182,13 +1324,6 @@ impl ProjectsPanel {
 
         let mut page = v_flex().gap_8();
         page = page.child(Self::callout(INFO, cx));
-        if !editable && !self.can_import_scripts(cx) {
-            page = page.child(
-                div()
-                    .px_4()
-                    .child(note("This connection cannot change this project.", cx)),
-            );
-        }
         if let Some(error) = self.error.clone() {
             page = page.child(div().px_4().child(problem(error, cx)));
         }
@@ -1196,10 +1331,11 @@ impl ProjectsPanel {
 
         page = page.child(self.new_threads(&entry, editable, window, cx));
         page = page.child(self.actions_section(&entry, window, cx));
-        page = page.child(self.checkouts_section(&entry, editable, window, cx));
+        page = page.child(self.checkouts_section(window, cx));
 
         if editable {
-            let danger = model::danger(false, members.len());
+            let danger_checkouts = self.checkouts(cx);
+            let danger = model::danger(false, danger_checkouts.len());
             let remove = button(
                 "project-remove",
                 Variant::Outline,
@@ -1210,9 +1346,8 @@ impl ProjectsPanel {
             .child(Icon::new(Icons::Trash).size(px(14.)))
             .child(danger.button)
             .on_click(cx.listener({
-                let members = members.clone();
                 move |this, _, _, cx| {
-                    this.confirm = Some(members.clone());
+                    this.confirm = Some(danger_checkouts.clone());
                     cx.notify();
                 }
             }));
@@ -1241,21 +1376,26 @@ impl ProjectsPanel {
         &self,
         view: Entity<Self>,
         entry: &ProjectEntry,
-        targets: &[Member],
+        targets: &[Checkout],
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
+        let members: Vec<Member> = targets
+            .iter()
+            .map(|checkout| checkout.member.clone())
+            .collect();
         let threads = self
             .thread_projects
             .iter()
-            .filter(|id| targets.iter().any(|m| &m.id == *id))
+            .filter(|id| members.iter().any(|m| &m.id == *id))
             .count();
+        let environment = (targets.len() == 1).then(|| targets[0].label.as_str());
         let message = model::confirmation(
-            targets,
-            entry.members.len(),
+            &members,
+            self.checkouts(cx).len(),
             false,
             &entry.title,
-            Some(self.environment.as_str()),
+            environment,
             threads,
         );
         let (go, dismiss) = (view.clone(), view);
@@ -1281,7 +1421,7 @@ impl ProjectsPanel {
             return Some(view);
         }
         let targets = self.confirm.clone()?;
-        let Some(entry) = self.selected_primary(cx).cloned() else {
+        let Some(entry) = self.selected(cx).cloned() else {
             self.confirm = None;
             return None;
         };
@@ -1304,16 +1444,22 @@ impl Render for ProjectsPanel {
                 .map(|(index, entry)| self.list_row(entry, index, window, cx))
                 .collect();
             let body = group(rows, cx).into_any_element();
-            return v_flex()
-                .gap_4()
+            let actions = self.scope_actions_section(window, cx);
+            let notice = v_flex()
+                .gap_3()
                 .child(
                     div()
                         .px_4()
                         .text_size(px(14.))
                         .text_color(theme.muted_foreground)
+                        .debug_selector(|| "project-scope-notice".to_owned())
                         .child(CHOOSE),
                 )
-                .child(body)
+                .child(body);
+            return v_flex()
+                .gap_6()
+                .child(actions)
+                .child(notice)
                 .into_any_element();
         }
         let Some(entry) = self.selected(cx).cloned() else {
@@ -1324,9 +1470,10 @@ impl Render for ProjectsPanel {
                 .into_any_element();
         };
         self.read_project_file(&entry, cx);
-        let editable = self
-            .selected_primary(cx)
-            .is_some_and(|entry| !entry.members.is_empty());
+        let editable = self.can_edit_group(cx)
+            && self
+                .selected_primary(cx)
+                .is_some_and(|entry| !entry.members.is_empty());
         self.detail(entry, editable, window, cx)
     }
 }
@@ -1385,6 +1532,23 @@ mod tests {
     use gpui::{Entity, Modifiers};
     use serde_json::json;
     use std::collections::HashMap;
+
+    struct Host(Entity<ProjectsPanel>);
+
+    impl gpui::Render for Host {
+        fn render(
+            &mut self,
+            window: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let overlay = self.0.update(cx, |panel, cx| panel.overlay(window, cx));
+            gpui::div()
+                .relative()
+                .size_full()
+                .child(self.0.clone())
+                .children(overlay)
+        }
+    }
 
     const TARGET_ID: &str = "p-target";
     const OTHER_ID: &str = "p-other";
@@ -1546,10 +1710,11 @@ mod tests {
         let (actions, primary_calls) = async_channel::unbounded();
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(environment_id, Some(linked_actions));
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (host, cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| ScopeBar::new(window, cx));
-            ProjectsPanel::new(actions.clone(), scope, window, cx)
+            Host(cx.new(|cx| ProjectsPanel::new(actions.clone(), scope, window, cx)))
         });
+        let panel = cx.update(|_, cx| host.read(cx).0.clone());
         cx.update(|_, cx| {
             configure_linked_panel(
                 &panel,
@@ -1682,10 +1847,11 @@ mod tests {
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (host, cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| ScopeBar::new(window, cx));
-            ProjectsPanel::new(actions.clone(), scope, window, cx)
+            Host(cx.new(|cx| ProjectsPanel::new(actions.clone(), scope, window, cx)))
         });
+        let panel = cx.update(|_, cx| host.read(cx).0.clone());
         let entry = entry();
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -2328,6 +2494,314 @@ mod tests {
             !read.invalid && read.scripts.is_empty()
         }));
         assert!(cx.debug_bounds("project-t3-invalid").is_none());
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    fn set_search(
+        panel: &Entity<ProjectsPanel>,
+        cx: &mut gpui::VisualTestContext,
+        search: ScopeSearch,
+    ) {
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| scope.set_search_for_test(search, cx));
+        });
+    }
+
+    fn expect_project_mutate(calls: &async_channel::Receiver<Action>) -> Value {
+        loop {
+            match calls.try_recv() {
+                Ok(Action::Call {
+                    call: Call::ProjectsMutate,
+                    payload,
+                    ..
+                }) => return payload,
+                Ok(_) => {}
+                Err(_) => panic!("no project mutation"),
+            }
+        }
+    }
+
+    fn has_project_mutate(calls: &async_channel::Receiver<Action>) -> bool {
+        let mut found = false;
+        while let Ok(action) = calls.try_recv() {
+            found |= matches!(
+                action,
+                Action::Call {
+                    call: Call::ProjectsMutate,
+                    ..
+                }
+            );
+        }
+        found
+    }
+
+    #[gpui::test]
+    fn no_project_shows_actions_and_still_selects_a_project(cx: &mut gpui::TestAppContext) {
+        let (panel, _calls, cx) = panel(cx);
+        set_search(&panel, cx, ScopeSearch::default());
+        draw(cx);
+
+        assert!(cx.debug_bounds("project-actions-section").is_some());
+        assert!(cx.debug_bounds("project-scope-notice").is_some());
+        assert!(cx.debug_bounds("project-action-add").is_some());
+        assert!(cx.debug_bounds("settings-project-row-0").is_some());
+
+        click(cx, "settings-project-row-0");
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).scope.read(cx).search().project.clone()),
+            Some("repo".to_owned())
+        );
+    }
+
+    #[gpui::test]
+    fn no_project_actions_write_the_environment_default(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = panel(cx);
+        set_search(&panel, cx, ScopeSearch::default());
+        draw(cx);
+        while calls.try_recv().is_ok() {}
+        assert!(cx.update(|_, cx| panel.read(cx).scope.read(cx).search().project.is_none()));
+        click(cx, "project-action-add");
+        assert!(cx.update(|_, cx| panel.read(cx).editor.is_some()));
+        assert!(cx.update(|_, cx| panel.read(cx).scope.read(cx).search().project.is_none()));
+
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .script_name
+                    .update(cx, |state, cx| state.set_value("Deploy", window, cx));
+                panel
+                    .script_command
+                    .update(cx, |state, cx| state.set_value("make deploy", window, cx));
+            });
+        });
+        click(cx, "project-action-save");
+        assert!(cx.update(|_, cx| panel.read(cx).scope.read(cx).search().project.is_none()));
+
+        let (_, payload) = expect_call(&calls, Call::UpdateSettings);
+        let scripts = payload["patch"]["defaultProjectScripts"]
+            .as_array()
+            .expect("environment scripts");
+        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts[0]["name"], "Deploy");
+        assert_eq!(scripts[0]["command"], "make deploy");
+        assert!(payload["patch"].get("projectSettingsOverrides").is_none());
+    }
+
+    #[gpui::test]
+    fn no_project_actions_preserve_each_environments_defaults(cx: &mut gpui::TestAppContext) {
+        let environment_id = "linked-scope-actions";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read", "settings:write"]),
+            true,
+        );
+        set_search(&panel, cx, ScopeSearch::default());
+        draw(cx);
+
+        click(cx, "project-action-add");
+        assert!(cx.update(|_, cx| panel.read(cx).editor.is_none()));
+        assert!(primary_calls.try_recv().is_err());
+
+        let (token, payload) = expect_call(&linked_calls, Call::GetConfig);
+        assert_eq!(payload, json!({}));
+        let mut settings = linked_config_json();
+        settings["defaultProjectScripts"] = json!([{
+            "id": "linked-default",
+            "name": "Linked default",
+            "command": "make linked",
+            "icon": "build",
+            "runOnWorktreeCreate": false
+        }]);
+        answer(&panel, cx, token, json!({"settings": settings}));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.config.apply(
+                    &[(
+                        Field::Scripts,
+                        Some(json!([{
+                            "id": "primary-default",
+                            "name": "Primary default",
+                            "command": "make primary",
+                            "icon": "build",
+                            "runOnWorktreeCreate": false
+                        }])),
+                    )],
+                    None,
+                );
+            });
+        });
+        draw(cx);
+
+        assert!(cx.debug_bounds("project-actions-mixed").is_some());
+        click(cx, "project-action-add");
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .script_name
+                    .update(cx, |state, cx| state.set_value("Deploy", window, cx));
+                panel
+                    .script_command
+                    .update(cx, |state, cx| state.set_value("make deploy", window, cx));
+            });
+        });
+        click(cx, "project-action-save");
+        for (calls, sibling) in [
+            (&primary_calls, "primary-default"),
+            (&linked_calls, "linked-default"),
+        ] {
+            let (_, payload) = expect_call(calls, Call::UpdateSettings);
+            let scripts = payload["patch"]["defaultProjectScripts"]
+                .as_array()
+                .unwrap();
+            assert_eq!(scripts.len(), 2);
+            assert_eq!(scripts[0]["id"], sibling);
+            assert_eq!(scripts[1]["id"], "deploy");
+        }
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn shared_settings_note_follows_every_checkouts_write_access(cx: &mut gpui::TestAppContext) {
+        let environment_id = "linked-permission";
+        let (panel, _primary_calls, _linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read", "settings:write"]),
+            true,
+        );
+        set_search(
+            &panel,
+            cx,
+            ScopeSearch {
+                project: Some("repo".to_owned()),
+                machine: None,
+            },
+        );
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission(
+                    "primary",
+                    grants(&[
+                        "orchestration:read",
+                        "orchestration:operate",
+                        "settings:write",
+                    ]),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).permission_note(cx)),
+            Some("Shared settings require permission to change every checkout in this group.")
+        );
+        assert!(cx.debug_bounds("project-permission-note").is_some());
+
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission(
+                    environment_id,
+                    grants(&[
+                        "orchestration:read",
+                        "orchestration:operate",
+                        "settings:write",
+                    ]),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| panel.read(cx).permission_note(cx)), None);
+        assert!(cx.debug_bounds("project-permission-note").is_none());
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn checkout_rows_use_their_environment_and_keep_grouping_and_removal(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let environment_id = "linked-checkouts";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&[
+                "orchestration:read",
+                "orchestration:operate",
+                "settings:write",
+            ]),
+            true,
+        );
+        set_search(
+            &panel,
+            cx,
+            ScopeSearch {
+                project: Some("repo".to_owned()),
+                machine: Some(environment_id.to_owned()),
+            },
+        );
+        draw(cx);
+
+        let checkouts = cx.update(|_, cx| panel.read(cx).checkouts(cx));
+        assert_eq!(checkouts.len(), 2);
+        assert!(
+            checkouts
+                .iter()
+                .all(|checkout| checkout.environment == environment_id
+                    && checkout.environment_id == environment_id
+                    && checkout.label == "Linked")
+        );
+        assert_eq!(checkouts[0].member.root, "/srv/repo");
+        assert_eq!(checkouts[1].member.root, "/srv/other");
+        assert!(cx.debug_bounds("project-checkout-environment-0").is_some());
+        assert!(cx.debug_bounds("project-checkout-path-0").is_some());
+        assert!(cx.debug_bounds("project-checkout-path-1").is_some());
+        assert!(cx.debug_bounds("project-checkout-remove-0").is_some());
+        assert!(cx.debug_bounds("project-checkout-remove-1").is_some());
+
+        set_search(
+            &panel,
+            cx,
+            ScopeSearch {
+                project: Some("repo".to_owned()),
+                machine: None,
+            },
+        );
+        draw(cx);
+        let checkouts = cx.update(|_, cx| panel.read(cx).checkouts(cx));
+        assert_eq!(checkouts.len(), 4);
+        assert_eq!(
+            checkouts
+                .iter()
+                .map(|checkout| checkout.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Primary", "Primary", "Linked", "Linked"]
+        );
+        assert!(cx.debug_bounds("project-checkout-path-2").is_some());
+        assert!(cx.debug_bounds("project-checkout-path-3").is_some());
+        assert!(cx.update(|_, cx| panel.read(cx).selected(cx).is_some()));
+        assert!(cx.update(|_, cx| panel.read(cx).can_operate(environment_id, cx)));
+
+        let linked = checkouts
+            .iter()
+            .find(|checkout| checkout.environment == environment_id)
+            .cloned()
+            .expect("linked checkout");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.confirm = Some(vec![linked]);
+                panel.remove(cx);
+            });
+        });
+        let payload = expect_project_mutate(&linked_calls);
+        assert_eq!(payload["projectId"], LINKED_TARGET_ID);
+        assert!(!has_project_mutate(&primary_calls));
         crate::environments::set_sender_for_test(environment_id, None);
     }
 }
