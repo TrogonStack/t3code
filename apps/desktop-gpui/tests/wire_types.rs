@@ -14,6 +14,7 @@ const METHODS: &[&str] = &[
     "orchestration.subscribeShell",
     "orchestration.subscribeThread",
     "projects.mutate",
+    "server.checkOtlpEndpoint",
 ];
 
 /// Properties typify cannot represent, kept as `serde_json::Value`: (definition, property).
@@ -113,7 +114,9 @@ fn subset() -> Value {
         })
         .collect();
     for name in untyped {
-        definitions.entry(name).or_insert_with(|| serde_json::json!({}));
+        definitions
+            .entry(name)
+            .or_insert_with(|| serde_json::json!({}));
     }
     serde_json::json!({
         "$schema": "http://json-schema.org/draft-07/schema#",

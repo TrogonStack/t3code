@@ -15,14 +15,14 @@ use crate::rpc::{
     McpGatewaySignInCompleteInput, McpGatewaySignInStart, McpGatewaySignOut,
     OrchestrationDispatchCommand, OrchestrationLaunchThread, PING_FRAME, PreviewClearProfile,
     ProjectsMutate, ProviderConsumeResetCredit, ReviewGetDiffPreview, SandboxesCreate,
-    SandboxesList, ServerAcceptAcpRegistryUrlAuth, ServerCheckSecretSource,
-    ServerDiscoverSourceControl, ServerGetConfig, ServerGetResourceTelemetryHistory,
-    ServerGetUsageSummary, ServerListOnePasswordAccounts, ServerListTextGeneratorModels,
-    ServerRefreshProviders, ServerRefreshUsageRates, ServerRetryResourceTelemetry,
-    ServerSignalProcess, ServerUpdateProvider, ServerUpdateSettings, Session, ShellOpenInEditor,
-    SubscribeResourceTelemetry, SubscribeShell, SubscribeThread, SubscribeVcsStatus,
-    TerminalAttach, TerminalClose, TerminalResize, TerminalWrite, ToolsAgentMcpServers,
-    VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus, VcsSwitchRef,
+    SandboxesList, ServerAcceptAcpRegistryUrlAuth, ServerCheckOtlpEndpoint,
+    ServerCheckSecretSource, ServerDiscoverSourceControl, ServerGetConfig,
+    ServerGetResourceTelemetryHistory, ServerGetUsageSummary, ServerListOnePasswordAccounts,
+    ServerListTextGeneratorModels, ServerRefreshProviders, ServerRefreshUsageRates,
+    ServerRetryResourceTelemetry, ServerSignalProcess, ServerUpdateProvider, ServerUpdateSettings,
+    Session, ShellOpenInEditor, SubscribeResourceTelemetry, SubscribeShell, SubscribeThread,
+    SubscribeVcsStatus, TerminalAttach, TerminalClose, TerminalResize, TerminalWrite,
+    ToolsAgentMcpServers, VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus, VcsSwitchRef,
 };
 use crate::rpc::{
     ProjectCloneStart, ProjectsListIgnoredFiles, ProjectsMutateJson, ProjectsReadFile,
@@ -173,6 +173,7 @@ pub enum Call {
     LaunchThread,
     DispatchCommand,
     UpdateSettings,
+    CheckOtlpEndpoint,
     McpGatewayServers,
     McpGatewaySignInStart,
     McpGatewaySignOut,
@@ -303,6 +304,7 @@ impl Call {
             Self::DeviceList => "load the devices",
             Self::DeviceConfigure => "update the device settings",
             Self::DeviceTestHost => "test the connection",
+            Self::CheckOtlpEndpoint => "test the OTLP endpoint",
             Self::DeviceEasAccount => "check the Expo account",
             Self::DiscoverSourceControl => "scan the server environment",
             Self::CheckSecretSource => "check the secret",
@@ -363,6 +365,11 @@ impl Call {
             Self::LaunchThread => session.request::<OrchestrationLaunchThread>(payload),
             Self::DispatchCommand => session.request::<OrchestrationDispatchCommand>(payload),
             Self::UpdateSettings => session.request::<ServerUpdateSettings>(payload),
+            Self::CheckOtlpEndpoint => {
+                let payload =
+                    serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
+                session.request::<ServerCheckOtlpEndpoint>(&payload)
+            }
             Self::McpGatewayServers => session.request::<McpGatewayServers>(payload),
             Self::McpGatewaySignInStart => {
                 let payload: McpGatewayServerInput =

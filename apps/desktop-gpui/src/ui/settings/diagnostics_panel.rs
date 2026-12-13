@@ -10,6 +10,7 @@ use super::components::{group, note_row, section, section_with_action};
 use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
 use super::devices_panel::widgets::{Variant, icon_button, warning, xs_button};
 use super::scope_pickers::ScopeBar;
+use super::telemetry_export_panel::TelemetryExportPanel;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
@@ -100,14 +101,22 @@ pub(super) struct DiagnosticsPanel {
     pending_signal_confirmation: Option<PendingSignal>,
     signal_request: Option<SignalRequest>,
     expanded: HashSet<String>,
+    telemetry_export: Entity<TelemetryExportPanel>,
     _subscription: Subscription,
 }
 
 impl EventEmitter<Notice> for DiagnosticsPanel {}
 
 impl DiagnosticsPanel {
-    pub fn new(actions: ActionSender, scope: Entity<ScopeBar>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        actions: ActionSender,
+        scope: Entity<ScopeBar>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscription = cx.observe(&scope, |this, _, cx| this.scope_changed(cx));
+        let telemetry_export =
+            cx.new(|cx| TelemetryExportPanel::new(actions.clone(), scope.clone(), window, cx));
         Self {
             actions,
             scope,
@@ -134,6 +143,7 @@ impl DiagnosticsPanel {
             pending_signal_confirmation: None,
             signal_request: None,
             expanded: HashSet::new(),
+            telemetry_export,
             _subscription: subscription,
         }
     }
@@ -158,7 +168,19 @@ impl DiagnosticsPanel {
             self.signal_request = None;
             self.pending_signal_confirmation = None;
         }
+        self.telemetry_export
+            .update(cx, |panel, cx| panel.set_active(active, cx));
         cx.notify();
+    }
+
+    pub fn on_telemetry_export_call(
+        &mut self,
+        token: u64,
+        event: CallEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.telemetry_export
+            .update(cx, |panel, cx| panel.on_call(token, event, cx));
     }
 
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
@@ -2101,6 +2123,7 @@ impl Render for DiagnosticsPanel {
             .w_full()
             .gap_8()
             .children(self.diagnostic_sections(cx))
+            .child(self.telemetry_export.clone())
             .into_any_element()
     }
 }
@@ -2524,7 +2547,7 @@ mod tests {
                 bar.set_search_for_test(search, cx);
                 bar
             });
-            DiagnosticsPanel::new(actions.clone(), scope, cx)
+            DiagnosticsPanel::new(actions.clone(), scope, window, cx)
         });
         (panel, calls, cx)
     }
@@ -2547,7 +2570,7 @@ mod tests {
                 bar.set_search_for_test(search, cx);
                 bar
             });
-            let panel = cx.new(|cx| DiagnosticsPanel::new(actions.clone(), scope, cx));
+            let panel = cx.new(|cx| DiagnosticsPanel::new(actions.clone(), scope, window, cx));
             Host { panel }
         });
         let panel = cx.update(|_, cx| host.read(cx).panel.clone());
