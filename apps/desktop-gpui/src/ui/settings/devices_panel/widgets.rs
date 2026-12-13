@@ -185,7 +185,11 @@ pub(in crate::ui::settings) fn field(
 }
 
 /// `label.block.space-y-1.5.text-sm`.
-pub(in crate::ui::settings) fn labeled(title: &'static str, body: impl IntoElement) -> gpui::Div {
+pub(in crate::ui::settings) fn labeled(
+    title: impl Into<String>,
+    body: impl IntoElement,
+) -> gpui::Div {
+    let title = title.into();
     v_flex()
         .gap(px(6.))
         .text_size(px(14.))

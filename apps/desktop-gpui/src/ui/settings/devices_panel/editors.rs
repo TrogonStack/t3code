@@ -18,6 +18,7 @@ use crate::status::CallEvent;
 use gpui::{ElementId, Subscription};
 use gpui_component::input::{InputEvent, InputState};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 
 type ConnectionKey = (String, Option<u16>, Option<String>);
 
@@ -53,7 +54,7 @@ enum Token {
 enum Lists {
     Ssh(Vec<SshHost>),
     Eas(Vec<EasHost>),
-    Simlock(Vec<SimlockHost>),
+    Simlock(Vec<(String, Vec<SimlockHost>)>),
 }
 
 /// A host-list write: what it sets and what a failure is called.
@@ -67,7 +68,11 @@ impl Save {
         match &self.lists {
             Lists::Ssh(hosts) => config.device_hosts = hosts.clone(),
             Lists::Eas(hosts) => config.eas_device_hosts = hosts.clone(),
-            Lists::Simlock(hosts) => config.simlock_device_hosts = hosts.clone(),
+            Lists::Simlock(patches) => {
+                if let Some((_, hosts)) = patches.first() {
+                    config.simlock_device_hosts = hosts.clone();
+                }
+            }
         }
     }
 
@@ -75,7 +80,17 @@ impl Save {
         match &self.lists {
             Lists::Ssh(hosts) => devices::hosts_patch("deviceHosts", hosts),
             Lists::Eas(hosts) => devices::hosts_patch("easDeviceHosts", hosts),
-            Lists::Simlock(hosts) => devices::hosts_patch("simlockDeviceHosts", hosts),
+            Lists::Simlock(patches) => patches.first().map_or_else(
+                || devices::hosts_patch("simlockDeviceHosts", &Vec::<SimlockHost>::new()),
+                |(_, hosts)| devices::hosts_patch("simlockDeviceHosts", hosts),
+            ),
+        }
+    }
+
+    pub(super) fn simlock_patches(&self) -> Option<&[(String, Vec<SimlockHost>)]> {
+        match &self.lists {
+            Lists::Simlock(patches) => Some(patches),
+            _ => None,
         }
     }
 }
@@ -101,11 +116,10 @@ pub(super) fn removal(source: &Source, config: &DeviceConfig) -> Option<Save> {
         },
         Source::Simlock(host) => Save {
             title: "Simlock host not removed everywhere",
-            lists: Lists::Simlock(devices::update_simlock_hosts(
-                &config.simlock_device_hosts,
-                host,
-                true,
-            )),
+            lists: Lists::Simlock(vec![(
+                String::new(),
+                devices::update_simlock_hosts(&config.simlock_device_hosts, host, true),
+            )]),
         },
     })
 }
@@ -125,6 +139,13 @@ pub(super) struct Editor {
     fields: Vec<Entity<InputState>>,
     /// The token input; the matching entry of `fields` stays unused.
     token: Entity<SecretField>,
+    simlock_environments: Vec<devices::SimlockEnvironment>,
+    simlock_fields: Vec<SimlockField>,
+    simlock_tokens: HashMap<String, devices::SimlockTokenEntry>,
+    simlock_cleared: HashSet<String>,
+    identity: HashMap<String, devices::IdentityStatus>,
+    identity_generation: HashMap<String, u64>,
+    identity_seen: HashMap<String, String>,
     options_open: bool,
     pub(super) seq: u64,
     check: Check,
@@ -138,11 +159,67 @@ pub(super) struct Editor {
     _subscriptions: Vec<Subscription>,
 }
 
+struct SimlockField {
+    environment: String,
+    label: String,
+    saved_token: bool,
+    field: Entity<SecretField>,
+}
+
+fn simlock_secret_field(
+    environment: &devices::SimlockEnvironment,
+    host_id: &str,
+    sources: &[SecretSource],
+    window: &mut Window,
+    cx: &mut Context<DevicesPanel>,
+) -> (SimlockField, Subscription, devices::SimlockTokenEntry) {
+    let saved = environment.saved_token(host_id);
+    let saved_token = has_token(&saved);
+    let token = environment.initial_token(host_id);
+    let id = environment.id.clone();
+    let field = cx.new(|cx| SecretField::new(format!("device-token-{id}"), "Token", window, cx));
+    field.update(cx, |field, cx| {
+        field.set_sources(sources, cx);
+        field.load(&saved, window, cx);
+    });
+    let event_environment = environment.id.clone();
+    let subscription = cx.subscribe(
+        &field,
+        move |this: &mut DevicesPanel, field, event: &SecretEvent, cx| match event {
+            SecretEvent::Changed | SecretEvent::Commit => {
+                this.simlock_token_event(&event_environment, &field, cx)
+            }
+            SecretEvent::Check(provider, reference) => {
+                this.check_secret(&field, provider, reference, cx)
+            }
+            _ => {}
+        },
+    );
+    (
+        SimlockField {
+            environment: environment.id.clone(),
+            label: environment.label.clone(),
+            saved_token,
+            field,
+        },
+        subscription,
+        token,
+    )
+}
+
+/// An identity request the panel sends, tagged so stale answers are ignored.
+pub(super) struct IdentityRequest {
+    pub(super) environment: String,
+    pub(super) generation: u64,
+    pub(super) payload: Value,
+}
+
 impl Editor {
     pub(super) fn open(
         kind: AddKind,
         existing: Option<&Source>,
         _config: &DeviceConfig,
+        simlock_environments: &[devices::SimlockEnvironment],
         sources: &[SecretSource],
         window: &mut Window,
         cx: &mut Context<DevicesPanel>,
@@ -199,7 +276,6 @@ impl Editor {
                     Some(Source::Simlock(host)) => host.clone(),
                     _ => devices::new_simlock_host(devices::new_host_id()),
                 };
-                saved_token = has_token(&host.agent_token);
                 specs.push(("Simlock", host.label, false));
                 specs.push((
                     "https://gateway.example.ts.net:4700",
@@ -236,7 +312,6 @@ impl Editor {
             .collect();
         let saved = match existing {
             Some(Source::Eas(host)) if kind == AddKind::Eas => host.access_token.clone(),
-            Some(Source::Simlock(host)) if kind == AddKind::Simlock => host.agent_token.clone(),
             _ => Value::Null,
         };
         let token = cx.new(|cx| SecretField::new("device-token", "Token", window, cx));
@@ -254,6 +329,17 @@ impl Editor {
                 _ => {}
             },
         ));
+        let mut simlock_fields = Vec::new();
+        let mut simlock_tokens = HashMap::new();
+        if kind == AddKind::Simlock {
+            for environment in simlock_environments {
+                let (field, subscription, token) =
+                    simlock_secret_field(environment, &id, sources, window, cx);
+                simlock_fields.push(field);
+                simlock_tokens.insert(environment.id.clone(), token);
+                subscriptions.push(subscription);
+            }
+        }
         let first = fields[0].read(cx).focus_handle(cx).clone();
         window.focus(&first, cx);
         Self {
@@ -262,6 +348,13 @@ impl Editor {
             id,
             fields,
             token,
+            simlock_environments: simlock_environments.to_vec(),
+            simlock_fields,
+            simlock_tokens,
+            simlock_cleared: HashSet::new(),
+            identity: HashMap::new(),
+            identity_generation: HashMap::new(),
+            identity_seen: HashMap::new(),
             options_open,
             seq: 0,
             check: Check::Idle,
@@ -337,11 +430,7 @@ impl Editor {
             id: self.id.clone(),
             label: self.text(0, cx),
             gateway_url: self.text(1, cx),
-            agent_token: match (self.token(cx), &self.existing) {
-                (Token::Set(token), _) => json!(token),
-                (Token::Keep, Some(Source::Simlock(host))) => host.agent_token.clone(),
-                _ => json!(""),
-            },
+            agent_token: json!(""),
             max_leases: self.number(3, cx),
             max_lease_minutes: self.number(4, cx),
         }
@@ -356,6 +445,203 @@ impl Editor {
         } else {
             Token::Keep
         }
+    }
+
+    /// Reads one Simlock token field into its save entry. Emptying a saved field keeps the saved
+    /// token; only its Clear button clears it.
+    pub(super) fn refresh_simlock_token(
+        &mut self,
+        environment: &str,
+        field: &Entity<SecretField>,
+        cx: &App,
+    ) {
+        let saved_token = self
+            .simlock_fields
+            .iter()
+            .find(|candidate| candidate.environment == environment)
+            .is_some_and(|candidate| candidate.saved_token);
+        let entry = if let Some(value) = field.read(cx).submission(cx) {
+            self.simlock_cleared.remove(environment);
+            devices::SimlockTokenEntry::New(value)
+        } else if self.simlock_cleared.contains(environment) || !saved_token {
+            devices::SimlockTokenEntry::Cleared
+        } else {
+            devices::SimlockTokenEntry::Saved
+        };
+        self.simlock_tokens.insert(environment.to_owned(), entry);
+    }
+
+    pub(super) fn clear_simlock_token(
+        &mut self,
+        environment: &str,
+        window: &mut Window,
+        cx: &mut Context<DevicesPanel>,
+    ) {
+        self.simlock_cleared.insert(environment.to_owned());
+        self.simlock_tokens
+            .insert(environment.to_owned(), devices::SimlockTokenEntry::Cleared);
+        if let Some(field) = self
+            .simlock_fields
+            .iter()
+            .find(|candidate| candidate.environment == environment)
+        {
+            field.field.update(cx, |field, cx| field.clear(window, cx));
+        }
+    }
+
+    /// Adds environment token fields as their configs arrive. Drafts of fields already shown are
+    /// left alone.
+    pub(super) fn set_simlock_environments_data(
+        &mut self,
+        environments: &[devices::SimlockEnvironment],
+    ) {
+        if self.kind != AddKind::Simlock {
+            return;
+        }
+        let ids: HashSet<String> = environments
+            .iter()
+            .map(|environment| environment.id.clone())
+            .collect();
+        self.simlock_fields
+            .retain(|field| ids.contains(&field.environment));
+        self.simlock_tokens.retain(|id, _| ids.contains(id));
+        self.simlock_cleared.retain(|id| ids.contains(id));
+        self.identity.retain(|id, _| ids.contains(id));
+        self.identity_seen.retain(|id, _| ids.contains(id));
+        self.identity_generation.retain(|id, _| ids.contains(id));
+        for environment in environments {
+            let saved_token = has_token(&environment.saved_token(&self.id));
+            if let Some(field) = self
+                .simlock_fields
+                .iter_mut()
+                .find(|field| field.environment == environment.id)
+            {
+                field.label = environment.label.clone();
+                field.saved_token = saved_token;
+            }
+            self.simlock_tokens
+                .entry(environment.id.clone())
+                .or_insert_with(|| environment.initial_token(&self.id));
+        }
+        self.simlock_environments = environments.to_vec();
+    }
+
+    /// Creates token fields for environments whose configs arrived after the editor opened.
+    pub(super) fn ensure_simlock_fields(
+        &mut self,
+        sources: &[SecretSource],
+        window: &mut Window,
+        cx: &mut Context<DevicesPanel>,
+    ) -> Vec<IdentityRequest> {
+        if self.kind != AddKind::Simlock {
+            return Vec::new();
+        }
+        let host_id = self.id.clone();
+        for environment in self.simlock_environments.clone() {
+            if self
+                .simlock_fields
+                .iter()
+                .any(|field| field.environment == environment.id)
+            {
+                continue;
+            }
+            let (field, subscription, token) =
+                simlock_secret_field(&environment, &host_id, sources, window, cx);
+            self.simlock_fields.push(field);
+            self.simlock_tokens.insert(environment.id.clone(), token);
+            self._subscriptions.push(subscription);
+        }
+        self.sync_identity(cx)
+    }
+
+    /// Starts a check for every environment whose gateway or token changed since the last one.
+    pub(super) fn sync_identity(&mut self, cx: &App) -> Vec<IdentityRequest> {
+        let mut requests = Vec::new();
+        if self.kind != AddKind::Simlock {
+            return requests;
+        }
+        let draft = self.simlock_draft(cx);
+        let valid = devices::simlock_problem(&draft).is_none();
+        let host_id = self.existing.as_ref().map(|_| self.id.clone());
+        for field in &self.simlock_fields {
+            let environment = field.environment.clone();
+            if !valid {
+                let generation = self
+                    .identity_generation
+                    .entry(environment.clone())
+                    .or_insert(0);
+                *generation += 1;
+                self.identity
+                    .insert(environment.clone(), devices::IdentityStatus::Idle);
+                self.identity_seen.remove(&environment);
+                continue;
+            }
+            let token = self
+                .simlock_tokens
+                .get(&environment)
+                .cloned()
+                .unwrap_or(devices::SimlockTokenEntry::Cleared);
+            let payload = devices::simlock_identity_request(
+                draft.gateway_url.trim(),
+                host_id.as_deref(),
+                &token,
+            );
+            let key = payload.to_string();
+            if self.identity_seen.get(&environment) == Some(&key) {
+                continue;
+            }
+            let generation = self
+                .identity_generation
+                .entry(environment.clone())
+                .or_insert(0);
+            *generation += 1;
+            let generation = *generation;
+            self.identity_seen.insert(environment.clone(), key);
+            self.identity
+                .insert(environment.clone(), devices::IdentityStatus::Checking);
+            requests.push(IdentityRequest {
+                environment,
+                generation,
+                payload,
+            });
+        }
+        requests
+    }
+
+    pub(super) fn finish_identity(&mut self, environment: &str, generation: u64, event: CallEvent) {
+        if self.identity_generation.get(environment).copied() != Some(generation) {
+            return;
+        }
+        let quiet = matches!(
+            self.simlock_tokens.get(environment),
+            Some(devices::SimlockTokenEntry::Cleared)
+        );
+        let status = match event {
+            CallEvent::Done(value) => devices::IdentityStatus::parse(&value),
+            CallEvent::Failed(message) => devices::IdentityStatus::Failed { message, quiet },
+            CallEvent::Progress(_) => return,
+        };
+        self.identity.insert(environment.to_owned(), status);
+    }
+
+    pub(super) fn identity_status(&self, environment: &str) -> Option<&devices::IdentityStatus> {
+        self.identity.get(environment)
+    }
+
+    #[cfg(test)]
+    pub(super) fn simlock_field_labels(&self) -> Vec<(String, String)> {
+        self.simlock_fields
+            .iter()
+            .map(|field| (field.environment.clone(), field.label.clone()))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn simlock_field(&self, environment: &str) -> Option<Entity<SecretField>> {
+        self.simlock_fields
+            .iter()
+            .find(|field| field.environment == environment)
+            .map(|field| field.field.clone())
     }
 
     pub(super) fn set_sources(&self, sources: &[SecretSource], cx: &mut Context<DevicesPanel>) {
@@ -468,17 +754,17 @@ impl Editor {
             }
             AddKind::Simlock => {
                 let host = self.simlock_draft(cx);
-                if devices::simlock_problem(&host).is_some() {
-                    return None;
+                match devices::plan_simlock_save(
+                    &self.simlock_environments,
+                    &host,
+                    &self.simlock_tokens,
+                ) {
+                    Ok(patches) => Some(Ok(Save {
+                        title: "Simlock host not saved everywhere",
+                        lists: Lists::Simlock(patches),
+                    })),
+                    Err(_) => None,
                 }
-                Some(Ok(Save {
-                    title: "Simlock host not saved everywhere",
-                    lists: Lists::Simlock(devices::update_simlock_hosts(
-                        &config.simlock_device_hosts,
-                        &host,
-                        false,
-                    )),
-                }))
             }
         }
     }
@@ -530,6 +816,73 @@ impl Editor {
             .into_any_element()
     }
 
+    fn simlock_secret(
+        &self,
+        index: usize,
+        view: &Entity<DevicesPanel>,
+        window: &mut Window,
+        cx: &mut Context<DevicesPanel>,
+    ) -> AnyElement {
+        let Some(simlock) = self.simlock_fields.get(index) else {
+            return div().into_any_element();
+        };
+        let environment = simlock.environment.clone();
+        let visible = !self.simlock_cleared.contains(&environment)
+            && (simlock.saved_token || simlock.field.read(cx).has_draft(cx));
+        let input = simlock.field.clone();
+        let clear = visible.then(|| {
+            let view = view.clone();
+            let clear_environment = environment.clone();
+            icon_button(
+                SharedString::from(format!("device-token-clear-{environment}")),
+                Variant::GhostDestructive,
+                !self.saving,
+                cx,
+            )
+            .tooltip(tooltip("Clear agent token"))
+            .on_click(move |_, window, cx| {
+                let environment = clear_environment.clone();
+                view.update(cx, |this, cx| {
+                    if let Some(editor) = &mut this.editor {
+                        editor.clear_simlock_token(&environment, window, cx);
+                    }
+                    this.simlock_identity_changed(cx);
+                    cx.notify();
+                })
+            })
+            .child(Icon::new(Icons::X).size(px(14.)))
+        });
+        let mut column = v_flex().gap_1().child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().child(input))
+                .children(clear),
+        );
+        if let Some(status) = self.identity_status(&environment) {
+            let theme = Tokens::of(cx);
+            let color = if status.quiet() {
+                theme.muted_foreground
+            } else {
+                match status {
+                    devices::IdentityStatus::Failed { .. } => theme.destructive,
+                    _ => theme.muted_foreground,
+                }
+            };
+            if let Some(label) = status.label() {
+                column = column.child(
+                    div()
+                        .text_xs()
+                        .text_color(color)
+                        .debug_selector(|| format!("simlock-identity-{environment}"))
+                        .child(label),
+                );
+            }
+        }
+        let _ = window;
+        column.into_any_element()
+    }
+
     fn limits(
         &self,
         labels: &[&'static str],
@@ -541,7 +894,7 @@ impl Editor {
             .gap_3()
             .children(labels.iter().enumerate().map(|(i, title)| {
                 div().flex_1().child(labeled(
-                    title,
+                    *title,
                     field(&self.fields[first + i], self.saving, window, cx),
                 ))
             }))
@@ -740,7 +1093,7 @@ impl Editor {
     }
 
     pub(super) fn view(
-        &self,
+        &mut self,
         label: &str,
         view: &Entity<DevicesPanel>,
         window: &mut Window,
@@ -821,10 +1174,25 @@ impl Editor {
                     )
                     .into_any_element(),
                 );
-                body.push(labeled("Agent token", self.secret(view, window, cx)).into_any_element());
+                let several = self.simlock_fields.len() > 1;
+                for (index, simlock) in self.simlock_fields.iter().enumerate() {
+                    let label = if several {
+                        format!("Agent token \u{b7} {}", simlock.label)
+                    } else {
+                        "Agent token".to_owned()
+                    };
+                    body.push(
+                        labeled(label, self.simlock_secret(index, view, window, cx))
+                            .into_any_element(),
+                    );
+                }
                 body.push(
                     note(
-                        "Leases, drives, and streams devices. Create one with `simlock --gateway token create --role agent`, or leave it blank to add it later. A blank token uses the machine's `AGENT_DEVICE_DAEMON_AUTH_TOKEN` when its `AGENT_DEVICE_DAEMON_BASE_URL` is this gateway.",
+                        if several {
+                            "Leases, drives, and streams devices. Create one per environment with `simlock --gateway token create --role agent`, or leave it blank to add it later. A blank token uses the machine's `AGENT_DEVICE_DAEMON_AUTH_TOKEN` when its `AGENT_DEVICE_DAEMON_BASE_URL` is this gateway."
+                        } else {
+                            "Leases, drives, and streams devices. Create one with `simlock --gateway token create --role agent`, or leave it blank to add it later. A blank token uses the machine's `AGENT_DEVICE_DAEMON_AUTH_TOKEN` when its `AGENT_DEVICE_DAEMON_BASE_URL` is this gateway."
+                        },
                         cx,
                     )
                     .into_any_element(),

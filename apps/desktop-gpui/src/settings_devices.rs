@@ -19,6 +19,7 @@ use crate::settings::{SearchItem, Section};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
+use std::fmt;
 
 /// Call tokens of the Devices tab's requests start here.
 pub const TOKEN_BASE: u64 = 1 << 45;
@@ -131,7 +132,7 @@ pub struct EasHost {
 }
 
 /// `SimlockDeviceHostConfig` (device.ts:69-90).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SimlockHost {
     pub kind: String,
@@ -142,6 +143,29 @@ pub struct SimlockHost {
     pub agent_token: Value,
     pub max_leases: u32,
     pub max_lease_minutes: u32,
+}
+
+impl fmt::Debug for SimlockHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SimlockHost")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("max_leases", &self.max_leases)
+            .field("max_lease_minutes", &self.max_lease_minutes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SimlockHost {
+    pub fn redact_literal(&mut self) {
+        if self
+            .agent_token
+            .as_str()
+            .is_some_and(|token| !token.is_empty())
+        {
+            self.agent_token = crate::secret_source::stored_literal();
+        }
+    }
 }
 
 /// The device keys of `server.getConfig`'s `settings`.
@@ -503,6 +527,7 @@ impl Tool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostSummary {
     pub id: String,
+    pub label: String,
     pub kind: String,
     pub platforms: Vec<Availability>,
     pub tools: Option<Tools>,
@@ -543,6 +568,8 @@ fn tool_version(value: &Value) -> Option<ToolVersion> {
 }
 
 pub fn host_summary(value: &Value) -> Option<HostSummary> {
+    let id = string(value, "id")?;
+    let label = string(value, "label").unwrap_or_else(|| id.clone());
     let platforms = value
         .get("platforms")
         .and_then(Value::as_array)
@@ -571,7 +598,8 @@ pub fn host_summary(value: &Value) -> Option<HostSummary> {
         })
     });
     Some(HostSummary {
-        id: string(value, "id")?,
+        id,
+        label,
         kind: string(value, "kind")?,
         platforms,
         tools,
@@ -717,6 +745,47 @@ pub fn host_status(state: Option<&DeviceState>, host_id: &str) -> Option<SourceS
         }),
         _ => None,
     }
+}
+
+/// `DeviceHostUpdates` (DeviceHostUpdates.tsx): a local host that is installing, starting or
+/// failed, with the action that retries it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostCard {
+    pub id: String,
+    pub label: String,
+    pub failed: bool,
+    pub detail: String,
+}
+
+/// The cards of `DeviceHostUpdates` for the local hosts. The settings panel filters to the local
+/// host, and the web hides the whole list while the hub is disabled.
+pub fn host_cards(state: Option<&DeviceState>) -> Vec<HostCard> {
+    let Some(state) = state else {
+        return Vec::new();
+    };
+    if state.host_status == Some(HostStatus::Disabled) {
+        return Vec::new();
+    }
+    state
+        .hosts
+        .iter()
+        .filter(|host| host.kind == "local")
+        .filter_map(|host| {
+            let status = state.host_statuses.get(&host.id)?;
+            let (failed, fallback) = match status.status {
+                HostStatus::Installing => (false, "Installing device tools\u{2026}"),
+                HostStatus::Starting => (false, "Starting device tools\u{2026}"),
+                HostStatus::Failed => (true, "Device support could not start."),
+                _ => return None,
+            };
+            Some(HostCard {
+                id: host.id.clone(),
+                label: host.label.clone(),
+                failed,
+                detail: status.detail.clone().unwrap_or_else(|| fallback.to_owned()),
+            })
+        })
+        .collect()
 }
 
 /// The kind of a source row.
@@ -1074,6 +1143,154 @@ pub fn update_simlock_hosts(
             .collect()
     } else {
         hosts.iter().cloned().chain([host.clone()]).collect()
+    }
+}
+
+/// One environment's Simlock host list, as the editor sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SimlockEnvironment {
+    pub id: String,
+    pub label: String,
+    pub hosts: Vec<SimlockHost>,
+}
+
+/// A token field: the environment's saved token, a replacement or secret reference, or none.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SimlockTokenEntry {
+    Saved,
+    New(Value),
+    Cleared,
+}
+
+impl fmt::Debug for SimlockTokenEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Saved => "Saved",
+            Self::New(_) => "New(<redacted>)",
+            Self::Cleared => "Cleared",
+        })
+    }
+}
+
+impl SimlockEnvironment {
+    pub fn saved_token(&self, host_id: &str) -> Value {
+        self.hosts
+            .iter()
+            .find(|host| host.id == host_id)
+            .map(|host| host.agent_token.clone())
+            .unwrap_or_else(|| json!(""))
+    }
+
+    /// A saved literal or reference starts as `Saved`; a blank one is `Cleared`.
+    pub fn initial_token(&self, host_id: &str) -> SimlockTokenEntry {
+        let saved = self.saved_token(host_id);
+        let set = match &saved {
+            Value::String(text) => !text.is_empty(),
+            Value::Null => false,
+            _ => true,
+        };
+        if set {
+            SimlockTokenEntry::Saved
+        } else {
+            SimlockTokenEntry::Cleared
+        }
+    }
+}
+
+/// `planSimlockDeviceHostSave` (simlockDeviceHostsSettings.logic.ts): the shared fields go to
+/// every environment, while each environment keeps its own token.
+pub fn plan_simlock_save(
+    environments: &[SimlockEnvironment],
+    draft: &SimlockHost,
+    tokens: &HashMap<String, SimlockTokenEntry>,
+) -> Result<Vec<(String, Vec<SimlockHost>)>, String> {
+    if let Some(problem) = simlock_problem(draft) {
+        return Err(problem.to_owned());
+    }
+    let mut patches = Vec::new();
+    for environment in environments {
+        let saved = environment.saved_token(&draft.id);
+        let agent_token = match tokens.get(&environment.id) {
+            Some(SimlockTokenEntry::Saved) | None => saved,
+            Some(SimlockTokenEntry::New(Value::String(text))) => json!(text.trim()),
+            Some(SimlockTokenEntry::New(value)) => value.clone(),
+            Some(SimlockTokenEntry::Cleared) => json!(""),
+        };
+        let host = SimlockHost {
+            agent_token,
+            ..draft.clone()
+        };
+        patches.push((
+            environment.id.clone(),
+            update_simlock_hosts(&environment.hosts, &host, false),
+        ));
+    }
+    Ok(patches)
+}
+
+/// `device.simlockIdentity` input for one environment's token field.
+pub fn simlock_identity_request(
+    gateway_url: &str,
+    host_id: Option<&str>,
+    token: &SimlockTokenEntry,
+) -> Value {
+    let mut request = json!({ "gatewayUrl": gateway_url });
+    match token {
+        SimlockTokenEntry::New(Value::String(text)) if !text.trim().is_empty() => {
+            request["agentToken"] = json!(text.trim());
+        }
+        SimlockTokenEntry::New(Value::Null) | SimlockTokenEntry::New(Value::String(_)) => {}
+        SimlockTokenEntry::New(value) => request["agentToken"] = value.clone(),
+        SimlockTokenEntry::Saved => {
+            if let Some(host_id) = host_id {
+                request["hostId"] = json!(host_id);
+            }
+        }
+        SimlockTokenEntry::Cleared => {}
+    }
+    request
+}
+
+/// The identity check under a Simlock token field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IdentityStatus {
+    Idle,
+    Checking,
+    SignedIn {
+        signed_in_as: String,
+        source: String,
+    },
+    Failed {
+        message: String,
+        quiet: bool,
+    },
+}
+
+impl IdentityStatus {
+    pub fn parse(value: &Value) -> Self {
+        Self::SignedIn {
+            signed_in_as: string(value, "signedInAs").unwrap_or_default(),
+            source: string(value, "tokenSource").unwrap_or_default(),
+        }
+    }
+
+    pub fn label(&self) -> Option<String> {
+        match self {
+            Self::Idle => None,
+            Self::Checking => Some("Checking\u{2026}".to_owned()),
+            Self::SignedIn {
+                signed_in_as,
+                source,
+            } if source == "env" => Some(format!(
+                "Using this machine's agent-device token ({signed_in_as})."
+            )),
+            Self::SignedIn { signed_in_as, .. } => Some(format!("Accepted as {signed_in_as}.")),
+            Self::Failed { message, .. } => Some(message.clone()),
+        }
+    }
+
+    pub fn quiet(&self) -> bool {
+        matches!(self, Self::Failed { quiet: true, .. })
     }
 }
 
@@ -1647,5 +1864,133 @@ mod tests {
         let entries = &merged["patch"]["projectSettingsOverrides"];
         assert_eq!(entries["p1"]["enableAgentDeviceAccess"], json!(true));
         assert!(entries["p2"].is_null());
+    }
+
+    #[test]
+    fn host_cards_cover_local_install_start_and_failure() {
+        let state = DeviceState::parse(&json!({
+            "hostStatus": "ready",
+            "hostStatuses": {
+                "local": {"status": "failed", "detail": "npm is missing"},
+                "ssh": {"status": "starting"}
+            },
+            "hosts": [
+                {"id": "local", "kind": "local", "label": "This machine", "platforms": []},
+                {"id": "ssh", "kind": "ssh", "label": "Mini", "platforms": []}
+            ]
+        }));
+        assert_eq!(
+            host_cards(Some(&state)),
+            vec![HostCard {
+                id: "local".to_owned(),
+                label: "This machine".to_owned(),
+                failed: true,
+                detail: "npm is missing".to_owned(),
+            }]
+        );
+
+        let starting = DeviceState::parse(&json!({
+            "hostStatus": "starting",
+            "hostStatuses": {"local": {"status": "starting"}},
+            "hosts": [{"id": "local", "kind": "local", "label": "Local", "platforms": []}]
+        }));
+        assert_eq!(
+            host_cards(Some(&starting))[0].detail,
+            "Starting device tools\u{2026}"
+        );
+        assert!(!host_cards(Some(&starting))[0].failed);
+
+        let disabled = DeviceState::parse(&json!({
+            "hostStatus": "disabled",
+            "hostStatuses": {"local": {"status": "failed"}},
+            "hosts": [{"id": "local", "kind": "local", "label": "Local", "platforms": []}]
+        }));
+        assert!(host_cards(Some(&disabled)).is_empty());
+        assert!(host_cards(None).is_empty());
+    }
+
+    #[test]
+    fn simlock_save_keeps_each_environment_token_and_other_hosts() {
+        let mut host = new_simlock_host("s".to_owned());
+        host.gateway_url = "https://gateway.example.test:4700".to_owned();
+        let mut other = new_simlock_host("other".to_owned());
+        other.agent_token = json!("other-token");
+        let saved = SimlockHost {
+            agent_token: json!("<redacted>"),
+            ..host.clone()
+        };
+        let environments = vec![
+            SimlockEnvironment {
+                id: "mbp".to_owned(),
+                label: "MBP".to_owned(),
+                hosts: vec![saved, other.clone()],
+            },
+            SimlockEnvironment {
+                id: "cups".to_owned(),
+                label: "Cups".to_owned(),
+                hosts: vec![other.clone()],
+            },
+        ];
+        let tokens = HashMap::from([
+            ("mbp".to_owned(), SimlockTokenEntry::Saved),
+            (
+                "cups".to_owned(),
+                SimlockTokenEntry::New(json!(" cups-token ")),
+            ),
+        ]);
+        let patches = plan_simlock_save(&environments, &host, &tokens).unwrap();
+        let mbp = patches.iter().find(|(id, _)| id == "mbp").unwrap();
+        let cups = patches.iter().find(|(id, _)| id == "cups").unwrap();
+        assert_eq!(mbp.1[0].agent_token, json!("<redacted>"));
+        assert_eq!(mbp.1[1], other);
+        let cups_host = cups.1.iter().find(|host| host.id == "s").unwrap();
+        let cups_other = cups.1.iter().find(|host| host.id == "other").unwrap();
+        assert_eq!(cups_host.agent_token, json!("cups-token"));
+        assert_eq!(cups_other.agent_token, json!("other-token"));
+        let untouched = plan_simlock_save(&environments, &host, &HashMap::new()).unwrap();
+        assert_eq!(untouched[0].1[0].agent_token, json!("<redacted>"));
+    }
+
+    #[test]
+    fn simlock_identity_requests_follow_the_token_entry() {
+        assert_eq!(
+            simlock_identity_request(
+                "https://gateway.example.test:4700",
+                Some("s"),
+                &SimlockTokenEntry::Saved,
+            ),
+            json!({"gatewayUrl": "https://gateway.example.test:4700", "hostId": "s"})
+        );
+        assert_eq!(
+            simlock_identity_request(
+                "https://gateway.example.test:4700",
+                None,
+                &SimlockTokenEntry::New(json!(" token ")),
+            ),
+            json!({"gatewayUrl": "https://gateway.example.test:4700", "agentToken": "token"})
+        );
+        assert_eq!(
+            simlock_identity_request(
+                "https://gateway.example.test:4700",
+                Some("s"),
+                &SimlockTokenEntry::Cleared,
+            ),
+            json!({"gatewayUrl": "https://gateway.example.test:4700"})
+        );
+        let env = IdentityStatus::parse(&json!({
+            "gatewayUrl": "https://gateway.example.test:4700",
+            "signedInAs": "agent",
+            "tokenSource": "env"
+        }));
+        assert_eq!(
+            env.label().as_deref(),
+            Some("Using this machine's agent-device token (agent).")
+        );
+        let entered = IdentityStatus::parse(&json!({
+            "gatewayUrl": "https://gateway.example.test:4700",
+            "signedInAs": "ci",
+            "tokenSource": "entered"
+        }));
+        assert_eq!(entered.label().as_deref(), Some("Accepted as ci."));
     }
 }
