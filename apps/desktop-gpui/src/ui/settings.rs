@@ -1281,11 +1281,17 @@ impl SettingsDialog {
             }),
             Section::SnapShot => self.snapshot.update(cx, |p, cx| p.reload(cx)),
             Section::Tools => self.tools.update(cx, |p, cx| p.reload(cx)),
+            Section::About => {
+                self.about.update(cx, |p, cx| p.close_menu(cx));
+            }
             _ => {}
         }
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.about.update(cx, |panel, cx| panel.close_menu(cx)) {
+            return;
+        }
         if self.tools.update(cx, |panel, cx| panel.close_overlay(cx)) {
             return;
         }

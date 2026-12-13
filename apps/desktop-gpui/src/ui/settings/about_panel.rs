@@ -1,8 +1,9 @@
 use super::components::{group, outline_button, row, section, tab_stop};
+use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::tokens::Tokens;
 use super::*;
 use crate::ui::add_to_machine::Notice;
-use gpui::{ClipboardItem, ElementId};
+use gpui::{Anchor, ClipboardItem, ElementId, img};
 
 // Keep the fork name in sync with packages/shared/src/desktopDistribution.ts.
 const FORK_NAME: &str = "TrogonAi Code Desktop";
@@ -12,8 +13,43 @@ const APP_STORE_URL: &str = "https://apps.apple.com/us/app/t3-code-remote-claude
 const GOOGLE_PLAY_URL: &str = "https://play.google.com/store/apps/details?id=com.t3tools.t3code";
 const PRIVACY_POLICY_URL: &str = "https://t3.codes/privacy-policy";
 
+struct MobileStore {
+    id: &'static str,
+    title: &'static str,
+    label: &'static str,
+    icon: Icons,
+    open_id: &'static str,
+    open_label: &'static str,
+    url: &'static str,
+    code: &'static str,
+}
+
+const MOBILE_STORES: [MobileStore; 2] = [
+    MobileStore {
+        id: "about-store-apple",
+        title: "App Store",
+        label: "iPhone and iPad",
+        icon: Icons::Apple,
+        open_id: "about-open-app-store",
+        open_label: "Open App Store",
+        url: APP_STORE_URL,
+        code: "mobile-store-codes/app-store.png",
+    },
+    MobileStore {
+        id: "about-store-android",
+        title: "Google Play",
+        label: "Android",
+        icon: Icons::Smartphone,
+        open_id: "about-open-google-play",
+        open_label: "Open Google Play",
+        url: GOOGLE_PLAY_URL,
+        code: "mobile-store-codes/google-play.png",
+    },
+];
+
 pub struct AboutPanel {
     managed_policy: Option<crate::providers::ManagedPolicy>,
+    store: Option<&'static str>,
     wide: bool,
 }
 
@@ -23,6 +59,7 @@ impl AboutPanel {
     pub fn new() -> Self {
         Self {
             managed_policy: None,
+            store: None,
             wide: true,
         }
     }
@@ -85,13 +122,12 @@ impl AboutPanel {
     }
 
     fn external_button(
-        &self,
         id: &'static str,
         icon: Option<Icons>,
         label: &'static str,
         url: String,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) -> AnyElement {
         let key = ElementId::Name(id.into());
         let handle = tab_stop(&key, window, cx);
@@ -105,6 +141,7 @@ impl AboutPanel {
         }
         let key_url = url.clone();
         button
+            .debug_selector(|| id.to_owned())
             .child(label)
             .on_click(move |_, _, cx| cx.open_url(&url))
             .on_key_down(move |event: &KeyDownEvent, _, cx| {
@@ -112,6 +149,87 @@ impl AboutPanel {
                     cx.stop_propagation();
                     cx.open_url(&key_url);
                 }
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = self.store.take().is_some();
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    fn mobile_store(
+        &self,
+        store: &'static MobileStore,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.store == Some(store.id);
+        let focus = tab_stop(&ElementId::from(store.id), window, cx);
+        let trigger = outline_button(store.id, cx)
+            .debug_selector(|| store.id.to_owned())
+            .track_focus(&focus)
+            .child(Icon::new(store.icon).size(px(14.)))
+            .child(store.label)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.store = (this.store != Some(store.id)).then_some(store.id);
+                    cx.notify();
+                }
+            }));
+        let view = cx.entity();
+        Popover::new((ElementId::from(store.id), "popover"))
+            .anchor(Anchor::TopRight)
+            .offset(px(4.))
+            .open(open)
+            .p_0()
+            .appearance(false)
+            .on_open_change(move |opened, _, cx| {
+                view.update(cx, |this, cx| {
+                    if *opened {
+                        this.store = Some(store.id);
+                        cx.notify();
+                    } else if this.store == Some(store.id) {
+                        this.close_menu(cx);
+                    }
+                });
+            })
+            .trigger(PopTrigger::new(trigger))
+            .content(move |_, window, cx| {
+                let muted = Tokens::of(cx).muted_foreground;
+                popup_shell(cx).child(
+                    v_flex()
+                        .gap_3()
+                        .items_center()
+                        .p_4()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(store.title))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child("Scan with your phone camera."),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| store.code.to_owned())
+                                .bg(gpui::white())
+                                .rounded(px(8.))
+                                .p_1()
+                                .child(img(store.code).size(px(148.))),
+                        )
+                        .child(Self::external_button(
+                            store.open_id,
+                            None,
+                            store.open_label,
+                            store.url.to_owned(),
+                            window,
+                            cx,
+                        )),
+                )
             })
             .into_any_element()
     }
@@ -141,7 +259,7 @@ impl Render for AboutPanel {
                 .and_then(|url| url::Url::parse(url).ok())
                 && matches!(url.scheme(), "http" | "https")
             {
-                control = self.external_button(
+                control = Self::external_button(
                     "about-get-help",
                     Some(Icons::ExternalLink),
                     "Get help",
@@ -178,23 +296,13 @@ impl Render for AboutPanel {
             None,
             h_flex()
                 .items_center()
+                .flex_wrap()
                 .gap_2()
-                .child(self.external_button(
-                    "about-store-apple",
-                    Some(Icons::Apple),
-                    "iPhone and iPad",
-                    APP_STORE_URL.to_owned(),
-                    window,
-                    cx,
-                ))
-                .child(self.external_button(
-                    "about-store-android",
-                    Some(Icons::Smartphone),
-                    "Android",
-                    GOOGLE_PLAY_URL.to_owned(),
-                    window,
-                    cx,
-                ))
+                .children(
+                    MOBILE_STORES
+                        .iter()
+                        .map(|store| self.mobile_store(store, window, cx)),
+                )
                 .into_any_element(),
             wide,
             cx,
@@ -207,7 +315,7 @@ impl Render for AboutPanel {
         let privacy = self.managed_policy.as_ref().filter(|policy| policy.telemetry_disabled())
             .map(|policy| format!("How we handle your data. {} turned off product usage data.", policy.organization))
             .unwrap_or_else(|| "How we handle your data, including the pseudonymous product usage data T3 Code collects.".into());
-        let policy_button = self.external_button(
+        let policy_button = Self::external_button(
             "about-privacy-policy",
             None,
             "View policy",
@@ -221,5 +329,47 @@ impl Render for AboutPanel {
             .gap_8()
             .child(section(FORK_NAME, group(rows, cx)))
             .child(section("Legal", group(vec![legal.into_any_element()], cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{click, draw};
+    use super::*;
+
+    #[gpui::test]
+    fn each_store_button_opens_its_own_qr_and_store_link(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (panel, cx) = cx.add_window_view(|_, _| AboutPanel::new());
+        for store in &MOBILE_STORES {
+            click(cx, store.id);
+            assert!(cx.debug_bounds(store.code).is_some());
+            assert!(cx.debug_bounds(store.open_id).is_some());
+            cx.update(|_, cx| {
+                assert!(panel.update(cx, |panel, cx| panel.close_menu(cx)));
+            });
+            draw(cx);
+            assert!(cx.debug_bounds(store.code).is_none());
+        }
+    }
+
+    #[cfg(feature = "headless-screenshots")]
+    #[test]
+    fn capture_mobile_store_popovers() {
+        let Some(output) = crate::headless_screenshots::output_dir() else {
+            return;
+        };
+        let mut harness = crate::headless_screenshots::HeadlessHarness::new(
+            output,
+            gpui::size(px(800.), px(600.)),
+            |_, cx| cx.new(|_| AboutPanel::new()),
+        );
+        let (mut cx, mut capture) = harness.visual_and_capture();
+        for store in &MOBILE_STORES {
+            click(&mut cx, store.id);
+            assert!(cx.debug_bounds(store.code).is_some());
+            capture.capture(store.id);
+            click(&mut cx, store.id);
+        }
     }
 }
