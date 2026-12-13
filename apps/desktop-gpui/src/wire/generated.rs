@@ -148,6 +148,63 @@ pub struct CountsItem {
     #[serde(rename = "projectId")]
     pub project_id: ::std::string::String,
 }
+///`DatabaseReclaimErrorEncoded`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct DatabaseReclaimErrorEncoded {
+    pub reason: ::std::string::String,
+    #[serde(rename = "_tag")]
+    pub tag: DatabaseReclaimErrorEncodedTag,
+}
+///`DatabaseReclaimErrorEncodedTag`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum DatabaseReclaimErrorEncodedTag {
+    DatabaseReclaimError,
+}
+impl ::std::fmt::Display for DatabaseReclaimErrorEncodedTag {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::DatabaseReclaimError => f.write_str("DatabaseReclaimError"),
+        }
+    }
+}
+impl ::std::str::FromStr for DatabaseReclaimErrorEncodedTag {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "DatabaseReclaimError" => Ok(Self::DatabaseReclaimError),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for DatabaseReclaimErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for DatabaseReclaimErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`DefaultProjectScripts`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(transparent)]
@@ -1926,6 +1983,24 @@ pub struct LinkedPullRequest {
     pub project_id: ::std::string::String,
     pub repository: ::std::string::String,
     pub url: ::std::string::String,
+}
+///`McpGatewayServerIconsError`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum McpGatewayServerIconsError {
+    ServerSettingsErrorEncoded(ServerSettingsErrorEncoded),
+    EnvironmentAuthorizationErrorEncoded(EnvironmentAuthorizationErrorEncoded),
+}
+impl ::std::convert::From<ServerSettingsErrorEncoded> for McpGatewayServerIconsError {
+    fn from(value: ServerSettingsErrorEncoded) -> Self {
+        Self::ServerSettingsErrorEncoded(value)
+    }
+}
+impl ::std::convert::From<EnvironmentAuthorizationErrorEncoded>
+for McpGatewayServerIconsError {
+    fn from(value: EnvironmentAuthorizationErrorEncoded) -> Self {
+        Self::EnvironmentAuthorizationErrorEncoded(value)
+    }
 }
 ///`ModelSelection`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -7046,6 +7121,287 @@ for ServerCheckOtlpEndpointSuccessVariant2Tag {
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+///`ServerGetDatabaseStorageSuccess`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct ServerGetDatabaseStorageSuccess(pub ::serde_json::Value);
+impl ::std::ops::Deref for ServerGetDatabaseStorageSuccess {
+    type Target = ::serde_json::Value;
+    fn deref(&self) -> &::serde_json::Value {
+        &self.0
+    }
+}
+impl ::std::convert::From<ServerGetDatabaseStorageSuccess> for ::serde_json::Value {
+    fn from(value: ServerGetDatabaseStorageSuccess) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<::serde_json::Value> for ServerGetDatabaseStorageSuccess {
+    fn from(value: ::serde_json::Value) -> Self {
+        Self(value)
+    }
+}
+///`ServerGetStorageCleanupReportSuccess`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct ServerGetStorageCleanupReportSuccess(pub ::serde_json::Value);
+impl ::std::ops::Deref for ServerGetStorageCleanupReportSuccess {
+    type Target = ::serde_json::Value;
+    fn deref(&self) -> &::serde_json::Value {
+        &self.0
+    }
+}
+impl ::std::convert::From<ServerGetStorageCleanupReportSuccess> for ::serde_json::Value {
+    fn from(value: ServerGetStorageCleanupReportSuccess) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<::serde_json::Value> for ServerGetStorageCleanupReportSuccess {
+    fn from(value: ::serde_json::Value) -> Self {
+        Self(value)
+    }
+}
+///`ServerReclaimDatabaseSpaceError`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum ServerReclaimDatabaseSpaceError {
+    DatabaseReclaimErrorEncoded(DatabaseReclaimErrorEncoded),
+    EnvironmentAuthorizationErrorEncoded(EnvironmentAuthorizationErrorEncoded),
+}
+impl ::std::convert::From<DatabaseReclaimErrorEncoded>
+for ServerReclaimDatabaseSpaceError {
+    fn from(value: DatabaseReclaimErrorEncoded) -> Self {
+        Self::DatabaseReclaimErrorEncoded(value)
+    }
+}
+impl ::std::convert::From<EnvironmentAuthorizationErrorEncoded>
+for ServerReclaimDatabaseSpaceError {
+    fn from(value: EnvironmentAuthorizationErrorEncoded) -> Self {
+        Self::EnvironmentAuthorizationErrorEncoded(value)
+    }
+}
+///`ServerSettingsErrorEncoded`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct ServerSettingsErrorEncoded {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cause: ::std::option::Option<::serde_json::Value>,
+    #[serde(
+        rename = "environmentVariable",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub environment_variable: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "managedBy",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub managed_by: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "managedSetting",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub managed_setting: ::std::option::Option<::std::string::String>,
+    pub operation: ServerSettingsErrorEncodedOperation,
+    #[serde(
+        rename = "providerInstanceId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub provider_instance_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "providerLabel",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub provider_label: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "settingsPath")]
+    pub settings_path: ::std::string::String,
+    #[serde(rename = "_tag")]
+    pub tag: ServerSettingsErrorEncodedTag,
+}
+///`ServerSettingsErrorEncodedOperation`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum ServerSettingsErrorEncodedOperation {
+    #[serde(rename = "create-coordination-project")]
+    CreateCoordinationProject,
+    #[serde(rename = "update-coordination-project")]
+    UpdateCoordinationProject,
+    #[serde(rename = "normalize")]
+    Normalize,
+    #[serde(rename = "check-exists")]
+    CheckExists,
+    #[serde(rename = "create-provider-instance")]
+    CreateProviderInstance,
+    #[serde(rename = "read-file")]
+    ReadFile,
+    #[serde(rename = "read-provider-history")]
+    ReadProviderHistory,
+    #[serde(rename = "read-project-settings")]
+    ReadProjectSettings,
+    #[serde(rename = "read-secret")]
+    ReadSecret,
+    #[serde(rename = "remove-secret")]
+    RemoveSecret,
+    #[serde(rename = "remove-stale-secret")]
+    RemoveStaleSecret,
+    #[serde(rename = "write-secret")]
+    WriteSecret,
+    #[serde(rename = "write-secret-provider")]
+    WriteSecretProvider,
+    #[serde(rename = "write-file")]
+    WriteFile,
+    #[serde(rename = "prepare-directory")]
+    PrepareDirectory,
+    #[serde(rename = "write-managed-setting")]
+    WriteManagedSetting,
+    #[serde(rename = "use-disallowed-provider")]
+    UseDisallowedProvider,
+}
+impl ::std::fmt::Display for ServerSettingsErrorEncodedOperation {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::CreateCoordinationProject => f.write_str("create-coordination-project"),
+            Self::UpdateCoordinationProject => f.write_str("update-coordination-project"),
+            Self::Normalize => f.write_str("normalize"),
+            Self::CheckExists => f.write_str("check-exists"),
+            Self::CreateProviderInstance => f.write_str("create-provider-instance"),
+            Self::ReadFile => f.write_str("read-file"),
+            Self::ReadProviderHistory => f.write_str("read-provider-history"),
+            Self::ReadProjectSettings => f.write_str("read-project-settings"),
+            Self::ReadSecret => f.write_str("read-secret"),
+            Self::RemoveSecret => f.write_str("remove-secret"),
+            Self::RemoveStaleSecret => f.write_str("remove-stale-secret"),
+            Self::WriteSecret => f.write_str("write-secret"),
+            Self::WriteSecretProvider => f.write_str("write-secret-provider"),
+            Self::WriteFile => f.write_str("write-file"),
+            Self::PrepareDirectory => f.write_str("prepare-directory"),
+            Self::WriteManagedSetting => f.write_str("write-managed-setting"),
+            Self::UseDisallowedProvider => f.write_str("use-disallowed-provider"),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerSettingsErrorEncodedOperation {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "create-coordination-project" => Ok(Self::CreateCoordinationProject),
+            "update-coordination-project" => Ok(Self::UpdateCoordinationProject),
+            "normalize" => Ok(Self::Normalize),
+            "check-exists" => Ok(Self::CheckExists),
+            "create-provider-instance" => Ok(Self::CreateProviderInstance),
+            "read-file" => Ok(Self::ReadFile),
+            "read-provider-history" => Ok(Self::ReadProviderHistory),
+            "read-project-settings" => Ok(Self::ReadProjectSettings),
+            "read-secret" => Ok(Self::ReadSecret),
+            "remove-secret" => Ok(Self::RemoveSecret),
+            "remove-stale-secret" => Ok(Self::RemoveStaleSecret),
+            "write-secret" => Ok(Self::WriteSecret),
+            "write-secret-provider" => Ok(Self::WriteSecretProvider),
+            "write-file" => Ok(Self::WriteFile),
+            "prepare-directory" => Ok(Self::PrepareDirectory),
+            "write-managed-setting" => Ok(Self::WriteManagedSetting),
+            "use-disallowed-provider" => Ok(Self::UseDisallowedProvider),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ServerSettingsErrorEncodedOperation {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ServerSettingsErrorEncodedOperation {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`ServerSettingsErrorEncodedTag`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum ServerSettingsErrorEncodedTag {
+    ServerSettingsError,
+}
+impl ::std::fmt::Display for ServerSettingsErrorEncodedTag {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ServerSettingsError => f.write_str("ServerSettingsError"),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerSettingsErrorEncodedTag {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "ServerSettingsError" => Ok(Self::ServerSettingsError),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ServerSettingsErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ServerSettingsErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`Shape10`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct Shape10(pub ::serde_json::Value);
+impl ::std::ops::Deref for Shape10 {
+    type Target = ::serde_json::Value;
+    fn deref(&self) -> &::serde_json::Value {
+        &self.0
+    }
+}
+impl ::std::convert::From<Shape10> for ::serde_json::Value {
+    fn from(value: Shape10) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<::serde_json::Value> for Shape10 {
+    fn from(value: ::serde_json::Value) -> Self {
+        Self(value)
     }
 }
 ///`Snapshot`

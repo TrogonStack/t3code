@@ -421,6 +421,44 @@ impl Method for ServerGetSandboxInventory {
     type Success = Value;
 }
 
+/// `server.getStorageCleanupReport`: the latest cleanup report, then its changes.
+pub struct ServerGetStorageCleanupReport;
+
+impl Method for ServerGetStorageCleanupReport {
+    const TAG: &'static str = "server.getStorageCleanupReport";
+    const STREAMING: bool = true;
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `server.runStorageCleanup`: one manual cleanup pass.
+pub struct ServerRunStorageCleanup;
+
+impl Method for ServerRunStorageCleanup {
+    const TAG: &'static str = "server.runStorageCleanup";
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `server.getDatabaseStorage`: the database size and reclaim state, then its changes.
+pub struct ServerGetDatabaseStorage;
+
+impl Method for ServerGetDatabaseStorage {
+    const TAG: &'static str = "server.getDatabaseStorage";
+    const STREAMING: bool = true;
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `server.reclaimDatabaseSpace`: restarts the environment and compacts its database.
+pub struct ServerReclaimDatabaseSpace;
+
+impl Method for ServerReclaimDatabaseSpace {
+    const TAG: &'static str = "server.reclaimDatabaseSpace";
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `subscribeAuthAccess`, the pairing links and authorized clients of the caller's session.
 pub struct SubscribeAuthAccess;
 

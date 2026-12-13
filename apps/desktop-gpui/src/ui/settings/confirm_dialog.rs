@@ -182,6 +182,15 @@ pub(crate) fn confirm_dialog(
             move || selector.clone()
         }),
     );
+    #[cfg(test)]
+    let (cancel, confirm) = {
+        let cancel_id = format!("{id}-cancel");
+        let confirm_id = format!("{id}-confirm");
+        (
+            cancel.debug_selector(move || cancel_id.clone()),
+            confirm.debug_selector(move || confirm_id.clone()),
+        )
+    };
     let escape = on_cancel;
     let header = v_flex()
         .gap_2()

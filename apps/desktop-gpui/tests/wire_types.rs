@@ -19,6 +19,10 @@ const METHODS: &[&str] = &[
     "orchestration.subscribeThread",
     "projects.mutate",
     "server.checkOtlpEndpoint",
+    "server.getDatabaseStorage",
+    "server.getStorageCleanupReport",
+    "server.reclaimDatabaseSpace",
+    "server.runStorageCleanup",
     "workspace.approveLayoutCommands",
     "workspace.layoutCommands",
     "workspace.listFolders",
@@ -30,7 +34,14 @@ const METHODS: &[&str] = &[
 const OPAQUE: &[(&str, &str)] = &[("ProjectsEntry", "projectIcon")];
 
 /// Method successes kept as one `serde_json::Value`, because typify cannot represent their unions.
-const UNTYPED_SUCCESS: &[&str] = &["orchestration.subscribeThread"];
+const UNTYPED_SUCCESS: &[&str] = &[
+    "orchestration.subscribeThread",
+    "server.getDatabaseStorage",
+    "server.reclaimDatabaseSpace",
+    // `bytes` and `files` allow the non-finite numbers JSON cannot encode, which typify rejects.
+    "server.getStorageCleanupReport",
+    "server.runStorageCleanup",
+];
 
 /// Payload definitions whose `not` schema typify cannot represent. These stay opaque JSON.
 const UNTYPED_PAYLOADS: &[&str] = &["AgentSessionsScanPayload"];
