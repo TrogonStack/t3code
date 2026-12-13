@@ -693,6 +693,16 @@ untyped_method!(
     ScheduledTasksDelete,
     "scheduledTasks.delete"
 );
+untyped_method!(
+    /// `scheduledTasks.listWebhookDeliveries`: the task's recent webhook requests.
+    ScheduledTasksListWebhookDeliveries,
+    "scheduledTasks.listWebhookDeliveries"
+);
+untyped_method!(
+    /// `scheduledTasks.getWebhookDelivery`: one webhook request as the server stored it.
+    ScheduledTasksGetWebhookDelivery,
+    "scheduledTasks.getWebhookDelivery"
+);
 /// `subscribeServerConfig`: a snapshot of the server config, then its changes.
 pub struct SubscribeServerConfig;
 

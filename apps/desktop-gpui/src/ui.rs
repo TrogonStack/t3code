@@ -858,7 +858,8 @@ impl MainView {
             titles.insert(environment.id.clone(), environment.thread_titles.clone());
         }
         self.settings.update(cx, |settings, cx| {
-            settings.set_sandboxes_thread_titles(titles, cx)
+            settings.set_sandboxes_thread_titles(titles.clone(), cx);
+            settings.set_scheduled_tasks_thread_titles(titles, cx);
         });
     }
 

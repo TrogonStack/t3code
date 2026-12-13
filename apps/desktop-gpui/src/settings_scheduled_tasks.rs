@@ -5,8 +5,9 @@
 use crate::settings_labs::{Environment, Scope, ScopeData};
 use crate::usage::parse_timestamp;
 use crate::usage_data::{Zone, format_date_time_medium};
+use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Call tokens, above every other range.
 pub const TOKEN_BASE: u64 = 1 << 54;
@@ -58,6 +59,7 @@ pub enum Badge {
     Error,
     Success,
     Info,
+    Warning,
     Outline,
 }
 
@@ -78,6 +80,7 @@ pub struct Task {
     pub enabled: bool,
     pub schedule: Schedule,
     pub project_id: String,
+    pub thread_id: Option<String>,
     pub next_run_at: Option<String>,
     pub last_run_status: RunStatus,
     pub last_run_error: Option<String>,
@@ -127,6 +130,7 @@ pub fn decode_task(value: &Value) -> Option<Task> {
         enabled: value.get("enabled")?.as_bool()?,
         schedule: decode_schedule(value.get("schedule")?)?,
         project_id: text("projectId")?.to_owned(),
+        thread_id: optional("threadId"),
         next_run_at: optional("nextRunAt"),
         last_run_status: match text("lastRunStatus") {
             Some("running") => RunStatus::Running,
@@ -153,6 +157,21 @@ pub fn decode_task(value: &Value) -> Option<Task> {
             .unwrap_or(false),
         raw: value.clone(),
     })
+}
+
+/// `scheduledTaskThreadMode`: servers before thread modes omit it, and a bound task then
+/// continues the conversation.
+pub fn thread_mode(task: &Task) -> &str {
+    match task.thread_mode.as_deref() {
+        Some(mode) => mode,
+        None if task.thread_id.is_some() => "continue",
+        None => "new_thread",
+    }
+}
+
+/// The web's row link condition: a task bound to a thread that is not a new-thread task.
+pub fn shows_thread_link(task: &Task) -> bool {
+    task.thread_id.is_some() && thread_mode(task) != "new_thread"
 }
 
 /// A list result or stream item. A task with a schedule or thread mode this build does not know
@@ -207,6 +226,113 @@ pub fn schedule_label(schedule: &Schedule, zone: &Zone) -> String {
             format!("{days} at {time_of_day}")
         }
     }
+}
+
+/// The delivery log list. `acceptAnyOutcome` keeps outcomes a newer server adds.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookDeliverySummary {
+    pub id: String,
+    pub task_id: String,
+    pub received_at: String,
+    pub method: String,
+    #[serde(default)]
+    pub content_type: Option<String>,
+    #[serde(default)]
+    pub body_bytes: u64,
+    pub outcome: String,
+    #[serde(default)]
+    pub signature_verified: bool,
+    #[serde(default)]
+    pub pending_window: bool,
+    #[serde(default)]
+    pub missing_fields: Vec<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// A delivery with the request as the server stored it. The server redacts sensitive headers
+/// and query parameters before this reaches the client.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookDelivery {
+    #[serde(flatten)]
+    pub summary: WebhookDeliverySummary,
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub body_truncated: bool,
+    #[serde(default)]
+    pub rendered_prompt: Option<String>,
+}
+
+pub fn decode_deliveries(value: &Value) -> Option<Vec<WebhookDeliverySummary>> {
+    serde_json::from_value(value.get("deliveries")?.clone()).ok()
+}
+
+pub fn decode_delivery(value: &Value) -> Option<WebhookDelivery> {
+    serde_json::from_value(value.get("delivery")?.clone()).ok()
+}
+
+/// `webhookDeliveryLabel`.
+pub fn delivery_label(delivery: &WebhookDeliverySummary) -> String {
+    if delivery.outcome == "accepted" {
+        return if delivery.pending_window {
+            "Opened window".to_owned()
+        } else {
+            "Ran".to_owned()
+        };
+    }
+    match delivery.outcome.as_str() {
+        "dispatch_failed" => "Run failed".to_owned(),
+        "duplicate" => "Duplicate".to_owned(),
+        "coalesced" => "Coalesced".to_owned(),
+        "filtered" => "Filtered".to_owned(),
+        "rejected_signature" => "Bad signature".to_owned(),
+        "disabled" => "Task paused".to_owned(),
+        "rate_limited" => "Rate limited".to_owned(),
+        "expired" => "Too old".to_owned(),
+        other => other.replace('_', " "),
+    }
+}
+
+/// `deliveryOutcomeVariant`. A pending accepted delivery reads as coalesced.
+pub fn delivery_badge(delivery: &WebhookDeliverySummary) -> Badge {
+    let outcome = if delivery.pending_window {
+        "coalesced"
+    } else {
+        delivery.outcome.as_str()
+    };
+    match outcome {
+        "accepted" => Badge::Success,
+        "duplicate" | "coalesced" | "disabled" | "rate_limited" | "expired" => Badge::Warning,
+        "dispatch_failed" | "rejected_signature" => Badge::Error,
+        _ => Badge::Outline,
+    }
+}
+
+pub fn missing_fields_label(count: usize) -> String {
+    match count {
+        1 => "1 empty placeholder".to_owned(),
+        count => format!("{count} empty placeholders"),
+    }
+}
+
+/// The part of `EnvironmentCloudLinkStateResult` the webhook editor uses.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudLinkState {
+    #[serde(default)]
+    pub hold_webhooks_while_offline: bool,
+}
+
+pub fn decode_cloud_link(value: &Value) -> Option<CloudLinkState> {
+    value.as_object()?;
+    serde_json::from_value(value.clone()).ok()
 }
 
 /// `relativeLabel`: `formatRelativeTime` for the past, a future label for upcoming runs.
@@ -315,6 +441,7 @@ mod tests {
             enabled: true,
             schedule,
             project_id: "p1".to_owned(),
+            thread_id: None,
             next_run_at: None,
             last_run_status: RunStatus::Never,
             last_run_error: None,
@@ -469,6 +596,111 @@ mod tests {
         assert_eq!(task.webhook_url.as_deref(), Some("https://x/h/1"));
         assert!(task.has_secret);
         assert_eq!(task.raw["id"], "a");
+    }
+
+    #[test]
+    fn thread_link_appears_only_for_a_bound_non_new_thread_task() {
+        let mut t = task(Schedule::Webhook);
+        assert!(!shows_thread_link(&t));
+        t.thread_id = Some("th".to_owned());
+        assert!(shows_thread_link(&t));
+        assert_eq!(thread_mode(&t), "continue");
+        t.thread_mode = Some("new_thread".to_owned());
+        assert!(!shows_thread_link(&t));
+        t.thread_mode = Some("fresh_session".to_owned());
+        assert!(shows_thread_link(&t));
+    }
+
+    #[test]
+    fn delivery_labels_and_badges_cover_known_outcomes_and_forward_values() {
+        let mut delivery = WebhookDeliverySummary {
+            id: "d1".to_owned(),
+            task_id: "t".to_owned(),
+            received_at: "2026-12-12T10:00:00.000Z".to_owned(),
+            method: "POST".to_owned(),
+            content_type: None,
+            body_bytes: 0,
+            outcome: "accepted".to_owned(),
+            signature_verified: true,
+            pending_window: false,
+            missing_fields: Vec::new(),
+            error: None,
+        };
+        assert_eq!(delivery_label(&delivery), "Ran");
+        assert_eq!(delivery_badge(&delivery), Badge::Success);
+        delivery.pending_window = true;
+        assert_eq!(delivery_label(&delivery), "Opened window");
+        assert_eq!(delivery_badge(&delivery), Badge::Warning);
+        for (outcome, label) in [
+            ("dispatch_failed", "Run failed"),
+            ("duplicate", "Duplicate"),
+            ("coalesced", "Coalesced"),
+            ("filtered", "Filtered"),
+            ("rejected_signature", "Bad signature"),
+            ("disabled", "Task paused"),
+            ("rate_limited", "Rate limited"),
+            ("expired", "Too old"),
+        ] {
+            delivery.outcome = outcome.to_owned();
+            delivery.pending_window = false;
+            assert_eq!(delivery_label(&delivery), label);
+        }
+        delivery.outcome = "future_outcome".to_owned();
+        assert_eq!(delivery_label(&delivery), "future outcome");
+        assert_eq!(delivery_badge(&delivery), Badge::Outline);
+        assert_eq!(missing_fields_label(1), "1 empty placeholder");
+        assert_eq!(missing_fields_label(3), "3 empty placeholders");
+    }
+
+    #[test]
+    fn delivery_decoding_keeps_server_redactions_verbatim() {
+        let value = json!({
+            "deliveries": [{
+                "id": "d1", "taskId": "t", "receivedAt": "2026-12-12T10:00:00.000Z",
+                "method": "POST", "contentType": "application/json", "bodyBytes": 2,
+                "outcome": "accepted", "signatureVerified": true,
+                "missingFields": [], "error": null
+            }]
+        });
+        let deliveries = decode_deliveries(&value).expect("deliveries");
+        assert_eq!(deliveries.len(), 1);
+        assert!(!deliveries[0].pending_window);
+        assert_eq!(
+            deliveries[0].content_type.as_deref(),
+            Some("application/json")
+        );
+
+        let detail = decode_delivery(&json!({"delivery": {
+            "id": "d1", "taskId": "t", "receivedAt": "2026-12-12T10:00:00.000Z",
+            "method": "POST", "contentType": null, "bodyBytes": 2,
+            "outcome": "accepted", "signatureVerified": false, "pendingWindow": true,
+            "missingFields": ["body.id"], "error": null,
+            "query": "token=%5BREDACTED%5D",
+            "headers": {"content-type": "application/json", "x-api-key": "[REDACTED]"},
+            "body": "{}", "bodyTruncated": true, "renderedPrompt": null
+        }}))
+        .expect("delivery");
+        assert!(detail.summary.pending_window);
+        assert_eq!(detail.headers["x-api-key"], "[REDACTED]");
+        assert_eq!(detail.query, "token=%5BREDACTED%5D");
+        assert!(detail.body_truncated);
+    }
+
+    #[test]
+    fn cloud_link_defaults_to_live_forwarding() {
+        let state = decode_cloud_link(&json!({
+            "linked": false, "cloudUserId": null, "relayUrl": null, "relayIssuer": null,
+            "publishAgentActivity": false
+        }))
+        .expect("cloud link");
+        assert!(!state.hold_webhooks_while_offline);
+        let held = decode_cloud_link(&json!({
+            "linked": true, "cloudUserId": "u", "relayUrl": null, "relayIssuer": null,
+            "publishAgentActivity": true, "holdWebhooksWhileOffline": true
+        }))
+        .expect("cloud link");
+        assert!(held.hold_webhooks_while_offline);
+        assert!(decode_cloud_link(&json!([])).is_none());
     }
 
     #[test]

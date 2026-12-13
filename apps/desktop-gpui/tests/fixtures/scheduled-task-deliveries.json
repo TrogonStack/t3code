@@ -1,0 +1,30 @@
+{
+  "deliveries": [
+    {
+      "id": "delivery-1",
+      "taskId": "task-hook",
+      "receivedAt": "2026-12-12T10:00:00.000Z",
+      "method": "POST",
+      "contentType": "application/json",
+      "bodyBytes": 18,
+      "outcome": "accepted",
+      "signatureVerified": true,
+      "pendingWindow": false,
+      "missingFields": [],
+      "error": null
+    },
+    {
+      "id": "delivery-2",
+      "taskId": "task-hook",
+      "receivedAt": "2026-12-12T09:59:00.000Z",
+      "method": "POST",
+      "contentType": "application/json",
+      "bodyBytes": 2,
+      "outcome": "filtered",
+      "signatureVerified": false,
+      "pendingWindow": false,
+      "missingFields": ["body.id"],
+      "error": "No filter matched"
+    }
+  ]
+}

@@ -36,8 +36,9 @@ use crate::rpc::{
     PullRequestsRunAction, PullRequestsStack, PullRequestsSummary,
 };
 use crate::rpc::{
-    ScheduledTasksDelete, ScheduledTasksRotateWebhookToken, ScheduledTasksRunNow,
-    ScheduledTasksSetEnabled, ScheduledTasksUpsert, SubscribeScheduledTasks,
+    ScheduledTasksDelete, ScheduledTasksGetWebhookDelivery, ScheduledTasksListWebhookDeliveries,
+    ScheduledTasksRotateWebhookToken, ScheduledTasksRunNow, ScheduledTasksSetEnabled,
+    ScheduledTasksUpsert, SubscribeScheduledTasks,
 };
 use crate::settings_access::AccessMutation;
 use crate::shell::ShellState;
@@ -227,6 +228,10 @@ pub enum Call {
     DeleteScheduledTask,
     UpsertScheduledTask,
     RotateScheduledTaskWebhook,
+    ListScheduledTaskWebhookDeliveries,
+    GetScheduledTaskWebhookDelivery,
+    /// `GET /api/connect/link-state` on this environment's own HTTP route.
+    CloudLinkState,
     PullRequestsList,
     PullRequestsListStats,
     PullRequestsFilterOptions,
@@ -333,6 +338,9 @@ impl Call {
             Self::DeleteScheduledTask => "delete the scheduled task",
             Self::UpsertScheduledTask => "save the scheduled task",
             Self::RotateScheduledTaskWebhook => "rotate the webhook URL",
+            Self::ListScheduledTaskWebhookDeliveries => "load the webhook deliveries",
+            Self::GetScheduledTaskWebhookDelivery => "load the webhook delivery",
+            Self::CloudLinkState => "load the webhook delivery mode",
             Self::PullRequestsList => "list the pull requests",
             Self::PullRequestsListStats => "count the pull requests",
             Self::PullRequestsFilterOptions => "load the list filters",
@@ -449,6 +457,13 @@ impl Call {
             Self::RotateScheduledTaskWebhook => {
                 session.request::<ScheduledTasksRotateWebhookToken>(payload)
             }
+            Self::ListScheduledTaskWebhookDeliveries => {
+                session.request::<ScheduledTasksListWebhookDeliveries>(payload)
+            }
+            Self::GetScheduledTaskWebhookDelivery => {
+                session.request::<ScheduledTasksGetWebhookDelivery>(payload)
+            }
+            Self::CloudLinkState => Err("the cloud link state is an HTTP request".to_owned()),
             Self::PullRequestsList => session.request::<PullRequestsList>(payload),
             Self::PullRequestsListStats => session.request::<PullRequestsListStats>(payload),
             Self::PullRequestsFilterOptions => {
@@ -707,7 +722,7 @@ pub async fn run(
                 );
                 backoff.reset();
                 let auth = ConnectionAuth::for_connection(credential, &bearer);
-                let access_http = auth.as_ref().map(|auth| AccessHttp {
+                let environment_http = auth.as_ref().map(|auth| EnvironmentHttp {
                     client: client.clone(),
                     base: http_base.to_owned(),
                     auth: auth.clone(),
@@ -718,7 +733,7 @@ pub async fn run(
                     (&uploader, &fetcher),
                     actions,
                     (&mut selected, &mut watched, &mut terminal),
-                    access_http,
+                    environment_http,
                     status,
                 );
                 let failure = if let Some(auth) = auth {
@@ -754,13 +769,13 @@ type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 #[derive(Clone)]
-struct AccessHttp {
+struct EnvironmentHttp {
     client: reqwest::Client,
     base: String,
     auth: ConnectionAuth,
 }
 
-impl AccessHttp {
+impl EnvironmentHttp {
     fn start(&self, token: u64, mutation: AccessMutation, status: &StatusSender) {
         let http = self.clone();
         let status = status.clone();
@@ -893,6 +908,26 @@ async fn connect(
     Ok(socket)
 }
 
+/// `readCloudLinkState`: the same environment route the web reads, so the editor's delivery
+/// mode note does not need a new server contract.
+async fn fetch_cloud_link_state(http: &EnvironmentHttp) -> Result<serde_json::Value, String> {
+    let request = async {
+        http.auth
+            .get(&http.client, &http.base, "/api/connect/link-state")
+            .await
+            .map_err(|_| ())?
+            .error_for_status()
+            .map_err(|_| ())?
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|_| ())
+    };
+    match tokio::time::timeout(Duration::from_secs(6), request).await {
+        Ok(Ok(value)) => Ok(value),
+        _ => Err("Could not read environment cloud link state.".to_owned()),
+    }
+}
+
 /// Subscribes to the shell stream and keeps the socket alive; returns why it ended.
 async fn serve(
     socket: Socket,
@@ -904,7 +939,7 @@ async fn serve(
         &mut Option<String>,
         &mut Vec<Target>,
     ),
-    access_http: Option<AccessHttp>,
+    environment_http: Option<EnvironmentHttp>,
     status: &StatusSender,
 ) -> String {
     let (mut sink, mut stream) = socket.split();
@@ -1009,7 +1044,7 @@ async fn serve(
                     return "window closed".to_owned();
                 };
                 if let Action::AccessMutation { token, mutation } = &action {
-                    match &access_http {
+                    match &environment_http {
                         Some(http) => http.start(*token, mutation.clone(), status),
                         None => publish(
                             status,
@@ -1022,6 +1057,35 @@ async fn serve(
                     continue;
                 }
                 let call = match &action {
+                    Action::Call {
+                        token,
+                        call: Call::CloudLinkState,
+                        ..
+                    } => {
+                        let token = *token;
+                        let status = status.clone();
+                        match environment_http.clone() {
+                            Some(http) => {
+                                tokio::spawn(async move {
+                                    let event = match fetch_cloud_link_state(&http).await {
+                                        Ok(value) => CallEvent::Done(value),
+                                        Err(message) => CallEvent::Failed(message),
+                                    };
+                                    publish(&status, Status::Call { token, event });
+                                });
+                            }
+                            None => publish(
+                                &status,
+                                Status::Call {
+                                    token,
+                                    event: CallEvent::Failed(
+                                        "The environment is not connected.".to_owned(),
+                                    ),
+                                },
+                            ),
+                        }
+                        continue;
+                    }
                     Action::Call { token, call, payload } => Some((*token, call.request(&mut session, payload))),
                     Action::CompleteMcpSignIn { token, input } => {
                         Some((*token, session.request::<McpGatewaySignInComplete>(input)))

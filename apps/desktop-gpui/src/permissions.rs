@@ -32,6 +32,7 @@ pub enum ScopeRequirement {
     ProvidersManage,
     AccessRead,
     AccessWrite,
+    RelayRead,
 }
 
 impl ScopeRequirement {
@@ -45,6 +46,7 @@ impl ScopeRequirement {
             Self::ProvidersManage => "providers:manage",
             Self::AccessRead => "access:read",
             Self::AccessWrite => "access:write",
+            Self::RelayRead => "relay:read",
         }
     }
 }
