@@ -58,6 +58,7 @@ trait SnapShotEffects {
     fn request_screen_recording(
         &mut self,
         cx: &mut App,
+        open_settings_on_denial: bool,
     ) -> EffectFuture<Result<Option<MacPermissions>, String>>;
     fn open_accessibility(
         &mut self,
@@ -88,8 +89,9 @@ impl SnapShotEffects for SystemSnapShotEffects {
     fn request_screen_recording(
         &mut self,
         cx: &mut App,
+        open_settings_on_denial: bool,
     ) -> EffectFuture<Result<Option<MacPermissions>, String>> {
-        if !mac_permissions::request_screen_recording() {
+        if !mac_permissions::request_screen_recording() && open_settings_on_denial {
             cx.open_url(mac_permissions::SCREEN_RECORDING_URL);
         }
         let permissions = self.current_permissions();
@@ -623,7 +625,7 @@ impl SnapShotPanel {
         let Some(id) = self.begin_operation(SetupOperation::Permission, cx) else {
             return;
         };
-        let future = self.effects.request_screen_recording(cx);
+        let future = self.effects.request_screen_recording(cx, true);
         self.await_permissions(id, cx, future);
     }
 
@@ -668,7 +670,7 @@ impl SnapShotPanel {
                     }
                     this.permissions = permissions;
                     if this.permissions.is_some_and(|p| !p.screen_recording) {
-                        Some(this.effects.request_screen_recording(cx))
+                        Some(this.effects.request_screen_recording(cx, false))
                     } else {
                         this.settle_enable(id, window, cx);
                         None
@@ -1768,6 +1770,7 @@ mod tests {
         refresh_calls: Rc<RefCell<Vec<async_channel::Sender<Option<MacPermissions>>>>>,
         permission_calls:
             Rc<RefCell<Vec<async_channel::Sender<Result<Option<MacPermissions>, String>>>>>,
+        open_settings_on_denial: Rc<Cell<Option<bool>>>,
         save_calls: Rc<RefCell<Vec<async_channel::Sender<Result<(), String>>>>>,
     }
 
@@ -1779,6 +1782,7 @@ mod tests {
                 persisted: Rc::new(RefCell::new(Vec::new())),
                 refresh_calls: Rc::new(RefCell::new(Vec::new())),
                 permission_calls: Rc::new(RefCell::new(Vec::new())),
+                open_settings_on_denial: Rc::new(Cell::new(None)),
                 save_calls: Rc::new(RefCell::new(Vec::new())),
             }
         }
@@ -1834,7 +1838,11 @@ mod tests {
         fn request_screen_recording(
             &mut self,
             _: &mut App,
+            open_settings_on_denial: bool,
         ) -> EffectFuture<Result<Option<MacPermissions>, String>> {
+            self.controls
+                .open_settings_on_denial
+                .set(Some(open_settings_on_denial));
             let (sender, receiver) = async_channel::bounded(1);
             self.controls.permission_calls.borrow_mut().push(sender);
             Box::pin(async move {
@@ -2047,6 +2055,7 @@ mod tests {
         draw(cx);
 
         click(cx, "snap-shot-allow-screen");
+        assert_eq!(controls.open_settings_on_denial.get(), Some(true));
         assert_eq!(
             pending(cx, &panel).map(|pending| pending.operation),
             Some(SetupOperation::Permission)
@@ -2071,6 +2080,20 @@ mod tests {
         assert_eq!(controls.refresh_calls.borrow().len(), 1);
         click(cx, "snap-shot-continue");
         assert_eq!(controls.refresh_calls.borrow().len(), 1);
+        controls.send_refresh(permissions);
+        draw(cx);
+        assert_eq!(controls.open_settings_on_denial.get(), Some(false));
+        controls.send_permission(Ok(permissions));
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).wizard.as_ref().map(|wizard| wizard.step)),
+            Some(Step::Access)
+        );
+
+        click(cx, "snap-shot-allow-screen");
+        controls.send_permission(Ok(Some(all)));
+        draw(cx);
+        click(cx, "snap-shot-continue");
         controls.send_refresh(Some(all));
         draw(cx);
         assert_eq!(pending(cx, &panel), None);
