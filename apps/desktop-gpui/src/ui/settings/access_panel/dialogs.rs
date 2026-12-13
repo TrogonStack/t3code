@@ -47,6 +47,9 @@ impl AccessPanel {
         if self.confirm.is_some() {
             return Some(self.confirm_view(window, cx));
         }
+        if self.rename.is_some() {
+            return Some(self.rename_view(window, cx));
+        }
         if self.create_dialog.is_some() {
             return Some(self.create_dialog_view(window, cx));
         }

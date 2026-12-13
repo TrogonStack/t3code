@@ -52,7 +52,7 @@ fn next_token() -> u64 {
 }
 
 /// `EnvironmentMachineKind` choices of the Icon submenu, in the web's order.
-const MACHINES: [(MachineKind, &str); 7] = [
+pub(super) const MACHINES: [(MachineKind, &str); 7] = [
     (MachineKind::Server, "Server"),
     (MachineKind::Cloud, "Cloud VM"),
     (MachineKind::Linux, "Linux/WSL"),

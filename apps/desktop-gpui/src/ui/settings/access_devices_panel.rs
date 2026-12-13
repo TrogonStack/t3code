@@ -7,6 +7,8 @@ use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
 use crate::permissions::ScopeRequirement;
+use crate::projects::MachineKind;
+use crate::providers::ManagedPolicy;
 use crate::settings_access::{
     self, AccessMutation, AccessMutationResult, AccessSnapshot, ConnectDevice, PairingLink,
 };
@@ -31,6 +33,26 @@ enum Mutation {
     Deny,
     Revoke,
     RequireApproval,
+    SetApproval(bool),
+}
+
+/// The selected environment's `server.getConfig` facts used by the access card.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ConfigFacts {
+    pub loaded: bool,
+    pub managed_policy: Option<ManagedPolicy>,
+    pub environment_name: bool,
+    pub environment_icon: bool,
+    pub detected_machine: Option<MachineKind>,
+}
+
+/// The `Require approval for new devices` row.
+#[derive(Clone, Debug)]
+pub(super) struct ApprovalControl {
+    pub required: bool,
+    pub disabled_reason: Option<String>,
+    pub saving: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Clone)]
@@ -67,8 +89,20 @@ pub(super) struct AccessDevicesPanel {
     supported: bool,
     loaded: bool,
     approval_required: Option<bool>,
+    approval_saving: bool,
+    approval_error: Option<String>,
+    /// The catalog's value is newer than a config reply still in flight.
+    approval_from_catalog: bool,
     config_loaded: bool,
     config_request: Option<RequestKey>,
+    /// `server.getConfig` needs orchestration:read even when access:read is absent.
+    config_permission: bool,
+    details_attempted: bool,
+    details_loaded: bool,
+    managed_policy: Option<ManagedPolicy>,
+    environment_name: bool,
+    environment_icon: bool,
+    detected_machine: Option<MachineKind>,
     requests: Vec<PairingLink>,
     devices: Vec<ConnectDevice>,
     pending: HashMap<u64, PendingMutation>,
@@ -88,8 +122,18 @@ impl AccessDevicesPanel {
             supported: false,
             loaded: false,
             approval_required: None,
+            approval_saving: false,
+            approval_error: None,
+            approval_from_catalog: false,
             config_loaded: false,
             config_request: None,
+            config_permission: false,
+            details_attempted: false,
+            details_loaded: false,
+            managed_policy: None,
+            environment_name: false,
+            environment_icon: false,
+            detected_machine: None,
             requests: Vec::new(),
             devices: Vec::new(),
             pending: HashMap::new(),
@@ -114,8 +158,18 @@ impl AccessDevicesPanel {
         self.supported = false;
         self.loaded = false;
         self.approval_required = None;
+        self.approval_saving = false;
+        self.approval_error = None;
+        self.approval_from_catalog = false;
         self.config_loaded = false;
         self.config_request = None;
+        self.config_permission = false;
+        self.details_attempted = false;
+        self.details_loaded = false;
+        self.managed_policy = None;
+        self.environment_name = false;
+        self.environment_icon = false;
+        self.detected_machine = None;
         self.requests.clear();
         self.devices.clear();
         self.pending.clear();
@@ -146,6 +200,22 @@ impl AccessDevicesPanel {
         }
         self.can_read = settings_access::can_read(&environment.permission, environment.connected);
         self.can_write = settings_access::can_write(&environment.permission, environment.connected);
+        self.config_permission = environment.connected
+            && environment
+                .permission
+                .grants(ScopeRequirement::OrchestrationRead);
+        if !self.config_permission {
+            self.approval_required = None;
+            self.approval_from_catalog = false;
+            self.config_loaded = false;
+            self.config_request = None;
+            self.details_attempted = false;
+            self.details_loaded = false;
+            self.managed_policy = None;
+            self.environment_name = false;
+            self.environment_icon = false;
+            self.detected_machine = None;
+        }
         if !self.can_read {
             self.supported = false;
             self.loaded = false;
@@ -154,9 +224,7 @@ impl AccessDevicesPanel {
             self.pending.clear();
             self.busy = None;
             self.revoke_dialog = None;
-            self.config_request = None;
-            self.config_loaded = false;
-            self.approval_required = None;
+            self.approval_saving = false;
             cx.notify();
             return;
         }
@@ -176,32 +244,54 @@ impl AccessDevicesPanel {
             self.requests.clear();
             self.devices.clear();
         }
-        if !self.can_write || !self.supported {
+        if !self.can_write {
             self.pending.clear();
             self.busy = None;
             self.revoke_dialog = None;
+            self.approval_saving = false;
+        } else if !self.supported {
+            self.pending
+                .retain(|_, pending| matches!(pending.mutation, Mutation::SetApproval(_)));
+            self.busy = None;
+            self.revoke_dialog = None;
         }
-        if environment
-            .permission
-            .grants(ScopeRequirement::OrchestrationRead)
-        {
+        if self.config_permission {
             self.ensure_config();
-        } else {
-            self.approval_required = None;
-            self.config_loaded = false;
-            self.config_request = None;
         }
         cx.notify();
     }
 
     /// `requireConnectDeviceApproval` from the selected environment's `server.getConfig`.
     fn ensure_config(&mut self) {
-        if !self.supported || self.config_loaded || self.config_request.is_some() {
+        self.ensure_config_inner(false);
+    }
+
+    /// The access card needs the managed policy and environment capabilities even when the
+    /// server has no connect-device list, so it asks for the config on every environment.
+    pub(super) fn ensure_config_for_access(&mut self) {
+        self.ensure_config_inner(true);
+    }
+
+    fn ensure_config_inner(&mut self, for_access: bool) {
+        if !self.config_permission || self.config_request.is_some() {
+            return;
+        }
+        if !for_access && !self.supported {
+            return;
+        }
+        if self.config_loaded && self.details_loaded {
+            return;
+        }
+        if for_access && self.details_attempted && !self.details_loaded {
+            return;
+        }
+        if !for_access && self.config_loaded {
             return;
         }
         let Some(environment) = self.environment.clone() else {
             return;
         };
+        self.details_attempted = true;
         let Some(sender) = self.sender_for() else {
             self.config_loaded = true;
             return;
@@ -225,6 +315,82 @@ impl AccessDevicesPanel {
         }
     }
 
+    pub(super) fn config_facts(&self) -> ConfigFacts {
+        ConfigFacts {
+            loaded: self.details_loaded,
+            managed_policy: self.managed_policy.clone(),
+            environment_name: self.environment_name,
+            environment_icon: self.environment_icon,
+            detected_machine: self.detected_machine,
+        }
+    }
+
+    pub(super) fn approval_control(&self) -> Option<ApprovalControl> {
+        if !self.config_loaded {
+            return None;
+        }
+        Some(ApprovalControl {
+            required: self.approval_required?,
+            disabled_reason: self.approval_block(),
+            saving: self.approval_saving,
+            error: self.approval_error.clone(),
+        })
+    }
+
+    fn approval_block(&self) -> Option<String> {
+        if let Some(policy) = self.managed_policy.as_ref()
+            && (policy.connect_disabled() || policy.locks("requireConnectDeviceApproval"))
+        {
+            return Some(policy.managed_message());
+        }
+        (!self.can_write)
+            .then(|| "Your session does not have permission to manage access.".to_owned())
+    }
+
+    /// The row's write, with its own pending state so a stale reply cannot flip the switch.
+    pub(super) fn set_approval_required(&mut self, required: bool, cx: &mut Context<Self>) {
+        if self.approval_block().is_some()
+            || !self.config_loaded
+            || self.approval_required.is_none()
+            || self.approval_saving
+            || self.approval_required == Some(required)
+        {
+            return;
+        }
+        let Some(environment) = self.environment.clone() else {
+            return;
+        };
+        let Some(sender) = self.sender_for() else {
+            self.approval_error = Some("The environment's connection is unavailable.".to_owned());
+            cx.notify();
+            return;
+        };
+        let token = settings_access::next_token();
+        let sent = sender
+            .try_send(Action::Call {
+                token,
+                call: Call::UpdateSettings,
+                payload: json!({ "patch": { "requireConnectDeviceApproval": required } }),
+            })
+            .is_ok();
+        if sent {
+            self.pending.insert(
+                token,
+                PendingMutation {
+                    mutation: Mutation::SetApproval(required),
+                    subject: String::new(),
+                    environment,
+                    generation: self.generation,
+                },
+            );
+            self.approval_saving = true;
+            self.approval_error = None;
+        } else {
+            self.approval_error = Some("The environment's connection is unavailable.".to_owned());
+        }
+        cx.notify();
+    }
+
     pub(super) fn set_approval_requirement(
         &mut self,
         environment: &str,
@@ -234,8 +400,15 @@ impl AccessDevicesPanel {
         if self.environment.as_deref() != Some(environment) || !self.can_read {
             return;
         }
-        self.config_request = None;
+        if self
+            .pending
+            .values()
+            .any(|pending| matches!(pending.mutation, Mutation::SetApproval(_)))
+        {
+            return;
+        }
         self.config_loaded = true;
+        self.approval_from_catalog = true;
         if self.approval_required != Some(required) {
             self.approval_required = Some(required);
             cx.notify();
@@ -268,22 +441,45 @@ impl AccessDevicesPanel {
             }
             self.config_loaded = true;
             if let CallEvent::Done(config) = &event {
-                self.approval_required = config
-                    .pointer("/settings/requireConnectDeviceApproval")
-                    .and_then(Value::as_bool);
+                self.details_loaded = true;
+                if !self.approval_from_catalog {
+                    self.approval_required = config
+                        .pointer("/settings/requireConnectDeviceApproval")
+                        .and_then(Value::as_bool);
+                }
+                self.managed_policy = config
+                    .get("managedPolicy")
+                    .cloned()
+                    .and_then(|policy| serde_json::from_value(policy).ok());
+                self.environment_name = config
+                    .pointer("/environment/capabilities/environmentName")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.environment_icon = config
+                    .pointer("/environment/capabilities/environmentIcon")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.detected_machine = config
+                    .pointer("/environment/platform/machine")
+                    .and_then(Value::as_str)
+                    .map(MachineKind::parse);
             }
             cx.notify();
             return;
         }
+        let pending = self.pending.get(&token).cloned();
         let result = match event {
-            CallEvent::Done(settings)
-                if settings["requireConnectDeviceApproval"].as_bool() == Some(true) =>
-            {
-                Ok(())
-            }
-            CallEvent::Done(_) => {
-                Err("The environment did not confirm the new setting.".to_owned())
-            }
+            CallEvent::Done(settings) => match pending.map(|pending| pending.mutation) {
+                Some(Mutation::SetApproval(required)) => {
+                    if settings["requireConnectDeviceApproval"].as_bool() == Some(required) {
+                        Ok(())
+                    } else {
+                        Err("The environment did not confirm the new setting.".to_owned())
+                    }
+                }
+                _ if settings["requireConnectDeviceApproval"].as_bool() == Some(true) => Ok(()),
+                _ => Err("The environment did not confirm the new setting.".to_owned()),
+            },
             CallEvent::Failed(message) => Err(message),
             CallEvent::Progress(_) => return,
         };
@@ -318,10 +514,12 @@ impl AccessDevicesPanel {
             self.pending.remove(&token);
             return;
         }
-        if !self.can_write || !self.supported {
+        let approval_write = matches!(pending.mutation, Mutation::SetApproval(_));
+        if !self.can_write || (!self.supported && !approval_write) {
             self.pending.remove(&token);
             self.busy = None;
             self.revoke_dialog = None;
+            self.approval_saving = false;
             cx.notify();
             return;
         }
@@ -373,6 +571,18 @@ impl AccessDevicesPanel {
                         dialog.busy = false;
                         dialog.error = Some(format!("Could not require approval: {message}"));
                     }
+                }
+            },
+            Mutation::SetApproval(required) => match result {
+                Ok(()) => {
+                    self.approval_required = Some(required);
+                    self.approval_saving = false;
+                    self.approval_error = None;
+                }
+                Err(message) => {
+                    self.approval_saving = false;
+                    self.approval_error =
+                        Some(format!("Could not change device approval: {message}"));
                 }
             },
         }

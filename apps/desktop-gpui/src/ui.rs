@@ -702,6 +702,17 @@ impl MainView {
                 return;
             }
         };
+        let label = self
+            .providers
+            .as_ref()
+            .and_then(Catalog::environment_label)
+            .map(str::to_owned)
+            .unwrap_or(label);
+        let machine = self
+            .providers
+            .as_ref()
+            .and_then(Catalog::environment_icon)
+            .unwrap_or(machine);
         let mut data = crate::settings_labs::scope_data(
             &environment_id,
             &label,
@@ -804,6 +815,7 @@ impl MainView {
             .map(|catalog| catalog.maintenance().clone());
         let archive_visibility = self.archive_visibility();
         self.settings.update(cx, |settings, cx| {
+            settings.set_primary_environment_id(environment_id.clone(), cx);
             settings.set_labs_data(data, flags, cx);
             settings.set_archive_visibility("primary".to_owned(), archive_visibility, cx);
             if let Some((config, managed_policy)) = tools {

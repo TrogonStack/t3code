@@ -2,29 +2,131 @@
 //! picker, the current session's permissions, and authorized-client management.
 
 mod dialogs;
+mod rename;
 
-use super::access_devices_panel::AccessDevicesPanel;
-use super::components::{group, note_row, section, section_with_action};
-use super::devices_panel::widgets::{Variant, problem, xs_button};
+use super::access_devices_panel::{AccessDevicesPanel, ConfigFacts};
+use super::components::{group, note_row, row, section_with_action, switch};
+use super::connections_panel::{MACHINES, machine_icon};
+use super::devices_panel::widgets::{Variant, icon_button, menu_item, problem, xs_button};
 use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::scope_pickers::{Picker, PickerStyle, picker};
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::environment_prefs;
+use crate::environment_state;
+use crate::projects::MachineKind;
 use crate::settings_access::{
     self, AccessMutation, AccessMutationResult, AccessSnapshot, ClientSession, PRIMARY_ENVIRONMENT,
     PairingCredential, PairingLink,
 };
 use crate::settings_labs::{self, Environment};
+use crate::ui::add_to_machine::Notice;
 use gpui::{Anchor, ClipboardItem, FontWeight, Subscription};
 use gpui_component::popover::Popover;
 use serde_json::json;
 use std::collections::HashMap;
 
+#[derive(Clone)]
+enum EnvironmentAction {
+    Rename {
+        action_id: String,
+        label: String,
+    },
+    Icon {
+        action_id: String,
+        requested: MachineKind,
+        previous: MachineKind,
+    },
+}
+
+#[derive(Clone)]
+struct PendingEnvironmentAction {
+    environment: String,
+    generation: u64,
+    action: EnvironmentAction,
+}
+
+fn is_loopback_url(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
+
+fn http_url(base: &str) -> Option<url::Url> {
+    let url = url::Url::parse(base).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
+}
+
+/// `localEnvironmentMcpUrl`: agents sign in over HTTPS or loopback only.
+fn local_mcp_url(base: &str) -> Option<String> {
+    let mut url = http_url(base)?;
+    if url.scheme() != "https" && !is_loopback_url(&url) {
+        return None;
+    }
+    url.set_path("/mcp");
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.to_string())
+}
+
 struct AccessRequest {
     token: u64,
     environment: String,
     generation: u64,
+}
+
+#[derive(Default)]
+enum CloudLink {
+    #[default]
+    Idle,
+    Loading(AccessRequest),
+    Loaded(Option<CloudLinkFacts>),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CloudLinkFacts {
+    linked: bool,
+    managed_tunnel_active: Option<bool>,
+    #[serde(default)]
+    link_revoked: bool,
+    tunnel_hostname: Option<String>,
+    reachability: Option<CloudReachability>,
+}
+
+#[derive(serde::Deserialize)]
+struct CloudReachability {
+    status: String,
+}
+
+impl CloudLinkFacts {
+    fn tunnel_active(&self) -> bool {
+        !self.link_revoked && self.managed_tunnel_active.unwrap_or(self.linked)
+    }
+
+    fn mcp_url(&self) -> Option<String> {
+        let host = self.tunnel_hostname.as_deref()?;
+        if !self.tunnel_active()
+            || !host.contains('.')
+            || !host.split('.').all(|label| {
+                !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+            })
+        {
+            return None;
+        }
+        local_mcp_url(&format!("https://{host}"))
+    }
 }
 
 struct PendingAccessMutation {
@@ -91,10 +193,12 @@ pub(super) struct AccessPanel {
     scope: Entity<ScopeBar>,
     devices: Entity<AccessDevicesPanel>,
     search: Entity<InputState>,
+    primary_environment_id: Option<String>,
     requested_environment: Option<String>,
     environment: Option<String>,
     generation: u64,
     request: Option<AccessRequest>,
+    cloud_link: CloudLink,
     snapshot: Option<AccessSnapshot>,
     error: Option<String>,
     mutation_error: Option<String>,
@@ -108,9 +212,17 @@ pub(super) struct AccessPanel {
     permissions_open: bool,
     scopes_open: Option<String>,
     picker_open: bool,
+    menu_open: bool,
+    icon_menu: bool,
+    rename: Option<rename::RenameDialog>,
+    environment_pending: HashMap<u64, PendingEnvironmentAction>,
+    icon_overrides: HashMap<String, MachineKind>,
+    label_overrides: HashMap<String, String>,
     active: bool,
     _subscriptions: Vec<Subscription>,
 }
+
+impl gpui::EventEmitter<Notice> for AccessPanel {}
 
 impl AccessPanel {
     pub(super) fn new(
@@ -122,6 +234,7 @@ impl AccessPanel {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search environments"));
         let devices = cx.new(|_| AccessDevicesPanel::new(actions.clone()));
         let observed_scope = cx.observe(&scope, |this, _, cx| this.scope_changed(cx));
+        let observed_devices = cx.observe(&devices, |_, _, cx| cx.notify());
         let search_changes = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -132,10 +245,12 @@ impl AccessPanel {
             scope,
             devices,
             search,
+            primary_environment_id: None,
             requested_environment: None,
             environment: None,
             generation: 0,
             request: None,
+            cloud_link: CloudLink::Idle,
             snapshot: None,
             error: None,
             mutation_error: None,
@@ -149,8 +264,24 @@ impl AccessPanel {
             permissions_open: false,
             scopes_open: None,
             picker_open: false,
+            menu_open: false,
+            icon_menu: false,
+            rename: None,
+            environment_pending: HashMap::new(),
+            icon_overrides: HashMap::new(),
+            label_overrides: HashMap::new(),
             active: false,
-            _subscriptions: vec![observed_scope, search_changes],
+            _subscriptions: vec![observed_scope, observed_devices, search_changes],
+        }
+    }
+
+    pub(super) fn set_primary_environment_id(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.primary_environment_id.as_deref() != Some(id.as_str()) {
+            if self.environment.as_deref() == Some(PRIMARY_ENVIRONMENT) {
+                self.cloud_link = CloudLink::Idle;
+            }
+            self.primary_environment_id = Some(id);
+            cx.notify();
         }
     }
 
@@ -169,6 +300,9 @@ impl AccessPanel {
             self.scopes_open = None;
             self.clear_mutations();
             self.last_permission = None;
+            self.menu_open = false;
+            self.icon_menu = false;
+            self.rename = None;
             self.sync_devices(cx);
         }
         cx.notify();
@@ -179,6 +313,19 @@ impl AccessPanel {
             .devices
             .update(cx, |devices, cx| devices.close_overlay(cx))
         {
+            return true;
+        }
+        if self.rename.is_some() {
+            if !self.rename.as_ref().is_some_and(|rename| rename.busy) {
+                self.rename = None;
+                cx.notify();
+            }
+            return true;
+        }
+        if self.menu_open || self.icon_menu {
+            self.menu_open = false;
+            self.icon_menu = false;
+            cx.notify();
             return true;
         }
         let picker_open = std::mem::take(&mut self.picker_open);
@@ -195,6 +342,15 @@ impl AccessPanel {
 
     fn scope_changed(&mut self, cx: &mut Context<Self>) {
         if self.active {
+            for environment in self.candidates(cx) {
+                let id = self.action_id(&environment);
+                if self.label_overrides.get(&id) == Some(&environment.label) {
+                    self.label_overrides.remove(&id);
+                }
+                if self.icon_overrides.get(&id) == Some(&environment.machine) {
+                    self.icon_overrides.remove(&id);
+                }
+            }
             self.sync_selection(cx);
             self.sync_access(cx);
         }
@@ -218,11 +374,217 @@ impl AccessPanel {
 
     fn sync_devices(&mut self, cx: &mut Context<Self>) {
         let environment = self.active.then(|| self.selected_environment(cx)).flatten();
+        self.sync_cloud_link(environment.as_ref());
         let snapshot = self.snapshot.as_ref();
         let generation = self.generation;
+        let loaded = snapshot.is_some();
+        let config_without_access = environment.as_ref().is_some_and(|environment| {
+            !settings_access::can_read(&environment.permission, environment.connected)
+        });
         self.devices.update(cx, |devices, cx| {
             devices.sync(environment.as_ref(), generation, snapshot, cx);
+            if loaded || config_without_access {
+                devices.ensure_config_for_access();
+            }
         });
+    }
+
+    fn sync_cloud_link(&mut self, environment: Option<&Environment>) {
+        let Some(environment) = environment.filter(|environment| {
+            environment.connected
+                && environment
+                    .permission
+                    .grants(crate::permissions::ScopeRequirement::RelayRead)
+        }) else {
+            self.cloud_link = CloudLink::Idle;
+            return;
+        };
+        if !matches!(self.cloud_link, CloudLink::Idle) {
+            return;
+        }
+        let Some(sender) = self.sender_for(&environment.id) else {
+            return;
+        };
+        let token = settings_access::next_token();
+        if sender
+            .try_send(Action::Call {
+                token,
+                call: Call::CloudLinkState,
+                payload: json!({}),
+            })
+            .is_ok()
+        {
+            self.cloud_link = CloudLink::Loading(AccessRequest {
+                token,
+                environment: environment.id.clone(),
+                generation: self.generation,
+            });
+        }
+    }
+
+    fn cloud_link_facts(&self) -> Option<&CloudLinkFacts> {
+        if let CloudLink::Loaded(facts) = &self.cloud_link {
+            facts.as_ref()
+        } else {
+            None
+        }
+    }
+
+    fn action_id(&self, environment: &Environment) -> String {
+        if environment.id == PRIMARY_ENVIRONMENT {
+            self.primary_environment_id
+                .clone()
+                .unwrap_or_else(|| environment.id.clone())
+        } else {
+            environment.id.clone()
+        }
+    }
+
+    fn effective_machine(&self, environment: &Environment) -> MachineKind {
+        self.icon_overrides
+            .get(&self.action_id(environment))
+            .copied()
+            .unwrap_or(environment.machine)
+    }
+
+    fn effective_label(&self, environment: &Environment) -> String {
+        self.label_overrides
+            .get(&self.action_id(environment))
+            .cloned()
+            .unwrap_or_else(|| environment.label.clone())
+    }
+
+    fn icon_lock(environment: &Environment, facts: &ConfigFacts) -> Option<&'static str> {
+        if !environment.connected {
+            Some("Connect to this environment to change its icon.")
+        } else if !facts.loaded {
+            Some("Checking this environment's settings…")
+        } else if !facts.environment_icon {
+            Some("Update T3 Code on this environment to change its icon.")
+        } else if facts
+            .managed_policy
+            .as_ref()
+            .is_some_and(|policy| policy.locks("environmentIcon"))
+        {
+            Some("This icon is managed by your organization.")
+        } else if !environment
+            .permission
+            .grants(crate::permissions::ScopeRequirement::SettingsWrite)
+        {
+            Some("Your session on this environment cannot change its settings.")
+        } else {
+            None
+        }
+    }
+
+    fn rename_block(environment: &Environment, facts: &ConfigFacts) -> Option<&'static str> {
+        if !environment.connected {
+            Some("Connect to this environment to rename it.")
+        } else if !facts.loaded {
+            Some("Checking this environment's settings…")
+        } else if !facts.environment_name {
+            Some("Update T3 Code on this environment to rename it.")
+        } else if facts
+            .managed_policy
+            .as_ref()
+            .is_some_and(|policy| policy.locks("environmentName"))
+        {
+            Some("This name is managed by your organization.")
+        } else if !environment
+            .permission
+            .grants(crate::permissions::ScopeRequirement::SettingsWrite)
+        {
+            Some("Your session on this environment cannot change its settings.")
+        } else {
+            None
+        }
+    }
+
+    fn notice(
+        &mut self,
+        title: impl Into<String>,
+        description: Option<String>,
+        error: bool,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(Notice {
+            title: title.into(),
+            description,
+            error,
+        });
+    }
+
+    /// `EnvironmentIconMenu`'s write, through the selected environment's own connection.
+    fn set_environment_icon(&mut self, kind: MachineKind, cx: &mut Context<Self>) {
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        let facts = self.devices.read(cx).config_facts();
+        if Self::icon_lock(&environment, &facts).is_some()
+            || self.environment_pending.values().any(|pending| {
+                pending.environment == environment.id
+                    && matches!(pending.action, EnvironmentAction::Icon { .. })
+            })
+        {
+            return;
+        }
+        let previous = self.effective_machine(&environment);
+        self.menu_open = false;
+        self.icon_menu = false;
+        if previous == kind {
+            cx.notify();
+            return;
+        }
+        let action_id = self.action_id(&environment);
+        let detected = facts.detected_machine.unwrap_or(MachineKind::Server);
+        let value = if kind == detected {
+            serde_json::Value::Null
+        } else {
+            json!(kind.wire())
+        };
+        let Some(sender) = self.sender_for(&environment.id) else {
+            self.notice(
+                "Could not change the icon",
+                Some("Connect to this environment to change its icon.".into()),
+                true,
+                cx,
+            );
+            cx.notify();
+            return;
+        };
+        let token = settings_access::next_token();
+        let sent = sender
+            .try_send(Action::Call {
+                token,
+                call: Call::UpdateSettings,
+                payload: json!({ "patch": { "environmentIcon": value } }),
+            })
+            .is_ok();
+        if !sent {
+            self.notice(
+                "Could not change the icon",
+                Some("This environment is not connected.".into()),
+                true,
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+        self.environment_pending.insert(
+            token,
+            PendingEnvironmentAction {
+                environment: environment.id.clone(),
+                generation: self.generation,
+                action: EnvironmentAction::Icon {
+                    action_id: action_id.clone(),
+                    requested: kind,
+                    previous,
+                },
+            },
+        );
+        self.icon_overrides.insert(action_id.clone(), kind);
+        environment_state::update(&action_id, |state| state.machine = kind);
+        cx.notify();
     }
 
     pub(super) fn set_device_approval(
@@ -258,8 +620,12 @@ impl AccessPanel {
         }
         self.environment = resolved;
         self.generation = self.generation.wrapping_add(1);
+        self.cloud_link = CloudLink::Idle;
         self.permissions_open = false;
         self.scopes_open = None;
+        self.menu_open = false;
+        self.icon_menu = false;
+        self.rename = None;
         self.snapshot = None;
         self.error = None;
         self.clear_mutations();
@@ -748,10 +1114,98 @@ impl AccessPanel {
         event: crate::status::CallEvent,
         cx: &mut Context<Self>,
     ) {
+        if let CloudLink::Loading(request) = &self.cloud_link
+            && request.token == token
+        {
+            if matches!(event, crate::status::CallEvent::Progress(_)) {
+                return;
+            }
+            let current = self.active
+                && request.generation == self.generation
+                && self.selected_environment(cx).is_some_and(|environment| {
+                    environment.id == request.environment
+                        && environment.connected
+                        && environment
+                            .permission
+                            .grants(crate::permissions::ScopeRequirement::RelayRead)
+                });
+            self.cloud_link = if current {
+                CloudLink::Loaded(match event {
+                    crate::status::CallEvent::Done(value) => serde_json::from_value(value).ok(),
+                    _ => None,
+                })
+            } else {
+                CloudLink::Idle
+            };
+            cx.notify();
+            return;
+        }
         if self.devices.read(cx).owns_token(token) {
             self.sync_devices(cx);
             self.devices
                 .update(cx, |devices, cx| devices.on_call(token, event, cx));
+            return;
+        }
+        if let Some(pending) = self.environment_pending.remove(&token) {
+            if matches!(event, crate::status::CallEvent::Progress(_)) {
+                self.environment_pending.insert(token, pending);
+                return;
+            }
+            let current = self.active
+                && pending.generation == self.generation
+                && self.environment.as_deref() == Some(pending.environment.as_str());
+            match pending.action {
+                EnvironmentAction::Rename { action_id, label } => match event {
+                    crate::status::CallEvent::Done(_) => {
+                        if !label.trim().is_empty() {
+                            self.label_overrides
+                                .insert(action_id.clone(), label.clone());
+                            environment_state::update(&action_id, |state| {
+                                state.label = label.clone()
+                            });
+                        } else {
+                            self.label_overrides.remove(&action_id);
+                        }
+                        if current
+                            && self
+                                .rename
+                                .as_ref()
+                                .is_some_and(|rename| rename.environment == pending.environment)
+                        {
+                            self.rename = None;
+                        }
+                    }
+                    crate::status::CallEvent::Failed(message) => {
+                        if current
+                            && let Some(rename) = self.rename.as_mut()
+                            && rename.environment == pending.environment
+                        {
+                            rename.busy = false;
+                            rename.error = Some(message.clone());
+                        }
+                        self.notice("Could not rename environment", Some(message), true, cx);
+                    }
+                    crate::status::CallEvent::Progress(_) => {}
+                },
+                EnvironmentAction::Icon {
+                    action_id,
+                    requested,
+                    previous,
+                } => {
+                    if let crate::status::CallEvent::Failed(message) = event {
+                        if self.icon_overrides.get(&action_id) == Some(&requested) {
+                            self.icon_overrides.remove(&action_id);
+                        }
+                        environment_state::update(&action_id, |state| {
+                            if state.machine == requested {
+                                state.machine = previous;
+                            }
+                        });
+                        self.notice("Could not change the icon", Some(message), true, cx);
+                    }
+                }
+            }
+            cx.notify();
             return;
         }
         let Some(request) = self.request.as_ref() else {
@@ -970,12 +1424,377 @@ impl AccessPanel {
             .into_any_element()
     }
 
-    fn environment_section(&self, environment: &Environment, cx: &mut Context<Self>) -> AnyElement {
-        let mut rows = vec![self.permissions_trigger(cx)];
+    fn environment_section(
+        &self,
+        environment: &Environment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let facts = self.devices.read(cx).config_facts();
+        let mut rows = Vec::new();
+        if let Some(notice) = self.managed_notice(&facts, cx) {
+            rows.push(notice);
+        }
+        if let Some(approval) = self.approval_row(window, cx) {
+            rows.push(approval);
+        }
+        if let Some(mcp) = self.mcp_url_row(environment, cx) {
+            rows.push(mcp);
+        }
+        rows.push(self.permissions_trigger(cx));
         if self.permissions_open {
             rows.push(self.permissions_detail(environment, cx));
         }
-        section(environment.label.clone(), group(rows, cx)).into_any_element()
+        section_with_action(
+            self.effective_label(environment),
+            Some(self.environment_actions(environment, cx)),
+            group(rows, cx),
+        )
+        .into_any_element()
+    }
+
+    fn managed_notice(&self, facts: &ConfigFacts, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let policy = facts.managed_policy.as_ref()?;
+        let theme = Tokens::of(cx);
+        let mut line = h_flex()
+            .items_start()
+            .gap_2()
+            .child(
+                Icon::new(Icons::Building2)
+                    .size(px(14.))
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .line_height(px(16.))
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "This environment is managed by {}.",
+                        policy.organization
+                    )),
+            );
+        if let Some(url) = policy.support_url.as_deref().and_then(http_url) {
+            line = line.child(
+                div()
+                    .id("settings-access-managed-help")
+                    .debug_selector(|| "settings-access-managed-help".to_owned())
+                    .cursor_pointer()
+                    .text_xs()
+                    .line_height(px(16.))
+                    .text_color(theme.foreground)
+                    .child("Get help")
+                    .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+            );
+        }
+        Some(
+            div()
+                .id("settings-access-managed-notice")
+                .debug_selector(|| "settings-access-managed-notice".to_owned())
+                .px_4()
+                .py_3()
+                .child(line)
+                .into_any_element(),
+        )
+    }
+
+    fn environment_actions(&self, environment: &Environment, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let environment_id = environment.id.clone();
+        let action_id = self.action_id(environment);
+        let pinned = environment_prefs::load().pinned(&action_id);
+        let facts = self.devices.read(cx).config_facts();
+        let machine = self.effective_machine(environment);
+        let icon_open = self.icon_menu;
+        let icon_lock = Self::icon_lock(environment, &facts);
+        let trigger = icon_button("settings-access-actions", Variant::GhostMuted, true, cx)
+            .debug_selector(|| "settings-access-actions".to_owned())
+            .child(Icon::new(Icons::Ellipsis).size(px(16.)));
+        Popover::new("settings-access-actions-popover")
+            .anchor(Anchor::TopRight)
+            .offset(px(4.))
+            .open(self.menu_open)
+            .p_0()
+            .appearance(false)
+            .on_open_change({
+                let view = view.clone();
+                move |opened, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.menu_open = *opened;
+                        if !*opened {
+                            this.icon_menu = false;
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .trigger(PopTrigger::new(trigger))
+            .content(move |_, _, cx| {
+                let theme = Tokens::of(cx);
+                let mut items = popup_shell(cx).w(px(240.)).p_1();
+                let pin_label = if pinned { "Unpin" } else { "Pin" };
+                let pin_action = action_id.clone();
+                items = items.child(
+                    menu_item("settings-access-menu-pin", pin_label, false, cx)
+                        .debug_selector(|| "settings-access-menu-pin".to_owned())
+                        .child(
+                            Icon::new(if pinned { Icons::PinOff } else { Icons::Pin })
+                                .size(px(14.)),
+                        )
+                        .on_click({
+                            let view = view.clone();
+                            move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    environment_prefs::set_pinned(&pin_action, !pinned);
+                                    this.menu_open = false;
+                                    this.icon_menu = false;
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                );
+                items = items.child(
+                    menu_item("settings-access-menu-icon", "Icon", false, cx)
+                        .debug_selector(|| "settings-access-menu-icon".to_owned())
+                        .justify_between()
+                        .child(Icon::new(Icons::ChevronRight).size(px(14.)))
+                        .on_click({
+                            let view = view.clone();
+                            move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.icon_menu = !this.icon_menu;
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                );
+                if icon_open {
+                    if let Some(lock) = icon_lock {
+                        items = items.child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(lock),
+                        );
+                    }
+                    let detected_kind = facts.detected_machine.unwrap_or(MachineKind::Server);
+                    for (kind, label) in MACHINES {
+                        let detected = kind == detected_kind;
+                        let selected = kind == machine;
+                        let enabled = icon_lock.is_none();
+                        let environment_id = environment_id.clone();
+                        items = items.child(
+                            h_flex()
+                                .id((
+                                    SharedString::from(format!(
+                                        "settings-access-icon-{}-{}",
+                                        environment_id,
+                                        kind.wire()
+                                    )),
+                                    0usize,
+                                ))
+                                .debug_selector({
+                                    let id = format!(
+                                        "settings-access-icon-{}-{}",
+                                        environment_id,
+                                        kind.wire()
+                                    );
+                                    move || id.clone()
+                                })
+                                .min_h(px(28.))
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .pl(px(16.))
+                                .text_sm()
+                                .when(selected, |row| row.bg(theme.foreground.opacity(0.08)))
+                                .when(enabled, |row| {
+                                    row.cursor_pointer().hover(|style| style.bg(theme.accent))
+                                })
+                                .when(!enabled, |row| row.opacity(0.64))
+                                .child(Icon::new(machine_icon(kind)).size(px(14.)))
+                                .child(label)
+                                .when(detected, |row| {
+                                    row.child(
+                                        div().text_xs().text_color(theme.muted_foreground).child(
+                                            if facts.detected_machine.is_some() {
+                                                "detected"
+                                            } else {
+                                                "default"
+                                            },
+                                        ),
+                                    )
+                                })
+                                .when(enabled, |row| {
+                                    let view = view.clone();
+                                    row.on_click(move |_, _, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.set_environment_icon(kind, cx)
+                                        });
+                                    })
+                                }),
+                        );
+                    }
+                    items = items.child(div().h(px(1.)).my_1().bg(theme.border.opacity(0.5)));
+                }
+                items = items.child(
+                    menu_item("settings-access-menu-rename", "Rename…", false, cx)
+                        .debug_selector(|| "settings-access-menu-rename".to_owned())
+                        .child(Icon::new(Icons::SquarePen).size(px(14.)))
+                        .on_click({
+                            let view = view.clone();
+                            move |_, window, cx| {
+                                view.update(cx, |this, cx| this.open_rename(window, cx));
+                            }
+                        }),
+                );
+                items
+            })
+            .into_any_element()
+    }
+
+    fn mcp_url_row(&self, environment: &Environment, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if environment.id != PRIMARY_ENVIRONMENT {
+            return None;
+        }
+        let facts = self.cloud_link_facts();
+        let tunnel_url = facts.and_then(CloudLinkFacts::mcp_url);
+        let via_tunnel = tunnel_url.is_some();
+        let url = tunnel_url.or_else(|| local_mcp_url(&environment.display_url))?;
+        let loopback = url::Url::parse(&url)
+            .ok()
+            .is_some_and(|parsed| is_loopback_url(&parsed));
+        let description = if via_tunnel {
+            match facts
+                .and_then(|facts| facts.reachability.as_ref())
+                .map(|reachability| reachability.status.as_str())
+            {
+                Some("reachable") => format!(
+                    "Tunnel connected. Give this URL to a hosted agent, such as ChatGPT: {url}"
+                ),
+                Some("unreachable") => format!(
+                    "T3 Connect is unreachable right now. A hosted agent can use this URL after the tunnel recovers: {url}"
+                ),
+                _ => format!("Give this URL to a hosted agent, such as ChatGPT: {url}"),
+            }
+        } else if loopback {
+            format!("Give this URL to an agent running on this machine: {url}")
+        } else {
+            format!("Give this URL to an agent that can reach this environment: {url}")
+        };
+        let view = cx.entity();
+        let copy_url = url.clone();
+        let copy = xs_button("settings-access-mcp-copy", Variant::Outline, true, cx)
+            .debug_selector(|| "settings-access-mcp-copy".to_owned())
+            .child("Copy")
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
+                view.update(cx, |this, cx| {
+                    this.notice(
+                        "MCP URL copied",
+                        Some("Paste it into your agent’s MCP settings.".to_owned()),
+                        false,
+                        cx,
+                    );
+                });
+            })
+            .into_any_element();
+        Some(
+            div()
+                .id("settings-access-mcp-url")
+                .debug_selector(|| "settings-access-mcp-url".to_owned())
+                .child(row("MCP URL", description, None, copy, true, cx))
+                .into_any_element(),
+        )
+    }
+
+    fn approval_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self
+            .cloud_link_facts()
+            .is_some_and(CloudLinkFacts::tunnel_active)
+        {
+            return None;
+        }
+        let control = self.devices.read(cx).approval_control()?;
+        let theme = Tokens::of(cx);
+        let view = cx.entity();
+        let required = control.required;
+        let enabled = control.disabled_reason.is_none() && !control.saving;
+        let on_toggle: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new({
+            let view = view.clone();
+            move |_, cx| {
+                view.update(cx, |this, cx| {
+                    if !this
+                        .cloud_link_facts()
+                        .is_some_and(CloudLinkFacts::tunnel_active)
+                    {
+                        return;
+                    }
+                    this.devices.update(cx, |devices, cx| {
+                        devices.set_approval_required(!required, cx)
+                    });
+                });
+            }
+        });
+        let control_el = div()
+            .id("settings-access-approval-switch")
+            .debug_selector(|| "settings-access-approval-switch".to_owned())
+            .when(!enabled, |control| control.opacity(0.55))
+            .child(switch(
+                "settings-access-approval-toggle",
+                required,
+                on_toggle,
+                window,
+                cx,
+            ))
+            .into_any_element();
+        let mut container = v_flex().child(row(
+            "Require approval for new devices",
+            "Devices that sign in to your T3 Connect account wait until someone already connected here approves them.",
+            None,
+            control_el,
+            true,
+            cx,
+        ));
+        if control.saving {
+            container = container.child(
+                div()
+                    .px_4()
+                    .pb_3()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Saving…"),
+            );
+        }
+        if let Some(reason) = control.disabled_reason {
+            container = container.child(
+                div()
+                    .px_4()
+                    .pb_3()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(reason),
+            );
+        }
+        if let Some(error) = control.error {
+            container = container.child(
+                div()
+                    .px_4()
+                    .pb_3()
+                    .debug_selector(|| "settings-access-approval-error".to_owned())
+                    .child(problem(error, cx)),
+            );
+        }
+        Some(
+            div()
+                .id("settings-access-approval")
+                .debug_selector(|| "settings-access-approval".to_owned())
+                .child(container)
+                .into_any_element(),
+        )
     }
 
     fn scope_summary(&self, key: String, scopes: &[String], cx: &mut Context<Self>) -> AnyElement {
@@ -1481,7 +2300,7 @@ impl Render for AccessPanel {
                         .into_any_element(),
                 );
             }
-            children.push(self.environment_section(selected, cx));
+            children.push(self.environment_section(selected, window, cx));
             children.extend(self.authorized_clients(selected, cx));
             if settings_access::can_read(&selected.permission, selected.connected) {
                 children.push(self.devices.clone().into_any_element());
@@ -1577,12 +2396,8 @@ mod tests {
     }
 
     fn next_call(calls: &async_channel::Receiver<Action>) -> (u64, Call) {
-        while let Ok(action) = calls.try_recv() {
-            if let Action::Call { token, call, .. } = action {
-                return (token, call);
-            }
-        }
-        panic!("no RPC call");
+        let (token, call, _) = next_action(calls);
+        (token, call)
     }
 
     fn next_mutation(calls: &async_channel::Receiver<Action>) -> (u64, AccessMutation) {
@@ -2244,5 +3059,503 @@ mod tests {
         }));
         assert!(!has_mutation(&primary_calls));
         crate::environments::set_sender_for_test(linked, None);
+    }
+
+    fn config_payload(
+        managed: bool,
+        environment_name: bool,
+        environment_icon: bool,
+        approval: bool,
+    ) -> serde_json::Value {
+        let mut config = json!({
+            "settings": {"requireConnectDeviceApproval": approval},
+            "environment": {
+                "label": "Fixture",
+                "platform": {"machine": "desktop"},
+                "capabilities": {
+                    "environmentName": environment_name,
+                    "environmentIcon": environment_icon,
+                }
+            }
+        });
+        if managed {
+            config["managedPolicy"] = json!({
+                "organization": "Example Org",
+                "supportUrl": "https://example.com/help",
+                "lockedSettings": [],
+            });
+        }
+        config
+    }
+
+    fn next_rpc(calls: &async_channel::Receiver<Action>) -> (u64, Call, serde_json::Value) {
+        while let Ok(action) = calls.try_recv() {
+            if let Action::Call {
+                token,
+                call,
+                payload,
+            } = action
+            {
+                return (token, call, payload);
+            }
+        }
+        panic!("no RPC call");
+    }
+
+    fn next_action(calls: &async_channel::Receiver<Action>) -> (u64, Call, serde_json::Value) {
+        loop {
+            let action = next_rpc(calls);
+            if action.1 != Call::CloudLinkState {
+                return action;
+            }
+        }
+    }
+
+    fn prime_config(
+        panel: &Entity<AccessPanel>,
+        calls: &async_channel::Receiver<Action>,
+        cx: &mut gpui::VisualTestContext,
+        token: u64,
+        config: serde_json::Value,
+    ) {
+        let mut event = snapshot("This Mac");
+        event["payload"]["connectDevices"] = json!([]);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, crate::status::CallEvent::Progress(event), cx);
+            });
+        });
+        let (config_token, call, _) = next_action(calls);
+        assert_eq!(call, Call::GetConfig);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(config_token, crate::status::CallEvent::Done(config), cx);
+            });
+        });
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn more_actions_show_the_managed_notice_and_pin_the_real_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, full_permission())]),
+        );
+        let (token, call, _) = next_action(&calls);
+        assert_eq!(call, Call::SubscribeAuthAccess);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_primary_environment_id("primary-real".to_owned(), cx)
+            });
+        });
+        prime_config(
+            &panel,
+            &calls,
+            cx,
+            token,
+            config_payload(true, true, true, false),
+        );
+        assert!(cx.debug_bounds("settings-access-managed-notice").is_some());
+        assert!(cx.debug_bounds("settings-access-managed-help").is_some());
+
+        click(cx, "settings-access-actions");
+        assert!(cx.debug_bounds("settings-access-menu-pin").is_some());
+        click(cx, "settings-access-menu-pin");
+        assert!(environment_prefs::load().pinned("primary-real"));
+        draw(cx);
+        click(cx, "settings-access-actions");
+        click(cx, "settings-access-menu-pin");
+        assert!(!environment_prefs::load().pinned("primary-real"));
+    }
+
+    #[gpui::test]
+    fn icon_choice_uses_the_selected_environment_and_rolls_back(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-icon";
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let mut state =
+            crate::environment_state::EnvState::new(linked.to_owned(), "Linked Icon".to_owned());
+        state.machine = MachineKind::Desktop;
+        state.detected_machine = Some(MachineKind::Desktop);
+        environment_state::put(state);
+        let (panel, _scope, primary_calls, cx) = open_panel(
+            cx,
+            scope_data(vec![
+                environment("primary", true, full_permission()),
+                environment(linked, true, full_permission()),
+            ]),
+        );
+        let _ = next_action(&primary_calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment(linked.to_owned(), cx)
+            });
+        });
+        let (token, call, _) = next_action(&linked_calls);
+        assert_eq!(call, Call::SubscribeAuthAccess);
+        prime_config(
+            &panel,
+            &linked_calls,
+            cx,
+            token,
+            config_payload(false, true, true, false),
+        );
+        click(cx, "settings-access-actions");
+        click(cx, "settings-access-menu-icon");
+        assert!(
+            cx.debug_bounds("settings-access-icon-linked-icon-laptop")
+                .is_some()
+        );
+        click(cx, "settings-access-icon-linked-icon-laptop");
+        let (icon_token, call, payload) = next_action(&linked_calls);
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(payload, json!({"patch": {"environmentIcon": "laptop"}}));
+        assert_eq!(
+            environment_state::get(linked).map(|state| state.machine),
+            Some(MachineKind::Laptop)
+        );
+        assert!(!primary_calls.try_recv().is_ok_and(|action| matches!(
+            action,
+            Action::Call {
+                call: Call::UpdateSettings,
+                ..
+            }
+        )));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    icon_token,
+                    crate::status::CallEvent::Failed("denied".to_owned()),
+                    cx,
+                );
+            });
+        });
+        assert_eq!(
+            environment_state::get(linked).map(|state| state.machine),
+            Some(MachineKind::Desktop)
+        );
+        crate::environments::set_sender_for_test(linked, None);
+        environment_state::remove(linked);
+    }
+
+    #[gpui::test]
+    fn rename_dispatches_the_selected_environment_and_closes_on_success(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-rename";
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let (panel, _scope, primary_calls, cx) = open_panel(
+            cx,
+            scope_data(vec![
+                environment("primary", true, full_permission()),
+                environment(linked, true, full_permission()),
+            ]),
+        );
+        let _ = next_action(&primary_calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment(linked.to_owned(), cx)
+            });
+        });
+        let (token, call, _) = next_action(&linked_calls);
+        assert_eq!(call, Call::SubscribeAuthAccess);
+        prime_config(
+            &panel,
+            &linked_calls,
+            cx,
+            token,
+            config_payload(false, true, true, false),
+        );
+        click(cx, "settings-access-actions");
+        click(cx, "settings-access-menu-rename");
+        assert!(cx.debug_bounds("settings-access-rename-name").is_some());
+        cx.simulate_keystrokes("cmd-a r e n a m e d");
+        cx.run_until_parked();
+        click(cx, "settings-access-rename-save");
+        let (rename_token, call, payload) = next_action(&linked_calls);
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(payload, json!({"patch": {"environmentName": "renamed"}}));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    rename_token,
+                    crate::status::CallEvent::Done(json!({"environmentName": "renamed"})),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| panel.read(cx).rename.is_none()));
+        assert!(cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .label_overrides
+                .get(linked)
+                .is_some_and(|label| label == "renamed")
+        }));
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn rename_failure_keeps_the_dialog_and_its_error(cx: &mut gpui::TestAppContext) {
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, full_permission())]),
+        );
+        let (token, _, _) = next_action(&calls);
+        prime_config(
+            &panel,
+            &calls,
+            cx,
+            token,
+            config_payload(false, true, true, false),
+        );
+        click(cx, "settings-access-actions");
+        click(cx, "settings-access-menu-rename");
+        cx.simulate_keystrokes("cmd-a f a i l");
+        cx.run_until_parked();
+        click(cx, "settings-access-rename-save");
+        let (rename_token, _, _) = next_action(&calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    rename_token,
+                    crate::status::CallEvent::Failed("denied".to_owned()),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .rename
+                .as_ref()
+                .is_some_and(|rename| rename.error.as_deref() == Some("denied"))
+        }));
+    }
+
+    #[gpui::test]
+    fn approval_switch_distinguishes_saving_failure_and_success(cx: &mut gpui::TestAppContext) {
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, full_permission())]),
+        );
+        let (cloud_token, cloud_call, _) = next_rpc(&calls);
+        assert_eq!(cloud_call, Call::CloudLinkState);
+        let (token, _, _) = next_action(&calls);
+        prime_config(
+            &panel,
+            &calls,
+            cx,
+            token,
+            config_payload(false, true, true, false),
+        );
+        assert!(cx.debug_bounds("settings-access-approval").is_none());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    cloud_token,
+                    crate::status::CallEvent::Done(json!({
+                        "linked": true,
+                        "managedTunnelActive": true,
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("settings-access-approval").is_some());
+        click(cx, "settings-access-approval-switch");
+        let (approval_token, call, payload) = next_action(&calls);
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"requireConnectDeviceApproval": true}})
+        );
+        assert!(cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .devices
+                .read(cx)
+                .approval_control()
+                .is_some_and(|control| control.saving)
+        }));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    approval_token,
+                    crate::status::CallEvent::Failed("denied".to_owned()),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("settings-access-approval-error").is_some());
+        assert!(cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .devices
+                .read(cx)
+                .approval_control()
+                .is_some_and(|control| !control.required && !control.saving)
+        }));
+
+        click(cx, "settings-access-approval-switch");
+        let (approval_token, _, _) = next_action(&calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    approval_token,
+                    crate::status::CallEvent::Done(json!({"requireConnectDeviceApproval": true})),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("settings-access-approval-error").is_none());
+        assert!(cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .devices
+                .read(cx)
+                .approval_control()
+                .is_some_and(|control| control.required && !control.saving)
+        }));
+    }
+
+    #[gpui::test]
+    fn linked_approval_uses_its_own_tunnel_state_and_sender(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-tunnel-approval";
+        let (actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(actions));
+        let (panel, _scope, primary_calls, cx) = open_panel(
+            cx,
+            scope_data(vec![
+                environment("primary", true, full_permission()),
+                environment(linked, true, full_permission()),
+            ]),
+        );
+        let (primary_cloud, call, _) = next_rpc(&primary_calls);
+        assert_eq!(call, Call::CloudLinkState);
+        let _ = next_action(&primary_calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment(linked.to_owned(), cx)
+            });
+        });
+        let (linked_cloud, call, _) = next_rpc(&linked_calls);
+        assert_eq!(call, Call::CloudLinkState);
+        let (stream, call, _) = next_action(&linked_calls);
+        assert_eq!(call, Call::SubscribeAuthAccess);
+        prime_config(
+            &panel,
+            &linked_calls,
+            cx,
+            stream,
+            config_payload(false, true, true, false),
+        );
+        let managed = json!({"linked": true, "managedTunnelActive": true});
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    primary_cloud,
+                    crate::status::CallEvent::Done(managed.clone()),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("settings-access-approval").is_none());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(linked_cloud, crate::status::CallEvent::Done(managed), cx)
+            });
+        });
+        draw(cx);
+        click(cx, "settings-access-approval-switch");
+        let (_, call, payload) = next_action(&linked_calls);
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"requireConnectDeviceApproval": true}})
+        );
+        while let Ok(action) = primary_calls.try_recv() {
+            assert!(!matches!(
+                action,
+                Action::Call {
+                    call: Call::UpdateSettings,
+                    ..
+                }
+            ));
+        }
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn mcp_url_row_copies_the_primary_agent_url(cx: &mut gpui::TestAppContext) {
+        assert_eq!(
+            local_mcp_url("http://127.0.0.1:3773").as_deref(),
+            Some("http://127.0.0.1:3773/mcp")
+        );
+        assert_eq!(
+            local_mcp_url("https://example.com/base").as_deref(),
+            Some("https://example.com/mcp")
+        );
+        assert!(local_mcp_url("http://192.168.1.2:3773").is_none());
+        assert_eq!(
+            local_mcp_url("http://[::1]:3773").as_deref(),
+            Some("http://[::1]:3773/mcp")
+        );
+        assert!(local_mcp_url("https://user@example.com").is_none());
+        let mut primary = environment("primary", true, full_permission());
+        primary.display_url = "http://127.0.0.1:3773".to_owned();
+        let (panel, scope, calls, cx) = open_panel(cx, scope_data(vec![primary.clone()]));
+        let (cloud_token, cloud_call, _) = next_rpc(&calls);
+        assert_eq!(cloud_call, Call::CloudLinkState);
+        let (token, _, _) = next_action(&calls);
+        prime_config(
+            &panel,
+            &calls,
+            cx,
+            token,
+            config_payload(false, true, true, false),
+        );
+        assert!(cx.debug_bounds("settings-access-mcp-url").is_some());
+        click(cx, "settings-access-mcp-copy");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("http://127.0.0.1:3773/mcp"));
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    cloud_token,
+                    crate::status::CallEvent::Done(json!({
+                        "linked": true,
+                        "managedTunnelActive": true,
+                        "tunnelHostname": "tunnel.example.test",
+                        "reachability": {"status": "reachable"}
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        click(cx, "settings-access-mcp-copy");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("https://tunnel.example.test/mcp"));
+
+        primary.permission = access_permission();
+        cx.update(|_, cx| {
+            scope.update(cx, |bar, cx| bar.set_data(scope_data(vec![primary]), cx));
+        });
+        draw(cx);
+        click(cx, "settings-access-mcp-copy");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("http://127.0.0.1:3773/mcp"));
+        assert!(cx.debug_bounds("settings-access-approval").is_none());
     }
 }
