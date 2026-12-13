@@ -528,6 +528,32 @@ macro_rules! untyped_method {
 }
 
 untyped_method!(
+    /// `workspace.listFolders`: a project's tracked folders with their state on disk.
+    WorkspaceListFolders,
+    "workspace.listFolders"
+);
+untyped_method!(
+    /// `workspace.scanFolders`: the folders a workspace file and the project folder offer.
+    WorkspaceScanFolders,
+    "workspace.scanFolders"
+);
+untyped_method!(
+    /// `workspace.layoutCommands`: a project's `worktreeLayout` commands and approvals.
+    WorkspaceLayoutCommands,
+    "workspace.layoutCommands"
+);
+untyped_method!(
+    /// `workspace.approveLayoutCommands`: approves or revokes the shown command text.
+    WorkspaceApproveLayoutCommands,
+    "workspace.approveLayoutCommands"
+);
+untyped_method!(
+    /// `filesystem.browse`: the directories under a path, for the Add folder dialog.
+    FilesystemBrowse,
+    "filesystem.browse"
+);
+
+untyped_method!(
     /// `vcs.switchRef`: checks out a ref in `cwd`.
     VcsSwitchRef,
     "vcs.switchRef"

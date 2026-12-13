@@ -135,6 +135,19 @@ pub struct Member {
     pub favicon_path: Option<String>,
     /// `"<name> \u{b7} <color>"`, `"<text> \u{b7} <color>"` or the emoji of the icon override.
     pub icon: Option<String>,
+    /// The project's tracked folders, as its own copy of the list holds them.
+    pub tracked_folders: Vec<TrackedFolder>,
+    /// The managed no-project workspace, which has no repository settings of its own.
+    pub is_scratch: bool,
+}
+
+/// One folder a project works in besides its home folder. Paths only mean something on the
+/// project's own environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackedFolder {
+    pub path: String,
+    pub name: String,
+    pub discovered: bool,
 }
 
 fn icon_summary(project: &Project) -> Option<String> {
@@ -574,6 +587,21 @@ fn ranked_entries<'a>(
                         archived: p.archived_at.is_some(),
                         favicon_path: p.favicon_path.clone(),
                         icon: icon_summary(p),
+                        tracked_folders: p
+                            .tracked_folders
+                            .as_ref()
+                            .map(|folders| {
+                                folders
+                                    .iter()
+                                    .map(|folder| TrackedFolder {
+                                        path: folder.path.clone(),
+                                        name: folder.name.clone(),
+                                        discovered: folder.discovered.unwrap_or(false),
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        is_scratch: is_scratch(p),
                     })
                     .collect(),
                 archived,

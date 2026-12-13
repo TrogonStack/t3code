@@ -1308,11 +1308,7 @@ impl Catalog {
     pub fn decode(value: Value) -> Result<Self, String> {
         let devices = crate::settings_devices::DeviceConfig::from_settings(&value["settings"]);
         let source_control =
-            crate::settings_source_control::SourceControlConfig::from_settings(&value["settings"])
-                .with_secret_sources(
-                    &value["settings"],
-                    value["secretReferences"].as_bool() == Some(true),
-                );
+            crate::settings_source_control::SourceControlConfig::from_config(&value);
         let mut secrets = crate::settings_secrets::Config {
             settings: value["settings"].clone(),
             manageable: value["secretProviderSettings"].as_bool() == Some(true),

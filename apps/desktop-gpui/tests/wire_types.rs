@@ -10,6 +10,7 @@ use std::path::PathBuf;
 /// RPC methods whose payload, success and error types are generated. Add a method here when the
 /// client starts calling it.
 const METHODS: &[&str] = &[
+    "filesystem.browse",
     "issueTrackers.bindProject",
     "issueTrackers.connect",
     "issueTrackers.list",
@@ -18,6 +19,10 @@ const METHODS: &[&str] = &[
     "orchestration.subscribeThread",
     "projects.mutate",
     "server.checkOtlpEndpoint",
+    "workspace.approveLayoutCommands",
+    "workspace.layoutCommands",
+    "workspace.listFolders",
+    "workspace.scanFolders",
 ];
 
 /// Properties typify cannot represent, kept as `serde_json::Value`: (definition, property).

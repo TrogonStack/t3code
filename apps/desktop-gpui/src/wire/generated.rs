@@ -517,6 +517,300 @@ for EnvironmentAuthorizationErrorEncodedTag {
         value.parse()
     }
 }
+///`FilesystemBrowseError`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum FilesystemBrowseError {
+    FilesystemBrowseErrorEncoded(FilesystemBrowseErrorEncoded),
+    EnvironmentAuthorizationErrorEncoded(EnvironmentAuthorizationErrorEncoded),
+}
+impl ::std::convert::From<FilesystemBrowseErrorEncoded> for FilesystemBrowseError {
+    fn from(value: FilesystemBrowseErrorEncoded) -> Self {
+        Self::FilesystemBrowseErrorEncoded(value)
+    }
+}
+impl ::std::convert::From<EnvironmentAuthorizationErrorEncoded>
+for FilesystemBrowseError {
+    fn from(value: EnvironmentAuthorizationErrorEncoded) -> Self {
+        Self::EnvironmentAuthorizationErrorEncoded(value)
+    }
+}
+///`FilesystemBrowseErrorEncoded`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct FilesystemBrowseErrorEncoded {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cause: ::std::option::Option<::serde_json::Value>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cwd: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub failure: ::std::option::Option<FilesystemBrowseErrorEncodedFailure>,
+    pub message: ::std::string::String,
+    #[serde(
+        rename = "parentPath",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub parent_path: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "partialPath",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub partial_path: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "pathMissing",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub path_missing: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub platform: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "_tag")]
+    pub tag: FilesystemBrowseErrorEncodedTag,
+}
+///`FilesystemBrowseErrorEncodedFailure`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FilesystemBrowseErrorEncodedFailure {
+    #[serde(rename = "windows_path_unsupported")]
+    WindowsPathUnsupported,
+    #[serde(rename = "current_project_required")]
+    CurrentProjectRequired,
+    #[serde(rename = "read_directory_failed")]
+    ReadDirectoryFailed,
+}
+impl ::std::fmt::Display for FilesystemBrowseErrorEncodedFailure {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::WindowsPathUnsupported => f.write_str("windows_path_unsupported"),
+            Self::CurrentProjectRequired => f.write_str("current_project_required"),
+            Self::ReadDirectoryFailed => f.write_str("read_directory_failed"),
+        }
+    }
+}
+impl ::std::str::FromStr for FilesystemBrowseErrorEncodedFailure {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "windows_path_unsupported" => Ok(Self::WindowsPathUnsupported),
+            "current_project_required" => Ok(Self::CurrentProjectRequired),
+            "read_directory_failed" => Ok(Self::ReadDirectoryFailed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FilesystemBrowseErrorEncodedFailure {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FilesystemBrowseErrorEncodedFailure {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`FilesystemBrowseErrorEncodedTag`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FilesystemBrowseErrorEncodedTag {
+    FilesystemBrowseError,
+}
+impl ::std::fmt::Display for FilesystemBrowseErrorEncodedTag {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::FilesystemBrowseError => f.write_str("FilesystemBrowseError"),
+        }
+    }
+}
+impl ::std::str::FromStr for FilesystemBrowseErrorEncodedTag {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "FilesystemBrowseError" => Ok(Self::FilesystemBrowseError),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FilesystemBrowseErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FilesystemBrowseErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`FilesystemBrowsePayload`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct FilesystemBrowsePayload {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cwd: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "partialPath")]
+    pub partial_path: ::std::string::String,
+}
+///`FilesystemBrowseSuccess`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct FilesystemBrowseSuccess {
+    pub entries: ::std::vec::Vec<FilesystemBrowseSuccessEntriesItem>,
+    #[serde(rename = "parentPath")]
+    pub parent_path: ::std::string::String,
+}
+///`FilesystemBrowseSuccessEntriesItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct FilesystemBrowseSuccessEntriesItem {
+    #[serde(rename = "fullPath")]
+    pub full_path: FilesystemBrowseSuccessEntriesItemFullPath,
+    pub name: FilesystemBrowseSuccessEntriesItemName,
+}
+///`FilesystemBrowseSuccessEntriesItemFullPath`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FilesystemBrowseSuccessEntriesItemFullPath(::std::string::String);
+impl ::std::ops::Deref for FilesystemBrowseSuccessEntriesItemFullPath {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FilesystemBrowseSuccessEntriesItemFullPath>
+for ::std::string::String {
+    fn from(value: FilesystemBrowseSuccessEntriesItemFullPath) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FilesystemBrowseSuccessEntriesItemFullPath {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FilesystemBrowseSuccessEntriesItemFullPath {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FilesystemBrowseSuccessEntriesItemFullPath {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FilesystemBrowseSuccessEntriesItemFullPath {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`FilesystemBrowseSuccessEntriesItemName`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct FilesystemBrowseSuccessEntriesItemName(::std::string::String);
+impl ::std::ops::Deref for FilesystemBrowseSuccessEntriesItemName {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<FilesystemBrowseSuccessEntriesItemName>
+for ::std::string::String {
+    fn from(value: FilesystemBrowseSuccessEntriesItemName) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for FilesystemBrowseSuccessEntriesItemName {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str> for FilesystemBrowseSuccessEntriesItemName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for FilesystemBrowseSuccessEntriesItemName {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for FilesystemBrowseSuccessEntriesItemName {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 ///`ForkedFrom`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct ForkedFrom {
@@ -1838,6 +2132,12 @@ for OrchestrationGetThreadProjectionError {
     fn from(value: EnvironmentAuthorizationErrorEncoded) -> Self {
         Self::EnvironmentAuthorizationErrorEncoded(value)
     }
+}
+///`OrchestrationOpenProjectCoordinatorPayload`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OrchestrationOpenProjectCoordinatorPayload {
+    #[serde(rename = "projectId")]
+    pub project_id: ::std::string::String,
 }
 ///`OrchestrationSubscribeShellPayload`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
@@ -7163,6 +7463,137 @@ impl ::std::convert::TryFrom<::std::string::String> for StackLayersItemState {
         value.parse()
     }
 }
+///`TaskFolderErrorEncoded`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct TaskFolderErrorEncoded {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cause: ::std::option::Option<::serde_json::Value>,
+    pub detail: ::std::string::String,
+    pub operation: TaskFolderErrorEncodedOperation,
+    #[serde(rename = "_tag")]
+    pub tag: TaskFolderErrorEncodedTag,
+}
+///`TaskFolderErrorEncodedOperation`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum TaskFolderErrorEncodedOperation {
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "create")]
+    Create,
+    #[serde(rename = "add-repository")]
+    AddRepository,
+    #[serde(rename = "remove")]
+    Remove,
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "approve")]
+    Approve,
+}
+impl ::std::fmt::Display for TaskFolderErrorEncodedOperation {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Plan => f.write_str("plan"),
+            Self::Create => f.write_str("create"),
+            Self::AddRepository => f.write_str("add-repository"),
+            Self::Remove => f.write_str("remove"),
+            Self::Read => f.write_str("read"),
+            Self::Approve => f.write_str("approve"),
+        }
+    }
+}
+impl ::std::str::FromStr for TaskFolderErrorEncodedOperation {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "plan" => Ok(Self::Plan),
+            "create" => Ok(Self::Create),
+            "add-repository" => Ok(Self::AddRepository),
+            "remove" => Ok(Self::Remove),
+            "read" => Ok(Self::Read),
+            "approve" => Ok(Self::Approve),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for TaskFolderErrorEncodedOperation {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for TaskFolderErrorEncodedOperation {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`TaskFolderErrorEncodedTag`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum TaskFolderErrorEncodedTag {
+    TaskFolderError,
+}
+impl ::std::fmt::Display for TaskFolderErrorEncodedTag {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::TaskFolderError => f.write_str("TaskFolderError"),
+        }
+    }
+}
+impl ::std::str::FromStr for TaskFolderErrorEncodedTag {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "TaskFolderError" => Ok(Self::TaskFolderError),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for TaskFolderErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for TaskFolderErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`Threads`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(transparent)]
@@ -8306,6 +8737,524 @@ pub struct WorkflowRun {
     pub run_id: ::std::string::String,
     pub step: ::std::string::String,
     pub workflow: ::std::string::String,
+}
+///`WorkspaceAddTaskFolderRepositoryError`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum WorkspaceAddTaskFolderRepositoryError {
+    TaskFolderErrorEncoded(TaskFolderErrorEncoded),
+    EnvironmentAuthorizationErrorEncoded(EnvironmentAuthorizationErrorEncoded),
+}
+impl ::std::convert::From<TaskFolderErrorEncoded>
+for WorkspaceAddTaskFolderRepositoryError {
+    fn from(value: TaskFolderErrorEncoded) -> Self {
+        Self::TaskFolderErrorEncoded(value)
+    }
+}
+impl ::std::convert::From<EnvironmentAuthorizationErrorEncoded>
+for WorkspaceAddTaskFolderRepositoryError {
+    fn from(value: EnvironmentAuthorizationErrorEncoded) -> Self {
+        Self::EnvironmentAuthorizationErrorEncoded(value)
+    }
+}
+///`WorkspaceApproveLayoutCommandsPayload`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WorkspaceApproveLayoutCommandsPayload {
+    pub approvals: ::std::vec::Vec<WorkspaceApproveLayoutCommandsPayloadApprovalsItem>,
+    #[serde(rename = "projectId")]
+    pub project_id: ::std::string::String,
+}
+///`WorkspaceApproveLayoutCommandsPayloadApprovalsItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WorkspaceApproveLayoutCommandsPayloadApprovalsItem {
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub command: ::std::option::Option<
+        WorkspaceApproveLayoutCommandsPayloadApprovalsItemCommand,
+    >,
+    pub kind: WorkspaceApproveLayoutCommandsPayloadApprovalsItemKind,
+}
+///`WorkspaceApproveLayoutCommandsPayloadApprovalsItemCommand`
+#[derive(::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct WorkspaceApproveLayoutCommandsPayloadApprovalsItemCommand(
+    ::std::string::String,
+);
+impl ::std::ops::Deref for WorkspaceApproveLayoutCommandsPayloadApprovalsItemCommand {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<WorkspaceApproveLayoutCommandsPayloadApprovalsItemCommand>
+for ::std::string::String {
+    fn from(value: WorkspaceApproveLayoutCommandsPayloadApprovalsItemCommand) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for WorkspaceApproveLayoutCommandsPayloadApprovalsItemCommand {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for WorkspaceApproveLayoutCommandsPayloadApprovalsItemCommand {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 4096usize {
+            return Err("longer than 4096 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for WorkspaceApproveLayoutCommandsPayloadApprovalsItemCommand {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl<'de> ::serde::Deserialize<'de>
+for WorkspaceApproveLayoutCommandsPayloadApprovalsItemCommand {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(
+                ::std::string::String::deserialize(deserializer)?,
+            )
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
+///`WorkspaceApproveLayoutCommandsPayloadApprovalsItemKind`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum WorkspaceApproveLayoutCommandsPayloadApprovalsItemKind {
+    #[serde(rename = "create")]
+    Create,
+    #[serde(rename = "remove")]
+    Remove,
+}
+impl ::std::fmt::Display for WorkspaceApproveLayoutCommandsPayloadApprovalsItemKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Create => f.write_str("create"),
+            Self::Remove => f.write_str("remove"),
+        }
+    }
+}
+impl ::std::str::FromStr for WorkspaceApproveLayoutCommandsPayloadApprovalsItemKind {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "create" => Ok(Self::Create),
+            "remove" => Ok(Self::Remove),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for WorkspaceApproveLayoutCommandsPayloadApprovalsItemKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for WorkspaceApproveLayoutCommandsPayloadApprovalsItemKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`WorkspaceApproveLayoutCommandsSuccess`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WorkspaceApproveLayoutCommandsSuccess {
+    pub commands: ::std::vec::Vec<WorkspaceApproveLayoutCommandsSuccessCommandsItem>,
+}
+///`WorkspaceApproveLayoutCommandsSuccessCommandsItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WorkspaceApproveLayoutCommandsSuccessCommandsItem {
+    pub approved: bool,
+    pub command: ::std::string::String,
+    pub kind: WorkspaceApproveLayoutCommandsSuccessCommandsItemKind,
+}
+///`WorkspaceApproveLayoutCommandsSuccessCommandsItemKind`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum WorkspaceApproveLayoutCommandsSuccessCommandsItemKind {
+    #[serde(rename = "create")]
+    Create,
+    #[serde(rename = "remove")]
+    Remove,
+}
+impl ::std::fmt::Display for WorkspaceApproveLayoutCommandsSuccessCommandsItemKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Create => f.write_str("create"),
+            Self::Remove => f.write_str("remove"),
+        }
+    }
+}
+impl ::std::str::FromStr for WorkspaceApproveLayoutCommandsSuccessCommandsItemKind {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "create" => Ok(Self::Create),
+            "remove" => Ok(Self::Remove),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for WorkspaceApproveLayoutCommandsSuccessCommandsItemKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for WorkspaceApproveLayoutCommandsSuccessCommandsItemKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`WorkspaceFoldersErrorEncoded`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WorkspaceFoldersErrorEncoded {
+    pub detail: ::std::string::String,
+    pub operation: WorkspaceFoldersErrorEncodedOperation,
+    #[serde(rename = "_tag")]
+    pub tag: WorkspaceFoldersErrorEncodedTag,
+}
+///`WorkspaceFoldersErrorEncodedOperation`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum WorkspaceFoldersErrorEncodedOperation {
+    #[serde(rename = "list")]
+    List,
+    #[serde(rename = "scan")]
+    Scan,
+}
+impl ::std::fmt::Display for WorkspaceFoldersErrorEncodedOperation {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::List => f.write_str("list"),
+            Self::Scan => f.write_str("scan"),
+        }
+    }
+}
+impl ::std::str::FromStr for WorkspaceFoldersErrorEncodedOperation {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "list" => Ok(Self::List),
+            "scan" => Ok(Self::Scan),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for WorkspaceFoldersErrorEncodedOperation {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for WorkspaceFoldersErrorEncodedOperation {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`WorkspaceFoldersErrorEncodedTag`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum WorkspaceFoldersErrorEncodedTag {
+    WorkspaceFoldersError,
+}
+impl ::std::fmt::Display for WorkspaceFoldersErrorEncodedTag {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::WorkspaceFoldersError => f.write_str("WorkspaceFoldersError"),
+        }
+    }
+}
+impl ::std::str::FromStr for WorkspaceFoldersErrorEncodedTag {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "WorkspaceFoldersError" => Ok(Self::WorkspaceFoldersError),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for WorkspaceFoldersErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for WorkspaceFoldersErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`WorkspaceListFoldersError`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum WorkspaceListFoldersError {
+    WorkspaceFoldersErrorEncoded(WorkspaceFoldersErrorEncoded),
+    EnvironmentAuthorizationErrorEncoded(EnvironmentAuthorizationErrorEncoded),
+}
+impl ::std::convert::From<WorkspaceFoldersErrorEncoded> for WorkspaceListFoldersError {
+    fn from(value: WorkspaceFoldersErrorEncoded) -> Self {
+        Self::WorkspaceFoldersErrorEncoded(value)
+    }
+}
+impl ::std::convert::From<EnvironmentAuthorizationErrorEncoded>
+for WorkspaceListFoldersError {
+    fn from(value: EnvironmentAuthorizationErrorEncoded) -> Self {
+        Self::EnvironmentAuthorizationErrorEncoded(value)
+    }
+}
+///`WorkspaceListFoldersSuccess`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WorkspaceListFoldersSuccess {
+    pub folders: ::std::vec::Vec<WorkspaceListFoldersSuccessFoldersItem>,
+}
+///`WorkspaceListFoldersSuccessFoldersItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WorkspaceListFoldersSuccessFoldersItem {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub discovered: ::std::option::Option<bool>,
+    #[serde(
+        rename = "hasCommits",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub has_commits: ::std::option::Option<bool>,
+    pub name: ::std::string::String,
+    pub path: ::std::string::String,
+    pub state: WorkspaceListFoldersSuccessFoldersItemState,
+}
+///`WorkspaceListFoldersSuccessFoldersItemState`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum WorkspaceListFoldersSuccessFoldersItemState {
+    #[serde(rename = "git")]
+    Git,
+    #[serde(rename = "plain")]
+    Plain,
+    #[serde(rename = "missing")]
+    Missing,
+}
+impl ::std::fmt::Display for WorkspaceListFoldersSuccessFoldersItemState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Git => f.write_str("git"),
+            Self::Plain => f.write_str("plain"),
+            Self::Missing => f.write_str("missing"),
+        }
+    }
+}
+impl ::std::str::FromStr for WorkspaceListFoldersSuccessFoldersItemState {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "git" => Ok(Self::Git),
+            "plain" => Ok(Self::Plain),
+            "missing" => Ok(Self::Missing),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for WorkspaceListFoldersSuccessFoldersItemState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for WorkspaceListFoldersSuccessFoldersItemState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`WorkspaceScanFoldersPayload`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WorkspaceScanFoldersPayload {
+    #[serde(rename = "workspaceRoot")]
+    pub workspace_root: ::std::string::String,
+}
+///`WorkspaceScanFoldersSuccess`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WorkspaceScanFoldersSuccess {
+    #[serde(
+        rename = "codeWorkspaceFile",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub code_workspace_file: ::std::option::Option<::std::string::String>,
+    pub folders: ::std::vec::Vec<WorkspaceScanFoldersSuccessFoldersItem>,
+    #[serde(rename = "isGitRepository")]
+    pub is_git_repository: bool,
+    #[serde(rename = "workspaceRoot")]
+    pub workspace_root: ::std::string::String,
+}
+///`WorkspaceScanFoldersSuccessFoldersItem`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WorkspaceScanFoldersSuccessFoldersItem {
+    #[serde(rename = "isGitRepository")]
+    pub is_git_repository: bool,
+    pub name: ::std::string::String,
+    pub path: ::std::string::String,
+    pub source: WorkspaceScanFoldersSuccessFoldersItemSource,
+}
+///`WorkspaceScanFoldersSuccessFoldersItemSource`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum WorkspaceScanFoldersSuccessFoldersItemSource {
+    #[serde(rename = "child")]
+    Child,
+    #[serde(rename = "code-workspace")]
+    CodeWorkspace,
+}
+impl ::std::fmt::Display for WorkspaceScanFoldersSuccessFoldersItemSource {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Child => f.write_str("child"),
+            Self::CodeWorkspace => f.write_str("code-workspace"),
+        }
+    }
+}
+impl ::std::str::FromStr for WorkspaceScanFoldersSuccessFoldersItemSource {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "child" => Ok(Self::Child),
+            "code-workspace" => Ok(Self::CodeWorkspace),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for WorkspaceScanFoldersSuccessFoldersItemSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for WorkspaceScanFoldersSuccessFoldersItemSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 /// Error types.
 pub mod error {
