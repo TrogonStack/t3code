@@ -289,4 +289,40 @@ mod tests {
             B64.encode(<sha2::Sha256 as sha2::Digest>::digest(b"SECRET"))
         );
     }
+
+    #[test]
+    fn device_approval_post_binds_the_environment_token_and_endpoint() {
+        let session = DpopSession {
+            key: Arc::new(DpopKey::generate().unwrap()),
+            access_token: "fixture-token".into(),
+            ws_base: None,
+            connection_method: "relay",
+        };
+        let mutation = crate::settings_access::AccessMutation::ApproveConnectDevice {
+            pairing_link_id: "link-1".to_owned(),
+        };
+        let request = post_request(
+            &reqwest::Client::new(),
+            "https://env.example/",
+            &session,
+            mutation.path(),
+            mutation.payload().as_ref(),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        assert_eq!(request.method(), reqwest::Method::POST);
+        assert_eq!(
+            request.url().as_str(),
+            "https://env.example/api/auth/connect-devices/approve"
+        );
+        let proof = request.headers()["dpop"].to_str().unwrap();
+        let claims = payload(proof);
+        assert_eq!(claims["htm"], "POST");
+        assert_eq!(claims["htu"], request.url().as_str());
+        assert_eq!(
+            claims["ath"],
+            B64.encode(<sha2::Sha256 as sha2::Digest>::digest(b"fixture-token"))
+        );
+    }
 }

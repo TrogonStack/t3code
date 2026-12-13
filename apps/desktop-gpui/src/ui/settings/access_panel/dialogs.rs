@@ -38,7 +38,7 @@ fn qr_image(value: &str) -> Option<Arc<RenderImage>> {
 }
 
 impl AccessPanel {
-    /// The create, reveal, or confirmation dialog above the settings page.
+    /// The Sharing & access dialog above the settings page.
     pub(in crate::ui::settings) fn overlay(
         &mut self,
         window: &mut Window,
@@ -56,7 +56,8 @@ impl AccessPanel {
             }
             self.reveal = None;
         }
-        None
+        self.devices
+            .update(cx, |devices, cx| devices.overlay(window, cx))
     }
 
     fn confirm_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

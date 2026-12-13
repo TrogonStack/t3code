@@ -192,6 +192,12 @@ pub enum AccessMutation {
     RevokePairingLink {
         id: String,
     },
+    ApproveConnectDevice {
+        pairing_link_id: String,
+    },
+    RevokeConnectDevice {
+        proof_key_thumbprint: String,
+    },
     RevokeClient {
         session_id: String,
     },
@@ -203,6 +209,8 @@ impl AccessMutation {
         match self {
             Self::CreatePairing { .. } => "/api/auth/pairing-token",
             Self::RevokePairingLink { .. } => "/api/auth/pairing-links/revoke",
+            Self::ApproveConnectDevice { .. } => "/api/auth/connect-devices/approve",
+            Self::RevokeConnectDevice { .. } => "/api/auth/connect-devices/revoke",
             Self::RevokeClient { .. } => "/api/auth/clients/revoke",
             Self::RevokeOtherClients => "/api/auth/clients/revoke-others",
         }
@@ -219,6 +227,12 @@ impl AccessMutation {
                 Some(payload)
             }
             Self::RevokePairingLink { id } => Some(json!({ "id": id })),
+            Self::ApproveConnectDevice { pairing_link_id } => {
+                Some(json!({ "pairingLinkId": pairing_link_id }))
+            }
+            Self::RevokeConnectDevice {
+                proof_key_thumbprint,
+            } => Some(json!({ "proofKeyThumbprint": proof_key_thumbprint })),
             Self::RevokeClient { session_id } => Some(json!({ "sessionId": session_id })),
             Self::RevokeOtherClients => None,
         }
@@ -236,7 +250,15 @@ impl AccessMutation {
                     .map_err(|_| "The pairing credential could not be read.".to_owned())?;
                 Ok(AccessMutationResult::PairingCreated(credential))
             }
-            Self::RevokePairingLink { .. } | Self::RevokeClient { .. } => {
+            Self::ApproveConnectDevice { .. } => {
+                let approved = field("approved")?
+                    .as_bool()
+                    .ok_or_else(|| "The environment's answer could not be read.".to_owned())?;
+                Ok(AccessMutationResult::DeviceApproved(approved))
+            }
+            Self::RevokePairingLink { .. }
+            | Self::RevokeClient { .. }
+            | Self::RevokeConnectDevice { .. } => {
                 let revoked = field("revoked")?
                     .as_bool()
                     .ok_or_else(|| "The environment's answer could not be read.".to_owned())?;
@@ -278,6 +300,7 @@ impl fmt::Debug for PairingCredential {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccessMutationResult {
     PairingCreated(PairingCredential),
+    DeviceApproved(bool),
     Revoked(bool),
     OtherClientsRevoked(u64),
 }
@@ -325,6 +348,9 @@ struct AccessSnapshotWire {
     pairing_links: Vec<PairingLinkWire>,
     #[serde(default)]
     client_sessions: Vec<ClientSessionWire>,
+    /// Absent on servers that predate T3 Connect device approval.
+    #[serde(default)]
+    connect_devices: Option<Vec<ConnectDeviceWire>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -339,6 +365,26 @@ struct PairingLinkWire {
     label: Option<String>,
     created_at: String,
     expires_at: String,
+    #[serde(default)]
+    connect_device_request: Option<ConnectDeviceRequestWire>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectDeviceRequestWire {
+    verification_code: String,
+    #[serde(default)]
+    client: Option<ClientMetadataWire>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectDeviceWire {
+    proof_key_thumbprint: String,
+    verification_code: String,
+    #[serde(default)]
+    client: Option<ClientMetadataWire>,
+    approved_at: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -395,6 +441,8 @@ struct SessionIdPayload {
 pub struct AccessSnapshot {
     pub pairing_links: Vec<PairingLink>,
     pub client_sessions: Vec<ClientSession>,
+    /// `None` when the server does not support device approval.
+    pub connect_devices: Option<Vec<ConnectDevice>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -404,6 +452,23 @@ pub struct PairingLink {
     pub scopes: Vec<String>,
     pub created_at: String,
     pub expires_at: String,
+    pub connect_device_request: Option<ConnectDeviceRequest>,
+}
+
+/// A T3 Connect device waiting for approval (`AuthConnectDeviceRequest`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectDeviceRequest {
+    pub verification_code: String,
+    pub client: Option<ClientMetadata>,
+}
+
+/// A trusted T3 Connect device (`AuthConnectDevice`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectDevice {
+    pub proof_key_thumbprint: String,
+    pub verification_code: String,
+    pub client: Option<ClientMetadata>,
+    pub approved_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -443,6 +508,41 @@ impl PairingLink {
             scopes: scope_names(&link.scopes, &link.permissions),
             created_at: link.created_at,
             expires_at: link.expires_at,
+            connect_device_request: link
+                .connect_device_request
+                .map(ConnectDeviceRequest::from_wire),
+        }
+    }
+}
+
+impl ConnectDeviceRequest {
+    fn from_wire(request: ConnectDeviceRequestWire) -> Self {
+        Self {
+            verification_code: request.verification_code,
+            client: request.client.map(ClientMetadata::from_wire),
+        }
+    }
+}
+
+impl ConnectDevice {
+    fn from_wire(device: ConnectDeviceWire) -> Self {
+        Self {
+            proof_key_thumbprint: device.proof_key_thumbprint,
+            verification_code: device.verification_code,
+            client: device.client.map(ClientMetadata::from_wire),
+            approved_at: device.approved_at,
+        }
+    }
+}
+
+impl ClientMetadata {
+    fn from_wire(client: ClientMetadataWire) -> Self {
+        Self {
+            label: client.label,
+            device_type: client.device_type,
+            os: client.os,
+            browser: client.browser,
+            ip_address: client.ip_address,
         }
     }
 }
@@ -453,13 +553,7 @@ impl ClientSession {
             session_id: session.session_id,
             subject: session.subject,
             scopes: scope_names(&session.scopes, &session.permissions),
-            client: ClientMetadata {
-                label: session.client.label,
-                device_type: session.client.device_type,
-                os: session.client.os,
-                browser: session.client.browser,
-                ip_address: session.client.ip_address,
-            },
+            client: ClientMetadata::from_wire(session.client),
             issued_at: session.issued_at,
             expires_at: session.expires_at,
             last_connected_at: session.last_connected_at,
@@ -482,6 +576,9 @@ impl AccessSnapshot {
                 .into_iter()
                 .map(ClientSession::from_wire)
                 .collect(),
+            connect_devices: payload
+                .connect_devices
+                .map(|devices| devices.into_iter().map(ConnectDevice::from_wire).collect()),
         };
         snapshot.sort();
         snapshot
@@ -781,6 +878,70 @@ mod tests {
             scope_count_label(&snapshot.client_sessions[0].scopes),
             "2 scopes"
         );
+    }
+
+    #[test]
+    fn decodes_connect_requests_and_trusted_devices() {
+        let event = serde_json::json!({
+            "version": 1,
+            "revision": 2,
+            "type": "snapshot",
+            "payload": {
+                "pairingLinks": [{
+                    "id": "link-request",
+                    "subject": "t3-connect",
+                    "scopes": [],
+                    "createdAt": "2026-01-01T00:00:00.000Z",
+                    "expiresAt": "2026-01-02T00:00:00.000Z",
+                    "connectDeviceRequest": {
+                        "verificationCode": "ABCD-1234",
+                        "client": {
+                            "label": "Phone",
+                            "deviceType": "mobile",
+                            "os": "iOS",
+                            "ipAddress": "100.64.0.1"
+                        }
+                    }
+                }],
+                "clientSessions": [],
+                "connectDevices": [{
+                    "proofKeyThumbprint": "thumb-1",
+                    "verificationCode": "WXYZ-5678",
+                    "client": {"label": "Laptop", "deviceType": "desktop", "os": "macOS"},
+                    "approvedAt": "2026-01-01T00:00:00.000Z"
+                }]
+            }
+        });
+        let mut snapshot = AccessSnapshot::default();
+        snapshot.apply_json(event).expect("auth access snapshot");
+        let request = snapshot.pairing_links[0]
+            .connect_device_request
+            .as_ref()
+            .expect("connect request");
+        assert_eq!(request.verification_code, "ABCD-1234");
+        assert_eq!(
+            request.client.as_ref().unwrap().label.as_deref(),
+            Some("Phone")
+        );
+        let devices = snapshot.connect_devices.as_ref().expect("connect devices");
+        assert_eq!(devices[0].proof_key_thumbprint, "thumb-1");
+        assert_eq!(devices[0].verification_code, "WXYZ-5678");
+        assert_eq!(
+            devices[0].client.as_ref().unwrap().os.as_deref(),
+            Some("macOS")
+        );
+
+        let legacy = serde_json::json!({
+            "version": 1,
+            "revision": 1,
+            "type": "snapshot",
+            "payload": {"pairingLinks": [], "clientSessions": []}
+        });
+        let mut legacy_snapshot = AccessSnapshot::default();
+        legacy_snapshot
+            .apply_json(legacy)
+            .expect("legacy auth access snapshot");
+        assert!(legacy_snapshot.connect_devices.is_none());
     }
 
     #[test]
