@@ -197,7 +197,7 @@ fn is_unc_path(value: &str) -> bool {
     value.starts_with("\\\\")
 }
 
-fn is_windows_absolute_path(value: &str) -> bool {
+pub(crate) fn is_windows_absolute_path(value: &str) -> bool {
     is_unc_path(value) || is_windows_drive_path(value)
 }
 

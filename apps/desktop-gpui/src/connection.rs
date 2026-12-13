@@ -26,9 +26,10 @@ use crate::rpc::{
     VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus, VcsSwitchRef,
 };
 use crate::rpc::{
-    ProjectCloneStart, ProjectsListIgnoredFiles, ProjectsMutateJson, ProjectsReadFile,
-    ProjectsWriteFile, ServerRemoveKeybinding, ServerUpsertKeybinding, SubscribeProjectClones,
-    SubscribeServerConfig,
+    FilesystemBrowse, ProjectCloneStart, ProjectsListIgnoredFiles, ProjectsMutateJson,
+    ProjectsReadFile, ProjectsWriteFile, ServerRemoveKeybinding, ServerUpsertKeybinding,
+    SubscribeProjectClones, SubscribeServerConfig, WorkspaceApproveLayoutCommands,
+    WorkspaceLayoutCommands, WorkspaceListFolders, WorkspaceScanFolders,
 };
 use crate::rpc::{
     PullRequestsActivity, PullRequestsChangeBreakdown, PullRequestsChecks, PullRequestsComment,
@@ -184,6 +185,11 @@ pub enum Call {
     UpsertKeybinding,
     RemoveKeybinding,
     ProjectsMutate,
+    WorkspaceListFolders,
+    WorkspaceScanFolders,
+    WorkspaceLayoutCommands,
+    WorkspaceApproveLayoutCommands,
+    FilesystemBrowse,
     /// A stream: progress events, then the result.
     RunStackedAction,
     CreateUploadUrl,
@@ -300,6 +306,11 @@ impl Call {
             Self::UpsertKeybinding => "save the keybinding",
             Self::RemoveKeybinding => "remove the keybinding",
             Self::ProjectsMutate => "update the project",
+            Self::WorkspaceListFolders => "list the project's folders",
+            Self::WorkspaceScanFolders => "scan the project folders",
+            Self::WorkspaceLayoutCommands => "load the worktree layout commands",
+            Self::WorkspaceApproveLayoutCommands => "update the worktree layout approval",
+            Self::FilesystemBrowse => "browse the folders",
             Self::RunStackedAction => "run the action",
             Self::CreateUploadUrl => "prepare the upload",
             Self::CreateAssetUrl => "load the project icon",
@@ -401,6 +412,13 @@ impl Call {
             Self::UpsertKeybinding => session.request::<ServerUpsertKeybinding>(payload),
             Self::RemoveKeybinding => session.request::<ServerRemoveKeybinding>(payload),
             Self::ProjectsMutate => session.request::<ProjectsMutateJson>(payload),
+            Self::WorkspaceListFolders => session.request::<WorkspaceListFolders>(payload),
+            Self::WorkspaceScanFolders => session.request::<WorkspaceScanFolders>(payload),
+            Self::WorkspaceLayoutCommands => session.request::<WorkspaceLayoutCommands>(payload),
+            Self::WorkspaceApproveLayoutCommands => {
+                session.request::<WorkspaceApproveLayoutCommands>(payload)
+            }
+            Self::FilesystemBrowse => session.request::<FilesystemBrowse>(payload),
             Self::RunStackedAction => session.request::<GitRunStackedAction>(payload),
             Self::CreateUploadUrl => session.request::<AttachmentsCreateUploadUrl>(payload),
             Self::CreateAssetUrl => session.request::<AssetsCreateUrl>(payload),

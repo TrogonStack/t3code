@@ -33,6 +33,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 
 mod sections;
+mod workspace_sections;
+
+use workspace_sections::{CheckoutKey, FolderDialog, RepositoryState, WorktreeLayoutState};
 
 /// What the tab reads from the connection, handed over whenever it changes.
 #[derive(Clone, PartialEq)]
@@ -170,6 +173,13 @@ pub struct ProjectsPanel {
     /// The checkouts the removal confirmation asks about.
     confirm: Option<Vec<Checkout>>,
     project_file: Option<ProjectFileRead>,
+    /// Per-checkout repository and worktree-layout reads.
+    repositories: HashMap<CheckoutKey, RepositoryState>,
+    worktree_layouts: HashMap<CheckoutKey, WorktreeLayoutState>,
+    /// Every request the workspace sections sent, so stale replies are swallowed.
+    workspace_tokens: std::collections::HashSet<u64>,
+    folder_dialog: Option<FolderDialog>,
+    folder_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -190,6 +200,8 @@ impl ProjectsPanel {
                 .placeholder("bun test")
                 .auto_grow(3, 6)
         });
+        let folder_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/repository"));
         let subscriptions = vec![
             cx.observe(&scope, |this, _, cx| {
                 this.sync_scope(cx);
@@ -200,6 +212,18 @@ impl ProjectsPanel {
                 window,
                 |this, _, event: &InputEvent, _, cx| match event {
                     InputEvent::Blur | InputEvent::PressEnter { .. } => this.commit_name(cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &folder_input,
+                window,
+                |this, _, event: &InputEvent, _, cx| match event {
+                    InputEvent::Change => {
+                        let query = this.folder_input.read(cx).value().to_string();
+                        this.folder_query_changed(query, cx);
+                    }
+                    InputEvent::PressEnter { .. } => this.submit_folder_dialog(cx),
                     _ => {}
                 },
             ),
@@ -241,6 +265,11 @@ impl ProjectsPanel {
             error: None,
             confirm: None,
             project_file: None,
+            repositories: HashMap::new(),
+            worktree_layouts: HashMap::new(),
+            workspace_tokens: std::collections::HashSet::new(),
+            folder_dialog: None,
+            folder_input,
             _subscriptions: subscriptions,
         }
     }
@@ -303,6 +332,9 @@ impl ProjectsPanel {
         let _ = self.chips.close();
         self.error = None;
         self.project_file = None;
+        self.folder_dialog = None;
+        self.repositories.clear();
+        self.worktree_layouts.clear();
         self.seeded = None;
         self.grouping = DeviceSettings::grouping_overrides();
         self.global_grouping = DeviceSettings::load().project_grouping;
@@ -316,7 +348,8 @@ impl ProjectsPanel {
             || self.menu.take().is_some()
             || self.confirm.take().is_some()
             || self.delete_script.take().is_some()
-            || self.editor.take().is_some();
+            || self.editor.take().is_some()
+            || self.folder_dialog.take().is_some();
         if closed {
             cx.notify();
         }
@@ -615,6 +648,7 @@ impl ProjectsPanel {
                 self.config_requests.insert(token, environment.id.clone());
             }
         }
+        self.sync_workspace_reads(cx);
     }
 
     fn can_read_config(environment: &crate::settings_labs::Environment) -> bool {
@@ -777,6 +811,10 @@ impl ProjectsPanel {
     }
 
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        if self.workspace_tokens.contains(&token) {
+            self.on_workspace_call(token, event, cx);
+            return;
+        }
         if let Some(environment_id) = self.config_requests.get(&token).cloned() {
             if matches!(event, CallEvent::Progress(_)) {
                 return;
@@ -785,7 +823,7 @@ impl ProjectsPanel {
             if let CallEvent::Done(config) = &event {
                 self.set_linked_config(
                     environment_id,
-                    SourceControlConfig::from_settings(&config["settings"]),
+                    SourceControlConfig::from_config(config),
                     cx,
                 );
             }
@@ -1360,6 +1398,12 @@ impl ProjectsPanel {
 
         page = page.child(self.new_threads(&entry, editable, window, cx));
         page = page.child(self.actions_section(&entry, window, cx));
+        if let Some(section) = self.repositories_section(cx) {
+            page = page.child(section);
+        }
+        if let Some(section) = self.worktree_layout_section(cx) {
+            page = page.child(section);
+        }
         page = page.child(self.checkouts_section(window, cx));
 
         let danger_checkouts = self.checkouts(cx);
@@ -1462,6 +1506,9 @@ impl ProjectsPanel {
     }
 
     pub fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(view) = self.folder_dialog_view(window, cx) {
+            return Some(view);
+        }
         if let Some(view) = self.delete_script_view(window, cx) {
             return Some(view);
         }
@@ -1542,6 +1589,7 @@ impl Render for ProjectsPanel {
                 .into_any_element();
         };
         self.read_project_file(&entry, cx);
+        self.sync_workspace_reads(cx);
         let editable = self.can_edit_group(cx)
             && self
                 .selected_primary(cx)
@@ -1600,7 +1648,7 @@ mod tests {
     use super::super::test_support::{self, environment, expect_call};
     use super::*;
     use crate::permissions::{PermissionState, SessionGrants};
-    use crate::projects::{Member, ProjectEntry, ProjectIcon};
+    use crate::projects::{Member, ProjectEntry, ProjectIcon, TrackedFolder};
     use crate::settings_labs::{Environment, ScopeData, ScopeSearch};
     use gpui::Entity;
     use serde_json::json;
@@ -2609,6 +2657,556 @@ mod tests {
         found
     }
 
+    fn has_call(calls: &async_channel::Receiver<Action>, wanted: Call) -> bool {
+        let mut found = false;
+        while let Ok(action) = calls.try_recv() {
+            found |= matches!(
+                action,
+                Action::Call { call, .. } if call == wanted
+            );
+        }
+        found
+    }
+
+    fn take_calls(calls: &async_channel::Receiver<Action>) -> Vec<(u64, Call, Value)> {
+        let mut taken = Vec::new();
+        while let Ok(action) = calls.try_recv() {
+            if let Action::Call {
+                token,
+                call,
+                payload,
+            } = action
+            {
+                taken.push((token, call, payload));
+            }
+        }
+        taken
+    }
+
+    #[track_caller]
+    fn expect_any_call(calls: &async_channel::Receiver<Action>, call: Call) -> (u64, Value) {
+        loop {
+            match calls.try_recv() {
+                Ok(Action::Call {
+                    token,
+                    call: actual,
+                    payload,
+                }) if actual == call => return (token, payload),
+                Ok(_) => {}
+                Err(_) => panic!("no {call:?}"),
+            }
+        }
+    }
+
+    fn fail(panel: &Entity<ProjectsPanel>, cx: &mut gpui::VisualTestContext, token: u64) {
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Failed("offline".to_owned()), cx);
+            });
+        });
+    }
+
+    fn set_folder_input(
+        panel: &Entity<ProjectsPanel>,
+        cx: &mut gpui::VisualTestContext,
+        value: &str,
+    ) {
+        let value = value.to_owned();
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.folder_input.update(cx, |input, cx| {
+                    input.set_value(value.clone(), window, cx);
+                });
+                panel.folder_query_changed(value.clone(), cx);
+            });
+        });
+    }
+
+    fn workspace_entry() -> ProjectEntry {
+        let mut entry = entry();
+        entry.member_ids = vec![TARGET_ID.to_owned()];
+        entry.members = vec![Member {
+            id: TARGET_ID.to_owned(),
+            title: TARGET_ID.to_owned(),
+            root: "/work/target".to_owned(),
+            tracked_folders: vec![
+                TrackedFolder {
+                    path: "/work/target/added".to_owned(),
+                    name: "added".to_owned(),
+                    discovered: false,
+                },
+                TrackedFolder {
+                    path: "/work/target/inside".to_owned(),
+                    name: "inside".to_owned(),
+                    discovered: true,
+                },
+            ],
+            ..Member::default()
+        }];
+        entry
+    }
+
+    fn workspace_panel<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        permissions: &[&str],
+    ) -> (
+        Entity<ProjectsPanel>,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| ScopeBar::new(window, cx));
+            Host(cx.new(|cx| ProjectsPanel::new(actions.clone(), scope, window, cx)))
+        });
+        let panel = cx.update(|_, cx| host.read(cx).0.clone());
+        let entry = workspace_entry();
+        let permission = grants(permissions);
+        cx.simulate_resize(gpui::Size {
+            width: px(2600.),
+            height: px(2200.),
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_data(
+                    ProjectsData {
+                        live: vec![entry.clone()],
+                        archived: Vec::new(),
+                        can_organize: true,
+                        environment: "Primary".to_owned(),
+                        environment_id: "primary".to_owned(),
+                        machine: MachineKind::Desktop,
+                        thread_projects: Vec::new(),
+                        config: config(),
+                        catalog: None,
+                        keybindings: Keybindings::default(),
+                        environment_projects: HashMap::from([(
+                            "primary".to_owned(),
+                            vec![entry.clone()],
+                        )]),
+                    },
+                    cx,
+                );
+            });
+            let scope = panel.read(cx).scope.clone();
+            scope.update(cx, |scope, cx| {
+                scope.set_data(
+                    ScopeData {
+                        ready: true,
+                        environments: vec![environment("primary", "Primary", permission)],
+                        projects: vec![crate::settings_labs::Project {
+                            key: "repo".to_owned(),
+                            name: "Repo".to_owned(),
+                            root: "/work/target".to_owned(),
+                            icon: ProjectIcon::for_title("Repo"),
+                            archived: false,
+                            environments: vec!["primary".to_owned()],
+                        }],
+                    },
+                    cx,
+                );
+                scope.select_project("repo", cx);
+            });
+        });
+        (panel, calls, cx)
+    }
+
+    #[gpui::test]
+    fn repositories_show_disk_state_suggestions_and_scope_writes(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
+        draw(cx);
+        let (list_token, payload) = expect_any_call(&calls, Call::WorkspaceListFolders);
+        assert_eq!(payload, json!({ "projectId": TARGET_ID }));
+        let (scan_token, payload) = expect_any_call(&calls, Call::WorkspaceScanFolders);
+        assert_eq!(payload, json!({ "workspaceRoot": "/work/target" }));
+        let (layout_token, _) = expect_any_call(&calls, Call::WorkspaceLayoutCommands);
+        answer(
+            &panel,
+            cx,
+            list_token,
+            json!({ "folders": [
+                { "name": "inside", "path": "/work/target/inside", "state": "git", "discovered": true },
+                { "name": "added", "path": "/work/target/added", "state": "plain" },
+                { "name": "gone", "path": "/work/target/gone", "state": "missing" }
+            ] }),
+        );
+        answer(
+            &panel,
+            cx,
+            scan_token,
+            json!({
+                "workspaceRoot": "/work/target",
+                "isGitRepository": true,
+                "codeWorkspaceFile": "/work/target/repo.code-workspace",
+                "folders": [
+                    { "path": "/work/target/added", "name": "added", "isGitRepository": true, "source": "child" },
+                    { "path": "/work/shared", "name": "shared", "isGitRepository": true, "source": "code-workspace" }
+                ]
+            }),
+        );
+        answer(&panel, cx, layout_token, json!({ "commands": [] }));
+        draw(cx);
+
+        assert!(cx.debug_bounds("project-repositories-section").is_some());
+        assert!(cx.debug_bounds("project-repositories-row-0-0").is_some());
+        assert!(cx.debug_bounds("project-repositories-remove-0-0").is_none());
+        assert!(cx.debug_bounds("project-repositories-remove-0-1").is_some());
+        assert!(
+            cx.debug_bounds("project-repositories-suggested-0-0")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("project-worktree-layout-section").is_none());
+        click(cx, "project-repositories-remove-0-1");
+        let (save_token, payload) = expect_any_call(&calls, Call::ProjectsMutate);
+        assert_eq!(payload["projectId"], TARGET_ID);
+        assert_eq!(payload["untrackFolders"], json!(["/work/target/added"]));
+        answer(&panel, cx, save_token, json!({}));
+        let (refresh_token, _) = expect_any_call(&calls, Call::WorkspaceListFolders);
+        answer(
+            &panel,
+            cx,
+            refresh_token,
+            json!({ "folders": [
+                { "name": "inside", "path": "/work/target/inside", "state": "git", "discovered": true }
+            ] }),
+        );
+        draw(cx);
+        click(cx, "project-repositories-suggested-add-0-0");
+        let (_, payload) = expect_any_call(&calls, Call::ProjectsMutate);
+        assert_eq!(payload["projectId"], TARGET_ID);
+        assert_eq!(
+            payload["trackFolders"],
+            json!([{ "path": "/work/shared", "name": "shared" }])
+        );
+    }
+
+    #[gpui::test]
+    fn add_folder_dialog_browses_validates_and_ignores_stale_replies(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
+        draw(cx);
+        let (list_token, _) = expect_any_call(&calls, Call::WorkspaceListFolders);
+        let (scan_token, _) = expect_any_call(&calls, Call::WorkspaceScanFolders);
+        let (layout_token, _) = expect_any_call(&calls, Call::WorkspaceLayoutCommands);
+        answer(&panel, cx, list_token, json!({ "folders": [] }));
+        answer(
+            &panel,
+            cx,
+            scan_token,
+            json!({ "workspaceRoot": "/work/target", "isGitRepository": true, "codeWorkspaceFile": null, "folders": [] }),
+        );
+        answer(&panel, cx, layout_token, json!({ "commands": [] }));
+        draw(cx);
+
+        click(cx, "project-repositories-add-0");
+        let (first_browse, payload) = expect_any_call(&calls, Call::FilesystemBrowse);
+        assert_eq!(
+            payload,
+            json!({ "partialPath": "/work/", "cwd": "/work/target" })
+        );
+        answer(
+            &panel,
+            cx,
+            first_browse,
+            json!({
+                "parentPath": "/",
+                "entries": [
+                    { "name": "repo", "fullPath": "/work/repo" },
+                    { "name": "other", "fullPath": "/work/other" }
+                ]
+            }),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("project-folder-entry-0").is_some());
+
+        click(cx, "project-folder-entry-0");
+        let (second_browse, payload) = expect_any_call(&calls, Call::FilesystemBrowse);
+        assert_eq!(payload["partialPath"], "/work/repo/");
+        set_folder_input(&panel, cx, "/work/other/");
+        let (third_browse, payload) = expect_any_call(&calls, Call::FilesystemBrowse);
+        assert_eq!(payload["partialPath"], "/work/other/");
+        answer(
+            &panel,
+            cx,
+            second_browse,
+            json!({ "parentPath": "/work/repo", "entries": [{ "name": "stale", "fullPath": "/work/repo/stale" }] }),
+        );
+        answer(
+            &panel,
+            cx,
+            third_browse,
+            json!({ "parentPath": "/work/other", "entries": [] }),
+        );
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            let dialog = panel.read(cx).folder_dialog.as_ref().expect("dialog");
+            dialog.entries.is_empty()
+        }));
+
+        set_folder_input(&panel, cx, "relative");
+        draw(cx);
+        click(cx, "project-folder-add");
+        assert!(!has_project_mutate(&calls));
+
+        set_folder_input(&panel, cx, "/work/other/");
+        draw(cx);
+        let (fourth_browse, _) = expect_any_call(&calls, Call::FilesystemBrowse);
+        answer(
+            &panel,
+            cx,
+            fourth_browse,
+            json!({ "parentPath": "/work/other", "entries": [] }),
+        );
+        draw(cx);
+        click(cx, "project-folder-add");
+        let (save_token, payload) = expect_any_call(&calls, Call::ProjectsMutate);
+        assert_eq!(payload["projectId"], TARGET_ID);
+        assert_eq!(
+            payload["trackFolders"],
+            json!([{ "path": "/work/other", "name": "other" }])
+        );
+        answer(&panel, cx, save_token, json!({}));
+        assert!(cx.update(|_, cx| panel.read(cx).folder_dialog.is_none()));
+    }
+
+    #[gpui::test]
+    fn folder_browse_drops_the_listing_when_read_access_is_revoked(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
+        draw(cx);
+        let (list, _) = expect_any_call(&calls, Call::WorkspaceListFolders);
+        let (scan, _) = expect_any_call(&calls, Call::WorkspaceScanFolders);
+        let (layout, _) = expect_any_call(&calls, Call::WorkspaceLayoutCommands);
+        answer(&panel, cx, list, json!({ "folders": [] }));
+        answer(&panel, cx, scan, json!({ "folders": [] }));
+        answer(&panel, cx, layout, json!({ "commands": [] }));
+        draw(cx);
+
+        click(cx, "project-repositories-add-0");
+        let (browse, _) = expect_any_call(&calls, Call::FilesystemBrowse);
+        cx.update(|_, cx| {
+            let scope = panel.read(cx).scope.clone();
+            scope.update(cx, |scope, cx| {
+                let mut data = scope.data().clone();
+                data.environments[0].permission = grants(&["orchestration:operate"]);
+                scope.set_data(data, cx);
+            });
+        });
+        draw(cx);
+        answer(
+            &panel,
+            cx,
+            browse,
+            json!({"parentPath": "/work", "entries": [{"name": "private", "fullPath": "/work/private"}]}),
+        );
+        set_folder_input(&panel, cx, "/work/elsewhere/");
+        draw(cx);
+        assert!(cx.debug_bounds("project-folder-entry-0").is_none());
+        assert!(!has_call(&calls, Call::FilesystemBrowse));
+    }
+
+    #[gpui::test]
+    fn worktree_layout_approves_revokes_and_refreshes(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = workspace_panel(cx, &["filesystem:read", "terminal:operate"]);
+        let set_policy = |cx: &mut gpui::VisualTestContext, allowed: bool| {
+            cx.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.config = SourceControlConfig::from_config(&json!({
+                        "managedPolicy": {
+                            "organization": "Example",
+                            "limits": {"worktreeLayoutCommands": allowed}
+                        }
+                    }));
+                    cx.notify();
+                });
+            });
+        };
+        draw(cx);
+        let (list_token, _) = expect_any_call(&calls, Call::WorkspaceListFolders);
+        let (scan_token, _) = expect_any_call(&calls, Call::WorkspaceScanFolders);
+        let (layout_token, _) = expect_any_call(&calls, Call::WorkspaceLayoutCommands);
+        answer(&panel, cx, list_token, json!({ "folders": [] }));
+        answer(
+            &panel,
+            cx,
+            scan_token,
+            json!({ "workspaceRoot": "/work/target", "isGitRepository": true, "codeWorkspaceFile": null, "folders": [] }),
+        );
+        answer(
+            &panel,
+            cx,
+            layout_token,
+            json!({ "commands": [
+                { "kind": "create", "command": "make setup", "approved": false },
+                { "kind": "remove", "command": "make clean", "approved": true }
+            ] }),
+        );
+        draw(cx);
+        assert!(
+            cx.debug_bounds("project-worktree-command-0-create")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("project-worktree-approve-0-create")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("project-worktree-revoke-0-remove")
+                .is_some()
+        );
+        set_policy(cx, false);
+        click(cx, "project-worktree-approve-0-create");
+        assert!(!has_call(&calls, Call::WorkspaceApproveLayoutCommands));
+        set_policy(cx, true);
+        click(cx, "project-worktree-approve-0-create");
+        let (approval_token, payload) =
+            expect_any_call(&calls, Call::WorkspaceApproveLayoutCommands);
+        assert_eq!(payload["projectId"], TARGET_ID);
+        assert_eq!(
+            payload["approvals"],
+            json!([{ "kind": "create", "command": "make setup" }])
+        );
+        answer(
+            &panel,
+            cx,
+            approval_token,
+            json!({ "commands": [
+                { "kind": "create", "command": "make setup", "approved": true },
+                { "kind": "remove", "command": "make clean", "approved": true }
+            ] }),
+        );
+        let (refresh_token, _) = expect_any_call(&calls, Call::WorkspaceLayoutCommands);
+        answer(
+            &panel,
+            cx,
+            refresh_token,
+            json!({ "commands": [
+                { "kind": "create", "command": "make setup", "approved": true },
+                { "kind": "remove", "command": "make clean", "approved": true }
+            ] }),
+        );
+        set_policy(cx, false);
+        click(cx, "project-worktree-revoke-0-remove");
+        let (_, payload) = expect_any_call(&calls, Call::WorkspaceApproveLayoutCommands);
+        assert_eq!(
+            payload["approvals"],
+            json!([{ "kind": "remove", "command": null }])
+        );
+    }
+
+    #[gpui::test]
+    fn worktree_layout_error_retries_and_ignores_stale_events(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
+        draw(cx);
+        let (list_token, _) = expect_any_call(&calls, Call::WorkspaceListFolders);
+        let (scan_token, _) = expect_any_call(&calls, Call::WorkspaceScanFolders);
+        let (layout_token, _) = expect_any_call(&calls, Call::WorkspaceLayoutCommands);
+        answer(&panel, cx, list_token, json!({ "folders": [] }));
+        answer(
+            &panel,
+            cx,
+            scan_token,
+            json!({ "workspaceRoot": "/work/target", "isGitRepository": true, "codeWorkspaceFile": null, "folders": [] }),
+        );
+        fail(&panel, cx, layout_token);
+        draw(cx);
+        assert!(cx.debug_bounds("project-worktree-retry-0").is_some());
+
+        click(cx, "project-worktree-retry-0");
+        let (retry_token, _) = expect_any_call(&calls, Call::WorkspaceLayoutCommands);
+        fail(&panel, cx, layout_token);
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            let key = CheckoutKey::of(&panel.read(cx).checkouts(cx)[0]);
+            panel.read(cx).worktree_layouts[&key].read_pending == Some(retry_token)
+        }));
+
+        answer(
+            &panel,
+            cx,
+            retry_token,
+            json!({ "commands": [
+                { "kind": "create", "command": "make setup", "approved": false }
+            ] }),
+        );
+        draw(cx);
+        assert!(
+            cx.debug_bounds("project-worktree-permission-note")
+                .is_some()
+        );
+        assert!(cx.update(|_, cx| {
+            let key = CheckoutKey::of(&panel.read(cx).checkouts(cx)[0]);
+            panel.read(cx).worktree_layouts[&key].commands.len() == 1
+        }));
+        click(cx, "project-worktree-approve-0-create");
+        assert!(!has_call(&calls, Call::WorkspaceApproveLayoutCommands));
+    }
+
+    #[gpui::test]
+    fn workspace_reads_and_writes_stay_on_their_checkout_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let environment_id = "linked-workspace";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&[
+                "orchestration:operate",
+                "filesystem:read",
+                "terminal:operate",
+            ]),
+            true,
+        );
+        draw(cx);
+        let calls = take_calls(&linked_calls);
+        let list_calls: Vec<_> = calls
+            .iter()
+            .filter(|(_, call, _)| *call == Call::WorkspaceListFolders)
+            .collect();
+        assert_eq!(list_calls.len(), 2);
+        let ids: Vec<&str> = list_calls
+            .iter()
+            .filter_map(|(_, _, payload)| payload["projectId"].as_str())
+            .collect();
+        assert!(ids.contains(&LINKED_TARGET_ID));
+        assert!(ids.contains(&LINKED_OTHER_ID));
+        assert!(!ids.contains(&TARGET_ID));
+        assert!(!has_call(&primary_calls, Call::WorkspaceListFolders));
+
+        for (token, call, _) in calls {
+            match call {
+                Call::WorkspaceListFolders => answer(
+                    &panel,
+                    cx,
+                    token,
+                    json!({ "folders": [
+                        { "name": "added", "path": "/srv/added", "state": "plain" }
+                    ] }),
+                ),
+                Call::WorkspaceScanFolders => answer(
+                    &panel,
+                    cx,
+                    token,
+                    json!({ "workspaceRoot": "/srv/repo", "isGitRepository": true, "codeWorkspaceFile": null, "folders": [] }),
+                ),
+                Call::WorkspaceLayoutCommands => {
+                    answer(&panel, cx, token, json!({ "commands": [] }))
+                }
+                _ => {}
+            }
+        }
+        draw(cx);
+        assert!(cx.debug_bounds("project-repositories-remove-0-0").is_some());
+        click(cx, "project-repositories-remove-0-0");
+        let (_, payload) = expect_any_call(&linked_calls, Call::ProjectsMutate);
+        assert_eq!(payload["projectId"], LINKED_TARGET_ID);
+        assert_eq!(payload["untrackFolders"], json!(["/srv/added"]));
+        assert!(!has_call(&primary_calls, Call::ProjectsMutate));
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
     #[gpui::test]
     fn no_project_shows_actions_and_still_selects_a_project(cx: &mut gpui::TestAppContext) {
         let (panel, _calls, cx) = panel(cx);
@@ -2888,6 +3486,7 @@ mod tests {
             grants(&["orchestration:read", "orchestration:operate"]),
             true,
         );
+        cx.simulate_resize(gpui::size(px(1500.), px(1600.)));
         draw(cx);
         assert!(cx.update(|_, cx| panel.read(cx).has_other_checkouts(cx)));
         assert!(!has_project_mutate(&primary_calls));

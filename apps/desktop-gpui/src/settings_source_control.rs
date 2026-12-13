@@ -343,6 +343,7 @@ pub struct SourceControlConfig {
     /// `sourceControlHosts`: each provider's token and host settings.
     hosts: Map<String, Value>,
     secret_sources: Vec<crate::secret_source::SecretSource>,
+    worktree_layout_denial: Option<String>,
 }
 
 const TEXT_GENERATION: &str = "textGenerationModelSelection";
@@ -427,6 +428,30 @@ fn write(map: &mut Map<String, Value>, field: Field, value: Option<Value>) {
 }
 
 impl SourceControlConfig {
+    pub fn from_config(config: &Value) -> Self {
+        let settings = &config["settings"];
+        let mut decoded = Self::from_settings(settings)
+            .with_secret_sources(settings, config["secretReferences"].as_bool() == Some(true));
+        let policy = &config["managedPolicy"];
+        if policy["limits"]["worktreeLayoutCommands"].as_bool() == Some(false) {
+            decoded.worktree_layout_denial = Some(match policy["organization"].as_str() {
+                Some(organization) => {
+                    format!(
+                        "{organization}'s policy does not allow project worktree layout commands."
+                    )
+                }
+                None => {
+                    "Managed policy does not allow project worktree layout commands.".to_owned()
+                }
+            });
+        }
+        decoded
+    }
+
+    pub fn worktree_layout_denial(&self) -> Option<&str> {
+        self.worktree_layout_denial.as_deref()
+    }
+
     /// Reads the tab's keys out of a `settings` object; anything else gives the defaults.
     pub fn from_settings(settings: &Value) -> Self {
         let mut environment = Map::new();
@@ -455,11 +480,12 @@ impl SourceControlConfig {
                 .cloned()
                 .unwrap_or_default(),
             secret_sources: Vec::new(),
+            worktree_layout_denial: None,
         }
     }
 
     /// The secret providers a setting can read from, once the environment reads references.
-    pub fn with_secret_sources(mut self, settings: &Value, references: bool) -> Self {
+    fn with_secret_sources(mut self, settings: &Value, references: bool) -> Self {
         self.secret_sources = crate::secret_source::sources(settings, references);
         self
     }
