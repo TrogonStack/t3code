@@ -221,6 +221,33 @@ impl Method for ServerDiscoverSourceControl {
     type Success = Value;
 }
 
+/// `issueTrackers.list`: every standalone tracker account and project binding.
+pub struct IssueTrackersList;
+
+impl Method for IssueTrackersList {
+    const TAG: &'static str = "issueTrackers.list";
+    type Payload = wire::generated::AgentSessionsScanPayload;
+    type Success = wire::generated::IssueTrackersListSuccess;
+}
+
+/// `issueTrackers.connect`: verifies and stores one tracker account credential.
+pub struct IssueTrackersConnect;
+
+impl Method for IssueTrackersConnect {
+    const TAG: &'static str = "issueTrackers.connect";
+    type Payload = wire::generated::IssueTrackersConnectPayload;
+    type Success = wire::generated::IssueTrackersConnectSuccess;
+}
+
+/// `issueTrackers.bindProject`: binds one project to one of an account's scopes.
+pub struct IssueTrackersBindProject;
+
+impl Method for IssueTrackersBindProject {
+    const TAG: &'static str = "issueTrackers.bindProject";
+    type Payload = wire::generated::IssueTrackersBindProjectPayload;
+    type Success = wire::generated::AgentFeedbackAnswerRequestSuccess;
+}
+
 /// `server.checkSecretSource`, resolving a secret reference on the server.
 pub struct ServerCheckSecretSource;
 

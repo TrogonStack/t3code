@@ -11,18 +11,19 @@ use crate::providers::Catalog;
 use crate::rpc::{
     AssetsCreateUrl, AttachmentsCreateUploadUrl, AttachmentsDelete, DeviceConfigure,
     DeviceEasAccount, DeviceList, DeviceTestHost, Event, GitRunStackedAction,
-    McpGatewayServerInput, McpGatewayServers, McpGatewaySignInComplete,
-    McpGatewaySignInCompleteInput, McpGatewaySignInStart, McpGatewaySignOut,
-    OrchestrationDispatchCommand, OrchestrationLaunchThread, PING_FRAME, PreviewClearProfile,
-    ProjectsMutate, ProviderConsumeResetCredit, ReviewGetDiffPreview, SandboxesCreate,
-    SandboxesList, ServerAcceptAcpRegistryUrlAuth, ServerCheckOtlpEndpoint,
-    ServerCheckSecretSource, ServerDiscoverSourceControl, ServerGetConfig,
-    ServerGetResourceTelemetryHistory, ServerGetUsageSummary, ServerListOnePasswordAccounts,
-    ServerListTextGeneratorModels, ServerRefreshProviders, ServerRefreshUsageRates,
-    ServerRetryResourceTelemetry, ServerSignalProcess, ServerUpdateProvider, ServerUpdateSettings,
-    Session, ShellOpenInEditor, SubscribeResourceTelemetry, SubscribeShell, SubscribeThread,
-    SubscribeVcsStatus, TerminalAttach, TerminalClose, TerminalResize, TerminalWrite,
-    ToolsAgentMcpServers, VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus, VcsSwitchRef,
+    IssueTrackersBindProject, IssueTrackersConnect, IssueTrackersList, McpGatewayServerInput,
+    McpGatewayServers, McpGatewaySignInComplete, McpGatewaySignInCompleteInput,
+    McpGatewaySignInStart, McpGatewaySignOut, OrchestrationDispatchCommand,
+    OrchestrationLaunchThread, PING_FRAME, PreviewClearProfile, ProjectsMutate,
+    ProviderConsumeResetCredit, ReviewGetDiffPreview, SandboxesCreate, SandboxesList,
+    ServerAcceptAcpRegistryUrlAuth, ServerCheckOtlpEndpoint, ServerCheckSecretSource,
+    ServerDiscoverSourceControl, ServerGetConfig, ServerGetResourceTelemetryHistory,
+    ServerGetUsageSummary, ServerListOnePasswordAccounts, ServerListTextGeneratorModels,
+    ServerRefreshProviders, ServerRefreshUsageRates, ServerRetryResourceTelemetry,
+    ServerSignalProcess, ServerUpdateProvider, ServerUpdateSettings, Session, ShellOpenInEditor,
+    SubscribeResourceTelemetry, SubscribeShell, SubscribeThread, SubscribeVcsStatus,
+    TerminalAttach, TerminalClose, TerminalResize, TerminalWrite, ToolsAgentMcpServers,
+    VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus, VcsSwitchRef,
 };
 use crate::rpc::{
     ProjectCloneStart, ProjectsListIgnoredFiles, ProjectsMutateJson, ProjectsReadFile,
@@ -200,6 +201,9 @@ pub enum Call {
     DeviceTestHost,
     DeviceEasAccount,
     DiscoverSourceControl,
+    IssueTrackersBindProject,
+    IssueTrackersConnect,
+    IssueTrackersList,
     CheckSecretSource,
     ListTextGeneratorModels,
     ListOnePasswordAccounts,
@@ -312,6 +316,9 @@ impl Call {
             Self::CheckOtlpEndpoint => "test the OTLP endpoint",
             Self::DeviceEasAccount => "check the Expo account",
             Self::DiscoverSourceControl => "scan the server environment",
+            Self::IssueTrackersList => "load the issue trackers",
+            Self::IssueTrackersConnect => "save the issue tracker account",
+            Self::IssueTrackersBindProject => "bind the project's issue tracker",
             Self::CheckSecretSource => "check the secret",
             Self::ListTextGeneratorModels => "list the text generator models",
             Self::ListOnePasswordAccounts => "list the 1Password accounts",
@@ -409,6 +416,21 @@ impl Call {
             Self::DeviceTestHost => session.request::<DeviceTestHost>(payload),
             Self::DeviceEasAccount => session.request::<DeviceEasAccount>(payload),
             Self::DiscoverSourceControl => session.request::<ServerDiscoverSourceControl>(payload),
+            Self::IssueTrackersList => {
+                let payload =
+                    serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
+                session.request::<IssueTrackersList>(&payload)
+            }
+            Self::IssueTrackersConnect => {
+                let payload =
+                    serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
+                session.request::<IssueTrackersConnect>(&payload)
+            }
+            Self::IssueTrackersBindProject => {
+                let payload =
+                    serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
+                session.request::<IssueTrackersBindProject>(&payload)
+            }
             Self::CheckSecretSource => session.request::<ServerCheckSecretSource>(payload),
             Self::ListTextGeneratorModels => {
                 session.request::<ServerListTextGeneratorModels>(payload)

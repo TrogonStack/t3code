@@ -745,6 +745,14 @@ impl MainView {
         let projects_config = source_control.clone().unwrap_or_default();
         let projects_catalog = self.providers.clone();
         let threads_catalog = self.providers.clone();
+        let issue_tracker_accounts = self
+            .providers
+            .as_ref()
+            .is_some_and(|catalog| catalog.issue_tracker_accounts());
+        let issue_tracker_managed = self
+            .providers
+            .as_ref()
+            .and_then(|catalog| catalog.managed_issue_trackers_message());
         let mut environment_projects = HashMap::new();
         environment_projects.insert(
             "primary".to_owned(),
@@ -804,6 +812,7 @@ impl MainView {
             settings.set_about_policy(managed_policy, cx);
             settings.set_scheduled_tasks_projects(task_projects.clone(), cx);
             settings.set_linked_worktree_projects(task_projects.clone(), cx);
+            settings.set_issue_tracker_projects(task_projects.clone(), cx);
             settings.set_maintenance_data(maintenance, task_projects, cx);
             settings.set_archive_projects(archive_projects, cx);
             settings.set_scheduled_tasks_editor_data(editor_data, cx);
@@ -818,6 +827,12 @@ impl MainView {
                 settings.set_voice_data(config.clone(), project_ids.clone(), cx);
                 settings.set_browser_data(config.clone(), project_ids.clone(), server_browser, cx);
                 settings.set_source_control_data(config, project_ids, cx);
+                settings.set_issue_tracker_facts(
+                    "primary".to_owned(),
+                    issue_tracker_accounts,
+                    issue_tracker_managed,
+                    cx,
+                );
             }
             if let Some(config) = secrets {
                 settings.set_secrets_data(config, cx);
