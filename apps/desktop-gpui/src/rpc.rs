@@ -95,6 +95,15 @@ impl Method for ServerUpdateSettings {
     type Success = Value;
 }
 
+/// `server.checkOtlpEndpoint`, a unary connectivity check for one OTLP signal.
+pub struct ServerCheckOtlpEndpoint;
+
+impl Method for ServerCheckOtlpEndpoint {
+    const TAG: &'static str = "server.checkOtlpEndpoint";
+    type Payload = wire::generated::ServerCheckOtlpEndpointPayload;
+    type Success = wire::generated::ServerCheckOtlpEndpointSuccess;
+}
+
 /// `mcpGateway.servers`, the environment's MCP inventory and its Labs switch.
 pub struct McpGatewayServers;
 

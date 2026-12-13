@@ -32,6 +32,7 @@ mod secret_field;
 mod secrets_panel;
 mod snapshot_panel;
 mod source_control_panel;
+mod telemetry_export_panel;
 #[cfg(test)]
 mod test_support;
 pub(crate) mod tokens;
@@ -399,7 +400,8 @@ impl SettingsDialog {
         .detach();
         let maintenance =
             cx.new(|cx| MaintenancePanel::new(actions.clone(), scope.clone(), window, cx));
-        let diagnostics = cx.new(|cx| DiagnosticsPanel::new(actions.clone(), scope.clone(), cx));
+        let diagnostics =
+            cx.new(|cx| DiagnosticsPanel::new(actions.clone(), scope.clone(), window, cx));
         let resource_monitor = cx.new(|cx| ResourceMonitorPanel::new(actions, scope.clone(), cx));
         let tools_events = cx.subscribe_in(
             &tools,
@@ -778,6 +780,17 @@ impl SettingsDialog {
     ) {
         self.resource_monitor
             .update(cx, |panel, cx| panel.on_call(token, event, cx));
+    }
+
+    pub fn on_telemetry_export_call(
+        &mut self,
+        token: u64,
+        event: crate::status::CallEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.diagnostics.update(cx, |panel, cx| {
+            panel.on_telemetry_export_call(token, event, cx)
+        });
     }
 
     pub fn set_scheduled_tasks_projects(

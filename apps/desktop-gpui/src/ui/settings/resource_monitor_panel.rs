@@ -2242,6 +2242,7 @@ mod tests {
 
         let (snapshot_token, snapshot_call, snapshot_payload) = next_call(&calls);
         assert!(model::owns(snapshot_token));
+        assert!(!crate::settings_telemetry_export::owns(snapshot_token));
         assert_eq!(snapshot_call, Call::SubscribeResourceTelemetry);
         assert_eq!(snapshot_payload, json!({}));
 

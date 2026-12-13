@@ -1212,6 +1212,12 @@ impl MainView {
                     .update(cx, |picker, cx| picker.on_call(token, event, cx));
                 return;
             }
+            if crate::settings_telemetry_export::owns(token) {
+                self.settings.update(cx, |settings, cx| {
+                    settings.on_telemetry_export_call(token, event, cx)
+                });
+                return;
+            }
             if crate::settings_access::owns(token) {
                 self.settings
                     .update(cx, |settings, cx| settings.on_access_call(token, event, cx));

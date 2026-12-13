@@ -5926,6 +5926,479 @@ pub struct RepositoryIdentityOrigin {
     )]
     pub remote_url: ::std::option::Option<::std::string::String>,
 }
+///`ServerCheckOtlpEndpointPayload`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct ServerCheckOtlpEndpointPayload {
+    pub signal: ServerCheckOtlpEndpointPayloadSignal,
+    pub url: ::std::string::String,
+}
+///`ServerCheckOtlpEndpointPayloadSignal`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum ServerCheckOtlpEndpointPayloadSignal {
+    #[serde(rename = "traces")]
+    Traces,
+    #[serde(rename = "metrics")]
+    Metrics,
+    #[serde(rename = "logs")]
+    Logs,
+}
+impl ::std::fmt::Display for ServerCheckOtlpEndpointPayloadSignal {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Traces => f.write_str("traces"),
+            Self::Metrics => f.write_str("metrics"),
+            Self::Logs => f.write_str("logs"),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerCheckOtlpEndpointPayloadSignal {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "traces" => Ok(Self::Traces),
+            "metrics" => Ok(Self::Metrics),
+            "logs" => Ok(Self::Logs),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ServerCheckOtlpEndpointPayloadSignal {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ServerCheckOtlpEndpointPayloadSignal {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`ServerCheckOtlpEndpointSuccess`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum ServerCheckOtlpEndpointSuccess {
+    Variant0 {
+        #[serde(rename = "latencyMs")]
+        latency_ms: ServerCheckOtlpEndpointSuccessVariant0LatencyMs,
+        #[serde(rename = "_tag")]
+        tag: ServerCheckOtlpEndpointSuccessVariant0Tag,
+    },
+    Variant1 {
+        status: ServerCheckOtlpEndpointSuccessVariant1Status,
+        #[serde(rename = "_tag")]
+        tag: ServerCheckOtlpEndpointSuccessVariant1Tag,
+    },
+    Variant2 {
+        #[serde(rename = "_tag")]
+        tag: ServerCheckOtlpEndpointSuccessVariant2Tag,
+        #[serde(rename = "timedOut")]
+        timed_out: bool,
+    },
+}
+///`ServerCheckOtlpEndpointSuccessVariant0LatencyMs`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum ServerCheckOtlpEndpointSuccessVariant0LatencyMs {
+    Number(f64),
+    String(ServerCheckOtlpEndpointSuccessVariant0LatencyMsString),
+}
+impl ::std::fmt::Display for ServerCheckOtlpEndpointSuccessVariant0LatencyMs {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::Number(x) => x.fmt(f),
+            Self::String(x) => x.fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerCheckOtlpEndpointSuccessVariant0LatencyMs {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if let Ok(v) = value.parse() {
+            Ok(Self::Number(v))
+        } else if let Ok(v) = value.parse() {
+            Ok(Self::String(v))
+        } else {
+            Err("string conversion failed for all variants".into())
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ServerCheckOtlpEndpointSuccessVariant0LatencyMs {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ServerCheckOtlpEndpointSuccessVariant0LatencyMs {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::From<f64> for ServerCheckOtlpEndpointSuccessVariant0LatencyMs {
+    fn from(value: f64) -> Self {
+        Self::Number(value)
+    }
+}
+impl ::std::convert::From<ServerCheckOtlpEndpointSuccessVariant0LatencyMsString>
+for ServerCheckOtlpEndpointSuccessVariant0LatencyMs {
+    fn from(value: ServerCheckOtlpEndpointSuccessVariant0LatencyMsString) -> Self {
+        Self::String(value)
+    }
+}
+///`ServerCheckOtlpEndpointSuccessVariant0LatencyMsString`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum ServerCheckOtlpEndpointSuccessVariant0LatencyMsString {
+    Infinity,
+    #[serde(rename = "-Infinity")]
+    XInfinity,
+    NaN,
+}
+impl ::std::fmt::Display for ServerCheckOtlpEndpointSuccessVariant0LatencyMsString {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Infinity => f.write_str("Infinity"),
+            Self::XInfinity => f.write_str("-Infinity"),
+            Self::NaN => f.write_str("NaN"),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerCheckOtlpEndpointSuccessVariant0LatencyMsString {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "Infinity" => Ok(Self::Infinity),
+            "-Infinity" => Ok(Self::XInfinity),
+            "NaN" => Ok(Self::NaN),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for ServerCheckOtlpEndpointSuccessVariant0LatencyMsString {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ServerCheckOtlpEndpointSuccessVariant0LatencyMsString {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`ServerCheckOtlpEndpointSuccessVariant0Tag`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum ServerCheckOtlpEndpointSuccessVariant0Tag {
+    Accepted,
+}
+impl ::std::fmt::Display for ServerCheckOtlpEndpointSuccessVariant0Tag {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Accepted => f.write_str("Accepted"),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerCheckOtlpEndpointSuccessVariant0Tag {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "Accepted" => Ok(Self::Accepted),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ServerCheckOtlpEndpointSuccessVariant0Tag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ServerCheckOtlpEndpointSuccessVariant0Tag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`ServerCheckOtlpEndpointSuccessVariant1Status`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum ServerCheckOtlpEndpointSuccessVariant1Status {
+    Number(f64),
+    String(ServerCheckOtlpEndpointSuccessVariant1StatusString),
+}
+impl ::std::fmt::Display for ServerCheckOtlpEndpointSuccessVariant1Status {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::Number(x) => x.fmt(f),
+            Self::String(x) => x.fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerCheckOtlpEndpointSuccessVariant1Status {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if let Ok(v) = value.parse() {
+            Ok(Self::Number(v))
+        } else if let Ok(v) = value.parse() {
+            Ok(Self::String(v))
+        } else {
+            Err("string conversion failed for all variants".into())
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ServerCheckOtlpEndpointSuccessVariant1Status {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ServerCheckOtlpEndpointSuccessVariant1Status {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::From<f64> for ServerCheckOtlpEndpointSuccessVariant1Status {
+    fn from(value: f64) -> Self {
+        Self::Number(value)
+    }
+}
+impl ::std::convert::From<ServerCheckOtlpEndpointSuccessVariant1StatusString>
+for ServerCheckOtlpEndpointSuccessVariant1Status {
+    fn from(value: ServerCheckOtlpEndpointSuccessVariant1StatusString) -> Self {
+        Self::String(value)
+    }
+}
+///`ServerCheckOtlpEndpointSuccessVariant1StatusString`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum ServerCheckOtlpEndpointSuccessVariant1StatusString {
+    Infinity,
+    #[serde(rename = "-Infinity")]
+    XInfinity,
+    NaN,
+}
+impl ::std::fmt::Display for ServerCheckOtlpEndpointSuccessVariant1StatusString {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Infinity => f.write_str("Infinity"),
+            Self::XInfinity => f.write_str("-Infinity"),
+            Self::NaN => f.write_str("NaN"),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerCheckOtlpEndpointSuccessVariant1StatusString {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "Infinity" => Ok(Self::Infinity),
+            "-Infinity" => Ok(Self::XInfinity),
+            "NaN" => Ok(Self::NaN),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for ServerCheckOtlpEndpointSuccessVariant1StatusString {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ServerCheckOtlpEndpointSuccessVariant1StatusString {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`ServerCheckOtlpEndpointSuccessVariant1Tag`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum ServerCheckOtlpEndpointSuccessVariant1Tag {
+    Rejected,
+}
+impl ::std::fmt::Display for ServerCheckOtlpEndpointSuccessVariant1Tag {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Rejected => f.write_str("Rejected"),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerCheckOtlpEndpointSuccessVariant1Tag {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "Rejected" => Ok(Self::Rejected),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ServerCheckOtlpEndpointSuccessVariant1Tag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ServerCheckOtlpEndpointSuccessVariant1Tag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`ServerCheckOtlpEndpointSuccessVariant2Tag`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum ServerCheckOtlpEndpointSuccessVariant2Tag {
+    Unreachable,
+}
+impl ::std::fmt::Display for ServerCheckOtlpEndpointSuccessVariant2Tag {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Unreachable => f.write_str("Unreachable"),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerCheckOtlpEndpointSuccessVariant2Tag {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "Unreachable" => Ok(Self::Unreachable),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ServerCheckOtlpEndpointSuccessVariant2Tag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ServerCheckOtlpEndpointSuccessVariant2Tag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`Snapshot`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct Snapshot {
