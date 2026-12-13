@@ -26,6 +26,25 @@ const HUB_WIDTH: f32 = 448.;
 const DESCRIPTION: &str = "Writes thread titles, commit messages, and other short text without starting a coding agent. Your API key is stored on this environment.";
 const HEALTH_TIP: &str = "This interval is configured here, then the shared Background activity policy decides whether provider probes may run when the timer fires. Custom intervals appear as Advanced in Maintenance settings.";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UsageKind {
+    CliProxy,
+    Http,
+}
+
+impl UsageKind {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::CliProxy => "cliproxy",
+            Self::Http => "http",
+        }
+    }
+
+    fn is_http(self) -> bool {
+        self == Self::Http
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum Open {
     Row(String),
@@ -40,11 +59,24 @@ enum Which {
 }
 
 enum Pending {
-    Check(Which),
-    Connect { id: String, config: Value },
-    Models { id: String, refresh: bool },
+    Check {
+        which: Which,
+        environment: String,
+        provider: String,
+        reference: String,
+    },
+    Connect {
+        id: String,
+        config: Value,
+    },
+    Models {
+        id: String,
+        refresh: bool,
+    },
     Test(usize),
-    Favorite { before: Vec<(String, String)> },
+    Favorite {
+        before: Vec<(String, String)>,
+    },
 }
 
 enum Models {
@@ -74,10 +106,11 @@ pub(super) struct Extras {
     open: Option<Open>,
     highlight: usize,
     hub_open: bool,
+    usage_kind: UsageKind,
     hub_url: Entity<InputState>,
     hub_label: Entity<InputState>,
     hub_key: Entity<SecretField>,
-    hub_remove: Option<String>,
+    hub_remove: Option<(String, String)>,
     gen_remove: Option<String>,
     wizard: Option<Wizard>,
     wiz_url: Entity<InputState>,
@@ -188,6 +221,7 @@ impl Extras {
             open: None,
             highlight: 0,
             hub_open: false,
+            usage_kind: UsageKind::CliProxy,
             hub_url,
             hub_label,
             hub_key,
@@ -296,6 +330,33 @@ impl ProvidersPanel {
         }
     }
 
+    fn call_for(
+        &mut self,
+        environment: &str,
+        call: Call,
+        payload: Value,
+        pending: Pending,
+    ) -> bool {
+        if environment == "primary" {
+            return self.call(call, payload, pending);
+        }
+        let Some(sender) = self.sender_for(environment) else {
+            return false;
+        };
+        let token = self.next_token;
+        self.next_token += 1;
+        let action = Action::Call {
+            token,
+            call,
+            payload,
+        };
+        if sender.try_send(action).is_err() {
+            return false;
+        }
+        self.extras.calls.insert(token, pending);
+        true
+    }
+
     fn check_secret(
         &mut self,
         which: Which,
@@ -303,12 +364,30 @@ impl ProvidersPanel {
         reference: &str,
         cx: &mut Context<Self>,
     ) {
+        let environment = self.ctx(cx).environment;
+        let allowed = match which {
+            Which::Hub => self.extras.hub_open && self.can_check_usage_secret(&environment, cx),
+            Which::Wizard => self.can_check_secret_source(cx),
+        };
+        if !allowed || self.current_scope_key(cx) != self.scope_key {
+            return;
+        }
         let payload = crate::secret_source::check_payload(provider, reference);
         let field = match which {
             Which::Hub => self.extras.hub_key.clone(),
             Which::Wizard => self.extras.wiz_key.clone(),
         };
-        let state = if self.call(Call::CheckSecretSource, payload, Pending::Check(which)) {
+        let state = if self.call_for(
+            &environment,
+            Call::CheckSecretSource,
+            payload,
+            Pending::Check {
+                which,
+                environment: environment.clone(),
+                provider: provider.to_owned(),
+                reference: reference.to_owned(),
+            },
+        ) {
             Check::Checking
         } else {
             Check::Failed("The check could not be sent.".to_owned())
@@ -389,7 +468,22 @@ impl ProvidersPanel {
             return false;
         };
         match pending {
-            Pending::Check(which) => {
+            Pending::Check {
+                which,
+                environment,
+                provider,
+                reference,
+            } => {
+                if self.ctx(cx).environment != environment
+                    || !match which {
+                        Which::Hub => {
+                            self.extras.hub_open && self.can_check_usage_secret(&environment, cx)
+                        }
+                        Which::Wizard => self.can_check_secret_source(cx),
+                    }
+                {
+                    return true;
+                }
                 let state = match event {
                     CallEvent::Done(value) if value["_tag"] == "Resolved" => Check::Resolved,
                     CallEvent::Done(value) => Check::Failed(
@@ -405,7 +499,9 @@ impl ProvidersPanel {
                     Which::Hub => self.extras.hub_key.clone(),
                     Which::Wizard => self.extras.wiz_key.clone(),
                 };
-                field.update(cx, |field, cx| field.set_check(state, cx));
+                field.update(cx, |field, cx| {
+                    field.settle_check(&provider, &reference, state, cx)
+                });
             }
             Pending::Connect { id, config } => match event {
                 CallEvent::Done(value) => {
@@ -504,45 +600,137 @@ impl ProvidersPanel {
         self.extras.wizard = None;
         self.extras.models_for = None;
         self.extras.gen_remove = None;
-        self.extras.hub_open = false;
-        self.extras.hub_remove = None;
+        self.clear_usage_dialogs();
+        self.extras.usage_kind = UsageKind::CliProxy;
         self.extras.models.clear();
         self.extras.tests = [None, None, None];
         cx.notify();
     }
 
-    fn open_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn clear_usage_dialogs(&mut self) {
+        self.extras.hub_open = false;
+        self.extras.hub_remove = None;
+        self.extras.calls.retain(|_, pending| {
+            !matches!(
+                pending,
+                Pending::Check {
+                    which: Which::Hub,
+                    ..
+                }
+            )
+        });
+    }
+
+    fn usage_secret_check_supported(&self, environment: &str) -> bool {
+        if environment == "primary" {
+            self.secret_check_supported
+        } else {
+            self.linked
+                .get(environment)
+                .is_some_and(|linked| linked.config.check_supported)
+        }
+    }
+
+    fn can_check_usage_secret(&self, environment: &str, cx: &App) -> bool {
+        self.usage_secret_check_supported(environment)
+            && self.can_write_selected_setting(environment, ScopeRequirement::ProvidersManage, cx)
+            && self.can_write_selected_setting(environment, ScopeRequirement::SettingsWrite, cx)
+    }
+
+    fn open_usage_source(&mut self, kind: UsageKind, window: &mut Window, cx: &mut Context<Self>) {
+        let environment = self.ctx(cx).environment;
+        if !self.can_write_selected_setting(&environment, ScopeRequirement::ProvidersManage, cx) {
+            return;
+        }
+        self.clear_usage_dialogs();
         for input in [&self.extras.hub_url, &self.extras.hub_label] {
             input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
         }
-        let sources = self.sources.clone();
+        let sources = self.environment_secret_sources(&environment);
+        let check_supported = self.usage_secret_check_supported(&environment);
+        let check_allowed = self.can_check_usage_secret(&environment, cx);
         self.extras.hub_key.update(cx, |field, cx| {
             field.set_sources(&sources, cx);
             field.clear(window, cx);
+            field.set_check_access(check_supported, check_allowed, cx);
         });
+        self.extras.usage_kind = kind;
         self.extras.hub_open = true;
         let focus = self.extras.hub_url.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
     }
 
-    fn can_add_hub(&self, cx: &App) -> bool {
-        !self.extras.hub_url.read(cx).value().trim().is_empty()
-            && self.extras.hub_key.read(cx).has_draft(cx)
+    fn open_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_usage_source(UsageKind::CliProxy, window, cx);
     }
 
-    fn submit_hub(&mut self, cx: &mut Context<Self>) {
-        if !self.extras.hub_open || !self.can_add_hub(cx) {
+    pub(super) fn open_http(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_usage_source(UsageKind::Http, window, cx);
+    }
+
+    fn can_add_hub(&self, cx: &App) -> bool {
+        let url = self.extras.hub_url.read(cx).value();
+        let url = url.trim();
+        let key = self.extras.hub_key.read(cx);
+        key.is_valid()
+            && if self.extras.usage_kind.is_http() {
+                ext::valid_http_source_url(url)
+            } else {
+                !url.is_empty() && key.has_draft(cx)
+            }
+    }
+
+    pub(super) fn submit_hub(&mut self, cx: &mut Context<Self>) {
+        if !self.extras.hub_open
+            || self.current_scope_key(cx) != self.scope_key
+            || !self.can_add_hub(cx)
+        {
             return;
         }
         let url = self.extras.hub_url.read(cx).value().trim().to_owned();
         let label = self.extras.hub_label.read(cx).value().to_string();
-        let Some(key) = self.extras.hub_key.read(cx).submission(cx) else {
+        let kind = self.extras.usage_kind;
+        let key = self
+            .extras
+            .hub_key
+            .read(cx)
+            .submission(cx)
+            .unwrap_or_else(|| Value::String(String::new()));
+        let environment = self.ctx(cx).environment;
+        let Some(settings) = self.environment_settings(&environment) else {
             return;
         };
-        let id = ext::source_id_from_url(&url, &ext::usage_sources(&self.settings));
-        self.extras.hub_open = false;
-        self.write_patch(ext::add_usage_source_patch(&id, &url, &label, key), cx);
+        let id = ext::source_id_from_url(&url, &ext::usage_sources(settings), kind.wire());
+        if self.write_selected_environment_patch(
+            &environment,
+            ScopeRequirement::ProvidersManage,
+            ext::add_usage_source_patch(&id, kind.wire(), &url, &label, key),
+            "Could not save usage provider",
+            cx,
+        ) {
+            self.extras.hub_open = false;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fill_usage_source_for_test(
+        &mut self,
+        url: &str,
+        label: &str,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.extras
+            .hub_url
+            .update(cx, |state, cx| state.set_value(url.to_owned(), window, cx));
+        self.extras.hub_label.update(cx, |state, cx| {
+            state.set_value(label.to_owned(), window, cx)
+        });
+        self.extras
+            .hub_key
+            .update(cx, |field, cx| field.set_typed(key, window, cx));
     }
 
     fn open_wizard(
@@ -759,15 +947,37 @@ impl ProvidersPanel {
     }
 
     fn commit_health(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = ext::health_seconds(&self.settings);
+        let environment = self.ctx(cx).environment;
+        let Some(settings) = self.environment_settings(&environment) else {
+            return;
+        };
+        let current = ext::health_seconds(settings);
         let typed = self.extras.health.read(cx).value().trim().parse::<f64>();
         let seconds = typed.map_or(current, |value| ext::normalize_seconds(value, 0));
         self.set_health(seconds, window, cx);
     }
 
-    fn set_health(&mut self, seconds: i64, window: &mut Window, cx: &mut Context<Self>) {
-        if seconds != ext::health_seconds(&self.settings) {
-            self.write_patch(ext::health_interval_patch(&self.settings, seconds), cx);
+    pub(super) fn set_health(&mut self, seconds: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let environment = self.ctx(cx).environment;
+        let Some(settings) = self.environment_settings(&environment) else {
+            return;
+        };
+        let current = ext::health_seconds(settings);
+        if seconds != current {
+            let patch = ext::health_interval_patch(settings, seconds);
+            if !self.write_selected_environment_patch(
+                &environment,
+                ScopeRequirement::SettingsWrite,
+                patch,
+                "Could not save provider health settings",
+                cx,
+            ) {
+                self.extras.health_shown = current;
+                self.extras.health.update(cx, |state, cx| {
+                    state.set_value(current.to_string(), window, cx)
+                });
+                return;
+            }
         }
         self.extras.health_shown = seconds;
         self.extras.health.update(cx, |state, cx| {
@@ -776,11 +986,13 @@ impl ProvidersPanel {
     }
 
     fn step_health(&mut self, direction: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let environment = self.ctx(cx).environment;
+        let Some(settings) = self.environment_settings(&environment) else {
+            return;
+        };
+        let current = ext::health_seconds(settings);
         let typed = self.extras.health.read(cx).value().trim().parse::<f64>();
-        let base = typed.map_or_else(
-            |_| ext::health_seconds(&self.settings),
-            |value| ext::normalize_seconds(value, 0),
-        );
+        let base = typed.map_or(current, |value| ext::normalize_seconds(value, 0));
         let seconds = (base + direction * ext::HEALTH_INTERVAL_STEP_SECONDS).max(0);
         self.set_health(seconds, window, cx);
     }
@@ -788,12 +1000,17 @@ impl ProvidersPanel {
     /// The Usage providers, Text generators and Advanced sections.
     pub(super) fn sections(
         &mut self,
-        editable: bool,
+        environment: &str,
+        usage_editable: bool,
         settings_editable: bool,
+        idle_editable: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let current = ext::health_seconds(&self.settings);
+        let current = self
+            .environment_settings(environment)
+            .map(ext::health_seconds)
+            .unwrap_or_default();
         let focused = self
             .extras
             .health
@@ -806,10 +1023,11 @@ impl ProvidersPanel {
                 state.set_value(current.to_string(), window, cx)
             });
         }
-        let usage = self.usage_section(editable, cx);
-        let generators =
-            (!self.extras.restricted).then(|| self.generators_section(editable, window, cx));
-        let advanced = self.advanced_section(settings_editable, window, cx);
+        let usage = self.usage_section(environment, usage_editable, cx);
+        let generators = (environment == "primary" && !self.extras.restricted)
+            .then(|| self.generators_section(usage_editable, window, cx));
+        let advanced =
+            self.advanced_section(environment, settings_editable, idle_editable, window, cx);
         v_flex()
             .gap_8()
             .child(usage)
@@ -825,20 +1043,29 @@ impl ProvidersPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         xs_button(id, Variant::Outline, true, cx)
+            .debug_selector(move || id.to_owned())
             .child(Icon::new(Icons::Plus).size(px(12.)))
             .child(label)
             .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
             .into_any_element()
     }
 
-    fn usage_section(&mut self, editable: bool, cx: &mut Context<Self>) -> gpui::Div {
+    fn usage_section(
+        &mut self,
+        environment: &str,
+        editable: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let wide = self.wide;
-        let hubs = ext::usage_sources(&self.settings);
+        let sources = self
+            .environment_settings(environment)
+            .map(ext::usage_sources)
+            .unwrap_or_default();
         let mut rows: Vec<AnyElement> = Vec::new();
-        if hubs.is_empty() {
+        if sources.is_empty() {
             rows.push(
                 row(
-                    "No hubs configured.",
+                    "No usage sources configured.",
                     "",
                     None,
                     div().into_any_element(),
@@ -848,13 +1075,14 @@ impl ProvidersPanel {
                 .into_any_element(),
             );
         }
-        for (index, hub) in hubs.iter().enumerate() {
+        for (index, source) in sources.iter().enumerate() {
             let control = if editable {
-                let id = hub.id.clone();
+                let id = source.id.clone();
+                let environment = environment.to_owned();
                 xs_button(("usage-remove", index), Variant::Ghost, true, cx)
                     .child("Remove")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.extras.hub_remove = Some(id.clone());
+                        this.extras.hub_remove = Some((environment.clone(), id.clone()));
                         cx.notify();
                     }))
                     .into_any_element()
@@ -862,16 +1090,33 @@ impl ProvidersPanel {
                 div().into_any_element()
             };
             rows.push(
-                row(hub.title(), hub.description(), None, control, wide, cx).into_any_element(),
+                row(
+                    source.title(),
+                    source.description(),
+                    None,
+                    control,
+                    wide,
+                    cx,
+                )
+                .into_any_element(),
             );
         }
         let action = editable.then(|| {
-            Self::add_button(
-                "usage-add",
-                "Add hub",
-                |this, window, cx| this.open_hub(window, cx),
-                cx,
-            )
+            h_flex()
+                .gap_2()
+                .child(Self::add_button(
+                    "usage-add",
+                    "Add hub",
+                    |this, window, cx| this.open_hub(window, cx),
+                    cx,
+                ))
+                .child(Self::add_button(
+                    "usage-add-http",
+                    "Add HTTP source",
+                    |this, window, cx| this.open_http(window, cx),
+                    cx,
+                ))
+                .into_any_element()
         });
         section_with_action("Usage providers", action, group(rows, cx))
     }
@@ -1156,32 +1401,51 @@ impl ProvidersPanel {
 
     fn advanced_section(
         &mut self,
+        environment: &str,
         editable: bool,
+        idle_editable: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let wide = self.wide;
         let view = cx.entity();
-        let current = ext::health_seconds(&self.settings);
+        let Some(settings) = self.environment_settings(environment) else {
+            return div();
+        };
+        let current = ext::health_seconds(settings);
+        let preset = ext::health_preset_seconds(settings);
         let tip = info_tip("health-tip", HEALTH_TIP, window, cx);
         let title = h_flex()
             .items_center()
             .gap(px(6.))
-            .child("Health check interval")
+            .child("Provider health check interval")
             .child(tip);
-        let reset = (current != ext::health_preset_seconds(&self.settings)).then(|| {
+        let reset = (editable && current != preset).then(|| {
             let view = view.clone();
+            let environment = environment.to_owned();
             reset_button_labeled(
                 "health-reset",
                 "Reset provider health check interval to default",
                 move |_, window, cx| {
+                    let environment = environment.clone();
                     view.update(cx, |this, cx| {
-                        if !editable {
+                        let Some(settings) = this.environment_settings(&environment) else {
+                            return;
+                        };
+                        let patch = ext::health_reset_patch(settings);
+                        if !this.write_selected_environment_patch(
+                            &environment,
+                            ScopeRequirement::SettingsWrite,
+                            patch,
+                            "Could not save provider health settings",
+                            cx,
+                        ) {
                             return;
                         }
-                        let patch = ext::health_reset_patch(&this.settings);
-                        this.write_patch(patch, cx);
-                        let seconds = ext::health_seconds(&this.settings);
+                        let seconds = this
+                            .environment_settings(&environment)
+                            .map(ext::health_seconds)
+                            .unwrap_or_default();
                         this.extras.health_shown = seconds;
                         this.extras.health.update(cx, |state, cx| {
                             state.set_value(seconds.to_string(), window, cx)
@@ -1255,12 +1519,81 @@ impl ProvidersPanel {
             wide,
             cx,
         );
-        let idle = self.idle_row(editable, window, cx);
+        let idle = self.idle_row(idle_editable, window, cx);
         section_with_action(
             "Advanced",
             None,
             group(vec![health.into_any_element(), idle], cx),
         )
+    }
+
+    /// The connected environments in scope whose settings are loaded: the web's scoped targets.
+    pub(super) fn idle_settings_targets(&self, cx: &App) -> Vec<String> {
+        let data = self.scope.read(cx).data().clone();
+        let search = self.scope.read(cx).search().clone();
+        let ids = match resolve(&search, &data) {
+            Scope::All => data
+                .environments
+                .iter()
+                .map(|environment| environment.id.clone())
+                .collect(),
+            Scope::Environment(id) => vec![id],
+            Scope::Project(ids) => ids,
+            Scope::Unavailable(_) => Vec::new(),
+        };
+        ids.into_iter()
+            .filter(|id| {
+                data.environments
+                    .iter()
+                    .find(|environment| &environment.id == id)
+                    .is_some_and(|environment| environment.connected)
+                    && self.environment_settings(id).is_some_and(Value::is_object)
+            })
+            .collect()
+    }
+
+    pub(super) fn idle_write_targets(&self, cx: &App) -> Result<Vec<String>, String> {
+        let scope = self.scope.read(cx);
+        let resolved = resolve(scope.search(), scope.data());
+        if matches!(resolved, Scope::Project(_) | Scope::Unavailable(_)) {
+            return Err("Environment-wide setting. Select an environment to change it.".into());
+        }
+        let targets = self.idle_settings_targets(cx);
+        if targets.is_empty() {
+            return Err("Reconnect the selected environment to change this setting.".into());
+        }
+        if targets.iter().any(|environment| {
+            !self.can_write_environment_settings(environment, ScopeRequirement::SettingsWrite, cx)
+        }) {
+            return Err(
+                "This connection lacks permission to change settings on the selected environments."
+                    .into(),
+            );
+        }
+        Ok(targets)
+    }
+
+    pub(super) fn write_idle_mode(&mut self, mode: IdleMode, cx: &mut Context<Self>) -> bool {
+        let Ok(targets) = self.idle_write_targets(cx) else {
+            return false;
+        };
+        let mut sent = false;
+        for environment in targets {
+            let Some(settings) = self.environment_settings(&environment) else {
+                continue;
+            };
+            let patch = ext::idle_patch(settings, mode);
+            sent |= self.write_environment_settings_patch(
+                &environment,
+                patch,
+                "Could not save compact idle thread settings",
+                cx,
+            );
+        }
+        if sent {
+            self.set_open(None, cx);
+        }
+        sent
     }
 
     fn idle_row(
@@ -1271,7 +1604,12 @@ impl ProvidersPanel {
     ) -> AnyElement {
         let wide = self.wide;
         let view = cx.entity();
-        let state = ext::idle_state(&[&self.settings]);
+        let targets = self.idle_settings_targets(cx);
+        let settings: Vec<&Value> = targets
+            .iter()
+            .filter_map(|environment| self.environment_settings(environment))
+            .collect();
+        let state = ext::idle_state(&settings);
         let label: SharedString = if state.mixed {
             "Mixed".into()
         } else {
@@ -1324,9 +1662,7 @@ impl ProvidersPanel {
                             })
                             .on_click(move |_, _, cx| {
                                 pick.update(cx, |this, cx| {
-                                    let patch = ext::idle_patch(&this.settings, mode);
-                                    this.write_patch(patch, cx);
-                                    this.set_open(None, cx);
+                                    this.write_idle_mode(mode, cx);
                                 })
                             })
                     } else {
@@ -1350,16 +1686,21 @@ impl ProvidersPanel {
                     window,
                     cx,
                 ));
-        let reset = (ext::global_idle(&self.settings) != IdleMode::OnReturn).then(|| {
+        let representative = targets
+            .iter()
+            .find(|environment| environment.as_str() == "primary")
+            .or_else(|| targets.first())
+            .and_then(|environment| self.environment_settings(environment));
+        let reset = (editable
+            && representative
+                .is_some_and(|settings| ext::global_idle(settings) != IdleMode::OnReturn))
+        .then(|| {
             reset_button_labeled(
                 "idle-reset",
                 "Reset compact idle threads to default",
                 move |_, _, cx| {
                     view.update(cx, |this, cx| {
-                        if editable {
-                            let patch = ext::idle_patch(&this.settings, IdleMode::OnReturn);
-                            this.write_patch(patch, cx);
-                        }
+                        this.write_idle_mode(IdleMode::OnReturn, cx);
                     })
                 },
                 window,
@@ -1417,22 +1758,40 @@ impl ProvidersPanel {
         if self.extras.hub_open {
             return Some(self.hub_view(label, window, cx));
         }
-        if let Some(id) = self.extras.hub_remove.clone() {
-            let title = ext::usage_sources(&self.settings)
+        if let Some((environment, id)) = self.extras.hub_remove.clone() {
+            let source = self
+                .environment_settings(&environment)
+                .map(ext::usage_sources)
+                .unwrap_or_default()
                 .into_iter()
-                .find(|source| source.id == id)
-                .map(|source| source.title())
-                .unwrap_or_default();
+                .find(|source| source.id == id);
+            let Some(source) = source else {
+                self.extras.hub_remove = None;
+                return None;
+            };
+            let title = source.title();
+            let http = source.kind == "http";
             let go = move |this: &mut Self, cx: &mut Context<Self>| {
                 this.extras.hub_remove = None;
-                this.write_patch(ext::remove_usage_source_patch(&id), cx);
+                this.write_selected_environment_patch(
+                    &environment,
+                    ScopeRequirement::ProvidersManage,
+                    ext::remove_usage_source_patch(&id),
+                    "Could not remove usage provider",
+                    cx,
+                );
             };
             return Some(self.removal_dialog(
                 "usage-remove-dialog",
                 format!("Remove {title}?"),
-                "The hub's management key is deleted from this server. Its accounts leave the Limits view; the hub itself is untouched. Add it again with the URL and key to bring them back."
-                    .to_owned(),
-                "Remove hub",
+                if http {
+                    "The saved connection and its credentials are removed from this environment."
+                        .to_owned()
+                } else {
+                    "The hub's management key is deleted from this server. Its accounts leave the Limits view; the hub itself is untouched. Add it again with the URL and key to bring them back."
+                        .to_owned()
+                },
+                if http { "Remove source" } else { "Remove hub" },
                 |this| this.extras.hub_remove = None,
                 go,
                 window,
@@ -1475,15 +1834,23 @@ impl ProvidersPanel {
     fn hub_view(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let can_add = self.can_add_hub(cx);
+        let http = self.extras.usage_kind.is_http();
         let (cancel, add, dismiss) = (view.clone(), view.clone(), view);
         let body = vec![
             v_flex()
                 .gap_4()
                 .child(labeled(
-                    "Hub URL",
+                    if http { "Endpoint URL" } else { "Hub URL" },
                     field(&self.extras.hub_url, false, window, cx),
                 ))
-                .child(labeled("Management key", self.extras.hub_key.clone()))
+                .child(labeled(
+                    if http {
+                        "Bearer token (optional)"
+                    } else {
+                        "Management key"
+                    },
+                    self.extras.hub_key.clone(),
+                ))
                 .child(labeled(
                     "Label (optional)",
                     field(&self.extras.hub_label, false, window, cx),
@@ -1501,17 +1868,26 @@ impl ProvidersPanel {
                 })
                 .into_any_element(),
             button("hub-add", Variant::Primary, can_add, cx)
-                .child("Add hub")
+                .debug_selector(|| "usage-source-add".to_owned())
+                .child(if http { "Add source" } else { "Add hub" })
                 .on_click(move |_, _, cx| add.update(cx, |this, cx| this.submit_hub(cx)))
                 .into_any_element(),
         ];
         dialog_of(
             "hub-dialog",
             HUB_WIDTH,
-            "Add a CLIProxyAPI hub",
-            format!(
-                "Show the quota of every account the hub pools, next to the providers on {label}. The key stays on that server."
-            ),
+            if http {
+                "Add an HTTP quota source"
+            } else {
+                "Add a CLIProxyAPI hub"
+            },
+            if http {
+                format!("Read quotas from an endpoint on {label}.")
+            } else {
+                format!(
+                    "Show the quota of every account the hub pools, next to the providers on {label}. The key stays on that server."
+                )
+            },
             body,
             footer,
             move |_, cx| {

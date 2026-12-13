@@ -703,8 +703,15 @@ impl ProvidersPanel {
             self.pending.insert(token, previous);
         } else if let Some(linked) = self.linked.get_mut(environment) {
             logic::apply_settings_patch(&mut linked.config.settings, &patch);
-            self.linked_writes
-                .insert(token, LinkedWrite { previous, scope });
+            self.linked_writes.insert(
+                token,
+                LinkedWrite {
+                    environment: environment.to_owned(),
+                    previous,
+                    scope,
+                    failure_title: "Could not save provider model settings",
+                },
+            );
         } else {
             return false;
         }
@@ -861,8 +868,15 @@ impl ProvidersPanel {
         if !patch.is_empty() {
             logic::apply_settings_patch(&mut linked.config.settings, &Value::Object(patch));
         }
-        self.linked_writes
-            .insert(token, LinkedWrite { previous, scope });
+        self.linked_writes.insert(
+            token,
+            LinkedWrite {
+                environment: environment.to_owned(),
+                previous,
+                scope,
+                failure_title: "Could not save provider model settings",
+            },
+        );
         cx.notify();
         Some(token)
     }

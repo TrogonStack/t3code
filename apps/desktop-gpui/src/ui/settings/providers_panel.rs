@@ -80,7 +80,6 @@ struct Ctx {
     environment: String,
     connected: bool,
     editable: bool,
-    settings_editable: bool,
     in_project: bool,
     catalog_available: bool,
     label: String,
@@ -102,6 +101,7 @@ struct PendingUrlAuth {
 struct LinkedProviders {
     config: Config,
     instances: Vec<InstanceRow>,
+    secret_sources: Vec<SecretSource>,
     last_settled_write: u64,
     needs_reconcile: bool,
 }
@@ -116,13 +116,16 @@ struct ScopeKey {
 
 #[derive(Clone)]
 struct LinkedRead {
+    environment: String,
     scope: ScopeKey,
 }
 
 #[derive(Clone)]
 struct LinkedWrite {
+    environment: String,
     previous: Value,
     scope: ScopeKey,
+    failure_title: &'static str,
 }
 
 pub struct ProvidersPanel {
@@ -340,11 +343,11 @@ impl ProvidersPanel {
             return;
         }
         self.linked_reads
-            .retain(|_, read| read.scope.environment != environment);
+            .retain(|_, read| read.environment != environment);
         if self
             .linked_writes
             .values()
-            .any(|write| write.scope.environment == environment)
+            .any(|write| write.environment == environment)
         {
             if let Some(linked) = self.linked.get_mut(&environment) {
                 linked.needs_reconcile = true;
@@ -356,6 +359,7 @@ impl ProvidersPanel {
             LinkedProviders {
                 config: catalog.secrets().clone(),
                 instances: catalog.instance_rows(),
+                secret_sources: catalog.source_control().secret_sources().to_vec(),
                 last_settled_write: 0,
                 needs_reconcile: false,
             },
@@ -422,7 +426,7 @@ impl ProvidersPanel {
         self.extras_reload(cx);
         self.models.reset();
         self.scope_changed(cx);
-        self.sync_environment_providers();
+        self.sync_environment_providers(cx);
         cx.notify();
     }
 
@@ -458,15 +462,19 @@ impl ProvidersPanel {
 
     fn scope_changed(&mut self, cx: &mut Context<Self>) {
         let data = self.scope.read(cx).data();
-        self.linked.retain(|environment, _| {
+        let readable = |environment: &str| {
             data.environments.iter().any(|entry| {
-                entry.id == *environment
+                entry.id == environment
                     && entry.connected
                     && entry.permission.grants(ScopeRequirement::OrchestrationRead)
             })
-        });
+        };
+        self.linked.retain(|environment, _| readable(environment));
+        self.linked_reads
+            .retain(|_, read| readable(&read.environment));
         let next = self.current_scope_key(cx);
         if self.scope_key == next {
+            self.sync_environment_providers(cx);
             return;
         }
         let permission_changed = match (&self.scope_key, &next) {
@@ -488,7 +496,7 @@ impl ProvidersPanel {
             .linked_writes
             .values()
             .filter(|write| Some(&write.scope) != self.scope_key.as_ref())
-            .map(|write| write.scope.environment.clone())
+            .map(|write| write.environment.clone())
             .collect();
         self.linked_writes
             .retain(|_, write| Some(&write.scope) == self.scope_key.as_ref());
@@ -501,10 +509,11 @@ impl ProvidersPanel {
         self.dialog = None;
         self.confirm = None;
         self.creating = None;
+        self.clear_usage_dialogs();
         self.selected = None;
         self.reseed = true;
         self.models.reset();
-        self.sync_environment_providers();
+        self.sync_environment_providers(cx);
         cx.notify();
     }
 
@@ -512,38 +521,66 @@ impl ProvidersPanel {
         self.current_scope_key(cx).map(|key| key.environment)
     }
 
-    /// Loads the selected linked environment through its own sender. There is deliberately no
+    /// Loads the linked environments in scope through their own senders. There is deliberately no
     /// primary fallback: a linked scope only becomes available when that machine answers.
-    fn sync_environment_providers(&mut self) {
+    fn sync_environment_providers(&mut self, cx: &App) {
         let Some(key) = self.scope_key.clone() else {
             return;
         };
-        if key.environment == "primary"
-            || !key.connected
-            || !key.permission.grants(ScopeRequirement::OrchestrationRead)
-            || self
-                .linked
-                .get(&key.environment)
-                .is_some_and(|linked| !linked.needs_reconcile)
-            || self
-                .linked_reads
-                .values()
-                .any(|read| read.scope.environment == key.environment)
-        {
-            return;
-        }
-        let Some(sender) = crate::environments::sender(&key.environment) else {
-            return;
+        let data = self.scope.read(cx).data().clone();
+        let search = self.scope.read(cx).search().clone();
+        let environments = match resolve(&search, &data) {
+            Scope::All => data
+                .environments
+                .iter()
+                .map(|environment| environment.id.clone())
+                .collect(),
+            Scope::Environment(id) => vec![id],
+            Scope::Project(ids) => ids,
+            Scope::Unavailable(_) => return,
         };
-        let token = self.next_token;
-        self.next_token += 1;
-        let action = Action::Call {
-            token,
-            call: Call::GetConfig,
-            payload: json!({}),
-        };
-        if sender.try_send(action).is_ok() {
-            self.linked_reads.insert(token, LinkedRead { scope: key });
+        for environment in environments {
+            if environment == "primary"
+                || self
+                    .linked
+                    .get(&environment)
+                    .is_some_and(|linked| !linked.needs_reconcile)
+                || self
+                    .linked_reads
+                    .values()
+                    .any(|read| read.environment == environment)
+            {
+                continue;
+            }
+            let readable = data.environments.iter().any(|candidate| {
+                candidate.id == environment
+                    && candidate.connected
+                    && candidate
+                        .permission
+                        .grants(ScopeRequirement::OrchestrationRead)
+            });
+            if !readable {
+                continue;
+            }
+            let Some(sender) = crate::environments::sender(&environment) else {
+                continue;
+            };
+            let token = self.next_token;
+            self.next_token += 1;
+            let action = Action::Call {
+                token,
+                call: Call::GetConfig,
+                payload: json!({}),
+            };
+            if sender.try_send(action).is_ok() {
+                self.linked_reads.insert(
+                    token,
+                    LinkedRead {
+                        environment,
+                        scope: key.clone(),
+                    },
+                );
+            }
         }
     }
 
@@ -591,6 +628,112 @@ impl ProvidersPanel {
             Scope::Environment(id) => id == environment,
             Scope::All => environment == "primary",
             Scope::Project(_) | Scope::Unavailable(_) => false,
+        }
+    }
+
+    /// The selected environment's own settings, for controls that edit one machine at a time.
+    fn can_write_selected_setting(
+        &self,
+        environment: &str,
+        requirement: ScopeRequirement,
+        cx: &App,
+    ) -> bool {
+        !self.ctx(cx).in_project
+            && self.scope_allows_write(environment, cx)
+            && self.can_write_environment_settings(environment, requirement, cx)
+    }
+
+    fn can_write_environment_settings(
+        &self,
+        environment: &str,
+        requirement: ScopeRequirement,
+        cx: &App,
+    ) -> bool {
+        self.environment_settings(environment)
+            .is_some_and(Value::is_object)
+            && self.sender_for(environment).is_some()
+            && self
+                .scope
+                .read(cx)
+                .data()
+                .environments
+                .iter()
+                .find(|candidate| candidate.id == environment)
+                .is_some_and(|candidate| {
+                    candidate.connected && candidate.permission.grants(requirement)
+                })
+    }
+
+    /// Writes a patch built from `environment`'s own settings through that environment's sender.
+    /// The caller decides whether the scope and permissions allow it.
+    fn write_environment_settings_patch(
+        &mut self,
+        environment: &str,
+        patch: Value,
+        failure_title: &'static str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(previous) = self.environment_settings(environment).cloned() else {
+            return false;
+        };
+        if environment != "primary" && !self.linked.contains_key(environment) {
+            return false;
+        }
+        let Some(scope) = self.current_scope_key(cx) else {
+            return false;
+        };
+        let Some(sender) = self.sender_for(environment) else {
+            return false;
+        };
+        let token = self.next_token;
+        self.next_token += 1;
+        let action = Action::Call {
+            token,
+            call: Call::UpdateSettings,
+            payload: json!({"patch": patch}),
+        };
+        if sender.try_send(action).is_err() {
+            return false;
+        }
+        if environment == "primary" {
+            crate::settings_provider_extras::apply_patch(&mut self.settings, &patch);
+            self.pending.insert(token, previous);
+        } else if let Some(linked) = self.linked.get_mut(environment) {
+            crate::settings_provider_extras::apply_patch(&mut linked.config.settings, &patch);
+            self.linked_writes.insert(
+                token,
+                LinkedWrite {
+                    environment: environment.to_owned(),
+                    previous,
+                    scope,
+                    failure_title,
+                },
+            );
+        }
+        cx.notify();
+        true
+    }
+
+    fn write_selected_environment_patch(
+        &mut self,
+        environment: &str,
+        requirement: ScopeRequirement,
+        patch: Value,
+        failure_title: &'static str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.can_write_selected_setting(environment, requirement, cx)
+            && self.write_environment_settings_patch(environment, patch, failure_title, cx)
+    }
+
+    fn environment_secret_sources(&self, environment: &str) -> Vec<SecretSource> {
+        if environment == "primary" {
+            self.sources.clone()
+        } else {
+            self.linked
+                .get(environment)
+                .map(|linked| linked.secret_sources.clone())
+                .unwrap_or_default()
         }
     }
 
@@ -683,8 +826,6 @@ impl ProvidersPanel {
             connected: environment.is_some_and(|e| e.connected),
             editable: environment_id.as_deref() == Some("primary")
                 && grants(ScopeRequirement::ProvidersManage),
-            settings_editable: environment_id.as_deref() == Some("primary")
-                && grants(ScopeRequirement::SettingsWrite),
             in_project: matches!(resolved, Scope::Project(_)),
             catalog_available,
             label: environment.map(|e| e.label.clone()).unwrap_or_default(),
@@ -974,7 +1115,13 @@ impl ProvidersPanel {
             payload: json!({}),
         };
         if sender.try_send(action).is_ok() {
-            self.linked_refreshing.insert(token, LinkedRead { scope });
+            self.linked_refreshing.insert(
+                token,
+                LinkedRead {
+                    environment: environment.to_owned(),
+                    scope,
+                },
+            );
         }
         cx.notify();
     }
@@ -1132,7 +1279,7 @@ impl ProvidersPanel {
                 && let CallEvent::Done(value) = event
                 && let Ok(catalog) = Catalog::decode(value)
             {
-                self.set_environment_catalog(read.scope.environment.clone(), catalog, cx);
+                self.set_environment_catalog(read.environment, catalog, cx);
             }
             cx.notify();
             return;
@@ -1141,7 +1288,7 @@ impl ProvidersPanel {
             if self.current_scope_key(cx).as_ref() == Some(&refresh.scope) {
                 match event {
                     CallEvent::Done(value) => {
-                        if let Some(linked) = self.linked.get_mut(&refresh.scope.environment)
+                        if let Some(linked) = self.linked.get_mut(&refresh.environment)
                             && let Some(providers) = value.get("providers")
                             && let Ok(rows) = crate::providers::instance_rows_from_snapshot(
                                 providers,
@@ -1165,12 +1312,12 @@ impl ProvidersPanel {
             let remaining = self
                 .linked_writes
                 .iter()
-                .filter(|(_, pending)| pending.scope.environment == write.scope.environment);
+                .filter(|(_, pending)| pending.environment == write.environment);
             let newer_pending = remaining
                 .clone()
                 .any(|(pending_token, _)| *pending_token > token);
             let has_pending = remaining.count() > 0;
-            if current && let Some(linked) = self.linked.get_mut(&write.scope.environment) {
+            if current && let Some(linked) = self.linked.get_mut(&write.environment) {
                 linked.needs_reconcile |= has_pending;
                 if !newer_pending && token > linked.last_settled_write {
                     linked.last_settled_write = token;
@@ -1183,15 +1330,10 @@ impl ProvidersPanel {
                     }
                 }
                 if !has_pending && linked.needs_reconcile {
-                    self.sync_environment_providers();
+                    self.sync_environment_providers(cx);
                 }
                 if let CallEvent::Failed(message) = event {
-                    self.toast(
-                        cx,
-                        "Could not save provider model settings",
-                        Some(message),
-                        true,
-                    );
+                    self.toast(cx, write.failure_title, Some(message), true);
                 }
             }
             cx.notify();
@@ -3434,15 +3576,20 @@ impl ProvidersPanel {
     /// The Add provider dialog or the removal confirmation, over a backdrop.
     pub fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ctx = self.ctx(cx);
-        if !ctx.editable || ctx.in_project {
+        if ctx.in_project {
             self.dialog = None;
             self.confirm = None;
             return None;
         }
-        if let Some(confirm) = self.confirm.take() {
-            let element = self.confirm_view(&cx.entity(), &confirm, window, cx);
-            self.confirm = Some(confirm);
-            return Some(element);
+        if ctx.editable {
+            if let Some(confirm) = self.confirm.take() {
+                let element = self.confirm_view(&cx.entity(), &confirm, window, cx);
+                self.confirm = Some(confirm);
+                return Some(element);
+            }
+        } else {
+            self.dialog = None;
+            self.confirm = None;
         }
         if self.dialog.is_none() {
             return self.extras_overlay(&ctx.label, window, cx);
@@ -3465,7 +3612,11 @@ impl Render for ProvidersPanel {
         let environment = ctx.environment.clone();
         let linked = !environment.is_empty() && environment != "primary";
         let editable = ctx.editable && !ctx.in_project;
-        let settings_editable = ctx.settings_editable && !ctx.in_project;
+        let usage_editable =
+            self.can_write_selected_setting(&environment, ScopeRequirement::ProvidersManage, cx);
+        let settings_editable =
+            self.can_write_selected_setting(&environment, ScopeRequirement::SettingsWrite, cx);
+        let idle_editable = self.idle_write_targets(cx).is_ok();
         let instances = if linked {
             self.environment_instances(&environment)
                 .unwrap_or_default()
@@ -3475,10 +3626,14 @@ impl Render for ProvidersPanel {
         };
         if instances.is_empty() {
             let empty = div().px_4().child(note("No providers configured.", cx));
-            if linked {
-                return v_flex().gap_8().child(empty).into_any_element();
-            }
-            let sections = self.sections(editable, settings_editable, window, cx);
+            let sections = self.sections(
+                &environment,
+                usage_editable,
+                settings_editable,
+                idle_editable,
+                window,
+                cx,
+            );
             return v_flex()
                 .gap_8()
                 .child(empty)
@@ -3672,7 +3827,14 @@ impl Render for ProvidersPanel {
             .gap_1()
             .child("Providers")
             .children(can_add.then_some(plus));
-        let sections = (!linked).then(|| self.sections(editable, settings_editable, window, cx));
+        let sections = self.sections(
+            &environment,
+            usage_editable,
+            settings_editable,
+            idle_editable,
+            window,
+            cx,
+        );
         let limited = (ctx.connected && !ctx.in_project && !linked && !ctx.editable).then(|| {
             let detail = format!(
                 "This session can view {}'s providers but can't change their settings.",
@@ -3705,7 +3867,7 @@ impl Render for ProvidersPanel {
                     .children(limited)
                     .child(section_with_action(title, Some(header_actions), panes)),
             )
-            .children(sections)
+            .child(sections)
             .into_any_element()
     }
 }
@@ -4904,5 +5066,302 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("provider-update-all").is_none());
         assert!(cx.debug_bounds("provider-update-codex").is_none());
+    }
+
+    #[gpui::test]
+    fn http_usage_source_keeps_kind_and_sibling_secrets_on_its_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-usage-source-kind";
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, primary_calls, cx) = open(
+            cx,
+            scope_data(vec![
+                environment("primary", grants.clone()),
+                environment(linked, grants),
+            ]),
+        );
+        let linked_settings = json!({
+            "usageLimitSources": {
+                "cliproxy-shared": {
+                    "kind": "cliproxy",
+                    "url": "https://shared.test",
+                    "managementKey": crate::secret_source::REDACTED,
+                    "enabled": false
+                },
+                "http-existing": {
+                    "kind": "http",
+                    "label": "Existing quota",
+                    "url": "https://existing.test",
+                    "managementKey": {"provider": "vault", "reference": "quota#token"},
+                    "enabled": true
+                }
+            }
+        });
+        seed(&panel, cx, json!([]), json!({}), None);
+        let catalog = Catalog::decode(provider_config(linked_settings.clone(), json!([]))).unwrap();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_catalog(linked.to_owned(), catalog, cx);
+            });
+        });
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        select_environment(&panel, cx, linked);
+        let notices = notices(&panel, cx);
+
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_http(window, cx);
+                panel.fill_usage_source_for_test(
+                    "https://shared.test",
+                    "Shared quota",
+                    "token",
+                    window,
+                    cx,
+                );
+                panel.submit_hub(cx);
+            });
+        });
+
+        let (token, call, payload) = expect_call(&linked_calls);
+        assert_eq!(call, Call::UpdateSettings);
+        let additions = payload["patch"]["usageLimitSources"].as_object().unwrap();
+        assert_eq!(additions.len(), 1);
+        let added = &additions["http-shared.test"];
+        assert_eq!(added["kind"], "http");
+        assert_eq!(added["label"], "Shared quota");
+        assert_eq!(added["managementKey"], "token");
+        assert!(primary_calls.try_recv().is_err());
+
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let settings = panel.environment_settings(linked).unwrap();
+            assert_eq!(
+                settings["usageLimitSources"]["cliproxy-shared"]["managementKey"],
+                crate::secret_source::REDACTED
+            );
+            assert_eq!(
+                settings["usageLimitSources"]["cliproxy-shared"]["enabled"],
+                false
+            );
+            assert_eq!(
+                settings["usageLimitSources"]["http-existing"]["managementKey"],
+                json!({"provider": "vault", "reference": "quota#token"})
+            );
+            assert_eq!(
+                settings["usageLimitSources"]["http-shared.test"]["managementKey"],
+                crate::secret_source::REDACTED
+            );
+        });
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Failed("rejected".into()), cx);
+            });
+        });
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).environment_settings(linked).cloned()),
+            Some(linked_settings.clone())
+        );
+        let (title, _, error) = notices.try_recv().expect("usage write failure");
+        assert_eq!(title, "Could not save usage provider");
+        assert!(error);
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn health_interval_uses_the_selected_environments_own_overrides(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-health-overrides";
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, primary_calls, cx) = open(
+            cx,
+            scope_data(vec![
+                environment("primary", grants.clone()),
+                environment(linked, grants),
+            ]),
+        );
+        seed(
+            &panel,
+            cx,
+            json!([]),
+            json!({"backgroundActivity": {
+                "schemaVersion": 1,
+                "profile": "custom",
+                "baseProfile": "balanced",
+                "overrides": {
+                    "automaticGitFetchInterval": 111,
+                    "providerHealthRefreshInterval": 1000
+                }
+            }}),
+            None,
+        );
+        let catalog = Catalog::decode(provider_config(
+            json!({"backgroundActivity": {
+                "schemaVersion": 1,
+                "profile": "custom",
+                "baseProfile": "performance",
+                "overrides": {
+                    "automaticGitFetchInterval": 777,
+                    "providerHealthRefreshInterval": 5000,
+                    "pauseWhenOnBattery": true
+                }
+            }}),
+            json!([]),
+        ))
+        .unwrap();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_catalog(linked.to_owned(), catalog, cx);
+            });
+        });
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        select_environment(&panel, cx, linked);
+
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.set_health(90, window, cx));
+        });
+        let (_, call, payload) = expect_call(&linked_calls);
+        assert_eq!(call, Call::UpdateSettings);
+        let activity = &payload["patch"]["backgroundActivity"];
+        assert_eq!(activity["baseProfile"], "performance");
+        assert_eq!(
+            activity["overrides"]["automaticGitFetchInterval"],
+            json!(777)
+        );
+        assert_eq!(
+            activity["overrides"]["providerHealthRefreshInterval"],
+            json!(90000)
+        );
+        assert_eq!(activity["overrides"]["pauseWhenOnBattery"], json!(true));
+        assert!(primary_calls.try_recv().is_err());
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn mixed_idle_scope_fans_out_per_environment_and_rolls_back(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-idle-mixed";
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, primary_calls, cx) = open(
+            cx,
+            scope_data(vec![
+                environment("primary", grants.clone()),
+                environment(linked, grants),
+            ]),
+        );
+        let primary_settings = json!({"idleCompaction": "onReturn"});
+        let linked_settings = json!({
+            "compactIdleThreads": true,
+            "backgroundActivity": {"profile": "battery-saver"}
+        });
+        seed(&panel, cx, json!([]), primary_settings.clone(), None);
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.sync_environment_providers(cx);
+            });
+        });
+        let (config_token, call, _) = expect_call(&linked_calls);
+        assert_eq!(call, Call::GetConfig);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    config_token,
+                    CallEvent::Done(provider_config(linked_settings.clone(), json!([]))),
+                    cx,
+                );
+            });
+        });
+        let notices = notices(&panel, cx);
+
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(
+                panel.idle_settings_targets(cx),
+                vec!["primary".to_owned(), linked.to_owned()]
+            );
+            assert!(panel.idle_write_targets(cx).is_ok());
+            let primary = panel.environment_settings("primary").unwrap();
+            let remote = panel.environment_settings(linked).unwrap();
+            assert!(crate::settings_provider_extras::idle_state(&[primary, remote]).mixed);
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(panel.write_idle_mode(
+                    crate::settings_provider_extras::IdleMode::BeforeCacheExpires,
+                    cx,
+                ));
+            });
+        });
+
+        let (primary_token, primary_call, primary_payload) = expect_call(&primary_calls);
+        let (linked_token, linked_call, linked_payload) = expect_call(&linked_calls);
+        assert_eq!(primary_call, Call::UpdateSettings);
+        assert_eq!(linked_call, Call::UpdateSettings);
+        assert!(cx.update(|_, cx| panel.read(cx).linked_writes.contains_key(&linked_token)));
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(panel.scope_key, panel.current_scope_key(cx));
+            assert!(panel.linked.contains_key(linked));
+            assert_eq!(
+                panel
+                    .linked_writes
+                    .get(&linked_token)
+                    .map(|write| &write.scope),
+                panel.scope_key.as_ref()
+            );
+        });
+        assert_eq!(
+            primary_payload["patch"],
+            json!({"idleCompaction": "beforeCacheExpires"})
+        );
+        assert_eq!(linked_payload["patch"], json!({"compactIdleThreads": true}));
+        let background = cx.update(|_, cx| {
+            panel.read(cx).environment_settings(linked).unwrap()["backgroundActivity"].clone()
+        });
+        assert_eq!(background, json!({"profile": "battery-saver"}));
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(linked_token, CallEvent::Failed("offline".into()), cx);
+            });
+        });
+        assert!(cx.update(|_, cx| !panel.read(cx).linked_writes.contains_key(&linked_token)));
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).environment_settings(linked).cloned()),
+            Some(linked_settings.clone())
+        );
+        let (title, _, error) = notices.try_recv().expect("idle write failure");
+        assert_eq!(title, "Could not save compact idle thread settings");
+        assert!(error);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(primary_token, CallEvent::Failed("offline".into()), cx);
+            });
+        });
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).settings.clone()),
+            primary_settings
+        );
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).environment_settings(linked).cloned()),
+            Some(linked_settings.clone())
+        );
+        crate::environments::set_sender_for_test(linked, None);
     }
 }
