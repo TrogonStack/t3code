@@ -137,6 +137,14 @@ fn mode_label(mode: Mode) -> &'static str {
     }
 }
 
+pub(super) fn delivery_mode_text(hold_webhooks_while_offline: bool) -> &'static str {
+    if hold_webhooks_while_offline {
+        "Held for up to 24 hours while this environment is offline. "
+    } else {
+        "Forwarded live. Requests fail while this environment is offline. "
+    }
+}
+
 const DAYS: [(i64, &str); 7] = [
     (1, "Mo"),
     (2, "Tu"),
@@ -288,6 +296,13 @@ impl ScheduledTasksPanel {
         self.error = None;
         self.menu = None;
         self.pickers.reset();
+        if let Some(token) = self.cloud_link_token.take() {
+            self.pending.remove(&token);
+        }
+        self.cloud_link = None;
+        let delivery_mode = (environment == PRIMARY
+            && task.is_some_and(|task| task.webhook_url.is_some()))
+        .then(|| environment.clone());
         self.fill_inputs(&draft, window, cx);
         let legacy_interval = draft.editing_id.is_some()
             && draft.mode == Mode::Interval
@@ -312,6 +327,9 @@ impl ScheduledTasksPanel {
             base_remote: None,
             error: None,
         });
+        if let Some(environment) = delivery_mode {
+            self.request_cloud_link(&environment, cx);
+        }
         self.lookup_base(cx);
         cx.notify();
     }
@@ -685,6 +703,9 @@ impl ScheduledTasksPanel {
         let has_secret = editor.has_secret;
         let legacy_interval = editor.legacy_interval;
         let base_remote = editor.base_remote.unwrap_or(false);
+        let delivery_mode = (environment == PRIMARY)
+            .then(|| self.cloud_link.clone())
+            .flatten();
         let offers_modes = Self::offers_thread_modes(editor);
         let offers_once = environment == PRIMARY || editor.editing_once;
         let readiness = self.readiness(editor, cx);
@@ -1081,6 +1102,7 @@ impl ScheduledTasksPanel {
                 view,
                 &draft,
                 webhook_url,
+                delivery_mode,
                 (rotate_confirm, rotating, copied),
                 has_secret,
                 menu,
@@ -1132,6 +1154,7 @@ impl ScheduledTasksPanel {
         view: &Entity<Self>,
         draft: &Draft,
         url: Option<String>,
+        delivery_mode: Option<CloudLinkState>,
         (rotate_confirm, rotating, copied): (bool, bool, bool),
         has_secret: bool,
         menu: Option<Menu>,
@@ -1139,6 +1162,7 @@ impl ScheduledTasksPanel {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let mut column = v_flex().gap_4();
+        let has_url = url.is_some();
         column = column.child(match url {
             None => div()
                 .text_sm()
@@ -1223,6 +1247,32 @@ impl ScheduledTasksPanel {
                     .into_any_element()
             }
         });
+        if has_url && let Some(mode) = delivery_mode {
+            let text = delivery_mode_text(mode.hold_webhooks_while_offline);
+            let view = view.clone();
+            let link = div()
+                .id("scheduled-task-delivery-mode-link")
+                .debug_selector(|| "scheduled-task-delivery-mode-link".to_owned())
+                .cursor_pointer()
+                .underline()
+                .child("Change in Sharing & access")
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.editor = None;
+                        this.pickers.reset();
+                        cx.emit(ScheduledTasksEvent::OpenSection(Section::Access));
+                        cx.notify();
+                    })
+                });
+            column = column.child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .items_center()
+                    .child(note(text, cx))
+                    .child(link),
+            );
+        }
         column = column.child(note(
             "Each request runs the prompt. Use {{body.path}}, {{headers.name}}, {{query.name}}, {{body}} or {{request}} in the prompt; only what it names reaches the agent.",
             cx,

@@ -68,7 +68,7 @@ use projects_panel::ProjectsPanel;
 use providers_panel::ProvidersPanel;
 use resource_monitor_panel::ResourceMonitorPanel;
 use sandboxes_panel::{SandboxesEvent, SandboxesPanel};
-use scheduled_tasks_panel::ScheduledTasksPanel;
+use scheduled_tasks_panel::{ScheduledTasksEvent, ScheduledTasksPanel};
 use scope_pickers::ScopeBar;
 use scoped_panel::{Page, ScopedPanel};
 use secrets_panel::SecretsPanel;
@@ -276,6 +276,7 @@ pub struct SettingsDialog {
     _connections_events: Subscription,
     _text_targets: Subscription,
     _tools_events: Subscription,
+    _scheduled_tasks_events: Subscription,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -379,6 +380,22 @@ impl SettingsDialog {
             cx.new(|cx| KeybindingsPanel::new(actions.clone(), scope.clone(), window, cx));
         let scheduled_tasks =
             cx.new(|cx| ScheduledTasksPanel::new(actions.clone(), scope.clone(), window, cx));
+        let scheduled_tasks_events = cx.subscribe_in(
+            &scheduled_tasks,
+            window,
+            |this, _, event: &ScheduledTasksEvent, window, cx| match event {
+                ScheduledTasksEvent::OpenThread {
+                    environment,
+                    thread_id,
+                } => cx.emit(SettingsEvent::OpenThread {
+                    environment: environment.clone(),
+                    thread_id: thread_id.clone(),
+                }),
+                ScheduledTasksEvent::OpenSection(section) => {
+                    this.select_section(*section, window, cx);
+                }
+            },
+        );
         let archive = cx.new(|cx| ArchivePanel::new(actions.clone(), scope.clone(), cx));
         cx.subscribe(&archive, |_, _, notice: &Notice, cx| {
             cx.emit(Notice {
@@ -541,6 +558,7 @@ impl SettingsDialog {
             _connections_events: connections_events,
             _text_targets: text_targets,
             _tools_events: tools_events,
+            _scheduled_tasks_events: scheduled_tasks_events,
         }
     }
 
@@ -900,6 +918,15 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         self.sandboxes
+            .update(cx, |panel, cx| panel.set_thread_titles(titles, cx));
+    }
+
+    pub fn set_scheduled_tasks_thread_titles(
+        &mut self,
+        titles: HashMap<String, crate::projects::ThreadTitles>,
+        cx: &mut Context<Self>,
+    ) {
+        self.scheduled_tasks
             .update(cx, |panel, cx| panel.set_thread_titles(titles, cx));
     }
 

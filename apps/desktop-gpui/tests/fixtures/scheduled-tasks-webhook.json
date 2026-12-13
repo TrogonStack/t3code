@@ -1,0 +1,35 @@
+{
+  "tasks": [
+    {
+      "id": "task-hook",
+      "title": "Deploy hook",
+      "prompt": "Handle {{body}}",
+      "enabled": true,
+      "schedule": { "type": "webhook", "signature": null },
+      "projectId": "p1",
+      "threadId": "thread-7",
+      "threadMode": "continue",
+      "nextRunAt": null,
+      "lastRunStatus": "succeeded",
+      "lastRunError": null,
+      "webhook": {
+        "path": "/h/task-hook",
+        "url": "https://env.example/h/task-hook",
+        "hasSecret": true
+      }
+    },
+    {
+      "id": "task-new-thread",
+      "title": "Nightly triage",
+      "prompt": "Triage",
+      "enabled": true,
+      "schedule": { "type": "interval", "everyMs": 60000 },
+      "projectId": "p1",
+      "threadId": "thread-8",
+      "threadMode": "new_thread",
+      "nextRunAt": null,
+      "lastRunStatus": "never",
+      "lastRunError": null
+    }
+  ]
+}
