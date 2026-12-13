@@ -206,6 +206,8 @@ pub enum Call {
     GetResourceTelemetryHistory,
     RetryResourceTelemetry,
     SubscribeResourceTelemetry,
+    GetProcessDiagnostics,
+    GetProcessResourceHistory,
     SignalProcess,
     GetSandboxInventory,
     SubscribeAuthAccess,
@@ -311,6 +313,8 @@ impl Call {
             Self::GetResourceTelemetryHistory => "load resource history",
             Self::RetryResourceTelemetry => "retry the resource monitor",
             Self::SubscribeResourceTelemetry => "watch resource telemetry",
+            Self::GetProcessDiagnostics => "load process diagnostics",
+            Self::GetProcessResourceHistory => "load process resource history",
             Self::SignalProcess => "signal the process",
             Self::GetSandboxInventory => "load sandbox inventory",
             Self::SubscribeAuthAccess => "load authorized clients",
@@ -409,6 +413,12 @@ impl Call {
             }
             Self::SubscribeResourceTelemetry => {
                 session.request::<SubscribeResourceTelemetry>(payload)
+            }
+            Self::GetProcessDiagnostics => {
+                session.request::<crate::rpc::ServerGetProcessDiagnostics>(payload)
+            }
+            Self::GetProcessResourceHistory => {
+                session.request::<crate::rpc::ServerGetProcessResourceHistory>(payload)
             }
             Self::SignalProcess => session.request::<ServerSignalProcess>(payload),
             Self::GetSandboxInventory => {

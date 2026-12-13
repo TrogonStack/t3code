@@ -484,16 +484,6 @@ pub struct ResourceTelemetryRetryResult {
     pub snapshot: ResourceTelemetrySnapshot,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ServerSignalProcessResult {
-    pub pid: u64,
-    pub signal: String,
-    pub signaled: bool,
-    #[serde(default, deserialize_with = "effect_option")]
-    pub message: Option<String>,
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

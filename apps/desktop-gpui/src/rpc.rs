@@ -320,11 +320,29 @@ impl Method for ServerGetResourceTelemetryHistory {
     type Success = Value;
 }
 
+/// `server.getProcessDiagnostics`, a unary diagnostics read.
+pub struct ServerGetProcessDiagnostics;
+
+impl Method for ServerGetProcessDiagnostics {
+    const TAG: &'static str = "server.getProcessDiagnostics";
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `server.retryResourceTelemetry`, which restarts a failed native collector.
 pub struct ServerRetryResourceTelemetry;
 
 impl Method for ServerRetryResourceTelemetry {
     const TAG: &'static str = "server.retryResourceTelemetry";
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `server.getProcessResourceHistory`, a unary diagnostics read.
+pub struct ServerGetProcessResourceHistory;
+
+impl Method for ServerGetProcessResourceHistory {
+    const TAG: &'static str = "server.getProcessResourceHistory";
     type Payload = Value;
     type Success = Value;
 }

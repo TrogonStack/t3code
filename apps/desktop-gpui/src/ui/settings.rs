@@ -1634,6 +1634,9 @@ impl Render for SettingsDialog {
                     .update(cx, |panel, cx| panel.overlay(window, cx))
             })
             .flatten();
+        let diagnostics = self
+            .diagnostics
+            .update(cx, |panel, cx| panel.overlay(window, cx));
         let tools = self.tools.update(cx, |panel, cx| panel.overlay(window, cx));
         let sandboxes = self
             .sandboxes
@@ -1714,6 +1717,7 @@ impl Render for SettingsDialog {
             .children(archive)
             .children(maintenance)
             .children(resource_monitor)
+            .children(diagnostics)
             .children(tools)
             .children(sandboxes)
             .children(access)
