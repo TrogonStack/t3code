@@ -47,6 +47,7 @@ mod send;
 mod server;
 mod settings;
 mod settings_access;
+mod settings_access_devices;
 mod settings_appearance;
 mod settings_archive;
 mod settings_broker_sandboxes;

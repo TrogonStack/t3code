@@ -1043,6 +1043,9 @@ impl MainView {
         if let Status::Providers(catalog) = status {
             self.usage
                 .update(cx, |usage, cx| usage.set_providers(&catalog, cx));
+            self.settings.update(cx, |settings, cx| {
+                settings.set_device_approval("primary", &catalog, cx)
+            });
             self.providers = Some(*catalog);
             self.sync_labs(cx);
             return cx.notify();

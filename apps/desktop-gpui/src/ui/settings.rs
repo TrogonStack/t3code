@@ -2,6 +2,7 @@
 //! navigation (`SettingsSidebarNav.tsx`) and the General tab (`GeneralSettingsPanel`).
 
 mod about_panel;
+mod access_devices_panel;
 mod access_panel;
 mod appearance_panel;
 mod appearance_themes;
@@ -770,6 +771,20 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    pub fn set_device_approval(
+        &mut self,
+        environment: &str,
+        catalog: &crate::providers::Catalog,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(required) = catalog.secrets().settings["requireConnectDeviceApproval"].as_bool()
+        {
+            self.access.update(cx, |panel, cx| {
+                panel.set_device_approval(environment, required, cx)
+            });
+        }
+    }
+
     pub fn on_maintenance_call(
         &mut self,
         token: u64,
@@ -1140,6 +1155,7 @@ impl SettingsDialog {
         catalog: crate::providers::Catalog,
         cx: &mut Context<Self>,
     ) {
+        self.set_device_approval(&environment, &catalog, cx);
         self.threads.update(cx, |panel, cx| {
             panel.set_environment_catalog(environment.clone(), Some(&catalog), cx)
         });

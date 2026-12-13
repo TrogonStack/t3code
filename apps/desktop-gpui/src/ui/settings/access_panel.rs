@@ -3,6 +3,7 @@
 
 mod dialogs;
 
+use super::access_devices_panel::AccessDevicesPanel;
 use super::components::{group, note_row, section, section_with_action};
 use super::devices_panel::widgets::{Variant, problem, xs_button};
 use super::scope_inheritance::{PopTrigger, popup_shell};
@@ -38,6 +39,7 @@ enum MutationTarget {
     Create,
     Pairing(String),
     Client(String),
+    Device(String),
     Others,
 }
 
@@ -48,6 +50,12 @@ impl From<&AccessMutation> for MutationTarget {
             AccessMutation::RevokePairingLink { id } => Self::Pairing(id.clone()),
             AccessMutation::RevokeClient { session_id } => Self::Client(session_id.clone()),
             AccessMutation::RevokeOtherClients => Self::Others,
+            AccessMutation::ApproveConnectDevice { pairing_link_id } => {
+                Self::Pairing(pairing_link_id.clone())
+            }
+            AccessMutation::RevokeConnectDevice {
+                proof_key_thumbprint,
+            } => Self::Device(proof_key_thumbprint.clone()),
         }
     }
 }
@@ -81,6 +89,7 @@ enum AccessConfirm {
 pub(super) struct AccessPanel {
     actions: ActionSender,
     scope: Entity<ScopeBar>,
+    devices: Entity<AccessDevicesPanel>,
     search: Entity<InputState>,
     requested_environment: Option<String>,
     environment: Option<String>,
@@ -111,6 +120,7 @@ impl AccessPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search environments"));
+        let devices = cx.new(|_| AccessDevicesPanel::new(actions.clone()));
         let observed_scope = cx.observe(&scope, |this, _, cx| this.scope_changed(cx));
         let search_changes = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -120,6 +130,7 @@ impl AccessPanel {
         Self {
             actions,
             scope,
+            devices,
             search,
             requested_environment: None,
             environment: None,
@@ -158,11 +169,18 @@ impl AccessPanel {
             self.scopes_open = None;
             self.clear_mutations();
             self.last_permission = None;
+            self.sync_devices(cx);
         }
         cx.notify();
     }
 
     pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self
+            .devices
+            .update(cx, |devices, cx| devices.close_overlay(cx))
+        {
+            return true;
+        }
         let picker_open = std::mem::take(&mut self.picker_open);
         let scopes_open = self.scopes_open.take().is_some();
         let dialog_open = self.create_dialog.take().is_some();
@@ -198,6 +216,37 @@ impl AccessPanel {
             .find(|environment| environment.id == id)
     }
 
+    fn sync_devices(&mut self, cx: &mut Context<Self>) {
+        let environment = self.active.then(|| self.selected_environment(cx)).flatten();
+        let snapshot = self.snapshot.as_ref();
+        let generation = self.generation;
+        self.devices.update(cx, |devices, cx| {
+            devices.sync(environment.as_ref(), generation, snapshot, cx);
+        });
+    }
+
+    pub(super) fn set_device_approval(
+        &mut self,
+        environment: &str,
+        required: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.active
+            || !self.selected_environment(cx).is_some_and(|selected| {
+                selected.id == environment
+                    && selected.connected
+                    && selected
+                        .permission
+                        .grants(crate::permissions::ScopeRequirement::OrchestrationRead)
+            })
+        {
+            return;
+        }
+        self.devices.update(cx, |devices, cx| {
+            devices.set_approval_requirement(environment, required, cx)
+        });
+    }
+
     fn sync_selection(&mut self, cx: &mut Context<Self>) {
         let candidates = self.candidates(cx);
         let resolved = settings_access::resolve_environment(
@@ -216,6 +265,7 @@ impl AccessPanel {
         self.clear_mutations();
         self.last_permission = None;
         self.stop_request();
+        self.sync_devices(cx);
         cx.notify();
     }
 
@@ -244,6 +294,7 @@ impl AccessPanel {
         let Some(environment) = self.selected_environment(cx) else {
             self.stop_request();
             self.clear_mutations();
+            self.sync_devices(cx);
             return;
         };
         if !environment.connected {
@@ -270,13 +321,15 @@ impl AccessPanel {
             if self.snapshot.is_some() || self.error.is_some() {
                 self.snapshot = None;
                 self.error = None;
-                cx.notify();
             }
+            self.sync_devices(cx);
+            cx.notify();
             return;
         }
         if self.request.as_ref().is_some_and(|request| {
             request.environment == environment.id && request.generation == self.generation
         }) {
+            self.sync_devices(cx);
             return;
         }
         self.stop_request();
@@ -306,6 +359,7 @@ impl AccessPanel {
             self.snapshot = None;
             self.error = Some("The environment's connection is unavailable.".to_owned());
         }
+        self.sync_devices(cx);
         cx.notify();
     }
 
@@ -388,6 +442,12 @@ impl AccessPanel {
         result: Result<AccessMutationResult, String>,
         cx: &mut Context<Self>,
     ) {
+        if self.devices.read(cx).owns_token(token) {
+            self.sync_devices(cx);
+            self.devices
+                .update(cx, |devices, cx| devices.on_mutation(token, result, cx));
+            return;
+        }
         let Some(index) = self
             .pending_mutations
             .iter()
@@ -423,6 +483,7 @@ impl AccessPanel {
                 self.mutation_notice = Some("Pairing link created.".to_owned());
                 self.open_reveal(id, true, cx);
             }
+            Ok(AccessMutationResult::DeviceApproved(_)) => {}
             Ok(AccessMutationResult::Revoked(revoked)) => {
                 if let AccessMutation::RevokePairingLink { id } = &pending.mutation {
                     self.forget_pairing(id);
@@ -687,6 +748,12 @@ impl AccessPanel {
         event: crate::status::CallEvent,
         cx: &mut Context<Self>,
     ) {
+        if self.devices.read(cx).owns_token(token) {
+            self.sync_devices(cx);
+            self.devices
+                .update(cx, |devices, cx| devices.on_call(token, event, cx));
+            return;
+        }
         let Some(request) = self.request.as_ref() else {
             return;
         };
@@ -703,6 +770,7 @@ impl AccessPanel {
             self.snapshot = None;
             self.error = None;
             self.scopes_open = None;
+            self.sync_devices(cx);
             cx.notify();
             return;
         }
@@ -731,6 +799,7 @@ impl AccessPanel {
                 self.error = Some(message);
             }
         }
+        self.sync_devices(cx);
         cx.notify();
     }
 
@@ -1233,7 +1302,14 @@ impl AccessPanel {
         let mut pairing_links = if can_read {
             self.snapshot
                 .as_ref()
-                .map(|snapshot| snapshot.pairing_links.clone())
+                .map(|snapshot| {
+                    snapshot
+                        .pairing_links
+                        .iter()
+                        .filter(|link| link.connect_device_request.is_none())
+                        .cloned()
+                        .collect()
+                })
                 .unwrap_or_default()
         } else {
             Vec::new()
@@ -1252,6 +1328,7 @@ impl AccessPanel {
                     scopes: created.scopes.clone(),
                     created_at: String::new(),
                     expires_at: created.credential.expires_at.clone(),
+                    connect_device_request: None,
                 });
             }
         }
@@ -1406,6 +1483,9 @@ impl Render for AccessPanel {
             }
             children.push(self.environment_section(selected, cx));
             children.extend(self.authorized_clients(selected, cx));
+            if settings_access::can_read(&selected.permission, selected.connected) {
+                children.push(self.devices.clone().into_any_element());
+            }
         }
         v_flex().gap(px(24.)).children(children)
     }
@@ -1614,6 +1694,65 @@ mod tests {
         cx.simulate_click(scopes, gpui::Modifiers::default());
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("settings-access-scope-list").is_some());
+    }
+
+    #[gpui::test]
+    fn renders_connect_devices_and_loads_their_approval_setting(cx: &mut gpui::TestAppContext) {
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, full_permission())]),
+        );
+        let (token, _) = next_call(&calls);
+        let mut event = snapshot("This Mac");
+        event["payload"]["pairingLinks"] = json!([{
+            "id": "connect-link",
+            "subject": "t3-connect",
+            "scopes": [],
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "expiresAt": "2026-01-02T00:00:00.000Z",
+            "connectDeviceRequest": {
+                "verificationCode": "ABCD-1234",
+                "client": {"label": "Phone", "deviceType": "mobile"}
+            }
+        }]);
+        event["payload"]["connectDevices"] = json!([{
+            "proofKeyThumbprint": "thumb-1",
+            "verificationCode": "WXYZ-5678",
+            "client": {"label": "Laptop", "deviceType": "desktop", "os": "macOS"},
+            "approvedAt": "2026-01-01T00:00:00.000Z"
+        }]);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, crate::status::CallEvent::Progress(event), cx);
+            });
+        });
+        let (config_token, config_call) = next_call(&calls);
+        assert_eq!(config_call, Call::GetConfig);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    config_token,
+                    crate::status::CallEvent::Done(
+                        json!({"settings": {"requireConnectDeviceApproval": false}}),
+                    ),
+                    cx,
+                );
+            });
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-access-connect-devices").is_some());
+        assert!(
+            cx.debug_bounds("settings-access-connect-approve-connect-link")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-access-connect-revoke-thumb-1")
+                .is_some()
+        );
     }
 
     #[gpui::test]
