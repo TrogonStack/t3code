@@ -12,12 +12,13 @@ use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
 use crate::permissions::{PermissionState, ScopeRequirement};
+use crate::settings_diagnostics::{ProcessSignal, SignalProcessResult};
 use crate::settings_labs::{Scope, resolve};
 use crate::settings_resource_monitor as model;
 use crate::settings_resource_monitor::{
     HISTORY_WINDOWS, ResourceTelemetryAggregate, ResourceTelemetryHistory,
     ResourceTelemetryProcess, ResourceTelemetryProcessIdentity, ResourceTelemetrySnapshot,
-    ResourceTelemetrySourceHealth, ServerSignalProcessResult, history_window,
+    ResourceTelemetrySourceHealth, history_window,
 };
 use crate::status::CallEvent;
 use crate::ui::add_to_machine::Notice;
@@ -36,7 +37,7 @@ struct Request {
 struct SignalRequest {
     environment: String,
     process_key: String,
-    signal: String,
+    signal: ProcessSignal,
 }
 
 #[derive(Clone, Debug)]
@@ -243,45 +244,43 @@ impl ResourceMonitorPanel {
         let Some(signal) = self.signal_requests.remove(&token) else {
             return;
         };
-        if self.environment.as_deref() != Some(signal.environment.as_str()) {
+        if self.target_environment(cx).as_deref() != Some(signal.environment.as_str())
+            || !self.can_maintain(cx)
+        {
             return;
         }
+        let signal = signal.signal.as_str();
         match event {
-            CallEvent::Done(value) => {
-                match serde_json::from_value::<ServerSignalProcessResult>(value) {
-                    Ok(result) if result.signaled => {
-                        self.signal_error = None;
-                    }
-                    Ok(result) => {
-                        let message = result.message.unwrap_or_else(|| {
-                            format!(
-                                "Failed to send {} to process {}.",
-                                signal.signal, result.pid
-                            )
-                        });
-                        self.signal_error = Some(message.clone());
-                        cx.emit(Notice {
-                            title: format!("Could not send {}", signal.signal),
-                            description: Some(message),
-                            error: true,
-                        });
-                    }
-                    Err(_) => {
-                        let message = "The process signal response could not be read.".to_owned();
-                        self.signal_error = Some(message.clone());
-                        cx.emit(Notice {
-                            title: format!("Could not send {}", signal.signal),
-                            description: Some(message),
-                            error: true,
-                        });
-                    }
+            CallEvent::Done(value) => match SignalProcessResult::decode(&value) {
+                Ok(result) if result.signaled => {
+                    self.signal_error = None;
                 }
-            }
+                Ok(result) => {
+                    let message = result.message.unwrap_or_else(|| {
+                        format!("Failed to send {signal} to process {}.", result.pid)
+                    });
+                    self.signal_error = Some(message.clone());
+                    cx.emit(Notice {
+                        title: format!("Could not send {signal}"),
+                        description: Some(message),
+                        error: true,
+                    });
+                }
+                Err(_) => {
+                    let message = "The process signal response could not be read.".to_owned();
+                    self.signal_error = Some(message.clone());
+                    cx.emit(Notice {
+                        title: format!("Could not send {signal}"),
+                        description: Some(message),
+                        error: true,
+                    });
+                }
+            },
             CallEvent::Failed(message) => {
                 let message = nonempty(message);
                 self.signal_error = Some(message.clone());
                 cx.emit(Notice {
-                    title: format!("Could not send {}", signal.signal),
+                    title: format!("Could not send {signal}"),
                     description: Some(message),
                     error: true,
                 });
@@ -416,7 +415,11 @@ impl ResourceMonitorPanel {
                     .iter()
                     .find(|environment| environment.id == id)
             })
-            .is_some_and(|environment| environment.permission.grants_named("environment:maintain"))
+            .is_some_and(|environment| {
+                environment
+                    .permission
+                    .grants(ScopeRequirement::EnvironmentMaintain)
+            })
     }
 
     fn sender(&self, environment: &str) -> Option<ActionSender> {
@@ -578,7 +581,7 @@ impl ResourceMonitorPanel {
     fn request_signal(
         &mut self,
         process: &ResourceTelemetryProcess,
-        signal: &'static str,
+        signal: ProcessSignal,
         cx: &mut Context<Self>,
     ) {
         if self.access(cx) != Access::Allowed
@@ -591,7 +594,7 @@ impl ResourceMonitorPanel {
         {
             return;
         }
-        if signal == "SIGKILL" {
+        if signal == ProcessSignal::Kill {
             self.confirm_signal = Some(PendingSignal {
                 environment: self.environment.clone().unwrap_or_default(),
                 identity: process.identity.clone(),
@@ -610,14 +613,14 @@ impl ResourceMonitorPanel {
         };
         cx.notify();
         if self.environment.as_deref() == Some(pending.environment.as_str()) {
-            self.send_signal(pending.identity, "SIGKILL", cx);
+            self.send_signal(pending.identity, ProcessSignal::Kill, cx);
         }
     }
 
     fn send_signal(
         &mut self,
         identity: ResourceTelemetryProcessIdentity,
-        signal: &'static str,
+        signal: ProcessSignal,
         cx: &mut Context<Self>,
     ) {
         if !self.active
@@ -647,7 +650,7 @@ impl ResourceMonitorPanel {
             payload: json!({
                 "pid": identity.pid,
                 "startTimeMs": identity.start_time_ms,
-                "signal": signal,
+                "signal": signal.as_str(),
             }),
         };
         if sender.try_send(action).is_ok() {
@@ -656,7 +659,7 @@ impl ResourceMonitorPanel {
                 SignalRequest {
                     environment,
                     process_key,
-                    signal: signal.to_owned(),
+                    signal,
                 },
             );
             self.signal_error = None;
@@ -1696,7 +1699,9 @@ impl ResourceMonitorPanel {
                         let view = view.clone();
                         let process = process.clone();
                         int.on_click(move |_, _, cx| {
-                            view.update(cx, |this, cx| this.request_signal(&process, "SIGINT", cx));
+                            view.update(cx, |this, cx| {
+                                this.request_signal(&process, ProcessSignal::Int, cx)
+                            });
                         })
                     };
                     let kill = {
@@ -1704,7 +1709,7 @@ impl ResourceMonitorPanel {
                         let process = process.clone();
                         kill.on_click(move |_, _, cx| {
                             view.update(cx, |this, cx| {
-                                this.request_signal(&process, "SIGKILL", cx)
+                                this.request_signal(&process, ProcessSignal::Kill, cx)
                             });
                         })
                     };
@@ -2631,26 +2636,44 @@ mod tests {
         };
         load_snapshot(&panel, cx, *snapshot_token, snapshot_json());
         load_history(&panel, cx, *history_token);
-        draw(cx);
-
+        cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+        super::super::test_support::draw(cx);
         let target_y = cx
             .debug_bounds("resource-process-kill-43")
             .unwrap()
             .center()
             .y;
-        cx.simulate_resize(gpui::size(px(1500.), px(900.)));
-        cx.update(|_, cx| {
-            dialog.update(cx, |dialog, cx| {
-                dialog
-                    .scroll
-                    .set_offset(gpui::point(px(0.), px(400.) - target_y));
-                cx.notify();
+        let scroll_to_process = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    dialog
+                        .scroll
+                        .set_offset(gpui::point(px(0.), px(400.) - target_y));
+                    cx.notify();
+                });
             });
+            super::super::test_support::draw(cx);
+        };
+        scroll_to_process(cx);
+        let table = cx.debug_bounds("resource-process-table").unwrap();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: table.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(-400.), px(0.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
-        super::super::test_support::draw(cx);
+        scroll_to_process(cx);
+        let kill = cx.debug_bounds("resource-process-kill-43").unwrap();
+        let table = cx.debug_bounds("resource-process-table").unwrap();
+        assert!(
+            table.contains(&kill.center()),
+            "scroll the process action into view"
+        );
         click(cx, "resource-process-kill-43");
-        assert!(calls.try_recv().is_err());
+        assert!(cx.update(|_, cx| dialog.read(cx).is_open()));
         assert!(cx.update(|_, cx| panel.read(cx).confirm_signal.is_some()));
+        assert!(calls.try_recv().is_err());
         super::super::test_support::draw(cx);
         let button = cx
             .debug_bounds("resource-monitor-signal-confirm-confirm")

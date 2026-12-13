@@ -137,19 +137,23 @@ pub(crate) fn confirm_dialog(
     let cancel_ring = focus_visible(&cancel_focus, window);
     let confirm_ring = focus_visible(&confirm_focus, window);
     let (cancel, confirm) = (
-        button((id, 3usize), Variant::Outline, cancel_enabled, cx)
-            .track_focus(&cancel_focus)
-            .relative()
-            .h(px(32.))
-            .gap(px(8.))
-            .on_click(move |_, window, cx| {
-                if cancel_enabled {
-                    cancel_click(window, cx)
-                }
-            })
-            .on_key_down(cancel_key)
-            .child("Cancel")
-            .when(cancel_ring, |button| button.child(focus_ring(8., cx))),
+        {
+            let selector = format!("{id}-cancel");
+            button((id, 3usize), Variant::Outline, cancel_enabled, cx)
+                .track_focus(&cancel_focus)
+                .relative()
+                .h(px(32.))
+                .gap(px(8.))
+                .on_click(move |_, window, cx| {
+                    if cancel_enabled {
+                        cancel_click(window, cx)
+                    }
+                })
+                .on_key_down(cancel_key)
+                .debug_selector(move || selector.clone())
+                .child("Cancel")
+                .when(cancel_ring, |button| button.child(focus_ring(8., cx)))
+        },
         button(
             (id, 4usize),
             if destructive {
@@ -172,7 +176,11 @@ pub(crate) fn confirm_dialog(
         })
         .on_key_down(confirm_key)
         .child(confirm_label)
-        .when(confirm_ring, |button| button.child(focus_ring(8., cx))),
+        .when(confirm_ring, |button| button.child(focus_ring(8., cx)))
+        .debug_selector({
+            let selector = format!("{id}-confirm");
+            move || selector.clone()
+        }),
     );
     let escape = on_cancel;
     let header = v_flex()

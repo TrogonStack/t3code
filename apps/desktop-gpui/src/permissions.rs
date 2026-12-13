@@ -27,6 +27,7 @@ pub enum ScopeRequirement {
     OrchestrationRead,
     OrchestrationOperate,
     DiagnosticsRead,
+    EnvironmentMaintain,
     SettingsWrite,
     ProvidersManage,
     AccessRead,
@@ -39,6 +40,7 @@ impl ScopeRequirement {
             Self::OrchestrationRead => "orchestration:read",
             Self::OrchestrationOperate => "orchestration:operate",
             Self::DiagnosticsRead => "diagnostics:read",
+            Self::EnvironmentMaintain => "environment:maintain",
             Self::SettingsWrite => "settings:write",
             Self::ProvidersManage => "providers:manage",
             Self::AccessRead => "access:read",
@@ -352,6 +354,24 @@ mod tests {
             "scopes": ["orchestration:read"]
         }));
         assert!(legacy.grants(ScopeRequirement::DiagnosticsRead));
+    }
+
+    #[test]
+    fn environment_maintain_uses_its_own_permission_and_legacy_operate_parent() {
+        let direct = session(serde_json::json!({
+            "authenticated": true,
+            "auth": {},
+            "permissions": ["environment:maintain"]
+        }));
+        assert!(direct.grants(ScopeRequirement::EnvironmentMaintain));
+        assert!(!direct.grants(ScopeRequirement::OrchestrationOperate));
+
+        let legacy = session(serde_json::json!({
+            "authenticated": true,
+            "auth": {},
+            "scopes": ["orchestration:operate"]
+        }));
+        assert!(legacy.grants(ScopeRequirement::EnvironmentMaintain));
     }
 
     #[test]
