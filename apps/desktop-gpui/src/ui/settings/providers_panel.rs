@@ -28,12 +28,13 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod accent;
+mod add_provider;
 mod extras;
 mod models;
 
 const LIST_WIDTH: f32 = 272.;
 const SPLIT_WIDTH: f32 = 768.;
-const DIALOG_WIDTH: f32 = 512.;
 const SENSITIVE_NOTE: &str =
     "Sensitive values are stored separately and never returned to the app.";
 const REDACTED_NOTE: &str = " Enter a new value to rename a saved one or make it plain text.";
@@ -60,14 +61,7 @@ struct SetupField {
     _subscription: Subscription,
 }
 
-/// The Add provider dialog's state; the label and ID are inputs on the panel.
-struct AddDialog {
-    driver: &'static str,
-    id_edited: bool,
-    submitted: bool,
-    busy: bool,
-    error: Option<String>,
-}
+use add_provider::AddDialog;
 
 /// A removal or reset the confirmation asks about.
 struct Confirm {
@@ -162,6 +156,7 @@ pub struct ProvidersPanel {
     last: Vec<Variable>,
     reseed: bool,
     display_name: Entity<InputState>,
+    accent: Entity<accent::AccentPicker>,
     dialog: Option<AddDialog>,
     confirm: Option<Confirm>,
     add_label: Entity<InputState>,
@@ -204,6 +199,18 @@ impl ProvidersPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let display_name = cx.new(|cx| InputState::new(window, cx).placeholder("Instance label"));
+        let accent_view = cx.entity();
+        let accent = cx.new(|cx| {
+            accent::AccentPicker::new(
+                "provider-accent",
+                "Provider".to_owned(),
+                Rc::new(move |value, _, cx| {
+                    accent_view.update(cx, |this, cx| this.set_accent(value, cx));
+                }),
+                window,
+                cx,
+            )
+        });
         let add_label = cx.new(|cx| InputState::new(window, cx).placeholder("Provider label"));
         let add_id = cx.new(|cx| InputState::new(window, cx).placeholder("Instance ID"));
         let extras = extras::Extras::new(window, cx);
@@ -214,8 +221,8 @@ impl ProvidersPanel {
                 &add_label,
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => this.label_changed(window, cx),
-                    InputEvent::PressEnter { .. } => this.submit(cx),
+                    InputEvent::Change => this.add_label_changed(window, cx),
+                    InputEvent::PressEnter { .. } => this.submit_add(false, cx),
                     _ => {}
                 },
             ),
@@ -223,8 +230,8 @@ impl ProvidersPanel {
                 &add_id,
                 window,
                 |this, _, event: &InputEvent, _, cx| match event {
-                    InputEvent::Change => this.id_changed(cx),
-                    InputEvent::PressEnter { .. } => this.submit(cx),
+                    InputEvent::Change => this.add_id_changed(cx),
+                    InputEvent::PressEnter { .. } => this.submit_add(false, cx),
                     _ => {}
                 },
             ),
@@ -263,6 +270,7 @@ impl ProvidersPanel {
             last: Vec::new(),
             reseed: false,
             display_name,
+            accent,
             dialog: None,
             confirm: None,
             add_label,
@@ -325,6 +333,11 @@ impl ProvidersPanel {
         if self.managed_policy != config.managed_policy {
             self.managed_policy = config.managed_policy.clone();
             cx.notify();
+        }
+        if let Some(driver) = self.dialog.as_ref().map(|dialog| dialog.driver)
+            && !self.driver_allowed(driver)
+        {
+            self.close_add_dialog(cx);
         }
         self.deferred = Some((config, instances, sources));
         if self.pending.is_empty() {
@@ -418,7 +431,7 @@ impl ProvidersPanel {
 
     /// Starts from the stored rows, as the settings page opens.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.dialog = None;
+        self.close_add_dialog(cx);
         self.confirm = None;
         self.selected = None;
         self.creating = None;
@@ -506,7 +519,7 @@ impl ProvidersPanel {
         if permission_changed && let Some(environment) = self.scope_environment(cx) {
             self.linked.remove(&environment);
         }
-        self.dialog = None;
+        self.close_add_dialog(cx);
         self.confirm = None;
         self.creating = None;
         self.clear_usage_dialogs();
@@ -1186,11 +1199,15 @@ impl ProvidersPanel {
 
     /// The outcome of a write or of a secret check.
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
-        if matches!(event, CallEvent::Progress(_)) {
-            return;
-        }
         if self.scope_key != self.current_scope_key(cx) {
             self.scope_changed(cx);
+        }
+        if self.on_add_call(token, &event, cx) {
+            cx.notify();
+            return;
+        }
+        if matches!(event, CallEvent::Progress(_)) {
+            return;
         }
         if let Some(auth) = self.auths.remove(&token) {
             match &event {
@@ -1393,10 +1410,8 @@ impl ProvidersPanel {
                         dialog.error = Some(message);
                     }
                 }
-                _ => {
-                    self.dialog = None;
-                    self.selected = Some(id);
-                }
+                CallEvent::Done(_) => self.finish_create(id, cx),
+                CallEvent::Progress(_) => {}
             }
             cx.notify();
             return;
@@ -1476,6 +1491,21 @@ impl ProvidersPanel {
             }
         }
         let _ = self.write(&instance.id, stored, cx);
+    }
+
+    fn set_accent(&mut self, color: String, cx: &mut Context<Self>) {
+        let Some(instance) = self.selected_instance().cloned() else {
+            return;
+        };
+        if !self.action_editable(&instance, cx) {
+            return;
+        }
+        let stored = self.base_of(&instance);
+        let next = model::with_accent_color(&stored, &color);
+        if next == stored {
+            return;
+        }
+        let _ = self.write(&instance.id, next, cx);
     }
 
     fn set_usage_access(&mut self, allowed: bool, cx: &mut Context<Self>) {
@@ -1689,6 +1719,12 @@ impl ProvidersPanel {
             .to_owned();
         self.display_name
             .update(cx, |state, cx| state.set_value(label, window, cx));
+        let accent = stored_instance["accentColor"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        self.accent
+            .update(cx, |picker, cx| picker.set_value(&accent, window, cx));
     }
 
     fn make_runtime(
@@ -2002,120 +2038,6 @@ impl ProvidersPanel {
                 .field
                 .update(cx, |field, cx| field.set_check(state, cx));
         }
-    }
-
-    fn open_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.scope_allows_write("primary", cx) {
-            return;
-        }
-        let Some(driver) = model::DRIVERS
-            .iter()
-            .copied()
-            .find(|driver| self.driver_allowed(driver))
-        else {
-            return;
-        };
-        self.dialog = Some(AddDialog {
-            driver,
-            id_edited: false,
-            submitted: false,
-            busy: false,
-            error: None,
-        });
-        self.pick_driver(driver, window, cx);
-    }
-
-    fn pick_driver(&mut self, driver: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.driver_allowed(driver) {
-            return;
-        }
-        let Some(dialog) = &mut self.dialog else {
-            return;
-        };
-        dialog.driver = driver;
-        dialog.id_edited = false;
-        dialog.error = None;
-        let label = crate::providers::driver_label(driver);
-        self.add_label
-            .update(cx, |state, cx| state.set_value(label, window, cx));
-        self.sync_id(window, cx);
-        cx.notify();
-    }
-
-    fn derived_id(&self, cx: &App) -> Option<String> {
-        let driver = self.dialog.as_ref()?.driver;
-        let label = self.add_label.read(cx).value().to_string();
-        Some(model::derive_instance_id(
-            driver,
-            &crate::providers::driver_label(driver),
-            &label,
-            &model::existing_ids(&self.settings),
-        ))
-    }
-
-    fn sync_id(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.derived_id(cx) {
-            self.add_id
-                .update(cx, |state, cx| state.set_value(id, window, cx));
-        }
-    }
-
-    fn label_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.as_ref().is_some_and(|dialog| !dialog.id_edited) {
-            self.sync_id(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn id_changed(&mut self, cx: &mut Context<Self>) {
-        let typed = self.add_id.read(cx).value().to_string();
-        let derived = self.derived_id(cx);
-        if let Some(dialog) = &mut self.dialog
-            && derived.as_deref() != Some(typed.as_str())
-        {
-            dialog.id_edited = true;
-        }
-        cx.notify();
-    }
-
-    fn submit(&mut self, cx: &mut Context<Self>) {
-        let scope = self.ctx(cx);
-        if !scope.editable
-            || scope.in_project
-            || self
-                .dialog
-                .as_ref()
-                .is_some_and(|dialog| !self.driver_allowed(dialog.driver))
-        {
-            return;
-        }
-        let Some(dialog) = &mut self.dialog else {
-            return;
-        };
-        if dialog.busy {
-            return;
-        }
-        dialog.submitted = true;
-        let driver = dialog.driver;
-        let id = self.add_id.read(cx).value().trim().to_owned();
-        if model::validate_instance_id(&id, &model::existing_ids(&self.settings)).is_some() {
-            cx.notify();
-            return;
-        }
-        let label = self.add_label.read(cx).value().to_string();
-        let payload = model::create_payload(&id, driver, &label);
-        let sent = self.send(Call::UpdateSettings, payload);
-        if let Some(dialog) = &mut self.dialog {
-            match sent {
-                Some(token) => {
-                    dialog.busy = true;
-                    dialog.error = None;
-                    self.creating = Some((token, id));
-                }
-                None => dialog.error = Some("Could not reach the server.".to_owned()),
-            }
-        }
-        cx.notify();
     }
 
     fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -2668,14 +2590,21 @@ impl ProvidersPanel {
     ) -> AnyElement {
         let wide = self.wide;
         let theme = Tokens::of(cx);
-        let display = div().w(px(224.)).child(sm_field(
-            &self.display_name,
-            false,
-            false,
-            !editable,
-            window,
-            cx,
-        ));
+        self.accent
+            .update(cx, |picker, cx| picker.set_disabled(!editable, cx));
+        let display = h_flex()
+            .w(px(288.))
+            .items_center()
+            .gap_2()
+            .child(self.accent.clone())
+            .child(div().flex_1().child(sm_field(
+                &self.display_name,
+                false,
+                false,
+                !editable,
+                window,
+                cx,
+            )));
         let locks = self.locks(&instance.driver);
         let stored = self.base_of(instance);
         let mut identity = Vec::new();
@@ -3264,36 +3193,8 @@ impl ProvidersPanel {
     }
 
     fn runtime_field_visible(&self, instance: &InstanceRow, spec: &model::RuntimeField) -> bool {
-        if instance.driver == "acpRegistry" && spec.key != "source" && spec.key != "commandPath" {
-            let stored = self.base_of(instance);
-            let local = model::runtime_fields(&instance.driver)
-                .iter()
-                .find(|candidate| candidate.key == "source")
-                .is_some_and(|source| model::runtime_select_value(&stored, source) == "local");
-            if local {
-                return false;
-            }
-        }
-        let Some((controller, values)) = spec.visible_when else {
-            return true;
-        };
         let stored = self.base_of(instance);
-        let configured = if spec.secret {
-            crate::secret_source::is_set(&model::runtime_secret_saved(&stored, spec.key))
-        } else {
-            !model::runtime_value(&stored, spec.key).is_empty()
-        };
-        if configured {
-            return true;
-        }
-        let Some(controller) = model::runtime_fields(&instance.driver)
-            .iter()
-            .find(|candidate| candidate.key == controller)
-        else {
-            return true;
-        };
-        let current = model::runtime_select_value(&stored, controller);
-        values.contains(&current.as_str())
+        model::runtime_field_visible(&instance.driver, &stored, spec)
     }
 
     fn read_only_value(&self, value: &str, placeholder: &str, cx: &App) -> AnyElement {
@@ -3433,104 +3334,6 @@ impl ProvidersPanel {
 }
 
 impl ProvidersPanel {
-    fn dialog_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Tokens::of(cx);
-        let view = cx.entity();
-        let Some(dialog) = &self.dialog else {
-            return div().into_any_element();
-        };
-        let (driver, busy, submitted, error) = (
-            dialog.driver,
-            dialog.busy,
-            dialog.submitted,
-            dialog.error.clone(),
-        );
-        let existing = model::existing_ids(&self.settings);
-        let typed = self.add_id.read(cx).value().to_string();
-        let id_error = model::validate_instance_id(&typed, &existing).filter(|_| submitted);
-        let chips = model::DRIVERS.iter().map(|choice| {
-            let chosen = *choice == driver;
-            let view = view.clone();
-            let choice = *choice;
-            let allowed = self.driver_allowed(choice);
-            button(
-                SharedString::from(format!("provider-driver-{choice}")),
-                if chosen {
-                    Variant::Primary
-                } else {
-                    Variant::Outline
-                },
-                !busy && allowed,
-                cx,
-            )
-            .child(crate::providers::driver_label(choice))
-            .when(!allowed, |button| button.opacity(0.48))
-            .on_click(move |_, window, cx| {
-                view.update(cx, |this, cx| this.pick_driver(choice, window, cx))
-            })
-        });
-        let body = vec![
-            labeled("Provider", h_flex().flex_wrap().gap_2().children(chips)).into_any_element(),
-            labeled(
-                "Label",
-                v_flex()
-                    .gap(px(6.))
-                    .child(field(&self.add_label, busy, window, cx))
-                    .child(note("Shown in the provider list.", cx)),
-            )
-            .into_any_element(),
-            labeled(
-                "Instance ID",
-                v_flex()
-                    .gap(px(6.))
-                    .child(field(&self.add_id, busy, window, cx))
-                    .children(id_error.map(|message| problem(message, cx)))
-                    .child(note(
-                        "Letters, digits, '-' and '_'. It cannot change later.",
-                        cx,
-                    )),
-            )
-            .into_any_element(),
-        ]
-        .into_iter()
-        .chain(error.map(|message| problem(message, cx).into_any_element()))
-        .collect();
-        let (cancel, create, dismiss) = (view.clone(), view.clone(), view.clone());
-        let footer = vec![
-            button("provider-add-cancel", Variant::Outline, !busy, cx)
-                .child("Cancel")
-                .on_click(move |_, _, cx| {
-                    cancel.update(cx, |this, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    })
-                })
-                .into_any_element(),
-            button("provider-add-confirm", Variant::Primary, !busy, cx)
-                .child(if busy { "Adding..." } else { "Add instance" })
-                .on_click(move |_, _, cx| create.update(cx, |this, cx| this.submit(cx)))
-                .into_any_element(),
-        ];
-        let _ = theme;
-        dialog_of(
-            "provider-add",
-            DIALOG_WIDTH,
-            "Add provider",
-            "Add another instance of a provider, for example a second account.",
-            body,
-            footer,
-            move |_, cx| {
-                dismiss.update(cx, |this, cx| {
-                    if this.creating.is_none() {
-                        this.dialog = None;
-                        cx.notify();
-                    }
-                })
-            },
-            cx,
-        )
-    }
-
     fn confirm_view(
         &self,
         view: &Entity<Self>,
@@ -3577,7 +3380,7 @@ impl ProvidersPanel {
     pub fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ctx = self.ctx(cx);
         if ctx.in_project {
-            self.dialog = None;
+            self.close_add_dialog(cx);
             self.confirm = None;
             return None;
         }
@@ -3588,13 +3391,13 @@ impl ProvidersPanel {
                 return Some(element);
             }
         } else {
-            self.dialog = None;
+            self.close_add_dialog(cx);
             self.confirm = None;
         }
         if self.dialog.is_none() {
             return self.extras_overlay(&ctx.label, window, cx);
         }
-        Some(self.dialog_view(window, cx))
+        self.add_dialog_view(window, cx)
     }
 }
 
@@ -3673,9 +3476,10 @@ impl Render for ProvidersPanel {
         });
         let can_add = !linked
             && editable
-            && model::DRIVERS
+            && (model::DRIVERS
                 .iter()
-                .any(|driver| self.driver_allowed(driver));
+                .any(|driver| self.driver_allowed(driver))
+                || self.driver_allowed(model::ACP_REGISTRY_DRIVER));
         let add_row = can_add.then(|| {
             h_flex()
                 .id("provider-add")
@@ -3743,6 +3547,7 @@ impl Render for ProvidersPanel {
             .child(detail);
         let plus = icon_button("provider-add-icon", Variant::GhostMuted, can_add, cx)
             .size(px(24.))
+            .debug_selector(|| "provider-add-icon".to_owned())
             .tooltip(tooltip("Add provider".to_owned()))
             .child(Icon::new(Icons::Plus).size(px(16.)))
             .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx)));
@@ -3923,6 +3728,43 @@ mod tests {
         (panel, calls, cx)
     }
 
+    struct ProvidersHost(Entity<ProvidersPanel>);
+
+    impl Render for ProvidersHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let overlay = self.0.update(cx, |panel, cx| panel.overlay(window, cx));
+            div()
+                .relative()
+                .size_full()
+                .child(self.0.clone())
+                .children(overlay)
+        }
+    }
+
+    fn open_with_overlay(
+        cx: &mut gpui::TestAppContext,
+        data: ScopeData,
+    ) -> (
+        Entity<ProvidersPanel>,
+        async_channel::Receiver<Action>,
+        &mut VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut scope = ScopeBar::new(window, cx);
+                scope.set_data(data, cx);
+                scope
+            });
+            let panel = cx.new(|cx| ProvidersPanel::new(actions, scope, window, cx));
+            ProvidersHost(panel)
+        });
+        let panel = cx.update(|_, cx| host.read(cx).0.clone());
+        cx.simulate_resize(gpui::size(px(1200.), px(1400.)));
+        (panel, calls, cx)
+    }
+
     fn seed(
         panel: &Entity<ProvidersPanel>,
         cx: &mut VisualTestContext,
@@ -3966,6 +3808,7 @@ mod tests {
         draw(cx);
     }
 
+    #[track_caller]
     fn expect_call(calls: &async_channel::Receiver<Action>) -> (u64, Call, Value) {
         match calls.try_recv() {
             Ok(Action::Call {
@@ -3973,7 +3816,10 @@ mod tests {
                 call,
                 payload,
             }) => (token, call, payload),
-            other => panic!("expected a call, got {other:?}"),
+            other => panic!(
+                "expected a call at {}, got {other:?}",
+                std::panic::Location::caller()
+            ),
         }
     }
 
@@ -5363,5 +5209,405 @@ mod tests {
             Some(linked_settings.clone())
         );
         crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn add_wizard_creates_an_accented_configured_instance(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        seed(
+            &panel,
+            cx,
+            json!([provider(
+                "codex",
+                "codex",
+                "Codex",
+                behind("npm i -g codex")
+            )]),
+            json!({}),
+            None,
+        );
+        draw(cx);
+        click(cx, "provider-add-icon");
+        click(cx, "provider-driver-claudeAgent");
+        click(cx, "provider-add-next");
+
+        let picker = cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.add_label.update(cx, |state, cx| {
+                    state.set_value("Work", window, cx);
+                });
+                panel.add_label_changed(window, cx);
+                panel.dialog.as_ref().unwrap().accent_picker.clone()
+            })
+        });
+        cx.update(|window, cx| {
+            picker.update(cx, |picker, cx| {
+                picker.set_value("#1d4ed8", window, cx);
+                picker.commit_hex(window, cx);
+            });
+        });
+        draw(cx);
+        click(cx, "provider-add-next");
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                let input = panel
+                    .dialog
+                    .as_ref()
+                    .unwrap()
+                    .runtime
+                    .inputs
+                    .iter()
+                    .find(|(key, _)| *key == "binaryPath")
+                    .map(|(_, input)| input.clone())
+                    .unwrap();
+                input.update(cx, |state, cx| state.set_value("/opt/claude", window, cx));
+                panel.commit_add_runtime("binaryPath", cx);
+            });
+        });
+        draw(cx);
+        click(cx, "provider-add-confirm");
+
+        let (_, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({
+                "patch": {},
+                "providerInstanceMutation": {
+                    "operation": "create",
+                    "instanceId": "claudeAgent_work",
+                    "instance": {
+                        "driver": "claudeAgent",
+                        "enabled": true,
+                        "displayName": "Work",
+                        "accentColor": "#1d4ed8",
+                        "config": {"binaryPath": "/opt/claude"},
+                    },
+                },
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn acp_registry_search_prepare_and_auth_use_scoped_payloads(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        seed(
+            &panel,
+            cx,
+            json!([provider(
+                "codex",
+                "codex",
+                "Codex",
+                behind("npm i -g codex")
+            )]),
+            json!({}),
+            None,
+        );
+        draw(cx);
+        click(cx, "provider-add-icon");
+        click(cx, "provider-show-more");
+
+        let (search_token, search_call, search_payload) = expect_call(&calls);
+        assert_eq!(search_call, Call::SearchAcpRegistry);
+        assert_eq!(search_payload, json!({"query": "", "limit": 512}));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    search_token,
+                    CallEvent::Done(json!({"agents": [{
+                        "id": "devin",
+                        "name": "Devin",
+                        "version": "1.2.3",
+                        "description": "A test agent",
+                        "authors": [],
+                        "license": null,
+                        "website": null,
+                        "repository": null,
+                        "icon": "https://cdn.agentclientprotocol.com/devin.svg",
+                        "distribution": "binary",
+                        "integrity": "sha256"
+                    }]})),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        let scroll_at = cx.debug_bounds("provider-add-body").unwrap().center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: scroll_at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-400.))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        draw(cx);
+        click(cx, "provider-acp-add-0");
+
+        let (prepare_token, prepare_call, prepare_payload) = expect_call(&calls);
+        assert_eq!(prepare_call, Call::PrepareAcpRegistryAgent);
+        assert_eq!(prepare_payload, json!({"agentId": "devin"}));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    prepare_token,
+                    CallEvent::Done(json!({
+                        "agentId": "devin",
+                        "version": "1.2.3",
+                        "distribution": "binary",
+                        "prepared": true
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        click(cx, "provider-add-confirm");
+
+        let (create_token, create_call, create_payload) = expect_call(&calls);
+        assert_eq!(create_call, Call::UpdateSettings);
+        assert_eq!(
+            create_payload["providerInstanceMutation"],
+            json!({
+                "operation": "create",
+                "instanceId": "acpRegistry_devin",
+                "instance": {
+                    "driver": "acpRegistry",
+                    "enabled": true,
+                    "displayName": "Devin",
+                    "config": {
+                        "agentId": "devin",
+                        "distribution": "binary",
+                        "registryIconUrl": "https://cdn.agentclientprotocol.com/devin.svg"
+                    }
+                }
+            })
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(create_token, CallEvent::Done(json!({"settings": {}})), cx);
+            });
+        });
+        draw(cx);
+
+        let (auth_token, auth_call, auth_payload) = expect_call(&calls);
+        assert_eq!(auth_call, Call::ProviderAuthSubscribe);
+        assert_eq!(auth_payload, json!({"instanceId": "acpRegistry_devin"}));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    auth_token,
+                    CallEvent::Progress(json!({
+                        "instanceId": "acpRegistry_devin",
+                        "phase": "idle",
+                        "flowId": null,
+                        "authorizationUrl": null,
+                        "expiresAt": null,
+                        "message": null,
+                        "methods": [{
+                            "id": "agent",
+                            "name": "Agent account",
+                            "description": null,
+                            "type": "agent"
+                        }],
+                        "interaction": null
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        click(cx, "provider-auth-start");
+
+        let (start_token, start_call, start_payload) = expect_call(&calls);
+        assert_eq!(start_call, Call::ProviderAuthStart);
+        assert_eq!(
+            start_payload,
+            json!({
+                "instanceId": "acpRegistry_devin",
+                "callbackMode": "server",
+                "methodId": "agent"
+            })
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    start_token,
+                    CallEvent::Done(json!({
+                        "instanceId": "acpRegistry_devin",
+                        "phase": "waiting",
+                        "flowId": "flow-1",
+                        "authorizationUrl": null,
+                        "expiresAt": null,
+                        "message": null,
+                        "interaction": {
+                            "type": "browser",
+                            "id": "browser-1",
+                            "url": "https://example.com/sign-in",
+                            "requiresConsent": true,
+                            "acceptsCallback": true
+                        }
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        let scroll_at = cx.debug_bounds("provider-auth-body").unwrap().center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: scroll_at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-400.))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        draw(cx);
+        click(cx, "provider-auth-open");
+
+        let (_, respond_call, respond_payload) = expect_call(&calls);
+        assert_eq!(respond_call, Call::ProviderAuthRespond);
+        assert_eq!(
+            respond_payload,
+            json!({
+                "instanceId": "acpRegistry_devin",
+                "flowId": "flow-1",
+                "interactionId": "browser-1",
+                "response": {"type": "browser", "action": "accept"}
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn acp_local_command_creates_without_an_auth_stage(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        seed(
+            &panel,
+            cx,
+            json!([provider(
+                "codex",
+                "codex",
+                "Codex",
+                behind("npm i -g codex")
+            )]),
+            json!({}),
+            None,
+        );
+        draw(cx);
+        click(cx, "provider-add-icon");
+        click(cx, "provider-show-more");
+        let _ = expect_call(&calls);
+        let scroll_at = cx.debug_bounds("provider-add-body").unwrap().center();
+        cx.simulate_event(gpui::ScrollEvent {
+            position: scroll_at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-400.))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        draw(cx);
+        click(cx, "provider-acp-local");
+
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                let input = panel
+                    .dialog
+                    .as_ref()
+                    .unwrap()
+                    .runtime
+                    .inputs
+                    .iter()
+                    .find(|(key, _)| *key == "commandPath")
+                    .map(|(_, input)| input.clone())
+                    .unwrap();
+                input.update(cx, |state, cx| {
+                    state.set_value("/usr/local/bin/dsh", window, cx);
+                });
+                panel.commit_add_runtime("commandPath", cx);
+            });
+        });
+        draw(cx);
+        click(cx, "provider-add-next");
+        click(cx, "provider-add-confirm");
+
+        let (_, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(
+            payload["providerInstanceMutation"],
+            json!({
+                "operation": "create",
+                "instanceId": "acpRegistry_local_acp",
+                "instance": {
+                    "driver": "acpRegistry",
+                    "enabled": true,
+                    "displayName": "Local ACP",
+                    "config": {
+                        "source": "local",
+                        "commandArgs": [],
+                        "commandPath": "/usr/local/bin/dsh"
+                    }
+                }
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn the_instance_editor_reuses_the_accent_picker(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        seed(
+            &panel,
+            cx,
+            json!([provider(
+                "claudeAgent",
+                "claudeAgent",
+                "Claude",
+                behind("npm i -g claude")
+            )]),
+            json!({"providerInstances": {"claudeAgent": {"driver": "claudeAgent"}}}),
+            None,
+        );
+        draw(cx);
+        let picker = cx.update(|_, cx| panel.read(cx).accent.clone());
+        cx.update(|window, cx| {
+            picker.update(cx, |picker, cx| {
+                picker.set_value("#facc15", window, cx);
+                picker.commit_hex(window, cx);
+            });
+        });
+
+        let (_, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({
+                "patch": {},
+                "providerInstanceMutation": {
+                    "operation": "upsert",
+                    "instanceId": "claudeAgent",
+                    "instance": {"driver": "claudeAgent", "accentColor": "#facc15"},
+                },
+            })
+        );
     }
 }
