@@ -430,7 +430,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 publish(&status, update);
                 continue;
             }
-            if matches!(update, Status::Call { .. }) {
+            if matches!(&update, Status::Call { .. } | Status::AccessMutation { .. }) {
                 publish(&status, update);
                 continue;
             }

@@ -1079,6 +1079,14 @@ impl MainView {
             });
             return;
         }
+        if let Status::AccessMutation { token, result } = status {
+            if crate::settings_access::owns(token) {
+                self.settings.update(cx, |settings, cx| {
+                    settings.on_access_mutation(token, result, cx)
+                });
+            }
+            return;
+        }
         if let Status::Call { token, event } = status {
             if crate::settings_tools::owns(token) {
                 self.settings

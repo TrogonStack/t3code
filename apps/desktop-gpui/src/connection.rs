@@ -38,6 +38,7 @@ use crate::rpc::{
     ScheduledTasksDelete, ScheduledTasksRotateWebhookToken, ScheduledTasksRunNow,
     ScheduledTasksSetEnabled, ScheduledTasksUpsert, SubscribeScheduledTasks,
 };
+use crate::settings_access::AccessMutation;
 use crate::shell::ShellState;
 use crate::status::{CallEvent, Status, StatusSender, publish};
 use crate::strip::{self, Branch};
@@ -140,6 +141,11 @@ pub enum Action {
         token: u64,
         call: Call,
         payload: serde_json::Value,
+    },
+    /// A scoped auth-access HTTP request on this environment's authenticated connection.
+    AccessMutation {
+        token: u64,
+        mutation: AccessMutation,
     },
     CompleteMcpSignIn {
         token: u64,
@@ -251,6 +257,7 @@ impl Action {
             Self::TerminalClose { .. } => "close the terminal",
             Self::Upload { .. } => "upload the attachment",
             Self::Call { call, .. } => call.describe(),
+            Self::AccessMutation { .. } => "update sharing and access",
             Self::CompleteMcpSignIn { .. } => "finish the MCP sign-in",
             Self::EndCall { .. } => "end the request",
         }
@@ -661,17 +668,22 @@ pub async fn run(
                     },
                 );
                 backoff.reset();
+                let auth = ConnectionAuth::for_connection(credential, &bearer);
+                let access_http = auth.as_ref().map(|auth| AccessHttp {
+                    client: client.clone(),
+                    base: http_base.to_owned(),
+                    auth: auth.clone(),
+                });
                 let socket = serve(
                     socket,
                     environment,
                     (&uploader, &fetcher),
                     actions,
                     (&mut selected, &mut watched, &mut terminal),
+                    access_http,
                     status,
                 );
-                let failure = if let Some(auth) =
-                    ConnectionAuth::for_connection(credential, &bearer)
-                {
+                let failure = if let Some(auth) = auth {
                     tokio::pin!(socket);
                     tokio::select! {
                         failure = &mut socket => failure,
@@ -702,6 +714,54 @@ pub async fn run(
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+#[derive(Clone)]
+struct AccessHttp {
+    client: reqwest::Client,
+    base: String,
+    auth: ConnectionAuth,
+}
+
+impl AccessHttp {
+    fn start(&self, token: u64, mutation: AccessMutation, status: &StatusSender) {
+        let http = self.clone();
+        let status = status.clone();
+        tokio::spawn(async move {
+            let request = async {
+                let response = http
+                    .auth
+                    .post_json(
+                        &http.client,
+                        &http.base,
+                        mutation.path(),
+                        mutation.payload().as_ref(),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let status = response.status();
+                let value = response.json::<serde_json::Value>().await.ok();
+                if !status.is_success() {
+                    let message = value
+                        .as_ref()
+                        .and_then(|value| {
+                            value
+                                .get("message")
+                                .or_else(|| value.get("reason"))
+                                .and_then(serde_json::Value::as_str)
+                        })
+                        .filter(|message| !message.is_empty())
+                        .unwrap_or("The access request was refused.");
+                    return Err(format!("{message} (HTTP {status})"));
+                }
+                mutation.result(value.unwrap_or(serde_json::Value::Null))
+            };
+            let result = tokio::time::timeout(Duration::from_secs(8), request)
+                .await
+                .unwrap_or_else(|_| Err("The access request timed out.".to_owned()));
+            publish(&status, Status::AccessMutation { token, result });
+        });
+    }
+}
 
 enum ConnectError {
     SessionRejected,
@@ -806,6 +866,7 @@ async fn serve(
         &mut Option<String>,
         &mut Vec<Target>,
     ),
+    access_http: Option<AccessHttp>,
     status: &StatusSender,
 ) -> String {
     let (mut sink, mut stream) = socket.split();
@@ -909,6 +970,19 @@ async fn serve(
                 let Ok(action) = action else {
                     return "window closed".to_owned();
                 };
+                if let Action::AccessMutation { token, mutation } = &action {
+                    match &access_http {
+                        Some(http) => http.start(*token, mutation.clone(), status),
+                        None => publish(
+                            status,
+                            Status::AccessMutation {
+                                token: *token,
+                                result: Err("The environment's connection is unavailable.".to_owned()),
+                            },
+                        ),
+                    }
+                    continue;
+                }
                 let call = match &action {
                     Action::Call { token, call, payload } => Some((*token, call.request(&mut session, payload))),
                     Action::CompleteMcpSignIn { token, input } => {
@@ -1074,7 +1148,10 @@ async fn serve(
                     Action::LoadBranch { root } => session
                         .request::<VcsListRefs>(&refs_query(root))
                         .map(|(id, frame)| (id, frame, Some(root.clone()))),
-                    Action::Call { .. } | Action::CompleteMcpSignIn { .. } | Action::EndCall { .. } => continue,
+                    Action::Call { .. }
+                    | Action::AccessMutation { .. }
+                    | Action::CompleteMcpSignIn { .. }
+                    | Action::EndCall { .. } => continue,
                 };
                 match request {
                     Ok((id, frame, root)) => {

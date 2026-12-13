@@ -719,6 +719,17 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    pub fn on_access_mutation(
+        &mut self,
+        token: u64,
+        result: Result<crate::settings_access::AccessMutationResult, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.access
+            .update(cx, |panel, cx| panel.on_access_mutation(token, result, cx));
+        cx.notify();
+    }
+
     pub fn on_maintenance_call(
         &mut self,
         token: u64,
@@ -1571,6 +1582,9 @@ impl Render for SettingsDialog {
         let sandboxes = self
             .sandboxes
             .update(cx, |panel, cx| panel.overlay(window, cx));
+        let access = self
+            .access
+            .update(cx, |panel, cx| panel.overlay(window, cx));
         let appearance = self
             .appearance
             .update(cx, |panel, cx| panel.overlay(window, cx));
@@ -1645,6 +1659,7 @@ impl Render for SettingsDialog {
             .children(maintenance)
             .children(tools)
             .children(sandboxes)
+            .children(access)
             .children(appearance)
             .into_any_element()
     }

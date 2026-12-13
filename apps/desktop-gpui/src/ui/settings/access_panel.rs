@@ -1,5 +1,7 @@
 //! Settings > Sharing & access (`ConnectionsSettings.tsx` with `view="access"`): the environment
-//! picker, the current session's permissions, and the read-only authorized-client list.
+//! picker, the current session's permissions, and authorized-client management.
+
+mod dialogs;
 
 use super::components::{group, note_row, section, section_with_action};
 use super::devices_panel::widgets::{Variant, problem, xs_button};
@@ -9,17 +11,71 @@ use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
 use crate::settings_access::{
-    self, AccessSnapshot, ClientSession, PRIMARY_ENVIRONMENT, PairingLink,
+    self, AccessMutation, AccessMutationResult, AccessSnapshot, ClientSession, PRIMARY_ENVIRONMENT,
+    PairingCredential, PairingLink,
 };
 use crate::settings_labs::{self, Environment};
-use gpui::{Anchor, FontWeight, Subscription};
+use gpui::{Anchor, ClipboardItem, FontWeight, Subscription};
 use gpui_component::popover::Popover;
 use serde_json::json;
+use std::collections::HashMap;
 
 struct AccessRequest {
     token: u64,
     environment: String,
     generation: u64,
+}
+
+struct PendingAccessMutation {
+    token: u64,
+    environment: String,
+    generation: u64,
+    mutation: AccessMutation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MutationTarget {
+    Create,
+    Pairing(String),
+    Client(String),
+    Others,
+}
+
+impl From<&AccessMutation> for MutationTarget {
+    fn from(mutation: &AccessMutation) -> Self {
+        match mutation {
+            AccessMutation::CreatePairing { .. } => Self::Create,
+            AccessMutation::RevokePairingLink { id } => Self::Pairing(id.clone()),
+            AccessMutation::RevokeClient { session_id } => Self::Client(session_id.clone()),
+            AccessMutation::RevokeOtherClients => Self::Others,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CreatedPairing {
+    credential: PairingCredential,
+    scopes: Vec<String>,
+}
+
+#[derive(Clone)]
+struct CreatePairingDialog {
+    label: Entity<InputState>,
+    scopes: Vec<String>,
+    focus_label: bool,
+}
+
+#[derive(Clone)]
+struct RevealDialog {
+    link_id: String,
+    value: String,
+    is_url: bool,
+}
+
+#[derive(Clone)]
+enum AccessConfirm {
+    RevokeOthers,
+    RevokeClient { session_id: String, label: String },
 }
 
 pub(super) struct AccessPanel {
@@ -32,6 +88,14 @@ pub(super) struct AccessPanel {
     request: Option<AccessRequest>,
     snapshot: Option<AccessSnapshot>,
     error: Option<String>,
+    mutation_error: Option<String>,
+    mutation_notice: Option<String>,
+    pending_mutations: Vec<PendingAccessMutation>,
+    created: HashMap<String, CreatedPairing>,
+    create_dialog: Option<CreatePairingDialog>,
+    reveal: Option<RevealDialog>,
+    confirm: Option<AccessConfirm>,
+    last_permission: Option<crate::permissions::PermissionState>,
     permissions_open: bool,
     scopes_open: Option<String>,
     picker_open: bool,
@@ -63,6 +127,14 @@ impl AccessPanel {
             request: None,
             snapshot: None,
             error: None,
+            mutation_error: None,
+            mutation_notice: None,
+            pending_mutations: Vec::new(),
+            created: HashMap::new(),
+            create_dialog: None,
+            reveal: None,
+            confirm: None,
+            last_permission: None,
             permissions_open: false,
             scopes_open: None,
             picker_open: false,
@@ -84,6 +156,8 @@ impl AccessPanel {
             self.snapshot = None;
             self.error = None;
             self.scopes_open = None;
+            self.clear_mutations();
+            self.last_permission = None;
         }
         cx.notify();
     }
@@ -91,7 +165,10 @@ impl AccessPanel {
     pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
         let picker_open = std::mem::take(&mut self.picker_open);
         let scopes_open = self.scopes_open.take().is_some();
-        let was_open = picker_open || scopes_open;
+        let dialog_open = self.create_dialog.take().is_some();
+        let reveal_open = self.reveal.take().is_some();
+        let confirm_open = self.confirm.take().is_some();
+        let was_open = picker_open || scopes_open || dialog_open || reveal_open || confirm_open;
         if was_open {
             cx.notify();
         }
@@ -136,8 +213,20 @@ impl AccessPanel {
         self.scopes_open = None;
         self.snapshot = None;
         self.error = None;
+        self.clear_mutations();
+        self.last_permission = None;
         self.stop_request();
         cx.notify();
+    }
+
+    fn clear_mutations(&mut self) {
+        self.pending_mutations.clear();
+        self.created.clear();
+        self.create_dialog = None;
+        self.reveal = None;
+        self.confirm = None;
+        self.mutation_error = None;
+        self.mutation_notice = None;
     }
 
     fn sender_for(&self, environment: &str) -> Option<ActionSender> {
@@ -154,8 +243,27 @@ impl AccessPanel {
         }
         let Some(environment) = self.selected_environment(cx) else {
             self.stop_request();
+            self.clear_mutations();
             return;
         };
+        if !environment.connected {
+            self.clear_mutations();
+        }
+        let permission = environment.permission.clone();
+        if let Some(previous) = self.last_permission.replace(permission.clone()) {
+            if previous != permission {
+                self.created.clear();
+                self.reveal = None;
+                self.pending_mutations.clear();
+                self.mutation_error = None;
+                self.mutation_notice = None;
+                if !settings_access::can_write(&permission, environment.connected) {
+                    self.create_dialog = None;
+                    self.confirm = None;
+                }
+                cx.notify();
+            }
+        }
         if !settings_access::can_read(&environment.permission, environment.connected) {
             self.stop_request();
             self.scopes_open = None;
@@ -212,6 +320,366 @@ impl AccessPanel {
         }
     }
 
+    fn mutation_allowed(environment: &Environment, mutation: &AccessMutation) -> bool {
+        if !settings_access::can_write(&environment.permission, environment.connected) {
+            return false;
+        }
+        match mutation {
+            AccessMutation::CreatePairing { scopes, .. } => {
+                !scopes.is_empty()
+                    && scopes
+                        .iter()
+                        .all(|scope| environment.permission.grants_named(scope))
+            }
+            _ => true,
+        }
+    }
+
+    fn mutation_pending(&self, target: MutationTarget) -> bool {
+        self.pending_mutations.iter().any(|pending| {
+            pending.generation == self.generation
+                && self.environment.as_deref() == Some(pending.environment.as_str())
+                && MutationTarget::from(&pending.mutation) == target
+        })
+    }
+
+    fn start_mutation(&mut self, mutation: AccessMutation, cx: &mut Context<Self>) -> bool {
+        let Some(environment) = self.selected_environment(cx) else {
+            return false;
+        };
+        if !Self::mutation_allowed(&environment, &mutation)
+            || self.mutation_pending(MutationTarget::from(&mutation))
+        {
+            return false;
+        }
+        let Some(sender) = self.sender_for(&environment.id) else {
+            self.mutation_error = Some("The environment's connection is unavailable.".to_owned());
+            cx.notify();
+            return false;
+        };
+        let token = settings_access::next_token();
+        if sender
+            .try_send(Action::AccessMutation {
+                token,
+                mutation: mutation.clone(),
+            })
+            .is_err()
+        {
+            self.mutation_error = Some("The environment's connection is unavailable.".to_owned());
+            cx.notify();
+            return false;
+        }
+        self.pending_mutations.push(PendingAccessMutation {
+            token,
+            environment: environment.id,
+            generation: self.generation,
+            mutation,
+        });
+        self.mutation_error = None;
+        self.mutation_notice = None;
+        cx.notify();
+        true
+    }
+
+    /// The HTTP reply of a mutation. A changed environment, permission, or generation drops it.
+    pub(super) fn on_access_mutation(
+        &mut self,
+        token: u64,
+        result: Result<AccessMutationResult, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self
+            .pending_mutations
+            .iter()
+            .position(|pending| pending.token == token)
+        else {
+            return;
+        };
+        let pending = self.pending_mutations.remove(index);
+        let allowed = self.active
+            && pending.generation == self.generation
+            && self.environment.as_deref() == Some(pending.environment.as_str())
+            && self
+                .selected_environment(cx)
+                .is_some_and(|environment| Self::mutation_allowed(&environment, &pending.mutation));
+        if !allowed {
+            return;
+        }
+        match result {
+            Ok(AccessMutationResult::PairingCreated(credential)) => {
+                let AccessMutation::CreatePairing { scopes, .. } = &pending.mutation else {
+                    return;
+                };
+                let id = credential.id.clone();
+                self.created.insert(
+                    id.clone(),
+                    CreatedPairing {
+                        credential,
+                        scopes: scopes.clone(),
+                    },
+                );
+                self.create_dialog = None;
+                self.mutation_error = None;
+                self.mutation_notice = Some("Pairing link created.".to_owned());
+                self.open_reveal(id, true, cx);
+            }
+            Ok(AccessMutationResult::Revoked(revoked)) => {
+                if let AccessMutation::RevokePairingLink { id } = &pending.mutation {
+                    self.forget_pairing(id);
+                    self.mutation_notice = Some(if revoked {
+                        "Pairing link revoked.".to_owned()
+                    } else {
+                        "No active pairing link was found.".to_owned()
+                    });
+                } else {
+                    self.mutation_notice = Some(if revoked {
+                        "Client access revoked.".to_owned()
+                    } else {
+                        "No active client session was found.".to_owned()
+                    });
+                }
+                self.mutation_error = None;
+            }
+            Ok(AccessMutationResult::OtherClientsRevoked(count)) => {
+                self.mutation_error = None;
+                self.mutation_notice = Some(match count {
+                    0 => "No other clients were signed in.".to_owned(),
+                    1 => "Revoked 1 other client.".to_owned(),
+                    count => format!("Revoked {count} other clients."),
+                });
+            }
+            Err(message) => {
+                self.mutation_error = Some(message);
+                self.mutation_notice = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_create_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mutation_pending(MutationTarget::Create) {
+            return;
+        }
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        if !settings_access::can_write(&environment.permission, environment.connected) {
+            return;
+        }
+        let scopes = settings_access::preset_scopes(
+            settings_access::STANDARD_CLIENT_SCOPES,
+            &environment.permission,
+        );
+        self.create_dialog = Some(CreatePairingDialog {
+            label: cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Living room iPad")),
+            scopes,
+            focus_label: true,
+        });
+        self.mutation_error = None;
+        self.mutation_notice = None;
+        cx.notify();
+    }
+
+    fn set_dialog_preset(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.mutation_pending(MutationTarget::Create) {
+            return;
+        }
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        let Some(dialog) = self.create_dialog.as_mut() else {
+            return;
+        };
+        let preset = if read_only {
+            settings_access::READ_ONLY_SCOPES
+        } else {
+            settings_access::STANDARD_CLIENT_SCOPES
+        };
+        dialog.scopes = settings_access::preset_scopes(preset, &environment.permission);
+        cx.notify();
+    }
+
+    fn toggle_dialog_scope(&mut self, scope: &str, checked: bool, cx: &mut Context<Self>) {
+        if self.mutation_pending(MutationTarget::Create) {
+            return;
+        }
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        if !environment.permission.grants_named(scope) {
+            return;
+        }
+        let Some(dialog) = self.create_dialog.as_mut() else {
+            return;
+        };
+        dialog.scopes = settings_access::toggle_scope(&dialog.scopes, scope, checked);
+        cx.notify();
+    }
+
+    fn create_pairing(&mut self, cx: &mut Context<Self>) {
+        if self.mutation_pending(MutationTarget::Create) {
+            return;
+        }
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        let Some(dialog) = self.create_dialog.as_ref() else {
+            return;
+        };
+        let label = dialog.label.read(cx).value().trim().to_owned();
+        let scopes = dialog
+            .scopes
+            .iter()
+            .filter(|scope| environment.permission.grants_named(scope))
+            .cloned()
+            .collect::<Vec<_>>();
+        if scopes.is_empty() {
+            return;
+        }
+        self.start_mutation(
+            AccessMutation::CreatePairing {
+                label: (!label.is_empty()).then_some(label),
+                scopes,
+            },
+            cx,
+        );
+    }
+
+    fn open_reveal(&mut self, link_id: String, prefer_url: bool, cx: &mut Context<Self>) {
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        let Some(created) = self.live_pairing(&link_id) else {
+            return;
+        };
+        let url = settings_access::shareable_pairing_url(
+            &environment.display_url,
+            &created.credential.credential,
+        );
+        let (value, is_url) = match (prefer_url, url) {
+            (true, Some(url)) => (url, true),
+            _ => (created.credential.credential.clone(), false),
+        };
+        self.reveal = Some(RevealDialog {
+            link_id,
+            value,
+            is_url,
+        });
+        cx.notify();
+    }
+
+    fn live_pairing(&self, id: &str) -> Option<&CreatedPairing> {
+        self.created.get(id).filter(|created| {
+            crate::usage::parse_timestamp(&created.credential.expires_at)
+                .is_some_and(|expires| expires > crate::auth::now_ms() as i64)
+        })
+    }
+
+    fn forget_pairing(&mut self, id: &str) {
+        self.created.remove(id);
+        if self
+            .reveal
+            .as_ref()
+            .is_some_and(|reveal| reveal.link_id == id)
+        {
+            self.reveal = None;
+        }
+    }
+
+    fn copy_reveal(&mut self, id: &str, copy_link: bool, cx: &mut Context<Self>) {
+        let Some(reveal) = self.reveal.as_ref().filter(|reveal| reveal.link_id == id) else {
+            return;
+        };
+        let Some(created) = self.live_pairing(id) else {
+            self.forget_pairing(id);
+            cx.notify();
+            return;
+        };
+        let value = if copy_link && reveal.is_url {
+            &reveal.value
+        } else {
+            &created.credential.credential
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+        self.mutation_notice = Some(
+            if copy_link {
+                "Pairing link copied."
+            } else {
+                "Pairing code copied."
+            }
+            .to_owned(),
+        );
+        cx.notify();
+    }
+
+    fn revoke_pairing_link(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        if !settings_access::can_write(&environment.permission, environment.connected) {
+            return;
+        }
+        self.start_mutation(AccessMutation::RevokePairingLink { id }, cx);
+    }
+
+    fn request_revoke_client(&mut self, session_id: String, label: String, cx: &mut Context<Self>) {
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        if !settings_access::can_write(&environment.permission, environment.connected) {
+            return;
+        }
+        if self.mutation_pending(MutationTarget::Client(session_id.clone())) {
+            return;
+        }
+        self.confirm = Some(AccessConfirm::RevokeClient { session_id, label });
+        cx.notify();
+    }
+
+    fn can_revoke_others(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot
+                .client_sessions
+                .iter()
+                .any(|session| !session.current)
+        })
+    }
+
+    fn request_revoke_others(&mut self, cx: &mut Context<Self>) {
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        if !settings_access::can_write(&environment.permission, environment.connected) {
+            return;
+        }
+        if !self.can_revoke_others() || self.mutation_pending(MutationTarget::Others) {
+            return;
+        }
+        self.confirm = Some(AccessConfirm::RevokeOthers);
+        cx.notify();
+    }
+
+    fn confirm_current(&mut self, cx: &mut Context<Self>) {
+        let Some(confirm) = self.confirm.clone() else {
+            return;
+        };
+        let mutation = match confirm {
+            AccessConfirm::RevokeOthers => AccessMutation::RevokeOtherClients,
+            AccessConfirm::RevokeClient { session_id, .. } => {
+                AccessMutation::RevokeClient { session_id }
+            }
+        };
+        if self.start_mutation(mutation, cx) {
+            self.confirm = None;
+        }
+        cx.notify();
+    }
+
+    fn cancel_confirm(&mut self, cx: &mut Context<Self>) {
+        self.confirm = None;
+        cx.notify();
+    }
+
     /// A response for a selection that has since changed must not replace the new environment.
     pub(super) fn on_call(
         &mut self,
@@ -245,7 +713,12 @@ impl AccessPanel {
                     .get_or_insert_with(AccessSnapshot::default)
                     .apply_json(value)
                 {
-                    Ok(()) => self.error = None,
+                    Ok(removed) => {
+                        self.error = None;
+                        if let Some(id) = removed {
+                            self.forget_pairing(&id);
+                        }
+                    }
                     Err(error) => self.error = Some(error),
                 }
             }
@@ -498,7 +971,12 @@ impl AccessPanel {
         .into_any_element()
     }
 
-    fn pairing_link_row(&self, link: &PairingLink, cx: &mut Context<Self>) -> AnyElement {
+    fn pairing_link_row(
+        &self,
+        link: &PairingLink,
+        can_write: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Tokens::of(cx);
         let now = crate::auth::now_ms() as i64;
         let expires = settings_access::expires_label(&link.expires_at, now);
@@ -516,9 +994,78 @@ impl AccessPanel {
             .collect::<Vec<_>>()
             .join(" · ");
         let scopes = self.scope_summary(format!("link-{}", link.id), &link.scopes, cx);
-        v_flex()
-            .px_4()
-            .py_3()
+        let view = cx.entity();
+        let created = self.live_pairing(&link.id);
+        let mut actions = h_flex().gap_2().flex_wrap().items_center();
+        if let Some(created) = created {
+            let environment = self.selected_environment(cx);
+            let shareable = environment.as_ref().is_some_and(|environment| {
+                settings_access::shareable_pairing_url(
+                    &environment.display_url,
+                    &created.credential.credential,
+                )
+                .is_some()
+            });
+            let share_id = format!("settings-access-share-link-{}", link.id);
+            let link_id = link.id.clone();
+            actions = actions.child(
+                xs_button(
+                    SharedString::from(share_id.clone()),
+                    Variant::Outline,
+                    true,
+                    cx,
+                )
+                .debug_selector(move || share_id.clone())
+                .child(if shareable { "Share" } else { "Show code" })
+                .on_click({
+                    let view = view.clone();
+                    move |_, _, cx| {
+                        view.update(cx, |this, cx| this.open_reveal(link_id.clone(), true, cx));
+                    }
+                }),
+            );
+            if shareable {
+                let show_id = format!("settings-access-show-link-{}", link.id);
+                let link_id = link.id.clone();
+                actions = actions.child(
+                    xs_button(
+                        SharedString::from(show_id.clone()),
+                        Variant::Outline,
+                        true,
+                        cx,
+                    )
+                    .debug_selector(move || show_id.clone())
+                    .child("Show code")
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| this.open_reveal(link_id.clone(), false, cx));
+                    }),
+                );
+            }
+        }
+        if can_write {
+            let revoking = self.mutation_pending(MutationTarget::Pairing(link.id.clone()));
+            let revoke_id = format!("settings-access-revoke-link-{}", link.id);
+            let link_id = link.id.clone();
+            actions = actions.child(
+                xs_button(
+                    SharedString::from(revoke_id.clone()),
+                    Variant::DestructiveOutline,
+                    !revoking,
+                    cx,
+                )
+                .debug_selector(move || revoke_id.clone())
+                .child(if revoking { "Revoking…" } else { "Revoke" })
+                .on_click({
+                    let view = cx.entity();
+                    move |_, _, cx| {
+                        view.update(cx, |this, cx| this.revoke_pairing_link(link_id.clone(), cx));
+                    }
+                }),
+            );
+        }
+        let details = v_flex()
+            .flex_1()
+            .min_w_0()
             .gap_1()
             .child(
                 div().text_sm().font_weight(FontWeight::MEDIUM).child(
@@ -536,11 +1083,39 @@ impl AccessPanel {
                     .text_color(theme.muted_foreground)
                     .child(div().child(details))
                     .child(scopes),
+            );
+        let details = if created.is_some() {
+            details
+        } else {
+            details.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Create a new link to share from this client."),
+            )
+        };
+        v_flex()
+            .px_4()
+            .py_3()
+            .gap_1()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .justify_between()
+                    .gap_3()
+                    .child(details)
+                    .child(actions),
             )
             .into_any_element()
     }
 
-    fn client_row(&self, session: &ClientSession, cx: &mut Context<Self>) -> AnyElement {
+    fn client_row(
+        &self,
+        session: &ClientSession,
+        can_write: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Tokens::of(cx);
         let live = session.current || session.connected;
         let mut title = h_flex()
@@ -590,20 +1165,55 @@ impl AccessPanel {
             &session.scopes,
             cx,
         );
+        let mut actions = h_flex().gap_2().items_center();
+        if can_write && !session.current {
+            let revoking =
+                self.mutation_pending(MutationTarget::Client(session.session_id.clone()));
+            let revoke_id = format!("settings-access-revoke-client-{}", session.session_id);
+            let session_id = session.session_id.clone();
+            let label = settings_access::client_primary_label(session);
+            actions = actions.child(
+                xs_button(
+                    SharedString::from(revoke_id.clone()),
+                    Variant::DestructiveOutline,
+                    !revoking,
+                    cx,
+                )
+                .debug_selector(move || revoke_id.clone())
+                .child(if revoking { "Revoking…" } else { "Revoke" })
+                .on_click({
+                    let view = cx.entity();
+                    move |_, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.request_revoke_client(session_id.clone(), label.clone(), cx)
+                        });
+                    }
+                }),
+            );
+        }
         v_flex()
             .px_4()
             .py_3()
             .gap_1()
-            .child(title)
             .child(
                 h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .items_center()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(div().child(details.join(" · ")))
-                    .child(scopes),
+                    .w_full()
+                    .items_start()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        v_flex().flex_1().min_w_0().gap_1().child(title).child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .items_center()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(div().child(details.join(" · ")))
+                                .child(scopes),
+                        ),
+                    )
+                    .child(actions),
             )
             .into_any_element()
     }
@@ -620,6 +1230,31 @@ impl AccessPanel {
         }
         let theme = Tokens::of(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
+        let mut pairing_links = if can_read {
+            self.snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.pairing_links.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if !can_read || self.snapshot.is_none() {
+            for created in self.created.values() {
+                if pairing_links
+                    .iter()
+                    .any(|link| link.id == created.credential.id)
+                {
+                    continue;
+                }
+                pairing_links.push(PairingLink {
+                    id: created.credential.id.clone(),
+                    label: created.credential.label.clone(),
+                    scopes: created.scopes.clone(),
+                    created_at: String::new(),
+                    expires_at: created.credential.expires_at.clone(),
+                });
+            }
+        }
         if !can_read {
             rows.push(
                 note_row(
@@ -638,26 +1273,41 @@ impl AccessPanel {
                     .into_any_element(),
             );
         } else if let Some(snapshot) = &self.snapshot {
-            if snapshot.is_empty() {
+            if snapshot.is_empty() && pairing_links.is_empty() {
                 rows.push(
                     note_row("No pairing links or client sessions.", true, cx).into_any_element(),
-                );
-            } else {
-                rows.extend(
-                    snapshot
-                        .pairing_links
-                        .iter()
-                        .map(|link| self.pairing_link_row(link, cx)),
-                );
-                rows.extend(
-                    snapshot
-                        .client_sessions
-                        .iter()
-                        .map(|session| self.client_row(session, cx)),
                 );
             }
         } else {
             rows.push(note_row("Loading…", true, cx).into_any_element());
+        }
+        if !pairing_links.is_empty() || self.snapshot.is_some() {
+            rows.extend(
+                pairing_links
+                    .iter()
+                    .map(|link| self.pairing_link_row(link, can_write, cx)),
+            );
+        }
+        if let Some(snapshot) = &self.snapshot {
+            if can_read {
+                rows.extend(
+                    snapshot
+                        .client_sessions
+                        .iter()
+                        .map(|session| self.client_row(session, can_write, cx)),
+                );
+            }
+        }
+        if let Some(error) = &self.mutation_error {
+            rows.push(
+                div()
+                    .px_4()
+                    .py_3()
+                    .child(problem(error.clone(), cx))
+                    .into_any_element(),
+            );
+        } else if let Some(notice) = &self.mutation_notice {
+            rows.push(note_row(notice.clone(), true, cx).into_any_element());
         }
         let summary = self.snapshot.as_ref().filter(|_| can_read).map(|snapshot| {
             div()
@@ -666,11 +1316,65 @@ impl AccessPanel {
                 .child(snapshot.summary())
                 .into_any_element()
         });
+        let mut actions = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .justify_end()
+            .children(summary);
+        if can_write {
+            let creating = self.mutation_pending(MutationTarget::Create);
+            actions = actions.child(
+                xs_button(
+                    "settings-access-create-link",
+                    Variant::Primary,
+                    !creating,
+                    cx,
+                )
+                .debug_selector(|| "settings-access-create-link".to_owned())
+                .child(if creating {
+                    "Creating…"
+                } else {
+                    "Create link"
+                })
+                .on_click({
+                    let view = cx.entity();
+                    move |_, window, cx| {
+                        view.update(cx, |this, cx| this.open_create_dialog(window, cx));
+                    }
+                }),
+            );
+            let revoking = self.mutation_pending(MutationTarget::Others);
+            actions = actions.child(
+                xs_button(
+                    "settings-access-revoke-others",
+                    Variant::DestructiveOutline,
+                    self.can_revoke_others() && !revoking,
+                    cx,
+                )
+                .debug_selector(|| "settings-access-revoke-others".to_owned())
+                .child(if revoking {
+                    "Revoking…"
+                } else {
+                    "Revoke others"
+                })
+                .on_click({
+                    let view = cx.entity();
+                    move |_, _, cx| {
+                        view.update(cx, |this, cx| this.request_revoke_others(cx));
+                    }
+                }),
+            );
+        }
         Some(
-            section_with_action("Authorized clients", summary, group(rows, cx))
-                .id("settings-access-authorized")
-                .debug_selector(|| "settings-access-authorized".to_owned())
-                .into_any_element(),
+            section_with_action(
+                "Authorized clients",
+                Some(actions.into_any_element()),
+                group(rows, cx),
+            )
+            .id("settings-access-authorized")
+            .debug_selector(|| "settings-access-authorized".to_owned())
+            .into_any_element(),
         )
     }
 }
@@ -742,6 +1446,27 @@ mod tests {
         ]))
     }
 
+    fn full_permission() -> PermissionState {
+        PermissionState::Known(SessionGrants::from_permissions(
+            settings_access::SCOPE_OPTIONS
+                .iter()
+                .map(|(scope, _)| (*scope).to_owned())
+                .collect(),
+        ))
+    }
+
+    struct AccessHost {
+        panel: Entity<AccessPanel>,
+    }
+
+    impl Render for AccessHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let panel = self.panel.clone().into_any_element();
+            let overlay = self.panel.update(cx, |panel, cx| panel.overlay(window, cx));
+            div().size_full().child(panel).children(overlay)
+        }
+    }
+
     fn open_panel<'a>(
         cx: &'a mut gpui::TestAppContext,
         data: ScopeData,
@@ -754,15 +1479,19 @@ mod tests {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
         let mut scope = None;
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let mut panel = None;
+        let (_host, cx) = cx.add_window_view(|window, cx| {
             let bar = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(data, cx);
                 bar
             });
             scope = Some(bar.clone());
-            AccessPanel::new(actions, bar, window, cx)
+            let access = cx.new(|cx| AccessPanel::new(actions, bar, window, cx));
+            panel = Some(access.clone());
+            AccessHost { panel: access }
         });
+        let panel = panel.expect("access panel");
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         (panel, scope.expect("scope"), calls, cx)
     }
@@ -774,6 +1503,40 @@ mod tests {
             }
         }
         panic!("no RPC call");
+    }
+
+    fn next_mutation(calls: &async_channel::Receiver<Action>) -> (u64, AccessMutation) {
+        while let Ok(action) = calls.try_recv() {
+            if let Action::AccessMutation { token, mutation } = action {
+                return (token, mutation);
+            }
+        }
+        panic!("no access mutation");
+    }
+
+    fn has_mutation(calls: &async_channel::Receiver<Action>) -> bool {
+        let mut found = false;
+        while let Ok(action) = calls.try_recv() {
+            found |= matches!(action, Action::AccessMutation { .. });
+        }
+        found
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing debug bounds for {selector}"))
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
     }
 
     fn snapshot(label: &str) -> serde_json::Value {
@@ -991,6 +1754,356 @@ mod tests {
                 .and_then(|session| session.client.label.clone())
         });
         assert_eq!(label.as_deref(), Some("new"));
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn create_link_presets_payload_reveal_and_duplicate_clicks(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-create";
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let mut linked_environment = environment(linked, true, full_permission());
+        linked_environment.display_url = "https://fixture.example".to_owned();
+        let (panel, _scope, primary_calls, cx) = open_panel(
+            cx,
+            scope_data(vec![
+                environment("primary", true, full_permission()),
+                linked_environment,
+            ]),
+        );
+        let _ = next_call(&primary_calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment(linked.to_owned(), cx)
+            });
+        });
+        let (stream, _) = next_call(&linked_calls);
+        draw(cx);
+        click(cx, "settings-access-create-link");
+        draw(cx);
+        assert!(cx.update(|_, cx| panel.read(cx).create_dialog.is_some()));
+
+        let input = cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .create_dialog
+                .as_ref()
+                .expect("create dialog")
+                .label
+                .clone()
+        });
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                input.set_value("Fixture iPad".to_owned(), window, cx)
+            });
+        });
+        click(cx, "settings-access-preset-read-only");
+        assert!(cx.update(|_, cx| {
+            panel.read(cx).create_dialog.as_ref().is_some_and(|dialog| {
+                dialog.scopes
+                    == settings_access::READ_ONLY_SCOPES
+                        .iter()
+                        .map(|scope| (*scope).to_owned())
+                        .collect::<Vec<_>>()
+            })
+        }));
+        click(cx, "settings-access-scope-terminal:operate");
+        assert!(cx.update(|_, cx| {
+            panel.read(cx).create_dialog.as_ref().is_some_and(|dialog| {
+                dialog
+                    .scopes
+                    .iter()
+                    .any(|scope| scope == "terminal:operate")
+                    && dialog.scopes.iter().any(|scope| scope == "terminal:read")
+            })
+        }));
+        click(cx, "settings-access-scope-terminal:read");
+        assert!(cx.update(|_, cx| {
+            panel.read(cx).create_dialog.as_ref().is_some_and(|dialog| {
+                !dialog
+                    .scopes
+                    .iter()
+                    .any(|scope| scope == "terminal:operate")
+                    && !dialog.scopes.iter().any(|scope| scope == "terminal:read")
+            })
+        }));
+        click(cx, "settings-access-preset-standard");
+        assert!(cx.update(|_, cx| {
+            panel.read(cx).create_dialog.as_ref().is_some_and(|dialog| {
+                dialog.scopes
+                    == settings_access::STANDARD_CLIENT_SCOPES
+                        .iter()
+                        .map(|scope| (*scope).to_owned())
+                        .collect::<Vec<_>>()
+            })
+        }));
+        click(cx, "settings-access-preset-read-only");
+        click(cx, "settings-access-create-submit");
+
+        let (token, mutation) = next_mutation(&linked_calls);
+        assert_eq!(
+            mutation,
+            AccessMutation::CreatePairing {
+                label: Some("Fixture iPad".to_owned()),
+                scopes: settings_access::READ_ONLY_SCOPES
+                    .iter()
+                    .map(|scope| (*scope).to_owned())
+                    .collect(),
+            }
+        );
+        assert!(!has_mutation(&primary_calls));
+
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.create_pairing(cx)));
+        assert!(!has_mutation(&linked_calls), "duplicate create was sent");
+
+        let credential = PairingCredential {
+            id: "fixture-link".to_owned(),
+            credential: "FIXTURE-CODE".to_owned(),
+            label: Some("Fixture iPad".to_owned()),
+            expires_at: "2099-01-01T00:00:00.000Z".to_owned(),
+        };
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_access_mutation(
+                    token,
+                    Ok(AccessMutationResult::PairingCreated(credential)),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel.create_dialog.is_none()
+                && panel.created.contains_key("fixture-link")
+                && panel.reveal.as_ref().is_some_and(|reveal| {
+                    reveal.is_url
+                        && reveal.value == "https://fixture.example/pair#token=FIXTURE-CODE"
+                })
+        }));
+        click(cx, "settings-access-copy-link");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(
+            copied.as_deref(),
+            Some("https://fixture.example/pair#token=FIXTURE-CODE")
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.reveal = None;
+                cx.notify();
+            });
+        });
+        draw(cx);
+        click(cx, "settings-access-share-link-fixture-link");
+        assert!(cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .reveal
+                .as_ref()
+                .is_some_and(|reveal| reveal.is_url)
+        }));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    stream,
+                    crate::status::CallEvent::Progress(json!({
+                        "type": "pairingLinkRemoved", "payload": {"id": "fixture-link"}
+                    })),
+                    cx,
+                );
+                assert!(panel.reveal.is_none());
+                assert!(!panel.created.contains_key("fixture-link"));
+            });
+        });
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn pairing_and_client_revocation_use_the_selected_environment(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-revoke";
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let (panel, _scope, primary_calls, cx) = open_panel(
+            cx,
+            scope_data(vec![
+                environment("primary", true, full_permission()),
+                environment(linked, true, full_permission()),
+            ]),
+        );
+        let _ = next_call(&primary_calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment(linked.to_owned(), cx)
+            });
+        });
+        let (token, _) = next_call(&linked_calls);
+        let mut event = snapshot("This Mac");
+        event["payload"]["pairingLinks"] = json!([{
+            "id": "fixture-link",
+            "label": "Fixture link",
+            "scopes": ["access:read"],
+            "createdAt": "2026-01-01T00:00:00.000Z",
+            "expiresAt": "2099-01-01T00:00:00.000Z",
+        }]);
+        event["payload"]["clientSessions"]
+            .as_array_mut()
+            .expect("sessions")
+            .push(json!({
+                "sessionId": "other-session",
+                "subject": "other",
+                "scopes": ["access:read"],
+                "permissions": ["access:read"],
+                "method": "bearer-access-token",
+                "client": {"deviceType": "mobile", "label": "Fixture phone"},
+                "issuedAt": "2026-01-01T00:00:00.000Z",
+                "expiresAt": "2099-01-01T00:00:00.000Z",
+                "lastConnectedAt": null,
+                "connected": true,
+                "current": false
+            }));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, crate::status::CallEvent::Progress(event), cx);
+            });
+        });
+        draw(cx);
+        click(cx, "settings-access-revoke-link-fixture-link");
+        let (_, mutation) = next_mutation(&linked_calls);
+        assert_eq!(
+            mutation,
+            AccessMutation::RevokePairingLink {
+                id: "fixture-link".to_owned()
+            }
+        );
+        assert!(!has_mutation(&primary_calls));
+
+        click(cx, "settings-access-revoke-client-other-session");
+        assert!(cx.update(|_, cx| {
+            matches!(
+                panel.read(cx).confirm,
+                Some(AccessConfirm::RevokeClient { .. })
+            )
+        }));
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.confirm_current(cx)));
+        let (_, mutation) = next_mutation(&linked_calls);
+        assert_eq!(
+            mutation,
+            AccessMutation::RevokeClient {
+                session_id: "other-session".to_owned()
+            }
+        );
+
+        click(cx, "settings-access-revoke-others");
+        assert!(cx.update(|_, cx| {
+            matches!(panel.read(cx).confirm, Some(AccessConfirm::RevokeOthers))
+        }));
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.confirm_current(cx)));
+        let (_, mutation) = next_mutation(&linked_calls);
+        assert_eq!(mutation, AccessMutation::RevokeOtherClients);
+        assert!(!has_mutation(&primary_calls));
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn scope_loss_discards_pending_and_cached_pairing_credentials(cx: &mut gpui::TestAppContext) {
+        let (panel, scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, full_permission())]),
+        );
+        let _ = next_call(&calls);
+        draw(cx);
+        click(cx, "settings-access-create-link");
+        draw(cx);
+        click(cx, "settings-access-create-submit");
+        let (token, _) = next_mutation(&calls);
+        let credential = PairingCredential {
+            id: "fixture-link".to_owned(),
+            credential: "FIXTURE-CODE".to_owned(),
+            label: None,
+            expires_at: "2099-01-01T00:00:00.000Z".to_owned(),
+        };
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_access_mutation(
+                    token,
+                    Ok(AccessMutationResult::PairingCreated(credential.clone())),
+                    cx,
+                );
+            });
+        });
+        assert!(cx.update(|_, cx| panel.read(cx).created.contains_key("fixture-link")));
+
+        let reduced = PermissionState::Known(SessionGrants::from_permissions(vec![
+            ScopeRequirement::AccessRead.as_str().to_owned(),
+            ScopeRequirement::AccessWrite.as_str().to_owned(),
+        ]));
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_data(scope_data(vec![environment("primary", true, reduced)]), cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel.created.is_empty() && panel.reveal.is_none() && panel.pending_mutations.is_empty()
+        }));
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_access_mutation(
+                    token,
+                    Ok(AccessMutationResult::PairingCreated(credential)),
+                    cx,
+                );
+            });
+        });
+        assert!(cx.update(|_, cx| panel.read(cx).created.is_empty()));
+    }
+
+    #[gpui::test]
+    fn stale_mutation_reply_after_environment_switch_is_ignored(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-stale-mutation";
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let (panel, _scope, primary_calls, cx) = open_panel(
+            cx,
+            scope_data(vec![
+                environment("primary", true, full_permission()),
+                environment(linked, true, full_permission()),
+            ]),
+        );
+        let _ = next_call(&primary_calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment(linked.to_owned(), cx)
+            });
+        });
+        let _ = next_call(&linked_calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.start_mutation(AccessMutation::RevokeOtherClients, cx);
+            });
+        });
+        let (token, _) = next_mutation(&linked_calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment("primary".to_owned(), cx);
+            });
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_access_mutation(
+                    token,
+                    Ok(AccessMutationResult::OtherClientsRevoked(2)),
+                    cx,
+                );
+            });
+        });
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel.mutation_notice.is_none() && panel.pending_mutations.is_empty()
+        }));
+        assert!(!has_mutation(&primary_calls));
         crate::environments::set_sender_for_test(linked, None);
     }
 }

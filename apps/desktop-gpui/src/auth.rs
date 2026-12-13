@@ -152,6 +152,30 @@ impl ConnectionAuth {
             Self::Dpop(session) => crate::auth_dpop::get(client, http_base, session, path).await,
         }
     }
+
+    /// An authenticated JSON POST on the environment, used by the scoped auth-access API.
+    pub async fn post_json(
+        &self,
+        client: &reqwest::Client,
+        http_base: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<reqwest::Response, AuthError> {
+        match self {
+            Self::Bearer(token) => {
+                let mut request = client
+                    .post(format!("{}{path}", http_base.trim_end_matches('/')))
+                    .bearer_auth(token);
+                if let Some(body) = body {
+                    request = request.json(body);
+                }
+                request.send().await.map_err(AuthError::from)
+            }
+            Self::Dpop(session) => {
+                crate::auth_dpop::post(client, http_base, session, path, body).await
+            }
+        }
+    }
 }
 
 /// The token from what a user pastes: a bare token, or the `/pair#token=...` link `t3` prints.
