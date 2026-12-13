@@ -622,7 +622,11 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     affected.includes(app),
   );
   const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
-  const typecheckWorkers = Math.min(concurrency, affected.length);
+  const typecheckPackages = packages
+    .filter((pkg) => pkg.hasTypecheck && affected.includes(pkg.name))
+    .map((pkg) => pkg.name)
+    .sort();
+  const typecheckWorkers = Math.min(concurrency, typecheckPackages.length);
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
 
   const steps: Array<Step<never>> = [
@@ -641,18 +645,18 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       ? [command("rpc schema", ["run", "--filter", "@t3tools/contracts", "generate", "--check"])]
       : []),
     ...(runI18n ? [command("i18n", ["run", "i18n:check"])] : []),
-    ...(affected.length > 0
+    ...(typecheckPackages.length > 0
       ? [
           {
             // `effect-tsgo tsrs --noEmit` writes nothing another package reads, so dependency order
             // only made dependents wait: --parallel cut a contracts change from 13 s to 9 s.
-            ...command(`typecheck (${affected.length} packages)`, [
+            ...command(`typecheck (${typecheckPackages.length} packages)`, [
               "run",
               "--cache",
               "--parallel",
               "--concurrency-limit",
               String(typecheckWorkers),
-              ...filters(affected),
+              ...filters(typecheckPackages),
               "typecheck",
             ]),
             weight: typecheckWorkers,

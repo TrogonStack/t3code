@@ -155,7 +155,12 @@ function launcherFixture() {
   write(".gitignore", "node_modules/\nrecords/\n");
   write("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
   write("package.json", JSON.stringify({ type: "module" }));
-  write("packages/example/package.json", JSON.stringify({ name: "example" }));
+  write(
+    "packages/example/package.json",
+    JSON.stringify({ name: "example", scripts: { typecheck: "tsc --noEmit" } }),
+  );
+  write("packages/native/package.json", JSON.stringify({ name: "native" }));
+  write("packages/native/src/main.rs", "fn main() {}\n");
   write("packages/web/package.json", JSON.stringify({ name: "@t3tools/web" }));
   const source = "packages/example/space & (draft) %PATH% ! 研究.ts";
   write(source, "export const value = 1;\n");
@@ -281,6 +286,15 @@ it("checks changed source paths through the Windows launcher", () => {
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
   expect(result.stdout).toContain("fixture stdout: lint");
   expect(result.stdout).toContain("fixture stderr: lint");
+});
+
+it("skips the TypeScript task for a Rust-only changed package", () => {
+  using project = launcherFixture();
+  project.write("packages/native/src/main.rs", 'fn main() { println!("native"); }\n');
+
+  const result = project.run();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(project.calls().some(({ args }) => args.includes("typecheck"))).toBe(false);
 });
 
 it.each(["lint"])("reports a failing %s step with its output", (step) => {
