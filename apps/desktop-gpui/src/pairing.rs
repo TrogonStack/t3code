@@ -94,9 +94,15 @@ pub async fn run(
         match next_step(saved, pairing_token.clone()) {
             Step::UseSaved(saved) => {
                 let credential = Credential::Bearer(saved.token);
-                let ended =
-                    connection::run(&attach.http_base, &credential, environment, actions, status)
-                        .await;
+                let ended = connection::run(
+                    &attach.http_base,
+                    &credential,
+                    environment,
+                    None,
+                    actions,
+                    status,
+                )
+                .await;
                 match ended {
                     Ended::SessionRejected => {
                         if let Err(message) = forget(&store, &id).await {
@@ -104,6 +110,7 @@ pub async fn run(
                         }
                         rejected = true;
                     }
+                    Ended::RouteUnavailable => {}
                 }
             }
             Step::Pair(token) => {

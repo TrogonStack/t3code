@@ -56,6 +56,7 @@ use components::{
     ghost_button, group, reset_button, row, section, select_menu, select_menu_checked, switch,
 };
 use confirm_dialog::{ConfirmSpec, confirm_dialog};
+pub(crate) use connections_panel::owns as owns_connections_call;
 use connections_panel::{ConnectionsEvent, ConnectionsPanel};
 use devices_panel::DevicesPanel;
 use diagnostics_panel::DiagnosticsPanel;
@@ -792,6 +793,16 @@ impl SettingsDialog {
         cx: &mut Context<Self>,
     ) {
         self.maintenance
+            .update(cx, |panel, cx| panel.on_call(token, event, cx));
+    }
+
+    pub fn on_connections_call(
+        &mut self,
+        token: u64,
+        event: crate::status::CallEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.connections
             .update(cx, |panel, cx| panel.on_call(token, event, cx));
     }
 

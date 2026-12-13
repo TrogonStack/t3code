@@ -3,6 +3,7 @@
 //! `snapshot()` and wakes on `subscribe()`.
 
 use crate::connection_diagnosis::{Failure, Via};
+use crate::permissions::PermissionState;
 use crate::projects::MachineKind;
 use std::sync::{Mutex, OnceLock};
 use tokio::sync::watch;
@@ -25,7 +26,14 @@ pub struct EnvState {
     pub label: String,
     /// The http base this app reaches it at (`displayUrl`).
     pub url: String,
+    /// The resolved icon: the server's `environmentIcon` setting, else the detected machine.
     pub machine: MachineKind,
+    /// `platform.machine` from the environment descriptor, when it reports one.
+    pub detected_machine: Option<MachineKind>,
+    /// The descriptor's `capabilities.environmentName`.
+    pub environment_name: bool,
+    /// The descriptor's `capabilities.environmentIcon`.
+    pub environment_icon: bool,
     pub phase: Phase,
     pub failure: Option<Failure>,
     pub attempt: u32,
@@ -39,6 +47,10 @@ pub struct EnvState {
     /// The T3 Connect endpoint's http base, when it lists this environment.
     pub relay_url: Option<String>,
     pub server_version: Option<String>,
+    /// The live session's effective permissions; `Unknown` until it answers.
+    pub permission: PermissionState,
+    /// The socket lifetime `permission` belongs to.
+    pub permission_generation: u64,
 }
 
 impl EnvState {
@@ -48,6 +60,9 @@ impl EnvState {
             label,
             url: String::new(),
             machine: MachineKind::Server,
+            detected_machine: None,
+            environment_name: false,
+            environment_icon: false,
             phase: Phase::Connecting,
             failure: None,
             attempt: 0,
@@ -57,6 +72,8 @@ impl EnvState {
             relay_listed: false,
             relay_url: None,
             server_version: None,
+            permission: PermissionState::Unknown,
+            permission_generation: 0,
         }
     }
 }

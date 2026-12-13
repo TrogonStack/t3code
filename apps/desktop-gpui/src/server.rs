@@ -180,6 +180,10 @@ struct Platform {
 struct Capabilities {
     #[serde(rename = "projectOrganization", default)]
     project_organization: bool,
+    #[serde(rename = "environmentName", default)]
+    environment_name: bool,
+    #[serde(rename = "environmentIcon", default)]
+    environment_icon: bool,
 }
 
 /// One attempt at the environment descriptor.
@@ -200,14 +204,18 @@ pub async fn fetch_environment(
         .json()
         .await
         .map_err(|error| error.without_url().to_string())?;
+    let detected_machine = descriptor
+        .platform
+        .machine
+        .as_deref()
+        .map(MachineKind::parse);
     Ok(Environment {
         id: descriptor.environment_id,
         label: descriptor.label,
-        machine: descriptor
-            .platform
-            .machine
-            .as_deref()
-            .map_or(MachineKind::Server, MachineKind::parse),
+        machine: detected_machine.unwrap_or(MachineKind::Server),
+        detected_machine,
+        environment_name: descriptor.capabilities.environment_name,
+        environment_icon: descriptor.capabilities.environment_icon,
         project_organization: descriptor.capabilities.project_organization,
     })
 }
@@ -270,6 +278,7 @@ async fn session(
                 &config.http_base(),
                 &credential,
                 &environment,
+                None,
                 actions,
                 status,
             )

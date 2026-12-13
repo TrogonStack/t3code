@@ -61,6 +61,18 @@ impl MachineKind {
             _ => Self::Server,
         }
     }
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::Cloud => "cloud",
+            Self::Linux => "linux",
+            Self::Desktop => "desktop",
+            Self::Laptop => "laptop",
+            Self::MacMini => "mac-mini",
+            Self::MacStudio => "mac-studio",
+        }
+    }
 }
 
 /// Another environment that also has this project.

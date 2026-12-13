@@ -3,7 +3,7 @@
 //! EnvironmentRoutesList.tsx, packages/client-runtime `connection/routes.ts`).
 
 use crate::connection_diagnosis::Via;
-use crate::environment_prefs::Sharing;
+use crate::environment_prefs::{Prefs, Sharing};
 use crate::environment_state::{EnvState, Phase};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -129,6 +129,8 @@ pub fn display_url(url: &str) -> Option<String> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RouteRow {
+    /// Stable id in the saved route order.
+    pub id: &'static str,
     pub label: String,
     pub address: String,
     pub in_use: bool,
@@ -137,9 +139,14 @@ pub struct RouteRow {
 
 /// The routes this app can reach an environment by: its saved pairing first, then T3 Connect.
 pub fn routes(state: &EnvState) -> Vec<RouteRow> {
+    routes_with_prefs(state, &crate::environment_prefs::load())
+}
+
+/// The routes in the user's saved order, without the ones they removed.
+pub fn routes_with_prefs(state: &EnvState, prefs: &Prefs) -> Vec<RouteRow> {
     let connected = state.phase == Phase::Connected;
     let mut rows = Vec::new();
-    if state.saved && !state.url.is_empty() {
+    if state.saved && !state.url.is_empty() && prefs.route_visible(&state.id, "direct") {
         // `state.url` follows the live route, so a relay session would name the relay base.
         let direct =
             if state.via == Some(Via::Relay) && state.relay_url.as_deref() == Some(&state.url) {
@@ -150,6 +157,7 @@ pub fn routes(state: &EnvState) -> Vec<RouteRow> {
         if let Some(url) = direct {
             let kind = host_of(&url).map_or(RouteKind::Public, |host| classify_host(&host));
             rows.push(RouteRow {
+                id: "direct",
                 label: route_label(kind, &url),
                 address: url,
                 in_use: connected && state.via == Some(Via::Direct),
@@ -157,15 +165,28 @@ pub fn routes(state: &EnvState) -> Vec<RouteRow> {
             });
         }
     }
-    if let Some(url) = &state.relay_url {
+    if let Some(url) = &state.relay_url
+        && prefs.route_visible(&state.id, "relay")
+    {
         rows.push(RouteRow {
+            id: "relay",
             label: "T3 Connect".into(),
             address: url.clone(),
             in_use: connected && state.via == Some(Via::Relay),
             relay: true,
         });
     }
-    rows
+    let order = prefs.route_order(&state.id);
+    let mut ordered: Vec<RouteRow> = order
+        .iter()
+        .filter_map(|id| rows.iter().find(|row| row.id == id).cloned())
+        .collect();
+    for row in rows {
+        if !ordered.iter().any(|existing| existing.id == row.id) {
+            ordered.push(row);
+        }
+    }
+    ordered
 }
 
 pub fn routes_button_label(count: usize) -> String {
