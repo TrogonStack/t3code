@@ -13,16 +13,70 @@ use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
 use crate::settings_devices::{
-    self as devices, AddKind, DeviceConfig, DeviceState, Key, Row, Source, StatusAction, Tone, Tool,
+    self as devices, AddKind, DeviceConfig, DeviceState, Key, Row, SimlockHost, Source,
+    StatusAction, Tone, Tool,
 };
 use crate::settings_labs::{Scope, resolve};
 use crate::status::CallEvent;
 use editors::Editor;
 use gpui::{ElementId, Subscription};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 use widgets::{Variant, button, icon_button, menu_item, spinner, warning, xs_button};
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PlatformHover {
+    open: bool,
+    trigger: bool,
+    content: bool,
+    epoch: u64,
+}
+
+/// Opens a platform popover on hover and closes it once the pointer has left both the trigger and
+/// the popup. The epoch drops a pending close when the pointer comes back.
+fn platform_hover(
+    state: &Entity<PlatformHover>,
+    entered: bool,
+    trigger: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let epoch = state.update(cx, |state, _| {
+        state.epoch += 1;
+        if trigger {
+            state.trigger = entered;
+        } else {
+            state.content = entered;
+        }
+        if entered {
+            state.open = true;
+        }
+        state.epoch
+    });
+    window.refresh();
+    if entered {
+        return;
+    }
+    let state = state.clone();
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            cx.update(|window, cx| {
+                state.update(cx, |state, _| {
+                    if state.epoch == epoch && !state.trigger && !state.content {
+                        state.open = false;
+                    }
+                });
+                window.refresh();
+            })
+            .ok();
+        })
+        .detach();
+}
 
 /// A switch write in flight.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,9 +115,26 @@ enum Pending {
     Account {
         seq: u64,
     },
+    EnvironmentConfig {
+        environment: String,
+    },
+    SimlockIdentity {
+        environment: String,
+        generation: u64,
+    },
+    SimlockSave {
+        environment: String,
+        hosts: Vec<SimlockHost>,
+    },
     Secret {
         field: Entity<super::secret_field::SecretField>,
     },
+}
+
+struct SimlockSaveBatch {
+    remaining: usize,
+    failures: Vec<String>,
+    title: &'static str,
 }
 
 /// A failure or a test result, shown under the sources card in place of the web's toast.
@@ -90,6 +161,13 @@ pub struct DevicesPanel {
     row_menu: Option<String>,
     editor: Option<Editor>,
     secret_sources: Vec<crate::secret_source::SecretSource>,
+    retrying: Option<String>,
+    retry_token: Option<u64>,
+    environment_configs: HashMap<String, DeviceConfig>,
+    config_attempted: HashSet<String>,
+    simlock_save: Option<SimlockSaveBatch>,
+    #[cfg(test)]
+    test_senders: HashMap<String, ActionSender>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -128,6 +206,13 @@ impl DevicesPanel {
             add_menu: false,
             row_menu: None,
             editor: None,
+            retrying: None,
+            retry_token: None,
+            environment_configs: HashMap::new(),
+            config_attempted: HashSet::new(),
+            simlock_save: None,
+            #[cfg(test)]
+            test_senders: HashMap::new(),
             _subscriptions: vec![observed],
         }
     }
@@ -159,6 +244,8 @@ impl DevicesPanel {
             self.config = config;
             changed = true;
         }
+        self.environment_configs
+            .insert("primary".to_owned(), self.config.clone());
         if changed {
             cx.notify();
         }
@@ -171,6 +258,11 @@ impl DevicesPanel {
         self.editor = None;
         self.notice = None;
         self.update_error = None;
+        self.retrying = None;
+        self.retry_token = None;
+        self.environment_configs
+            .retain(|environment, _| environment == "primary");
+        self.config_attempted.clear();
         self.list(json!({}), None, cx);
         cx.notify();
     }
@@ -197,7 +289,18 @@ impl DevicesPanel {
         closed
     }
 
-    fn send(&mut self, call: Call, payload: Value, pending: Pending) -> bool {
+    fn action_sender(&self, environment: &str) -> Option<ActionSender> {
+        if environment == "primary" {
+            return Some(self.actions.clone());
+        }
+        #[cfg(test)]
+        if let Some(sender) = self.test_senders.get(environment) {
+            return Some(sender.clone());
+        }
+        crate::environments::sender(environment)
+    }
+
+    fn send_to(&mut self, environment: &str, call: Call, payload: Value, pending: Pending) -> bool {
         let token = self.next_token;
         self.next_token += 1;
         let action = Action::Call {
@@ -205,16 +308,143 @@ impl DevicesPanel {
             call,
             payload,
         };
-        if self.actions.try_send(action).is_err() {
+        let Some(sender) = self.action_sender(environment) else {
+            return false;
+        };
+        if sender.try_send(action).is_err() {
             return false;
         }
         self.pending.insert(token, pending);
         true
     }
 
+    fn send(&mut self, call: Call, payload: Value, pending: Pending) -> bool {
+        self.send_to("primary", call, payload, pending)
+    }
+
     fn list(&mut self, payload: Value, versions: Option<Versions>, cx: &mut Context<Self>) {
         if self.send(Call::DeviceList, payload, Pending::List { versions }) {
             self.versions = versions;
+        }
+        cx.notify();
+    }
+
+    fn retry_host(&mut self, host: String, cx: &mut Context<Self>) {
+        let token = self.next_token;
+        if !self.send(
+            Call::DeviceList,
+            json!({ "retryHostId": host }),
+            Pending::List { versions: None },
+        ) {
+            self.retrying = None;
+            self.retry_token = None;
+        } else {
+            self.retrying = Some(host);
+            self.retry_token = Some(token);
+        }
+        cx.notify();
+    }
+
+    /// The Simlock host lists of every environment whose config is loaded. The attached
+    /// environment is always available; linked ones arrive through `server.getConfig`.
+    fn simlock_environments(&mut self, cx: &mut Context<Self>) -> Vec<devices::SimlockEnvironment> {
+        self.refresh_simlock_configs(cx);
+        self.loaded_simlock_environments(cx)
+    }
+
+    fn loaded_simlock_environments(&self, cx: &App) -> Vec<devices::SimlockEnvironment> {
+        let data = self.scope.read(cx).data().clone();
+        let mut environments = Vec::new();
+        for environment in &data.environments {
+            let Some(config) = self.environment_configs.get(&environment.id) else {
+                continue;
+            };
+            environments.push(devices::SimlockEnvironment {
+                id: environment.id.clone(),
+                label: environment.label.clone(),
+                hosts: config.simlock_device_hosts.clone(),
+            });
+        }
+        if environments.is_empty() {
+            environments.push(devices::SimlockEnvironment {
+                id: "primary".to_owned(),
+                label: self
+                    .scope
+                    .read(cx)
+                    .data()
+                    .environments
+                    .first()
+                    .map_or_else(|| "Environment".to_owned(), |env| env.label.clone()),
+                hosts: self.config.simlock_device_hosts.clone(),
+            });
+        }
+        environments
+    }
+
+    /// Reads linked environments' configs so a shared Simlock host keeps each environment's own
+    /// token. Only connected environments that grant read access are asked.
+    fn refresh_simlock_configs(&mut self, cx: &mut Context<Self>) {
+        let data = self.scope.read(cx).data().clone();
+        for environment in &data.environments {
+            if environment.id == "primary"
+                || !environment.connected
+                || !environment
+                    .permission
+                    .grants(crate::permissions::ScopeRequirement::OrchestrationRead)
+                || self.environment_configs.contains_key(&environment.id)
+                || self.config_attempted.contains(&environment.id)
+            {
+                continue;
+            }
+            let Some(sender) = self.action_sender(&environment.id) else {
+                continue;
+            };
+            let token = self.next_token;
+            self.next_token += 1;
+            let action = Action::Call {
+                token,
+                call: Call::GetConfig,
+                payload: json!({}),
+            };
+            if sender.try_send(action).is_ok() {
+                self.config_attempted.insert(environment.id.clone());
+                self.pending.insert(
+                    token,
+                    Pending::EnvironmentConfig {
+                        environment: environment.id.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    fn send_identity_requests(
+        &mut self,
+        requests: Vec<editors::IdentityRequest>,
+        cx: &mut Context<Self>,
+    ) {
+        for request in requests {
+            let editors::IdentityRequest {
+                environment,
+                generation,
+                payload,
+            } = request;
+            let sent = self.send_to(
+                &environment,
+                Call::DeviceSimlockIdentity,
+                payload,
+                Pending::SimlockIdentity {
+                    environment: environment.clone(),
+                    generation,
+                },
+            );
+            if !sent && let Some(editor) = &mut self.editor {
+                editor.finish_identity(
+                    &environment,
+                    generation,
+                    CallEvent::Failed("The environment is not connected.".to_owned()),
+                );
+            }
         }
         cx.notify();
     }
@@ -442,6 +672,10 @@ impl DevicesPanel {
                 );
             }
             (Pending::List { versions }, event) => {
+                if self.retry_token == Some(token) {
+                    self.retrying = None;
+                    self.retry_token = None;
+                }
                 if self.versions == versions {
                     self.versions = None;
                 }
@@ -498,6 +732,55 @@ impl DevicesPanel {
                     editor.finish_account(event);
                 }
             }
+            (Pending::EnvironmentConfig { environment }, event) => match event {
+                CallEvent::Done(value) => {
+                    let config = DeviceConfig::from_settings(&value["settings"]);
+                    self.environment_configs.insert(environment.clone(), config);
+                    let environments = self.loaded_simlock_environments(cx);
+                    if let Some(editor) = &mut self.editor {
+                        editor.set_simlock_environments_data(&environments);
+                    }
+                }
+                CallEvent::Failed(_) => {
+                    self.config_attempted.remove(&environment);
+                }
+                CallEvent::Progress(_) => {}
+            },
+            (
+                Pending::SimlockIdentity {
+                    environment,
+                    generation,
+                },
+                event,
+            ) => {
+                if let Some(editor) = &mut self.editor {
+                    editor.finish_identity(&environment, generation, event);
+                }
+            }
+            (Pending::SimlockSave { environment, hosts }, event) => {
+                let failure = match event {
+                    CallEvent::Done(settings) => {
+                        let mut hosts = settings
+                            .get("simlockDeviceHosts")
+                            .and_then(|value| serde_json::from_value(value.clone()).ok())
+                            .unwrap_or(hosts);
+                        for host in &mut hosts {
+                            host.redact_literal();
+                        }
+                        if environment == "primary" {
+                            self.config.simlock_device_hosts = hosts.clone();
+                        }
+                        self.environment_configs
+                            .entry(environment.clone())
+                            .or_default()
+                            .simlock_device_hosts = hosts;
+                        None
+                    }
+                    CallEvent::Failed(message) => Some(message),
+                    CallEvent::Progress(_) => return,
+                };
+                self.settle_simlock_save(&environment, failure, cx);
+            }
             _ => {}
         }
         cx.notify();
@@ -512,10 +795,16 @@ impl DevicesPanel {
     ) {
         self.add_menu = false;
         self.row_menu = None;
+        let simlock_environments = if kind == AddKind::Simlock {
+            self.simlock_environments(cx)
+        } else {
+            Vec::new()
+        };
         let editor = Editor::open(
             kind,
             existing,
             &self.config,
+            &simlock_environments,
             &self.secret_sources,
             window,
             cx,
@@ -524,6 +813,9 @@ impl DevicesPanel {
         self.editor = Some(editor);
         if account {
             self.check_account(cx);
+        }
+        if kind == AddKind::Simlock {
+            self.simlock_identity_changed(cx);
         }
         cx.notify();
     }
@@ -540,6 +832,11 @@ impl DevicesPanel {
             Ok(save) => {
                 editor.saving = true;
                 editor.error = None;
+                if let Some(patches) = save.simlock_patches().map(|patches| patches.to_vec()) {
+                    self.save_simlock(patches, save.title, cx);
+                    cx.notify();
+                    return;
+                }
                 let previous = self.config.clone();
                 save.apply(&mut self.config);
                 let payload = save.patch();
@@ -561,8 +858,110 @@ impl DevicesPanel {
         cx.notify();
     }
 
+    /// Writes the shared Simlock fields to every loaded environment with that environment's own
+    /// token. Successful environments stay saved when another one fails.
+    fn save_simlock(
+        &mut self,
+        patches: Vec<(String, Vec<SimlockHost>)>,
+        title: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if patches.is_empty() {
+            if let Some(editor) = &mut self.editor {
+                editor.saving = false;
+            }
+            return;
+        }
+        self.simlock_save = Some(SimlockSaveBatch {
+            remaining: patches.len(),
+            failures: Vec::new(),
+            title,
+        });
+        for (environment, mut hosts) in patches {
+            let payload = devices::hosts_patch("simlockDeviceHosts", &hosts);
+            for host in &mut hosts {
+                host.redact_literal();
+            }
+            if !self.send_to(
+                &environment,
+                Call::UpdateSettings,
+                payload,
+                Pending::SimlockSave {
+                    environment: environment.clone(),
+                    hosts,
+                },
+            ) {
+                self.settle_simlock_save(
+                    &environment,
+                    Some("The environment is not connected.".to_owned()),
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn settle_simlock_save(
+        &mut self,
+        environment: &str,
+        failure: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(batch) = &mut self.simlock_save else {
+            return;
+        };
+        if let Some(message) = failure {
+            let label = self
+                .scope
+                .read(cx)
+                .data()
+                .environments
+                .iter()
+                .find(|candidate| candidate.id == environment)
+                .map(|candidate| candidate.label.clone())
+                .unwrap_or_else(|| environment.to_owned());
+            batch.failures.push(format!("{label}: {message}"));
+        }
+        batch.remaining = batch.remaining.saturating_sub(1);
+        if batch.remaining > 0 {
+            return;
+        }
+        let batch = self.simlock_save.take().expect("batch checked above");
+        if batch.failures.is_empty() {
+            self.editor = None;
+            self.list(json!({}), None, cx);
+        } else {
+            if let Some(editor) = &mut self.editor {
+                editor.saving = false;
+                editor.error = Some(batch.failures.join("\n"));
+            }
+            self.notify_failure(batch.title, batch.failures.join("\n"));
+        }
+        cx.notify();
+    }
+
     fn remove(&mut self, row: &Row, cx: &mut Context<Self>) {
         self.row_menu = None;
+        if let Source::Simlock(host) = &row.source {
+            let patches: Vec<(String, Vec<SimlockHost>)> = self
+                .loaded_simlock_environments(cx)
+                .into_iter()
+                .filter(|environment| {
+                    environment
+                        .hosts
+                        .iter()
+                        .any(|candidate| candidate.id == host.id)
+                })
+                .map(|environment| {
+                    (
+                        environment.id.clone(),
+                        devices::update_simlock_hosts(&environment.hosts, host, true),
+                    )
+                })
+                .collect();
+            self.save_simlock(patches, "Simlock host not removed everywhere", cx);
+            cx.notify();
+            return;
+        }
         let Some(save) = editors::removal(&row.source, &self.config) else {
             return;
         };
@@ -636,6 +1035,30 @@ impl DevicesPanel {
         let payload = editor.start_account(cx);
         let seq = editor.seq;
         self.send(Call::DeviceEasAccount, payload, Pending::Account { seq });
+        cx.notify();
+    }
+
+    fn simlock_token_event(
+        &mut self,
+        environment: &str,
+        field: &Entity<super::secret_field::SecretField>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        editor.refresh_simlock_token(environment, field, cx);
+        let requests = editor.sync_identity(cx);
+        self.send_identity_requests(requests, cx);
+        cx.notify();
+    }
+
+    fn simlock_identity_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let requests = editor.sync_identity(cx);
+        self.send_identity_requests(requests, cx);
         cx.notify();
     }
 
@@ -923,11 +1346,16 @@ impl DevicesPanel {
             .clone()
             .unwrap_or_else(|| "Not set up on this machine.".to_owned());
         let id = |part| SharedString::from(format!("settings-device-{part}-{row_key}-{name}"));
-        let open = window.use_keyed_state(ElementId::from(id("platform-open")), cx, |_, _| false);
-        let opened = *open.read(cx);
-        let toggled = open.clone();
+        let content_id = ElementId::from(id("platform-content"));
+        let hover = window.use_keyed_state(ElementId::from(id("platform-hover")), cx, |_, _| {
+            PlatformHover::default()
+        });
+        let opened = hover.read(cx).open;
+        let toggled = hover.clone();
+        let trigger_hover = hover.clone();
         let trigger = div()
             .id(id("platform-trigger"))
+            .debug_selector(|| format!("platform-trigger-{row_key}-{name}"))
             .size(px(24.))
             .flex()
             .flex_shrink_0()
@@ -937,14 +1365,28 @@ impl DevicesPanel {
             .cursor_pointer()
             .text_color(text_color)
             .hover(move |style| style.bg(theme.accent))
+            .on_hover(move |entered, window, cx| {
+                platform_hover(&trigger_hover, *entered, true, window, cx)
+            })
             .child(Icon::new(icon).size(px(16.)));
+        let content_hover = hover.clone();
+        let popover_debug = format!("platform-popover-{row_key}-{name}");
         Popover::new(ElementId::from(id("platform-popover")))
             .anchor(Anchor::TopRight)
             .offset(px(4.))
             .open(opened)
             .p_0()
             .appearance(false)
-            .on_open_change(move |next, _, cx| toggled.update(cx, |open, _| *open = *next))
+            .on_open_change(move |next, _, cx| {
+                toggled.update(cx, |state, _| {
+                    state.open = *next;
+                    state.epoch += 1;
+                    if !next {
+                        state.trigger = false;
+                        state.content = false;
+                    }
+                })
+            })
             .trigger(PopTrigger::new(trigger))
             .content(move |_, _, cx| {
                 let theme = Tokens::of(cx);
@@ -968,7 +1410,12 @@ impl DevicesPanel {
                             .child(reason.clone()),
                     );
                 }
-                body
+                let hover = content_hover.clone();
+                body.id(content_id.clone())
+                    .on_hover(move |entered, window, cx| {
+                        platform_hover(&hover, *entered, false, window, cx)
+                    })
+                    .debug_selector(|| popover_debug.clone())
             })
             .into_any_element()
     }
@@ -1103,10 +1550,12 @@ impl DevicesPanel {
         index: usize,
         row: &Row,
         locked: bool,
+        several: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Tokens::of(cx);
+        let row_key = row.key.clone();
         let warn = warning(&theme);
         let (foreground, muted, destructive, border) = (
             theme.foreground,
@@ -1150,16 +1599,19 @@ impl DevicesPanel {
                 line = line.child(spinner(12., color));
             }
             line = line.child(div().min_w_0().child(text));
-            if status.tone == Tone::Warning
-                && let Some(detail) = status.detail.clone()
-            {
-                let id = |part| {
-                    SharedString::from(format!("settings-device-details-{part}-{}", row.key))
-                };
+            let detail_popover =
+                status.tone == Tone::Warning || (status.tone == Tone::Error && several);
+            if detail_popover && let Some(detail) = status.detail.clone() {
+                let id =
+                    |part| SharedString::from(format!("settings-device-details-{part}-{row_key}"));
                 let open = window.use_keyed_state(ElementId::from(id("open")), cx, |_, _| false);
                 let opened = *open.read(cx);
                 let toggled = open.clone();
-                let trigger = xs_button(id("trigger"), Variant::Ghost, true, cx).child("Details");
+                let trigger_debug = row_key.clone();
+                let trigger = xs_button(id("trigger"), Variant::Ghost, true, cx)
+                    .child("Details")
+                    .debug_selector(move || format!("details-trigger-{trigger_debug}"));
+                let popover_debug = row_key.clone();
                 line = line.child(
                     Popover::new(ElementId::from(id("popover")))
                         .anchor(Anchor::TopRight)
@@ -1181,6 +1633,10 @@ impl DevicesPanel {
                                     .text_xs()
                                     .line_height(px(16.))
                                     .text_color(theme.muted_foreground)
+                                    .debug_selector({
+                                        let popover_debug = popover_debug.clone();
+                                        move || format!("details-popover-{popover_debug}")
+                                    })
                                     .child(detail.clone()),
                             )
                         })
@@ -1298,10 +1754,11 @@ impl DevicesPanel {
         let active = self.config.enable_device_support;
         let rows = devices::rows(&self.config, self.state.as_ref(), 1, active);
         let locked = devices::sources_disabled(ctx.in_project, self.hosts_busy(), ctx.connected);
+        let several = self.scope.read(cx).data().environments.len() > 1;
         let cards: Vec<AnyElement> = rows
             .iter()
             .enumerate()
-            .map(|(index, row)| self.source_row(index, row, locked, window, cx))
+            .map(|(index, row)| self.source_row(index, row, locked, several, window, cx))
             .collect();
         let header = h_flex()
             .min_h(px(28.))
@@ -1322,11 +1779,93 @@ impl DevicesPanel {
             .children(self.notice_row(cx))
     }
 
+    /// `DeviceHostUpdates` (DeviceHostUpdates.tsx): local host install/start/failure cards.
+    fn host_cards(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = Tokens::of(cx);
+        let supports_retry = self
+            .state
+            .as_ref()
+            .is_some_and(|state| state.supports_host_retry);
+        let retrying = self.retrying.clone();
+        devices::host_cards(self.state.as_ref())
+            .into_iter()
+            .map(|card| {
+                let failed = card.failed;
+                let retry_id = format!("device-host-retry-{}", card.id);
+                let retry = (failed && supports_retry).then(|| {
+                    let pending = retrying.as_deref() == Some(card.id.as_str());
+                    let view = cx.entity();
+                    let host = card.id.clone();
+                    button(
+                        SharedString::from(retry_id.clone()),
+                        Variant::Outline,
+                        retrying.is_none(),
+                        cx,
+                    )
+                    .child(if pending { "Retrying\u{2026}" } else { "Retry" })
+                    .when(retrying.is_none(), |button| {
+                        button.on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| this.retry_host(host.clone(), cx))
+                        })
+                    })
+                    .debug_selector(|| retry_id.clone())
+                });
+                let mut column = v_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(card.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .line_height(px(16.))
+                            .text_color(theme.muted_foreground)
+                            .child(card.detail.clone()),
+                    );
+                if failed {
+                    column = column.child(
+                        div()
+                            .mt_1()
+                            .text_xs()
+                            .line_height(px(16.))
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                "Check the host connection and network access, then retry. Your device settings are saved.",
+                            ),
+                    );
+                }
+                h_flex()
+                    .items_start()
+                    .gap_3()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(theme.border.opacity(0.6))
+                    .px_3()
+                    .py_2()
+                    .debug_selector(|| format!("device-host-card-{}", card.id))
+                    .child(column)
+                    .children(retry)
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     /// The host editor over a backdrop, built by the settings dialog next to its own overlays.
     pub fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let label = self.ctx(cx).label;
         let view = cx.entity();
-        let editor = self.editor.as_ref()?;
+        let sources = self.secret_sources.clone();
+        let requests = self
+            .editor
+            .as_mut()?
+            .ensure_simlock_fields(&sources, window, cx);
+        self.send_identity_requests(requests, cx);
+        let editor = self.editor.as_mut()?;
         Some(editor.view(&label, &view, window, cx))
     }
 }
@@ -1486,10 +2025,496 @@ impl Render for DevicesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ctx = self.ctx(cx);
         let card = self.devices_card(&ctx, window, cx);
+        let updates = self.host_cards(cx);
         v_flex()
             .w_full()
             .gap_8()
-            .child(section("Devices", card))
+            .child(section(
+                "Devices",
+                v_flex().gap_2().child(card).children(updates),
+            ))
             .child(self.sources_section(&ctx, window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permissions::{PermissionState, ScopeRequirement, SessionGrants};
+    use crate::projects::MachineKind;
+    use crate::settings_labs::{Environment, ScopeData, ScopeSearch};
+    use crate::status::CallEvent;
+    use gpui::Modifiers;
+
+    fn environment(id: &str, label: &str, read: bool) -> Environment {
+        Environment {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            address: format!("{id}.example:3773"),
+            display_url: format!("https://{id}.example:3773"),
+            machine: MachineKind::Desktop,
+            connected: true,
+            writable: id == "primary",
+            permission: if read {
+                PermissionState::Known(SessionGrants::from_permissions(vec![
+                    ScopeRequirement::OrchestrationRead.as_str().to_owned(),
+                    ScopeRequirement::SettingsWrite.as_str().to_owned(),
+                ]))
+            } else {
+                PermissionState::Unknown
+            },
+        }
+    }
+
+    fn scope_data(environments: Vec<Environment>) -> ScopeData {
+        ScopeData {
+            ready: true,
+            environments,
+            projects: Vec::new(),
+        }
+    }
+
+    fn config(value: Value) -> DeviceConfig {
+        DeviceConfig::from_settings(&value)
+    }
+
+    struct Host {
+        panel: Entity<DevicesPanel>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let overlay = self.panel.update(cx, |panel, cx| panel.overlay(window, cx));
+            div().child(self.panel.clone()).children(overlay)
+        }
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn open_panel(
+        cx: &mut gpui::TestAppContext,
+        config: DeviceConfig,
+        state: Option<DeviceState>,
+        environments: Vec<Environment>,
+    ) -> (
+        Entity<DevicesPanel>,
+        async_channel::Receiver<Action>,
+        &mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut bar = ScopeBar::new(window, cx);
+                bar.set_data(scope_data(environments), cx);
+                bar.set_search_for_test(ScopeSearch::default().select_environment("primary"), cx);
+                bar
+            });
+            let panel = cx.new(|cx| {
+                let mut panel = DevicesPanel::new(actions.clone(), scope, cx);
+                panel.set_data(config, devices::ProjectIds::new(), Vec::new(), cx);
+                panel.state = state;
+                panel
+            });
+            Host { panel }
+        });
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        draw(cx);
+        (panel, calls, cx)
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_click(point, Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn host_state(status: &str, detail: Option<&str>) -> DeviceState {
+        let mut status_value = json!({"status": status});
+        if let Some(detail) = detail {
+            status_value["detail"] = json!(detail);
+        }
+        DeviceState::parse(&json!({
+            "supportsHostRetry": true,
+            "supportsSimlockHosts": true,
+            "hostStatus": "ready",
+            "hostStatuses": {"local": status_value},
+            "hosts": [{
+                "id": "local",
+                "kind": "local",
+                "label": "This machine",
+                "platforms": [
+                    {"platform": "ios", "available": false, "reason": "Xcode is missing"},
+                    {"platform": "android", "available": true}
+                ]
+            }]
+        }))
+    }
+
+    #[gpui::test]
+    fn local_host_cards_retry_the_selected_host(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open_panel(
+            cx,
+            config(json!({"enableDeviceSupport": true})),
+            Some(host_state("failed", Some("npm is missing"))),
+            vec![environment("primary", "Primary", true)],
+        );
+        assert!(cx.debug_bounds("device-host-card-local").is_some());
+        click(cx, "device-host-retry-local");
+        let (token, payload) = super::super::test_support::expect_call(&calls, Call::DeviceList);
+        assert_eq!(payload, json!({"retryHostId": "local"}));
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).retrying.clone()),
+            Some("local".to_owned())
+        );
+
+        let ready = DeviceState::parse(&json!({
+            "supportsHostRetry": true,
+            "hostStatus": "ready",
+            "hostStatuses": {"local": {"status": "ready"}},
+            "hosts": [{"id": "local", "kind": "local", "label": "This machine", "platforms": []}]
+        }));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(ready_value(&ready)), cx)
+            })
+        });
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| panel.read(cx).retrying.clone()), None);
+        assert!(cx.debug_bounds("device-host-card-local").is_none());
+    }
+
+    fn ready_value(state: &DeviceState) -> Value {
+        let mut value = json!({
+            "supportsHostRetry": state.supports_host_retry,
+            "hostStatus": "ready",
+            "hostStatuses": {
+                "local": {"status": "ready"}
+            },
+            "hosts": [{
+                "id": "local",
+                "kind": "local",
+                "label": "This machine",
+                "platforms": []
+            }]
+        });
+        if !state.supports_host_retry {
+            value["supportsHostRetry"] = json!(false);
+        }
+        value
+    }
+
+    #[gpui::test]
+    fn platform_popovers_open_on_hover_for_their_own_host(cx: &mut gpui::TestAppContext) {
+        let (_panel, _calls, cx) = open_panel(
+            cx,
+            config(json!({"enableDeviceSupport": true})),
+            Some(host_state("ready", None)),
+            vec![environment("primary", "Primary", true)],
+        );
+        assert!(cx.debug_bounds("platform-trigger-local-iOS").is_some());
+        assert!(cx.debug_bounds("platform-trigger-local-Android").is_some());
+        let point = cx
+            .debug_bounds("platform-trigger-local-iOS")
+            .unwrap()
+            .center();
+        cx.simulate_mouse_move(point, None, Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("platform-popover-local-iOS").is_some());
+    }
+
+    #[gpui::test]
+    fn details_popovers_cover_warnings_and_multi_environment_errors(cx: &mut gpui::TestAppContext) {
+        let warning = DeviceState::parse(&json!({
+            "hostStatus": "ready",
+            "hostStatuses": {"local": {
+                "status": "ready",
+                "androidDiscoveryIncomplete": true,
+                "detail": "adb timed out"
+            }},
+            "hosts": [{
+                "id": "local", "kind": "local", "label": "This machine",
+                "platforms": []
+            }]
+        }));
+        let (_panel, _calls, cx) = open_panel(
+            cx,
+            config(json!({"enableDeviceSupport": true})),
+            Some(warning),
+            vec![environment("primary", "Primary", true)],
+        );
+        assert!(cx.debug_bounds("details-trigger-local").is_some());
+        click(cx, "details-trigger-local");
+        assert!(cx.debug_bounds("details-popover-local").is_some());
+    }
+
+    #[gpui::test]
+    fn error_details_popover_opens_when_several_environments_are_in_scope(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let failed = DeviceState::parse(&json!({
+            "hostStatus": "ready",
+            "hostStatuses": {"local": {"status": "failed", "detail": "connection refused"}},
+            "hosts": [{
+                "id": "local", "kind": "local", "label": "This machine", "platforms": []
+            }]
+        }));
+        let (_panel, _calls, cx) = open_panel(
+            cx,
+            config(json!({"enableDeviceSupport": true})),
+            Some(failed),
+            vec![
+                environment("primary", "Primary", true),
+                environment("linked", "Linked", true),
+            ],
+        );
+        assert!(cx.debug_bounds("details-trigger-local").is_some());
+        click(cx, "details-trigger-local");
+        assert!(cx.debug_bounds("details-popover-local").is_some());
+    }
+
+    #[gpui::test]
+    fn simlock_tokens_are_per_environment_and_identity_checks_are_write_only(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut host = devices::new_simlock_host("s".to_owned());
+        host.gateway_url = "https://gateway.example.test:4700".to_owned();
+        host.agent_token = json!("primary-token");
+        let mut other = devices::new_simlock_host("other".to_owned());
+        other.agent_token = json!("other-token");
+        let primary_config = config(json!({
+            "enableDeviceSupport": true,
+            "simlockDeviceHostsEnabled": true,
+            "simlockDeviceHosts": [{
+                "kind": "simlock", "id": "s", "label": "Simlock",
+                "gatewayUrl": "https://gateway.example.test:4700",
+                "agentToken": "primary-token", "maxLeases": 2, "maxLeaseMinutes": 60
+            }, {
+                "kind": "simlock", "id": "other", "label": "Other",
+                "gatewayUrl": "https://other.example.test:4700",
+                "agentToken": "other-token", "maxLeases": 1, "maxLeaseMinutes": 30
+            }]
+        }));
+        let (panel, calls, cx) = open_panel(
+            cx,
+            primary_config,
+            Some(host_state("ready", None)),
+            vec![
+                environment("primary", "Primary", true),
+                environment("linked", "Linked", true),
+            ],
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        let mut linked_other = other.clone();
+        linked_other.agent_token = json!("linked-other-token");
+        let mut linked_host = host.clone();
+        linked_host.agent_token = json!("linked-token");
+        let linked_config = DeviceConfig {
+            simlock_device_hosts: vec![linked_host, linked_other],
+            ..DeviceConfig::default()
+        };
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .environment_configs
+                    .insert("linked".to_owned(), linked_config);
+                panel
+                    .test_senders
+                    .insert("linked".to_owned(), linked_actions);
+                cx.notify();
+            });
+        });
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_editor(
+                    AddKind::Simlock,
+                    Some(&Source::Simlock(host.clone())),
+                    window,
+                    cx,
+                )
+            })
+        });
+        draw(cx);
+        let fields = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let editor = panel.editor.as_ref().unwrap();
+            editor.simlock_field_labels()
+        });
+        assert_eq!(
+            fields,
+            vec![
+                ("primary".to_owned(), "Primary".to_owned()),
+                ("linked".to_owned(), "Linked".to_owned()),
+            ]
+        );
+
+        let (primary_identity_token, primary_identity) =
+            super::super::test_support::expect_call(&calls, Call::DeviceSimlockIdentity);
+        let (_, linked_identity) =
+            super::super::test_support::expect_call(&linked_calls, Call::DeviceSimlockIdentity);
+        assert_eq!(primary_identity["hostId"], json!("s"));
+        assert!(primary_identity.get("agentToken").is_none());
+        assert_eq!(linked_identity["hostId"], json!("s"));
+        assert!(linked_identity.get("agentToken").is_none());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    primary_identity_token,
+                    CallEvent::Done(json!({
+                        "gatewayUrl": "https://gateway.example.test:4700",
+                        "signedInAs": "agent",
+                        "tokenSource": "env"
+                    })),
+                    cx,
+                )
+            })
+        });
+        assert_eq!(
+            cx.update(|_, cx| panel
+                .read(cx)
+                .editor
+                .as_ref()
+                .unwrap()
+                .identity_status("primary")
+                .unwrap()
+                .label()),
+            Some("Using this machine's agent-device token (agent).".to_owned())
+        );
+
+        let linked_field = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel
+                .editor
+                .as_ref()
+                .unwrap()
+                .simlock_field("linked")
+                .unwrap()
+        });
+        cx.update(|window, cx| {
+            linked_field.update(cx, |field, cx| {
+                field.set_typed("linked-replacement", window, cx)
+            });
+            panel.update(cx, |panel, cx| {
+                panel.simlock_token_event("linked", &linked_field, cx)
+            });
+        });
+        let (_, identity) =
+            super::super::test_support::expect_call(&linked_calls, Call::DeviceSimlockIdentity);
+        assert_eq!(identity["agentToken"], json!("linked-replacement"));
+
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.save_editor(cx)));
+        let (primary_token, primary_patch) =
+            super::super::test_support::expect_call(&calls, Call::UpdateSettings);
+        let (linked_token, linked_patch) =
+            super::super::test_support::expect_call(&linked_calls, Call::UpdateSettings);
+        let primary_hosts = primary_patch["patch"]["simlockDeviceHosts"]
+            .as_array()
+            .unwrap();
+        assert_eq!(primary_hosts[0]["agentToken"], json!("primary-token"));
+        assert_eq!(primary_hosts[1]["agentToken"], json!("other-token"));
+        let linked_hosts = linked_patch["patch"]["simlockDeviceHosts"]
+            .as_array()
+            .unwrap();
+        assert_eq!(linked_hosts[0]["agentToken"], json!("linked-replacement"));
+        assert_eq!(linked_hosts[1]["agentToken"], json!("linked-other-token"));
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(primary_token, CallEvent::Done(json!({})), cx);
+                panel.on_call(linked_token, CallEvent::Done(json!({})), cx);
+                assert_eq!(
+                    panel.environment_configs["linked"].simlock_device_hosts[0].agent_token,
+                    crate::secret_source::stored_literal()
+                );
+            });
+        });
+        assert!(cx.update(|_, cx| panel.read(cx).editor.is_none()));
+    }
+
+    #[gpui::test]
+    fn simlock_editor_loads_linked_environment_configs(cx: &mut gpui::TestAppContext) {
+        let mut host = devices::new_simlock_host("s".to_owned());
+        host.gateway_url = "https://gateway.example.test:4700".to_owned();
+        let primary_config = config(json!({
+            "enableDeviceSupport": true,
+            "simlockDeviceHostsEnabled": true,
+            "simlockDeviceHosts": [{
+                "kind": "simlock", "id": "s", "label": "Simlock",
+                "gatewayUrl": "https://gateway.example.test:4700",
+                "agentToken": "primary-token", "maxLeases": 2, "maxLeaseMinutes": 60
+            }]
+        }));
+        let (panel, _calls, cx) = open_panel(
+            cx,
+            primary_config,
+            Some(host_state("ready", None)),
+            vec![
+                environment("primary", "Primary", true),
+                environment("linked", "Linked", true),
+            ],
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .test_senders
+                    .insert("linked".to_owned(), linked_actions);
+                cx.notify();
+            });
+        });
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_editor(
+                    AddKind::Simlock,
+                    Some(&Source::Simlock(host.clone())),
+                    window,
+                    cx,
+                )
+            })
+        });
+        let (token, _) = super::super::test_support::expect_call(&linked_calls, Call::GetConfig);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(json!({"settings": {
+                        "simlockDeviceHosts": [{
+                            "kind": "simlock", "id": "s", "label": "Simlock",
+                            "gatewayUrl": "https://gateway.example.test:4700",
+                            "agentToken": "linked-token", "maxLeases": 2, "maxLeaseMinutes": 60
+                        }]
+                    }})),
+                    cx,
+                )
+            })
+        });
+        draw(cx);
+        let labels = cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .editor
+                .as_ref()
+                .unwrap()
+                .simlock_field_labels()
+        });
+        assert_eq!(
+            labels,
+            vec![
+                ("primary".to_owned(), "Primary".to_owned()),
+                ("linked".to_owned(), "Linked".to_owned()),
+            ]
+        );
     }
 }

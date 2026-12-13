@@ -302,6 +302,15 @@ impl Method for DeviceEasAccount {
     type Success = Value;
 }
 
+/// `device.simlockIdentity`, who a Simlock gateway says a token is.
+pub struct DeviceSimlockIdentity;
+
+impl Method for DeviceSimlockIdentity {
+    const TAG: &'static str = "device.simlockIdentity";
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `assets.createUrl`, which mints the signed URL of an asset such as a project's favicon.
 pub struct AssetsCreateUrl;
 
