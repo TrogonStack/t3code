@@ -22,7 +22,7 @@ use crate::keybindings::Keybindings;
 use crate::projects::{MachineKind, Member, ProjectEntry};
 use crate::providers::Catalog;
 use crate::settings::{DeviceSettings, GroupingMode};
-use crate::settings_labs::{Scope, resolve};
+use crate::settings_labs::{Scope, ScopeSearch, resolve};
 use crate::settings_projects::{self as model};
 use crate::settings_source_control::{Field, SourceControlConfig};
 use crate::status::CallEvent;
@@ -77,7 +77,7 @@ struct Editor {
 struct Removal {
     queue: VecDeque<Checkout>,
     current: Option<(u64, String)>,
-    whole_group: bool,
+    deselect_scope: Option<ScopeSearch>,
 }
 
 struct ProjectFileRead {
@@ -471,6 +471,20 @@ impl ProjectsPanel {
                     })
             })
             .collect()
+    }
+
+    fn has_other_checkouts(&self, cx: &App) -> bool {
+        let scope = self.scope.read(cx);
+        let search = scope.search();
+        let (Some(key), Some(machine)) = (&search.project, &search.machine) else {
+            return false;
+        };
+        scope
+            .data()
+            .projects
+            .iter()
+            .find(|project| &project.key == key)
+            .is_some_and(|project| project.environments.iter().any(|id| id != machine))
     }
 
     pub(super) fn can_operate(&self, environment_id: &str, cx: &App) -> bool {
@@ -889,9 +903,9 @@ impl ProjectsPanel {
             return;
         };
         let Some(checkout) = removal.queue.pop_front() else {
-            let whole_group = removal.whole_group;
+            let deselect = removal.deselect_scope.as_ref() == Some(self.scope.read(cx).search());
             self.removal = None;
-            if whole_group {
+            if deselect {
                 self.scope
                     .update(cx, |bar, cx| bar.select_project("all", cx));
             }
@@ -982,10 +996,25 @@ impl ProjectsPanel {
         let Some(checkouts) = self.confirm.take() else {
             return;
         };
-        let whole_group = checkouts.len() == self.checkouts(cx).len();
+        let scoped = self.checkouts(cx);
+        if self.removal.is_some()
+            || !checkouts.iter().all(|target| {
+                self.can_operate(&target.environment, cx)
+                    && scoped.iter().any(|checkout| {
+                        checkout.environment == target.environment
+                            && checkout.member.id == target.member.id
+                            && checkout.member.root == target.member.root
+                    })
+            })
+        {
+            cx.notify();
+            return;
+        }
+        let deselect_scope = (checkouts.len() == scoped.len() && !self.has_other_checkouts(cx))
+            .then(|| self.scope.read(cx).search().clone());
         self.error = None;
         self.removal = Some(Removal {
-            whole_group,
+            deselect_scope,
             queue: checkouts.into(),
             current: None,
         });
@@ -1163,7 +1192,6 @@ impl ProjectsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.seed_name(&entry, window, cx);
-        let theme = Tokens::of(cx);
         let wide = self.wide;
         let members = entry.members.clone();
         let single = (members.len() == 1).then(|| members[0].clone());
@@ -1334,24 +1362,26 @@ impl ProjectsPanel {
         page = page.child(self.actions_section(&entry, window, cx));
         page = page.child(self.checkouts_section(window, cx));
 
-        if editable {
-            let danger_checkouts = self.checkouts(cx);
-            let danger = model::danger(false, danger_checkouts.len());
-            let remove = button(
-                "project-remove",
-                Variant::Outline,
-                self.removal.is_none(),
-                cx,
-            )
-            .text_color(theme.destructive)
-            .child(Icon::new(Icons::Trash).size(px(14.)))
-            .child(danger.button)
-            .on_click(cx.listener({
-                move |this, _, _, cx| {
-                    this.confirm = Some(danger_checkouts.clone());
-                    cx.notify();
-                }
-            }));
+        let danger_checkouts = self.checkouts(cx);
+        if !danger_checkouts.is_empty() {
+            let danger = model::danger(self.has_other_checkouts(cx), danger_checkouts.len());
+            let enabled = self.can_edit_group(cx) && self.removal.is_none();
+            let focus = tab_stop(&ElementId::from("project-remove"), window, cx);
+            let remove = button("project-remove", Variant::DestructiveOutline, enabled, cx)
+                .debug_selector(|| "project-remove".to_owned())
+                .when(enabled, |button| button.track_focus(&focus))
+                .child(Icon::new(Icons::Trash).size(px(14.)))
+                .child(danger.button)
+                .when(enabled, |button| {
+                    button
+                        .on_click(cx.listener(|this, _, _, cx| this.confirm_scoped_removal(cx)))
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                this.confirm_scoped_removal(cx);
+                            }
+                        }))
+                });
             page = page.child(section(
                 "Danger",
                 group(
@@ -1373,6 +1403,13 @@ impl ProjectsPanel {
         page.into_any_element()
     }
 
+    fn confirm_scoped_removal(&mut self, cx: &mut Context<Self>) {
+        if self.removal.is_none() && self.can_edit_group(cx) {
+            self.confirm = Some(self.checkouts(cx));
+            cx.notify();
+        }
+    }
+
     fn confirm_view(
         &self,
         view: Entity<Self>,
@@ -1388,20 +1425,30 @@ impl ProjectsPanel {
         let threads = self
             .thread_projects
             .iter()
-            .filter(|id| members.iter().any(|m| &m.id == *id))
+            .filter(|id| {
+                targets
+                    .iter()
+                    .any(|checkout| checkout.environment == "primary" && &checkout.member.id == *id)
+            })
             .count();
         let environment = (targets.len() == 1).then(|| targets[0].label.as_str());
         let message = model::confirmation(
             &members,
             self.checkouts(cx).len(),
-            false,
+            self.has_other_checkouts(cx),
             &entry.title,
             environment,
             threads,
         );
         let (go, dismiss) = (view.clone(), view);
         confirm_dialog(
-            ConfirmSpec::from_message("project-remove", &message).destructive(),
+            ConfirmSpec::from_message("project-remove", &message)
+                .confirm_enabled(
+                    targets
+                        .iter()
+                        .all(|target| self.can_operate(&target.environment, cx)),
+                )
+                .destructive(),
             move |_, cx| go.update(cx, |this, cx| this.remove(cx)),
             move |_, cx| {
                 dismiss.update(cx, |this, cx| {
@@ -2828,6 +2875,54 @@ mod tests {
         let payload = expect_project_mutate(&linked_calls);
         assert_eq!(payload["projectId"], LINKED_TARGET_ID);
         assert!(!has_project_mutate(&primary_calls));
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn danger_removes_only_the_selected_environments_checkouts(cx: &mut gpui::TestAppContext) {
+        let environment_id = "linked-project-danger";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read", "orchestration:operate"]),
+            true,
+        );
+        draw(cx);
+        assert!(cx.update(|_, cx| panel.read(cx).has_other_checkouts(cx)));
+        assert!(!has_project_mutate(&primary_calls));
+        assert!(!has_project_mutate(&linked_calls));
+
+        click(cx, "project-remove");
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let targets = panel.confirm.as_ref().expect("removal confirmation");
+            assert_eq!(targets.len(), 2);
+            assert!(
+                targets
+                    .iter()
+                    .all(|target| target.environment == environment_id)
+            );
+        });
+        assert!(linked_calls.try_recv().is_err());
+        click(cx, "project-remove-confirm");
+
+        for project in [LINKED_TARGET_ID, LINKED_OTHER_ID] {
+            let (token, payload) = expect_call(&linked_calls, Call::ProjectsMutate);
+            assert_eq!(payload["projectId"], project);
+            assert_eq!(payload["force"], true);
+            assert!(linked_calls.try_recv().is_err());
+            answer(&panel, cx, token, json!({}));
+        }
+        assert!(!has_project_mutate(&primary_calls));
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(
+                panel.scope.read(cx).search().project.as_deref(),
+                Some("repo")
+            );
+            assert!(panel.removal.is_none());
+        });
         crate::environments::set_sender_for_test(environment_id, None);
     }
 }
