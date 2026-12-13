@@ -3,7 +3,10 @@
 //! the CPU once per theme, mode and device scale and drawn as an image.
 
 use super::*;
-use crate::settings_appearance::{ColorMode, Paint, ThemeChoice, ThemeId, mix_oklab};
+use crate::settings_appearance::{
+    ColorMode, OrbPalette, Paint, ThemeChoice, ThemeId, WireRoles, mix_oklab,
+};
+use crate::settings_themes::{ThemeAppearance, ThemeDefinition};
 use gpui::{BoxShadow, Hsla, ImageSource, RenderImage, Rgba, img, point, relative, rgb};
 use image::{Frame, RgbaImage};
 use smallvec::smallvec;
@@ -32,6 +35,14 @@ struct Wire {
 
 fn wire(theme: ThemeId, dark: bool) -> Wire {
     let (palette, roles) = (theme.orb(dark), theme.roles(dark));
+    wire_from(palette, roles)
+}
+
+fn wire_definition(theme: &ThemeDefinition, appearance: ThemeAppearance) -> Wire {
+    wire_from(theme.orb(appearance), theme.wire_roles(appearance))
+}
+
+fn wire_from(palette: OrbPalette, roles: WireRoles) -> Wire {
     let paint = |paint: Paint| color(paint.rgb(), 1.);
     Wire {
         canvas: paint(palette.canvas),
@@ -168,7 +179,12 @@ fn pane(wire: &Wire) -> gpui::Div {
 
 /// `ThemeWireframe` at `h-[8.75rem]`: one pane, or the light and dark panes split at the middle
 /// for System, each clipped 1px short of the centre line.
-pub(super) fn wireframe(mode: ColorMode, choice: ThemeChoice, cx: &App) -> gpui::Div {
+pub(super) fn wireframe_with(
+    mode: ColorMode,
+    choice: &ThemeChoice,
+    resolve: impl Fn(&str) -> Option<ThemeDefinition>,
+    cx: &App,
+) -> gpui::Div {
     let border = Tokens::of(cx).border.opacity(0.6);
     let frame = div()
         .relative()
@@ -198,12 +214,30 @@ pub(super) fn wireframe(mode: ColorMode, choice: ThemeChoice, cx: &App) -> gpui:
         };
         clipper.child(inner.child(pane(wire)))
     };
+    let half_wire = |id: &str, dark: bool| {
+        if let Some(builtin) = ThemeId::from_wire(id) {
+            wire(builtin, dark)
+        } else {
+            resolve(id)
+                .map(|theme| {
+                    wire_definition(
+                        &theme,
+                        if dark {
+                            ThemeAppearance::Dark
+                        } else {
+                            ThemeAppearance::Light
+                        },
+                    )
+                })
+                .unwrap_or_else(|| wire(ThemeId::Default, dark))
+        }
+    };
     match mode {
         ColorMode::System => frame
-            .child(half(true, &wire(choice.light, false)))
-            .child(half(false, &wire(choice.dark, true))),
-        ColorMode::Light => frame.child(pane(&wire(choice.light, false))),
-        ColorMode::Dark => frame.child(pane(&wire(choice.dark, true))),
+            .child(half(true, &half_wire(choice.light_id(), false)))
+            .child(half(false, &half_wire(choice.dark_id(), true))),
+        ColorMode::Light => frame.child(pane(&half_wire(choice.light_id(), false))),
+        ColorMode::Dark => frame.child(pane(&half_wire(choice.dark_id(), true))),
     }
 }
 
@@ -310,8 +344,7 @@ fn sample(pixels: &[[f32; 4]], size: usize, x: f32, y: f32) -> [f32; 4] {
 /// `ThemePreviewCircle` as straight RGBA: the oklab-tinted canvas under the accent and action
 /// radial layers, clipped to the circle, blurred, zoomed about the center, then clipped again
 /// with the 1px edge ring showing through the blurred rim.
-fn rasterize(theme: ThemeId, dark: bool, scale: u32) -> Vec<u8> {
-    let palette = theme.orb(dark);
+fn rasterize(palette: OrbPalette, dark: bool, scale: u32) -> Vec<u8> {
     let target = if dark {
         [9. / 255., 9. / 255., 11. / 255.]
     } else {
@@ -397,19 +430,43 @@ fn mix_rgb(from: [f32; 3], to: [f32; 3], alpha: f32) -> [f32; 3] {
     std::array::from_fn(|i| from[i] * (1. - alpha) + to[i] * alpha)
 }
 
-type OrbKey = (ThemeId, bool, u32);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct OrbKey {
+    canvas: [u32; 3],
+    accent: [u32; 3],
+    action: [u32; 3],
+    dark: bool,
+    scale: u32,
+}
 
-fn orb_image(theme: ThemeId, dark: bool, scale: u32) -> Arc<RenderImage> {
+impl OrbKey {
+    fn new(palette: OrbPalette, dark: bool, scale: u32) -> Self {
+        let bytes = |paint: Paint| {
+            let [r, g, b] = paint.rgb();
+            let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
+            [byte(r), byte(g), byte(b)]
+        };
+        Self {
+            canvas: bytes(palette.canvas),
+            accent: bytes(palette.accent),
+            action: bytes(palette.action),
+            dark,
+            scale,
+        }
+    }
+}
+
+fn orb_image(palette: OrbPalette, dark: bool, scale: u32) -> Arc<RenderImage> {
     static CACHE: OnceLock<Mutex<HashMap<OrbKey, Arc<RenderImage>>>> = OnceLock::new();
     let mut cache = CACHE
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     cache
-        .entry((theme, dark, scale))
+        .entry(OrbKey::new(palette, dark, scale))
         .or_insert_with(|| {
             let side = INNER as u32 * scale;
-            let mut pixels = rasterize(theme, dark, scale);
+            let mut pixels = rasterize(palette, dark, scale);
             // gpui samples BGRA.
             for pixel in pixels.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);
@@ -422,7 +479,7 @@ fn orb_image(theme: ThemeId, dark: bool, scale: u32) -> Arc<RenderImage> {
 
 /// The 56px orb: the rasterized `ThemePreviewCircle` inside its 2px page-colored border and drop
 /// shadow. The image is already clipped to the circle, so nothing paints outside it.
-pub(super) fn orb(theme: ThemeId, dark: bool, scale: u32, cx: &App) -> gpui::Div {
+pub(super) fn orb_palette(palette: OrbPalette, dark: bool, scale: u32, cx: &App) -> gpui::Div {
     let shadow = BoxShadow {
         color: gpui::black().opacity(if dark { 0.18 } else { 0.08 }),
         offset: point(px(0.), px(1.)),
@@ -437,7 +494,7 @@ pub(super) fn orb(theme: ThemeId, dark: bool, scale: u32, cx: &App) -> gpui::Div
         .border_2()
         .border_color(Tokens::of(cx).background)
         .shadow(vec![shadow])
-        .child(img(ImageSource::Render(orb_image(theme, dark, scale))).size(px(INNER)))
+        .child(img(ImageSource::Render(orb_image(palette, dark, scale))).size(px(INNER)))
 }
 
 #[cfg(test)]
@@ -452,7 +509,7 @@ mod tests {
     fn orb_is_clipped_to_the_circle() {
         for theme in ThemeId::ALL {
             for dark in [false, true] {
-                let pixels = rasterize(theme, dark, 2);
+                let pixels = rasterize(theme.orb(dark), dark, 2);
                 let size = 104;
                 for (x, y) in [(0, 0), (size - 1, 0), (0, size - 1), (size - 1, size - 1)] {
                     assert_eq!(alpha_at(&pixels, size, x, y), 0, "{theme:?} corner");

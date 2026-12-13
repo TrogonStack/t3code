@@ -70,6 +70,7 @@ mod settings_secrets;
 mod settings_snapshot;
 mod settings_source_control;
 mod settings_telemetry_export;
+mod settings_themes;
 mod settings_threads;
 mod settings_tools;
 mod settings_typography;

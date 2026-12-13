@@ -36,6 +36,7 @@ mod source_control_panel;
 mod telemetry_export_panel;
 #[cfg(test)]
 mod test_support;
+mod theme_dialogs;
 pub(crate) mod tokens;
 mod tools_panel;
 mod wizard;

@@ -1089,12 +1089,15 @@ impl ThemeId {
     }
 }
 
-/// The color mode and the two theme halves; light and dark each name their own theme.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The color mode and the two theme halves; light and dark each name their own theme. A half can
+/// name a built-in (`light`/`dark`) or an installed custom theme (`light_custom`/`dark_custom`).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeChoice {
     pub mode: ColorMode,
     pub light: ThemeId,
     pub dark: ThemeId,
+    pub light_custom: Option<String>,
+    pub dark_custom: Option<String>,
 }
 
 impl Default for ThemeChoice {
@@ -1103,6 +1106,8 @@ impl Default for ThemeChoice {
             mode: ColorMode::System,
             light: ThemeId::Default,
             dark: ThemeId::Default,
+            light_custom: None,
+            dark_custom: None,
         }
     }
 }
@@ -1111,21 +1116,63 @@ impl ThemeChoice {
     const FILE: &'static str = "appearance-theme.json";
 
     /// The halves a theme owns, light first (`pickedModesFor`).
-    pub fn picked(self, id: ThemeId) -> (bool, bool) {
-        (self.light == id, self.dark == id)
+    #[cfg(test)]
+    pub fn picked(&self, id: ThemeId) -> (bool, bool) {
+        (
+            self.light == id && self.light_custom.is_none(),
+            self.dark == id && self.dark_custom.is_none(),
+        )
+    }
+
+    pub fn picked_id(&self, id: &str) -> (bool, bool) {
+        (self.light_id() == id, self.dark_id() == id)
+    }
+
+    pub fn light_id(&self) -> &str {
+        self.light_custom.as_deref().unwrap_or(self.light.wire())
+    }
+
+    pub fn dark_id(&self) -> &str {
+        self.dark_custom.as_deref().unwrap_or(self.dark.wire())
     }
 
     /// A card sets both halves (`persistTheme`).
     pub fn pick_both(&mut self, id: ThemeId) {
         self.light = id;
         self.dark = id;
+        self.light_custom = None;
+        self.dark_custom = None;
     }
 
     pub fn pick_half(&mut self, id: ThemeId, dark: bool) {
         if dark {
             self.dark = id;
+            self.dark_custom = None;
         } else {
             self.light = id;
+            self.light_custom = None;
+        }
+    }
+
+    /// A custom card sets both halves, or one half from its orb.
+    pub fn pick_id(&mut self, id: &str, dark: Option<bool>) {
+        if let Some(builtin) = ThemeId::from_wire(id) {
+            match dark {
+                Some(dark) => self.pick_half(builtin, dark),
+                None => self.pick_both(builtin),
+            }
+            return;
+        }
+        if !crate::settings_themes::is_valid_theme_id(id) {
+            return;
+        }
+        match dark {
+            Some(true) => self.dark_custom = Some(id.to_owned()),
+            Some(false) => self.light_custom = Some(id.to_owned()),
+            None => {
+                self.light_custom = Some(id.to_owned());
+                self.dark_custom = Some(id.to_owned());
+            }
         }
     }
 
@@ -1138,24 +1185,34 @@ impl ThemeChoice {
                 .get("themeHalves")
                 .and_then(|halves| halves.get(key))
                 .and_then(Value::as_str)
-                .and_then(ThemeId::from_wire)
-                .unwrap_or(fallback)
+                .map(|id| match ThemeId::from_wire(id) {
+                    Some(builtin) => (builtin, None),
+                    None if crate::settings_themes::is_valid_theme_id(id) => {
+                        (fallback, Some(id.to_owned()))
+                    }
+                    None => (fallback, None),
+                })
+                .unwrap_or((fallback, None))
         };
+        let (light, light_custom) = half("light", d.light);
+        let (dark, dark_custom) = half("dark", d.dark);
         Some(Self {
             mode: object
                 .get("appearanceMode")
                 .and_then(Value::as_str)
                 .and_then(ColorMode::from_wire)
                 .unwrap_or(d.mode),
-            light: half("light", d.light),
-            dark: half("dark", d.dark),
+            light,
+            dark,
+            light_custom,
+            dark_custom,
         })
     }
 
-    pub fn to_json(self) -> String {
+    pub fn to_json(&self) -> String {
         json!({
             "appearanceMode": self.mode.wire(),
-            "themeHalves": { "light": self.light.wire(), "dark": self.dark.wire() },
+            "themeHalves": { "light": self.light_id(), "dark": self.dark_id() },
         })
         .to_string()
     }
@@ -1171,7 +1228,7 @@ impl ThemeChoice {
             .unwrap_or_default()
     }
 
-    pub fn save(self) {
+    pub fn save(&self) {
         if let Some(path) = Self::path() {
             let _ = std::fs::write(path, self.to_json());
         }
@@ -1374,6 +1431,17 @@ mod tests {
         t.mode = ColorMode::Dark;
         assert_eq!(ThemeChoice::parse(&t.to_json()), Some(t));
         assert_eq!(ThemeChoice::parse("{}"), Some(ThemeChoice::default()));
+
+        let mut custom = ThemeChoice::default();
+        custom.pick_id("rosewood", None);
+        assert_eq!(custom.light_id(), "rosewood");
+        assert_eq!(custom.dark_id(), "rosewood");
+        assert_eq!(custom.picked_id("rosewood"), (true, true));
+        assert_eq!(ThemeChoice::parse(&custom.to_json()), Some(custom.clone()));
+        custom.pick_id("grove", Some(false));
+        assert_eq!(custom.light_id(), "grove");
+        assert_eq!(custom.dark_id(), "rosewood");
+        assert_eq!(ThemeChoice::parse(&custom.to_json()), Some(custom));
     }
 
     #[test]
