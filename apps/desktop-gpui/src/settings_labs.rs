@@ -712,13 +712,19 @@ pub fn environment_address(display_url: &str, id: &str) -> String {
 
 /// `settingsScopeEnvironmentLabels`: the secondary text only for a label another environment
 /// shares, the full URL when a duplicate also shares the address.
-fn environment_secondary(environment: &Environment, all: &[Environment]) -> String {
+pub(crate) fn environment_secondary(environment: &Environment, all: &[Environment]) -> String {
     let duplicates: Vec<&Environment> = all
         .iter()
         .filter(|other| other.id != environment.id && other.label == environment.label)
         .collect();
     if duplicates.is_empty() {
         return String::new();
+    }
+    if duplicates
+        .iter()
+        .any(|other| other.display_url == environment.display_url)
+    {
+        return environment.id.clone();
     }
     if duplicates
         .iter()

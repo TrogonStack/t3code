@@ -21,6 +21,22 @@ fn senders() -> &'static Mutex<HashMap<String, ActionSender>> {
     SENDERS.get_or_init(Mutex::default)
 }
 
+fn publish_archive_visibility(
+    status: &StatusSender,
+    environment: &str,
+    hidden_tags: &Option<Vec<String>>,
+    live_threads: &Arc<[crate::settings_archive::Thread]>,
+) {
+    publish(
+        status,
+        Status::ArchiveVisibility {
+            environment: environment.to_owned(),
+            hidden_tags: hidden_tags.clone(),
+            live_threads: live_threads.clone(),
+        },
+    );
+}
+
 /// Where actions for a saved environment go: its own connection, whose `Status::Call` answers
 /// reach the window through the same status stream as the primary's.
 pub fn sender(environment_id: &str) -> Option<ActionSender> {
@@ -407,6 +423,8 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
         let mut last: Option<EnvironmentProjects> = None;
         let mut last_tools = None;
         let mut last_project_settings = None;
+        let mut archive_hidden: Option<Vec<String>> = None;
+        let mut archive_live: Arc<[crate::settings_archive::Thread]> = Arc::default();
         while let Ok(update) = own_rx.recv().await {
             if matches!(&update, Status::Permissions { .. }) {
                 publish(&status, update);
@@ -418,6 +436,11 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
             }
             let (projects, thread_titles, connected) = match update {
                 Status::Providers(catalog) => {
+                    let hidden = catalog.hidden_thread_tags();
+                    if hidden != archive_hidden {
+                        archive_hidden = hidden;
+                        publish_archive_visibility(&status, &id, &archive_hidden, &archive_live);
+                    }
                     let project_settings = catalog.source_control();
                     if last_project_settings.as_ref() != Some(project_settings) {
                         last_project_settings = Some(project_settings.clone());
@@ -464,9 +487,19 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 }
                 Status::Connected {
                     shell: Some(shell), ..
-                } => (shell.project_entries, shell.thread_titles, true),
+                } => {
+                    if shell.archive_threads != archive_live {
+                        archive_live = shell.archive_threads.clone();
+                        publish_archive_visibility(&status, &id, &archive_hidden, &archive_live);
+                    }
+                    (shell.project_entries, shell.thread_titles, true)
+                }
                 Status::Connected { .. } => continue,
                 Status::Failed(message) => {
+                    if !archive_live.is_empty() {
+                        archive_live = Arc::default();
+                        publish_archive_visibility(&status, &id, &archive_hidden, &archive_live);
+                    }
                     // The connection retries on its own, so the failure is its latest.
                     let detail = message
                         .strip_prefix("Reconnecting: ")
@@ -483,6 +516,10 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     (Vec::new(), Default::default(), false)
                 }
                 Status::NotConnected | Status::Starting | Status::Connecting => {
+                    if !archive_live.is_empty() {
+                        archive_live = Arc::default();
+                        publish_archive_visibility(&status, &id, &archive_hidden, &archive_live);
+                    }
                     (Vec::new(), Default::default(), false)
                 }
                 _ => continue,

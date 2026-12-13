@@ -428,6 +428,10 @@ struct Settings {
     fast_worktree_checkout: bool,
     #[serde(default)]
     agent_feedback: AgentFeedbackSetting,
+    #[serde(default, deserialize_with = "lenient")]
+    hidden_thread_tags: Vec<String>,
+    #[serde(default)]
+    hide_tagged_threads: bool,
 }
 
 fn default_workflow_skipped_runs_kept() -> u32 {
@@ -1493,6 +1497,21 @@ impl Catalog {
     #[allow(dead_code)]
     pub fn maintenance_flags(&self) -> crate::settings_maintenance::ServerFlags {
         self.maintenance.flags
+    }
+
+    /// `hiddenThreadTagsAtom`: `None` while the tag filter is off or has no usable tags.
+    pub fn hidden_thread_tags(&self) -> Option<Vec<String>> {
+        if !self.settings.hide_tagged_threads {
+            return None;
+        }
+        let tags: Vec<String> = self
+            .settings
+            .hidden_thread_tags
+            .iter()
+            .map(|tag| tag.trim().to_owned())
+            .filter(|tag| !tag.is_empty())
+            .collect();
+        (!tags.is_empty()).then_some(tags)
     }
 
     /// The workspace and permission defaults of a fresh draft in `project`: its override, then the server settings.
@@ -2744,6 +2763,33 @@ mod tests {
 
     fn catalog(providers: Vec<Value>, settings: Value) -> Catalog {
         Catalog::decode(json!({"providers": providers, "settings": settings})).unwrap()
+    }
+
+    #[test]
+    fn hidden_thread_tags_follow_the_server_filter_setting() {
+        let filtered = catalog(
+            Vec::new(),
+            json!({
+                "hideTaggedThreads": true,
+                "hiddenThreadTags": [" private ", "", 7, "client"]
+            }),
+        );
+        assert_eq!(
+            filtered.hidden_thread_tags(),
+            Some(vec!["private".to_owned(), "client".to_owned()])
+        );
+        assert_eq!(
+            catalog(Vec::new(), json!({"hideTaggedThreads": false})).hidden_thread_tags(),
+            None
+        );
+        assert_eq!(
+            catalog(
+                Vec::new(),
+                json!({"hideTaggedThreads": true, "hiddenThreadTags": []})
+            )
+            .hidden_thread_tags(),
+            None
+        );
     }
 
     fn descriptors(value: Value) -> Vec<Descriptor> {

@@ -755,6 +755,17 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.set_projects(projects, cx));
     }
 
+    pub fn set_archive_visibility(
+        &mut self,
+        environment: String,
+        visibility: crate::settings_archive::EnvironmentVisibility,
+        cx: &mut Context<Self>,
+    ) {
+        self.archive.update(cx, |panel, cx| {
+            panel.set_visibility(environment, visibility, cx)
+        });
+    }
+
     pub fn on_archive_call(
         &mut self,
         token: u64,
