@@ -368,6 +368,14 @@ impl SettingsDialog {
             });
         })
         .detach();
+        cx.subscribe(&access, |_, _, notice: &Notice, cx| {
+            cx.emit(Notice {
+                title: notice.title.clone(),
+                description: notice.description.clone(),
+                error: notice.error,
+            });
+        })
+        .detach();
         let providers =
             cx.new(|cx| ProvidersPanel::new(actions.clone(), scope.clone(), window, cx));
         cx.subscribe(&providers, |_, _, notice: &Notice, cx| {
@@ -683,6 +691,11 @@ impl SettingsDialog {
     ) {
         self.scope.update(cx, |bar, cx| bar.set_data(data, cx));
         self.labs.update(cx, |panel, cx| panel.set_flags(flags, cx));
+    }
+
+    pub fn set_primary_environment_id(&mut self, id: String, cx: &mut Context<Self>) {
+        self.access
+            .update(cx, |panel, cx| panel.set_primary_environment_id(id, cx));
     }
 
     pub fn mark_scope_ready(&mut self, cx: &mut Context<Self>) {

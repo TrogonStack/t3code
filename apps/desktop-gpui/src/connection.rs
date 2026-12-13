@@ -436,7 +436,7 @@ impl Call {
             Self::RotateScheduledTaskWebhook => "rotate the webhook URL",
             Self::ListScheduledTaskWebhookDeliveries => "load the webhook deliveries",
             Self::GetScheduledTaskWebhookDelivery => "load the webhook delivery",
-            Self::CloudLinkState => "load the webhook delivery mode",
+            Self::CloudLinkState => "load T3 Connect link state",
             Self::PullRequestsList => "list the pull requests",
             Self::PullRequestsListStats => "count the pull requests",
             Self::PullRequestsFilterOptions => "load the list filters",
@@ -1059,8 +1059,7 @@ async fn connect(
     Ok(socket)
 }
 
-/// `readCloudLinkState`: the same environment route the web reads, so the editor's delivery
-/// mode note does not need a new server contract.
+/// `readCloudLinkState`: the authenticated environment route also used by the web.
 async fn fetch_cloud_link_state(http: &EnvironmentHttp) -> Result<serde_json::Value, String> {
     let request = async {
         http.auth

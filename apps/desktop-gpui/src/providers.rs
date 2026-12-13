@@ -530,6 +530,8 @@ struct ManagedPolicyLimits {
     #[serde(default)]
     telemetry: Option<bool>,
     #[serde(default)]
+    connect: Option<bool>,
+    #[serde(default)]
     providers: Option<ManagedProviderLimits>,
     #[serde(default, rename = "maxRuntimeMode")]
     max_runtime_mode: Option<crate::strip::RuntimeMode>,
@@ -566,6 +568,10 @@ impl ManagedPolicy {
 
     pub fn telemetry_disabled(&self) -> bool {
         self.limits.as_ref().and_then(|limits| limits.telemetry) == Some(false)
+    }
+
+    pub fn connect_disabled(&self) -> bool {
+        self.limits.as_ref().and_then(|limits| limits.connect) == Some(false)
     }
 
     /// `isManagedSettingPath`: the path itself, a parent, or a child is locked.
