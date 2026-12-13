@@ -1149,7 +1149,7 @@ impl MaintenancePanel {
                 .then(|| CONTINUE_SUPPORT.to_owned())
             }),
         };
-        match reason {
+        let control = match reason {
             None => switch(
                 id,
                 checked,
@@ -1163,7 +1163,8 @@ impl MaintenancePanel {
                 .tooltip(tooltip(message))
                 .child(switch(id, checked, Rc::new(|_, _| {}), window, cx))
                 .into_any_element(),
-        }
+        };
+        tagged(id, control)
     }
     fn background_reset_button(
         &self,
@@ -2030,6 +2031,96 @@ mod tests {
                 "pauseWhenOnBattery": true,
             },
         }})
+    }
+
+    #[gpui::test]
+    fn server_switches_toggle_and_reset_on_the_selected_environment(cx: &mut gpui::TestAppContext) {
+        const LINKED: &str = "maintenance-server-switches-linked";
+        let (sender, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(LINKED, Some(sender));
+        let permission = PermissionState::granted(ScopeRequirement::SettingsWrite);
+        let (panel, primary_calls, cx) = open_panel(
+            cx,
+            data(vec![
+                environment("primary", permission.clone()),
+                environment(LINKED, permission),
+            ]),
+            vec![("primary", json!({}))],
+            ScopeSearch::default().select_environment(LINKED),
+        );
+        let (load, _) = super::super::test_support::expect_call(&linked_calls, Call::GetConfig);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    load,
+                    CallEvent::Done(json!({
+                        "environment": {"capabilities": {"threadRestartContinuation": true}},
+                        "settings": {},
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+
+        for (key, control, reset) in [
+            (
+                ServerKey::EnableProviderUpdateChecks,
+                "settings-provider-update-checks",
+                "settings-provider-update-checks-reset",
+            ),
+            (
+                ServerKey::ContinueThreadsAfterServerUpdate,
+                "settings-continue-threads-after-server-update",
+                "settings-continue-threads-reset",
+            ),
+            (
+                ServerKey::KeepAwakeWhileAgentsWork,
+                "settings-keep-awake-while-agents-work",
+                "settings-keep-awake-while-agents-work-reset",
+            ),
+        ] {
+            assert!(cx.debug_bounds(reset).is_none());
+            click(cx, control);
+            let [(token, patch)] = updates(&linked_calls).try_into().unwrap();
+            assert_eq!(patch, json!({"patch": {key.wire(): false}}));
+            cx.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.on_call(token, CallEvent::Done(json!({key.wire(): false})), cx);
+                });
+            });
+            draw(cx);
+
+            click(cx, reset);
+            let [(token, patch)] = updates(&linked_calls).try_into().unwrap();
+            assert_eq!(patch, json!({"patch": {key.wire(): true}}));
+            cx.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.on_call(
+                        token,
+                        CallEvent::Failed("Settings write rejected".into()),
+                        cx,
+                    );
+                    assert!(!panel.displayed(key, LINKED, cx));
+                    assert!(panel.displayed(key, "primary", cx));
+                });
+            });
+            draw(cx);
+            assert!(cx.debug_bounds(reset).is_some());
+
+            click(cx, reset);
+            let [(token, patch)] = updates(&linked_calls).try_into().unwrap();
+            assert_eq!(patch, json!({"patch": {key.wire(): true}}));
+            cx.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.on_call(token, CallEvent::Done(json!({key.wire(): true})), cx);
+                });
+            });
+            draw(cx);
+            assert!(cx.debug_bounds(reset).is_none());
+        }
+        assert!(primary_calls.try_recv().is_err());
+        crate::environments::set_sender_for_test(LINKED, None);
     }
 
     #[gpui::test]
