@@ -9,7 +9,7 @@ use crate::details_card::{DetailsCard, OpenDiff, Props};
 use crate::history::History;
 use crate::minimap;
 use crate::model_picker;
-use crate::permissions::PermissionState;
+use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::projects::{self, EnvironmentProjects, MachineKind, NewProject, ProjectEntry};
 use crate::providers::{self, Catalog, Mark, Pick, Trigger};
 use crate::send::{self, Primary};
@@ -219,6 +219,15 @@ struct Transcript {
     result: Result<Vec<Entry>, String>,
 }
 
+/// A thread opened from a linked environment. It is read through that environment's own
+/// connection and never borrows the attached environment's shell, even when the ids match.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LinkedThread {
+    environment: String,
+    thread_id: String,
+    transcript: Option<Result<Vec<Entry>, String>>,
+}
+
 const NO_PROJECT: &str = "No project";
 const HEADLINE_SCRATCH: &str = "What should we work on?";
 /// The web's `ComboboxPopup` cap, `max-h-[min(var(--available-height),23rem)]`.
@@ -274,6 +283,10 @@ pub struct MainView {
     selected_thread: Option<String>,
     transcript: Option<Transcript>,
     transcript_list: ListState,
+    /// A linked environment's thread, open in this window without changing the attached
+    /// environment's selection or route.
+    linked_thread: Option<LinkedThread>,
+    linked_transcript_list: ListState,
     minimap_items: Vec<minimap::Item>,
     /// The hovered tick and its card text, parsed once when the hover lands on it.
     minimap_hover: Option<(usize, minimap::Preview)>,
@@ -483,7 +496,7 @@ impl MainView {
                 settings::SettingsEvent::OpenThread {
                     environment,
                     thread_id,
-                } => this.open_sandbox_thread(environment, thread_id, window, cx),
+                } => this.open_thread_target(environment, thread_id, window, cx),
                 settings::SettingsEvent::NavigationEntriesChanged(entries) => {
                     this.set_navigation_entries(*entries, cx)
                 }
@@ -531,6 +544,8 @@ impl MainView {
             transcript: None,
             // Overdraw keeps a screenful of rows measured beyond each edge.
             transcript_list: ListState::new(0, ListAlignment::Top, px(600.)),
+            linked_thread: None,
+            linked_transcript_list: ListState::new(0, ListAlignment::Top, px(600.)),
             minimap_items: Vec::new(),
             minimap_hover: None,
             runtime_mode: None,
@@ -634,7 +649,7 @@ impl MainView {
                 settings::SettingsEvent::OpenThread {
                     environment,
                     thread_id,
-                } => this.open_sandbox_thread(environment, thread_id, window, cx),
+                } => this.open_thread_target(environment, thread_id, window, cx),
                 settings::SettingsEvent::NavigationEntriesChanged(entries) => {
                     this.set_navigation_entries(*entries, cx)
                 }
@@ -920,9 +935,9 @@ impl MainView {
         });
     }
 
-    /// A reservation opens its thread in the attached environment. A linked environment
-    /// has no in-window thread route, so its own web UI opens in the browser.
-    fn open_sandbox_thread(
+    /// Opens a thread on the environment that owns it. The attached environment uses its
+    /// in-window route; a linked environment uses the connection this app already follows.
+    fn open_thread_target(
         &mut self,
         environment: &str,
         thread_id: &str,
@@ -935,19 +950,108 @@ impl MainView {
             self.open_thread(Some(thread_id.to_owned()), cx);
             return;
         }
-        let Some(base) = self
+        let Some(target) = self
+            .environments
+            .iter()
+            .find(|candidate| candidate.id == environment)
+        else {
+            return;
+        };
+        if !target.connected {
+            return;
+        }
+        // Opening is a read, and the row is only offered by surfaces that already require it.
+        // Do not route around the owning environment's session permission.
+        if !self
+            .session_permissions
+            .get(environment)
+            .is_some_and(|state| state.grants(ScopeRequirement::OrchestrationRead))
+        {
+            return;
+        }
+        if self.open_linked_thread(environment, thread_id, window, cx) {
+            return;
+        }
+        // The followed connection can be gone while its environment is still reachable in a
+        // browser with its own session.
+        let Some(url) = self
             .environments
             .iter()
             .find(|candidate| candidate.id == environment && candidate.connected)
             .map(|candidate| candidate.url.clone())
             .filter(|url| !url.is_empty())
+            .and_then(|base| sandbox_thread_url(&base, environment, thread_id))
         else {
             return;
         };
-        let Some(url) = sandbox_thread_url(&base, environment, thread_id) else {
-            return;
-        };
         cx.open_url(url.as_str());
+    }
+
+    /// Shows a linked environment's thread in the native window. Returns false when that
+    /// environment has no live action channel to select it on.
+    fn open_linked_thread(
+        &mut self,
+        environment: &str,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.linked_thread.as_ref().is_some_and(|linked| {
+            linked.environment == environment && linked.thread_id == thread_id
+        }) {
+            self.settings
+                .update(cx, |settings, cx| settings.close(window, cx));
+            return true;
+        }
+        let Some(sender) = crate::environments::sender(environment) else {
+            return false;
+        };
+        if sender
+            .try_send(Action::SelectThread(Some(thread_id.to_owned())))
+            .is_err()
+        {
+            return false;
+        }
+        if self
+            .linked_thread
+            .as_ref()
+            .is_some_and(|linked| linked.environment != environment)
+        {
+            self.close_linked_thread();
+        }
+        self.settings
+            .update(cx, |settings, cx| settings.close(window, cx));
+        self.pull_requests_open = false;
+        self.linked_thread = Some(LinkedThread {
+            environment: environment.to_owned(),
+            thread_id: thread_id.to_owned(),
+            transcript: None,
+        });
+        self.linked_transcript_list.reset(0);
+        self.linked_transcript_list
+            .set_follow_mode(FollowMode::Tail);
+        cx.notify();
+        true
+    }
+
+    fn linked_thread_title(&self, linked: &LinkedThread) -> String {
+        self.environments
+            .iter()
+            .find(|candidate| candidate.id == linked.environment)
+            .and_then(|environment| environment.thread_titles.get(&linked.thread_id))
+            .map(|title| title.trim())
+            .filter(|title| !title.is_empty())
+            .unwrap_or("Open thread")
+            .to_owned()
+    }
+
+    /// Closes the linked view and stops its subscription on the owning environment.
+    fn close_linked_thread(&mut self) {
+        if let Some(linked) = self.linked_thread.take()
+            && let Some(sender) = crate::environments::sender(&linked.environment)
+        {
+            let _ = sender.try_send(Action::SelectThread(None));
+        }
     }
 
     pub fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
@@ -998,6 +1102,15 @@ impl MainView {
             };
             if !accepted {
                 return;
+            }
+            if !state.grants(ScopeRequirement::OrchestrationRead)
+                && self
+                    .linked_thread
+                    .as_ref()
+                    .is_some_and(|linked| linked.environment == environment_id)
+            {
+                self.close_linked_thread();
+                cx.notify();
             }
             let scope_id =
                 if self.primary_environment_id.as_deref() == Some(environment_id.as_str()) {
@@ -1063,6 +1176,13 @@ impl MainView {
             if !other.connected {
                 self.session_permissions.remove(&other.id);
                 self.session_permission_generations.remove(&other.id);
+                if self
+                    .linked_thread
+                    .as_ref()
+                    .is_some_and(|linked| linked.environment == other.id)
+                {
+                    self.close_linked_thread();
+                }
                 self.settings.update(cx, |settings, cx| {
                     settings.set_environment_connected(&other.id, false, cx);
                     settings.set_environment_permission(&other.id, PermissionState::Unknown, cx);
@@ -1094,6 +1214,15 @@ impl MainView {
         }
         if let Status::Thread { id, transcript } = status {
             self.set_transcript(id, transcript);
+            return cx.notify();
+        }
+        if let Status::EnvironmentThread {
+            environment,
+            thread_id,
+            transcript,
+        } = status
+        {
+            self.set_linked_transcript(&environment, &thread_id, transcript);
             return cx.notify();
         }
         if let Status::Branch { root, branch } = status {
@@ -1406,6 +1535,9 @@ impl MainView {
 
     /// Sends the composer: a draft launches its thread, an open thread takes a message.
     fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.linked_thread.is_some() {
+            return;
+        }
         let text = self.composer.read(cx).value().to_string();
         if !send::can_send(&text, &self.attachments, self.sending.is_some()) {
             return;
@@ -2058,34 +2190,38 @@ impl MainView {
         if self.selected_thread.as_deref() != Some(id.as_str()) {
             return;
         }
-        let count = |result: &Result<Vec<Entry>, String>| result.as_ref().map_or(0, Vec::len);
         let previous = self.transcript.take().filter(|t| t.id == id);
-        match &previous {
-            // Rows that streamed keep their measured height; only the changed tail is remeasured.
-            Some(previous) => {
-                let same = match (&previous.result, &result) {
-                    (Ok(old), Ok(new)) => old.iter().zip(new).take_while(|(a, b)| a == b).count(),
-                    _ => 0,
-                };
-                let (old, new) = (count(&previous.result), count(&result));
-                // The old last row loses the composer reserve when rows arrive after it.
-                let same = if same == old && new > old {
-                    same.saturating_sub(1)
-                } else {
-                    same
-                };
-                self.transcript_list.splice(same..old, new - same);
-            }
-            None => {
-                self.transcript_list.reset(count(&result));
-                self.transcript_list.set_follow_mode(FollowMode::Tail);
-            }
-        }
+        reconcile_transcript(
+            &mut self.transcript_list,
+            previous.as_ref().map(|transcript| &transcript.result),
+            &result,
+        );
         self.minimap_items = result
             .as_ref()
             .map_or_else(|_| Vec::new(), |entries| minimap::items(entries));
         self.minimap_hover = None;
         self.transcript = Some(Transcript { id, result });
+    }
+
+    /// A linked connection's transcript lands only when its environment and thread are the
+    /// open target; matching ids on another environment are ignored.
+    fn set_linked_transcript(
+        &mut self,
+        environment: &str,
+        thread_id: &str,
+        result: Result<Vec<Entry>, String>,
+    ) {
+        let Some(linked) = self.linked_thread.as_mut() else {
+            return;
+        };
+        if linked.environment != environment || linked.thread_id != thread_id {
+            return;
+        }
+        let previous = linked.transcript.replace(result);
+        let Some(current) = linked.transcript.as_ref() else {
+            return;
+        };
+        reconcile_transcript(&mut self.linked_transcript_list, previous.as_ref(), current);
     }
 
     /// Points the connection's thread subscription at the selection.
@@ -2102,6 +2238,7 @@ impl MainView {
     fn apply_route(&mut self, route: Route, cx: &mut Context<Self>) {
         self.sidebar_overlay_open = false;
         self.pull_requests_open = false;
+        self.close_linked_thread();
         // A thread the scope hides widens it to all projects, like the web's route reveal.
         let hidden = self
             .shell()
@@ -2263,6 +2400,9 @@ impl MainView {
 
     /// Where the details card's state is kept: the open thread, or the project of a draft.
     fn details_key(&self) -> Option<String> {
+        if self.linked_thread.is_some() {
+            return None;
+        }
         if let Some(id) = &self.selected_thread {
             return Some(id.clone());
         }
@@ -2668,15 +2808,23 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let border = cx.theme().border;
-        let active = self
-            .shell()
-            .and_then(|shell| active_project(self.selected_project.as_deref(), shell));
+        let linked = self.linked_thread.as_ref();
+        let active = if linked.is_some() {
+            None
+        } else {
+            self.shell()
+                .and_then(|shell| active_project(self.selected_project.as_deref(), shell))
+        };
         let open = self.sidebar_open && !narrow;
-        let title = self
-            .shell()
-            .zip(self.selected_thread.as_deref())
-            .and_then(|(shell, id)| shell.rows.iter().find(|row| row.id == id))
-            .map_or("New thread", |row| row.title.as_str());
+        let title = match linked {
+            Some(linked) => self.linked_thread_title(linked),
+            None => self
+                .shell()
+                .zip(self.selected_thread.as_deref())
+                .and_then(|(shell, id)| shell.rows.iter().find(|row| row.id == id))
+                .map_or_else(|| "New thread".to_owned(), |row| row.title.clone()),
+        };
+        let has_context = linked.is_some() || self.shell().is_some();
         TitleBar::new()
             .h(px(TOPBAR_HEIGHT))
             .pl_0()
@@ -2691,14 +2839,14 @@ impl MainView {
                     .px_4()
                     .border_b_1()
                     .border_color(border)
-                    .when(self.shell().is_some(), |row| {
-                        row.child(self.breadcrumb(active, title, cx))
+                    .when(has_context, |row| {
+                        row.child(self.breadcrumb(active, &title, cx))
                             .child(div().flex_1())
-                            .when(self.details_cwd().is_some(), |row| {
+                            .when(linked.is_none() && self.details_cwd().is_some(), |row| {
                                 row.child(self.details_toggle(cx))
                                     .child(self.terminal_toggle(cx))
                             })
-                            .when(self.right_panel_available(), |row| {
+                            .when(linked.is_none() && self.right_panel_available(), |row| {
                                 row.child(self.right_panel_toggle(cx))
                             })
                     }),
@@ -3285,6 +3433,7 @@ impl MainView {
                         .debug_selector(|| "sidebar-pull-requests".to_owned())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.pull_requests_open = true;
+                            this.close_linked_thread();
                             this.sidebar_overlay_open = false;
                             this.pull_requests_page.update(cx, |page, cx| page.open(cx));
                             cx.notify();
@@ -3959,6 +4108,9 @@ impl MainView {
     }
 
     fn main_content(&self, viewport_height: f32, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(linked) = &self.linked_thread {
+            return self.linked_thread_content(linked, cx);
+        }
         let Some(shell) = self.shell() else {
             return centered(cx)
                 .text_xl()
@@ -4067,6 +4219,87 @@ impl MainView {
                 .size_full(),
             )
             .children(self.transcript_minimap(viewport_height, cx))
+            .into_any_element()
+    }
+
+    fn linked_thread_content(&self, linked: &LinkedThread, cx: &mut Context<Self>) -> AnyElement {
+        let environment = self
+            .environments
+            .iter()
+            .find(|candidate| candidate.id == linked.environment);
+        let label = environment.map_or_else(
+            || linked.environment.clone(),
+            |environment| environment.label.clone(),
+        );
+        let title = self.linked_thread_title(linked);
+        let border = cx.theme().border;
+        let muted = cx.theme().muted_foreground;
+        let hover = cx.theme().list_hover;
+        let header = h_flex()
+            .h(px(40.))
+            .px_3()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .id("linked-thread-close")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .tooltip(tooltip("Close linked thread"))
+                    .child(Icon::new(Icons::X).size(px(14.)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_linked_thread();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+            .child(div().text_xs().text_color(muted).child(label));
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(self.linked_transcript_view(cx))
+            .into_any_element()
+    }
+
+    fn linked_transcript_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let note = |text: String| {
+            centered(cx)
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+                .into_any_element()
+        };
+        let Some(linked) = self.linked_thread.as_ref() else {
+            return note("Loading...".to_owned());
+        };
+        match linked.transcript.as_ref() {
+            None => note("Loading...".to_owned()),
+            Some(Err(message)) => note(format!("Could not load this thread: {message}")),
+            Some(Ok(entries)) if entries.is_empty() => note("No messages yet".to_owned()),
+            Some(Ok(_)) => self.linked_transcript_list_view(cx),
+        }
+    }
+
+    fn linked_transcript_list_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                list(
+                    self.linked_transcript_list.clone(),
+                    cx.processor(|this, ix, _, cx| this.linked_transcript_item(ix, cx)),
+                )
+                .size_full(),
+            )
             .into_any_element()
     }
 
@@ -4257,20 +4490,42 @@ impl MainView {
     /// One row in the web's chat content column: the user's words in a bubble on the right, the
     /// assistant's plain, tool work as a muted line.
     fn transcript_item(&self, ix: usize, cx: &App) -> AnyElement {
-        let Some(entry) = self
+        let Some(entries) = self
             .transcript
             .as_ref()
             .and_then(|t| t.result.as_ref().ok())
-            .and_then(|entries| entries.get(ix))
         else {
             return div().into_any_element();
         };
-        let theme = cx.theme();
-        let last = self
-            .transcript
+        let Some(entry) = entries.get(ix) else {
+            return div().into_any_element();
+        };
+        self.transcript_entry_row(entry, ix + 1 == entries.len(), true, cx)
+    }
+
+    fn linked_transcript_item(&self, ix: usize, cx: &App) -> AnyElement {
+        let Some(entries) = self
+            .linked_thread
             .as_ref()
-            .and_then(|t| t.result.as_ref().ok())
-            .is_some_and(|entries| ix + 1 == entries.len());
+            .and_then(|linked| linked.transcript.as_ref())
+            .and_then(|result| result.as_ref().ok())
+        else {
+            return div().into_any_element();
+        };
+        let Some(entry) = entries.get(ix) else {
+            return div().into_any_element();
+        };
+        self.transcript_entry_row(entry, ix + 1 == entries.len(), false, cx)
+    }
+
+    fn transcript_entry_row(
+        &self,
+        entry: &Entry,
+        last: bool,
+        composer_reserve: bool,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.theme();
         let text: gpui::SharedString = entry.text.to_string().into();
         let body = match entry.kind {
             Kind::User => h_flex().justify_end().child(
@@ -4300,7 +4555,12 @@ impl MainView {
             .px_6()
             .py_2()
             .when(last, |row| {
-                row.pb(px(8. + self.reserved_composer_height.get()))
+                row.pb(px(8.
+                    + if composer_reserve {
+                        self.reserved_composer_height.get()
+                    } else {
+                        0.
+                    }))
             })
             .child(div().w_full().max_w(px(CHAT_CONTENT_WIDTH)).child(body))
             .into_any_element()
@@ -7363,6 +7623,35 @@ fn thread_row(
         )
 }
 
+/// Rows that streamed keep their measured height; only the changed tail is remeasured.
+fn reconcile_transcript(
+    list: &mut ListState,
+    previous: Option<&Result<Vec<Entry>, String>>,
+    result: &Result<Vec<Entry>, String>,
+) {
+    let count = |result: &Result<Vec<Entry>, String>| result.as_ref().map_or(0, Vec::len);
+    match previous {
+        Some(previous) => {
+            let same = match (previous, result) {
+                (Ok(old), Ok(new)) => old.iter().zip(new).take_while(|(a, b)| a == b).count(),
+                _ => 0,
+            };
+            let (old, new) = (count(previous), count(result));
+            // The old last row loses the composer reserve when rows arrive after it.
+            let same = if same == old && new > old {
+                same.saturating_sub(1)
+            } else {
+                same
+            };
+            list.splice(same..old, new - same);
+        }
+        None => {
+            list.reset(count(result));
+            list.set_follow_mode(FollowMode::Tail);
+        }
+    }
+}
+
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.clear_composer) {
@@ -7531,6 +7820,362 @@ mod tests {
         cx.simulate_click(point, gpui::Modifiers::default());
         cx.run_until_parked();
         draw(cx);
+    }
+
+    fn view<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        status: Status,
+    ) -> (
+        Entity<MainView>,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            window.resize(gpui::size(px(1100.), px(780.)));
+            MainView::new(status, actions, window, cx)
+        });
+        (view, calls, cx)
+    }
+
+    fn connected(shell: ShellView) -> Status {
+        Status::Connected {
+            label: "Primary".to_owned(),
+            machine: MachineKind::Desktop,
+            can_pin: true,
+            environment_id: "primary-real".to_owned(),
+            shell: Some(shell),
+        }
+    }
+
+    fn synthetic_linked(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        environment: &str,
+        connected: bool,
+        permission: PermissionState,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Environment(EnvironmentProjects {
+                        id: environment.to_owned(),
+                        label: "Linked".to_owned(),
+                        url: "https://linked.example.invalid".to_owned(),
+                        connected,
+                        machine: MachineKind::Laptop,
+                        projects: Vec::new(),
+                        thread_titles: std::sync::Arc::new(HashMap::from([(
+                            "thread-linked".to_owned(),
+                            "Linked title".to_owned(),
+                        )])),
+                    }),
+                    cx,
+                );
+                this.set_status(
+                    Status::Permissions {
+                        environment_id: environment.to_owned(),
+                        generation: 1,
+                        state: PermissionState::Unknown,
+                    },
+                    cx,
+                );
+                this.set_status(
+                    Status::Permissions {
+                        environment_id: environment.to_owned(),
+                        generation: 1,
+                        state: permission,
+                    },
+                    cx,
+                );
+            });
+        });
+    }
+
+    fn drain(receiver: &async_channel::Receiver<Action>) {
+        while receiver.try_recv().is_ok() {}
+    }
+
+    #[gpui::test]
+    fn thread_targets_open_on_their_owning_environment(cx: &mut gpui::TestAppContext) {
+        let shell = ShellView {
+            project_entries: vec![entry("project", false)],
+            rows: vec![row("project")],
+            ..ShellView::default()
+        };
+        let (view, primary, cx) = view(cx, connected(shell));
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-target", Some(linked_sender));
+        synthetic_linked(
+            &view,
+            cx,
+            "linked-target",
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        drain(&primary);
+        drain(&linked);
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("primary", "thread-primary", window, cx)
+            })
+        });
+        let actions = std::iter::from_fn(|| primary.try_recv().ok()).collect::<Vec<_>>();
+        assert!(actions.contains(&Action::SelectThread(Some("thread-primary".to_owned()))));
+        assert!(linked.try_recv().is_err());
+        assert!(cx.update(|_, cx| view.read(cx).linked_thread.is_none()));
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-target", "thread-linked", window, cx)
+            })
+        });
+        assert_eq!(
+            linked.try_recv().expect("linked thread selected"),
+            Action::SelectThread(Some("thread-linked".to_owned()))
+        );
+        assert!(primary.try_recv().is_err());
+        let linked_thread = cx.update(|_, cx| {
+            view.read(cx)
+                .linked_thread
+                .clone()
+                .expect("linked thread open")
+        });
+        assert_eq!(linked_thread.environment, "linked-target");
+        assert_eq!(linked_thread.thread_id, "thread-linked");
+        assert!(cx.opened_url().is_none());
+        crate::environments::set_sender_for_test("linked-target", None);
+    }
+
+    #[gpui::test]
+    fn a_linked_target_does_not_borrow_a_same_id_primary_thread(cx: &mut gpui::TestAppContext) {
+        let shell = ShellView {
+            project_entries: vec![entry("project", false)],
+            rows: vec![row("same-thread")],
+            ..ShellView::default()
+        };
+        let (view, primary, cx) = view(cx, connected(shell));
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-identity", Some(linked_sender));
+        synthetic_linked(
+            &view,
+            cx,
+            "linked-identity",
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.selected_thread = Some("same-thread".to_owned());
+            });
+        });
+        drain(&primary);
+        drain(&linked);
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-identity", "same-thread", window, cx)
+            })
+        });
+
+        assert_eq!(
+            linked.try_recv().expect("linked thread selected"),
+            Action::SelectThread(Some("same-thread".to_owned()))
+        );
+        assert!(primary.try_recv().is_err());
+        let (selected_thread, linked_environment) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            (
+                view.selected_thread.clone(),
+                view.linked_thread
+                    .as_ref()
+                    .map(|linked| linked.environment.clone()),
+            )
+        });
+        assert_eq!(selected_thread.as_deref(), Some("same-thread"));
+        assert_eq!(linked_environment.as_deref(), Some("linked-identity"));
+        assert!(cx.opened_url().is_none());
+        crate::environments::set_sender_for_test("linked-identity", None);
+    }
+
+    #[gpui::test]
+    fn a_linked_target_requires_the_linked_sessions_read_permission(cx: &mut gpui::TestAppContext) {
+        let (view, primary, cx) = view(cx, Status::NotConnected);
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-permission", Some(linked_sender));
+        synthetic_linked(
+            &view,
+            cx,
+            "linked-permission",
+            true,
+            PermissionState::denied(),
+        );
+        drain(&primary);
+        drain(&linked);
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-permission", "thread-linked", window, cx)
+            })
+        });
+
+        assert!(linked.try_recv().is_err());
+        assert!(primary.try_recv().is_err());
+        assert!(cx.update(|_, cx| view.read(cx).linked_thread.is_none()));
+        assert!(cx.opened_url().is_none());
+        crate::environments::set_sender_for_test("linked-permission", None);
+    }
+
+    #[gpui::test]
+    fn a_linked_target_without_a_live_sender_uses_its_environment_web_route(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, _primary, cx) = view(cx, Status::NotConnected);
+        crate::environments::set_sender_for_test("linked-fallback", None);
+        synthetic_linked(
+            &view,
+            cx,
+            "linked-fallback",
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-fallback", "thread-linked", window, cx)
+            })
+        });
+
+        assert!(cx.update(|_, cx| view.read(cx).linked_thread.is_none()));
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://linked.example.invalid/linked-fallback/thread-linked")
+        );
+    }
+
+    #[gpui::test]
+    fn a_linked_transcript_only_updates_its_open_target(cx: &mut gpui::TestAppContext) {
+        let (view, _primary, cx) = view(cx, Status::NotConnected);
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-transcript", Some(linked_sender));
+        synthetic_linked(
+            &view,
+            cx,
+            "linked-transcript",
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        drain(&linked);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-transcript", "thread-linked", window, cx)
+            })
+        });
+
+        let publish = |view: &Entity<MainView>,
+                       cx: &mut gpui::VisualTestContext,
+                       environment: &str,
+                       thread_id: &str,
+                       text: &str| {
+            let entry = Entry {
+                id: text.to_owned(),
+                kind: Kind::Assistant,
+                text: text.to_owned().into(),
+            };
+            cx.update(|_, cx| {
+                view.update(cx, |this, cx| {
+                    this.set_status(
+                        Status::EnvironmentThread {
+                            environment: environment.to_owned(),
+                            thread_id: thread_id.to_owned(),
+                            transcript: Ok(vec![entry]),
+                        },
+                        cx,
+                    );
+                });
+            });
+        };
+        publish(&view, cx, "linked-transcript", "thread-linked", "hello");
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-transcript", "thread-linked", window, cx)
+            })
+        });
+        publish(
+            &view,
+            cx,
+            "linked-transcript",
+            "other-thread",
+            "wrong thread",
+        );
+        publish(&view, cx, "other", "thread-linked", "wrong environment");
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Thread {
+                        id: "thread-linked".to_owned(),
+                        transcript: Ok(Vec::new()),
+                    },
+                    cx,
+                );
+            });
+        });
+
+        let transcript = cx.update(|_, cx| {
+            view.read(cx)
+                .linked_thread
+                .as_ref()
+                .and_then(|linked| linked.transcript.clone())
+                .expect("linked transcript")
+                .expect("transcript rows")
+        });
+        assert_eq!(transcript.len(), 1);
+        assert_eq!(transcript[0].text.as_ref(), "hello");
+        assert!(matches!(
+            linked.try_recv(),
+            Ok(Action::SelectThread(Some(id))) if id == "thread-linked"
+        ));
+
+        let (second_sender, second) = async_channel::unbounded();
+        let next_environment = "linked-transcript-next";
+        crate::environments::set_sender_for_test(next_environment, Some(second_sender));
+        synthetic_linked(
+            &view,
+            cx,
+            next_environment,
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        drain(&second);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target(next_environment, "thread-linked", window, cx);
+            });
+        });
+        assert!(matches!(linked.try_recv(), Ok(Action::SelectThread(None))));
+        assert!(matches!(
+            second.try_recv(),
+            Ok(Action::SelectThread(Some(id))) if id == "thread-linked"
+        ));
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Permissions {
+                        environment_id: next_environment.to_owned(),
+                        generation: 1,
+                        state: PermissionState::denied(),
+                    },
+                    cx,
+                );
+            });
+        });
+        assert!(matches!(second.try_recv(), Ok(Action::SelectThread(None))));
+        publish(&view, cx, next_environment, "thread-linked", "stale data");
+        assert!(cx.update(|_, cx| view.read(cx).linked_thread.is_none()));
+        crate::environments::set_sender_for_test("linked-transcript", None);
+        crate::environments::set_sender_for_test(next_environment, None);
     }
 
     #[gpui::test]

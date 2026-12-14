@@ -605,6 +605,22 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     }
                     (Vec::new(), Default::default(), false)
                 }
+                // The linked shell is a full connection, so its selected thread can be shown
+                // without borrowing the attached environment's identity.
+                Status::Thread {
+                    id: thread_id,
+                    transcript,
+                } => {
+                    publish(
+                        &status,
+                        Status::EnvironmentThread {
+                            environment: id.clone(),
+                            thread_id,
+                            transcript,
+                        },
+                    );
+                    continue;
+                }
                 _ => continue,
             };
             if let Ok(mut live) = label.lock() {

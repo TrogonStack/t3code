@@ -26,6 +26,7 @@ pub fn next_connection_generation() -> u64 {
 pub enum ScopeRequirement {
     OrchestrationRead,
     OrchestrationOperate,
+    TerminalOperate,
     DiagnosticsRead,
     EnvironmentMaintain,
     SettingsWrite,
@@ -40,6 +41,7 @@ impl ScopeRequirement {
         match self {
             Self::OrchestrationRead => "orchestration:read",
             Self::OrchestrationOperate => "orchestration:operate",
+            Self::TerminalOperate => "terminal:operate",
             Self::DiagnosticsRead => "diagnostics:read",
             Self::EnvironmentMaintain => "environment:maintain",
             Self::SettingsWrite => "settings:write",

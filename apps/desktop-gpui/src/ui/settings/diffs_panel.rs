@@ -190,13 +190,16 @@ impl DiffsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity();
-        switch(
-            id,
-            checked,
-            Rc::new(move |_, cx| view.update(cx, |this, cx| this.update(toggle, cx))),
-            window,
-            cx,
-        )
+        div()
+            .debug_selector(|| id.to_owned())
+            .child(switch(
+                id,
+                checked,
+                Rc::new(move |_, cx| view.update(cx, |this, cx| this.update(toggle, cx))),
+                window,
+                cx,
+            ))
+            .into_any_element()
     }
 
     /// Two 8px dots with a 4px gap (`size-2 rounded-full`, `gap-1`).
@@ -363,6 +366,26 @@ impl Render for DiffsPanel {
                     cx,
                 ),
                 row(
+                    "Collapse generated files",
+                    "Collapse files that .gitattributes marks as linguist-generated when opening a pull request's Code tab. Expanding one stays expanded.",
+                    self.reset(
+                        "settings-reset-collapse-generated-files",
+                        s.generated_files_collapsed != d.generated_files_collapsed,
+                        |s, d| s.generated_files_collapsed = d.generated_files_collapsed,
+                        window,
+                        cx,
+                    ),
+                    self.flag(
+                        "settings-collapse-generated-files",
+                        s.generated_files_collapsed,
+                        |s| s.generated_files_collapsed = !s.generated_files_collapsed,
+                        window,
+                        cx,
+                    ),
+                    wide,
+                    cx,
+                ),
+                row(
                     "Diff colors",
                     "Choose colors for additions and deletions, including change counts.",
                     self.reset(
@@ -430,5 +453,40 @@ impl Render for DiffsPanel {
             .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
             .child(section("Diffs", diffs))
             .child(section("Pull requests", pull_requests))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{click, draw};
+    use super::*;
+
+    #[gpui::test]
+    fn collapse_generated_files_toggles_and_resets(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (panel, cx) = cx.add_window_view(|_, cx| DiffsPanel::new(cx));
+        draw(cx);
+        let collapsed = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| panel.read(cx).settings().generated_files_collapsed)
+        };
+        assert!(collapsed(cx));
+        assert!(
+            cx.debug_bounds("settings-reset-collapse-generated-files")
+                .is_none()
+        );
+
+        click(cx, "settings-collapse-generated-files");
+        assert!(!collapsed(cx));
+        assert!(
+            cx.debug_bounds("settings-reset-collapse-generated-files")
+                .is_some()
+        );
+
+        click(cx, "settings-reset-collapse-generated-files");
+        assert!(collapsed(cx));
+        assert!(
+            cx.debug_bounds("settings-reset-collapse-generated-files")
+                .is_none()
+        );
     }
 }

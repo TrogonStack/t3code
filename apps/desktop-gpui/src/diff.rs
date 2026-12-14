@@ -5,6 +5,8 @@
 
 use serde_json::Value;
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// The web's `formatCompactDiffCount` (`DiffStatLabel.tsx`).
 pub fn format_count(value: u64) -> String {
@@ -96,35 +98,119 @@ impl Preview {
         let truncated = flag(source, "truncated")
             || flag(source, "patchesDeferred")
             || flag(value, "incomplete");
-        for stat in source
-            .get("files")
+        merge_file_stats(&mut files, source.get("files"));
+        files.sort_by(|a, b| natural_cmp(&a.path, &b.path));
+        Some(Self { files, truncated })
+    }
+}
+
+/// The server's per-file stats win over counted lines, since a truncated patch undercounts.
+fn merge_file_stats(files: &mut Vec<File>, stats: Option<&Value>) {
+    for stat in stats.and_then(Value::as_array).into_iter().flatten() {
+        let Some(path) = stat.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        let count = |key| stat.get(key).and_then(Value::as_u64).unwrap_or(0);
+        let (additions, deletions) = (count("additions"), count("deletions"));
+        match files.iter_mut().find(|file| file.path == path) {
+            Some(file) => (file.additions, file.deletions) = (additions, deletions),
+            None => files.push(File {
+                path: path.to_owned(),
+                previous_path: stat
+                    .get("previousPath")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                change: Change::Modified,
+                binary: false,
+                additions,
+                deletions,
+                hunks: Vec::new(),
+            }),
+        }
+    }
+}
+
+/// One `PullRequestDiffResult` page from `environment.pullRequests.diff`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestDiff {
+    pub preview: Rc<Preview>,
+    /// Paths in this slice that `.gitattributes` marks `linguist-generated`.
+    pub generated_paths: Vec<String>,
+    pub next_cursor: Option<String>,
+}
+
+impl PullRequestDiff {
+    pub fn decode(value: &Value) -> Option<Self> {
+        let patch = value.get("patch")?.as_str()?;
+        let mut files = parse(patch);
+        merge_file_stats(&mut files, value.get("omittedFileStats"));
+        files.sort_by(|a, b| natural_cmp(&a.path, &b.path));
+        let generated_paths = value
+            .get("generatedPaths")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-        {
-            let Some(path) = stat.get("path").and_then(Value::as_str) else {
-                continue;
-            };
-            let count = |key| stat.get(key).and_then(Value::as_u64).unwrap_or(0);
-            let (additions, deletions) = (count("additions"), count("deletions"));
-            match files.iter_mut().find(|file| file.path == path) {
-                Some(file) => (file.additions, file.deletions) = (additions, deletions),
-                None => files.push(File {
-                    path: path.to_owned(),
-                    previous_path: stat
-                        .get("previousPath")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    change: Change::Modified,
-                    binary: false,
-                    additions,
-                    deletions,
-                    hunks: Vec::new(),
-                }),
-            }
+            .filter_map(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let next_cursor = value
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|cursor| !cursor.is_empty())
+            .map(str::to_owned);
+        Some(Self {
+            preview: Rc::new(Preview {
+                files,
+                truncated: value.get("truncated").and_then(Value::as_bool) == Some(true),
+            }),
+            generated_paths,
+            next_cursor,
+        })
+    }
+}
+
+/// The web's `isFileDiffCollapsed` inputs for one pull request's Code tab. `scope` keeps
+/// explicit choices from leaking into another pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fold {
+    pub scope: String,
+    /// `diffFilesCollapsed`: every file starts folded when this is on.
+    pub ordinary_collapsed: bool,
+    /// `diffGeneratedFilesCollapsed`: only generated files start folded, when the ordinary
+    /// default is expanded.
+    pub generated_collapsed: bool,
+    pub generated_paths: HashSet<String>,
+    /// Explicit per-file choices, which win over both defaults.
+    pub choices: HashMap<String, bool>,
+}
+
+impl Fold {
+    pub fn new(
+        scope: String,
+        ordinary_collapsed: bool,
+        generated_collapsed: bool,
+        generated_paths: Vec<String>,
+    ) -> Self {
+        Self {
+            scope,
+            ordinary_collapsed,
+            generated_collapsed,
+            generated_paths: generated_paths.into_iter().collect(),
+            choices: HashMap::new(),
         }
-        files.sort_by(|a, b| natural_cmp(&a.path, &b.path));
-        Some(Self { files, truncated })
+    }
+
+    pub fn is_collapsed(&self, path: &str) -> bool {
+        self.choices.get(path).copied().unwrap_or(
+            self.ordinary_collapsed
+                || (self.generated_collapsed && self.generated_paths.contains(path)),
+        )
+    }
+
+    pub fn toggle(&mut self, path: &str) {
+        let collapsed = !self.is_collapsed(path);
+        self.choices.insert(path.to_owned(), collapsed);
     }
 }
 
@@ -426,6 +512,46 @@ rename to after.rs
         assert_eq!((a.additions, a.deletions), (40, 3));
         assert_eq!(preview.totals(), (9042, 4));
         assert!(Preview::decode(&json!({"sources": []})).is_none());
+    }
+
+    #[test]
+    fn pull_request_diff_reads_generated_paths_and_omitted_stats() {
+        let value = json!({
+            "patch": "diff --git a/gen.ts b/gen.ts\n--- a/gen.ts\n+++ b/gen.ts\n@@ -1 +1 @@\n-old\n+new\n",
+            "truncated": true,
+            "nextCursor": "next-page",
+            "generatedPaths": ["gen.ts"],
+            "omittedFileStats": [{"path": "big.lock", "additions": 9000, "deletions": 0}],
+        });
+        let diff = PullRequestDiff::decode(&value).expect("pull request diff");
+        assert_eq!(diff.generated_paths, ["gen.ts"]);
+        assert_eq!(diff.next_cursor.as_deref(), Some("next-page"));
+        assert!(diff.preview.truncated);
+        let big = diff
+            .preview
+            .files
+            .iter()
+            .find(|file| file.path == "big.lock")
+            .expect("big");
+        assert_eq!((big.additions, big.deletions), (9000, 0));
+        assert!(big.hunks.is_empty());
+        assert!(PullRequestDiff::decode(&json!({"truncated": false})).is_none());
+    }
+
+    #[test]
+    fn generated_fold_defaults_follow_the_web_and_keep_explicit_choices() {
+        let mut fold = Fold::new("scope-a".to_owned(), false, true, vec!["gen.ts".to_owned()]);
+        assert!(!fold.is_collapsed("src/main.rs"));
+        assert!(fold.is_collapsed("gen.ts"));
+
+        fold.toggle("gen.ts");
+        assert!(!fold.is_collapsed("gen.ts"));
+        fold.toggle("src/main.rs");
+        assert!(fold.is_collapsed("src/main.rs"));
+
+        let ordinary = Fold::new("scope-b".to_owned(), true, false, vec![]);
+        assert!(ordinary.is_collapsed("src/main.rs"));
+        assert!(ordinary.is_collapsed("gen.ts"));
     }
 
     #[test]

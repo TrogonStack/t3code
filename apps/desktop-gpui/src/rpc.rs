@@ -496,6 +496,24 @@ impl Method for SandboxesCreate {
     type Success = Value;
 }
 
+/// `sandboxes.listConversations`, one bounded page of conversation history.
+pub struct SandboxesListConversations;
+
+impl Method for SandboxesListConversations {
+    const TAG: &'static str = "sandboxes.listConversations";
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `sandboxes.startConversation`, which attaches a new thread to a running sandbox.
+pub struct SandboxesStartConversation;
+
+impl Method for SandboxesStartConversation {
+    const TAG: &'static str = "sandboxes.startConversation";
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `vcs.listRefs`, a unary call. The wire types are not generated; `strip::Branch` decodes it.
 pub struct VcsListRefs;
 
@@ -1115,15 +1133,54 @@ fn pull_request_message(error: &Value) -> Option<String> {
                 "provider-unsupported" => {
                     "Change requests cannot be browsed for this project's host yet."
                 }
+                "repository-without-project" => {
+                    if let Some(host) = field("host") {
+                        return Some(format!(
+                            "No project in T3 Code is on {host}. Add any {host} project to read its change requests."
+                        ));
+                    }
+                    return Some(format!(
+                        "{} is not a project in T3 Code. Add it as a project to read its change requests.",
+                        field("repository").unwrap_or("This repository")
+                    ));
+                }
                 _ => return None,
             }
             .to_owned(),
         ),
+        "EnvironmentScopeRequiredError" => {
+            let scope = field("requiredPermission").or_else(|| field("requiredScope"))?;
+            Some(format!(
+                "This request needs the {scope} scope, which this client does not have."
+            ))
+        }
+        "EnvironmentAuthInvalidError" => {
+            let reason = field("credentialFailureReason").or_else(|| field("reason"))?;
+            Some(format!(
+                "The environment rejected this client's credentials ({reason})."
+            ))
+        }
+        "EnvironmentRequestInvalidError" => Some(format!(
+            "The environment rejected the request ({}).",
+            field("reason")?
+        )),
+        "EnvironmentOperationForbiddenError" => Some(format!(
+            "The environment refused this operation ({}).",
+            field("reason")?
+        )),
+        "EnvironmentInternalError" => Some(format!(
+            "The environment failed to answer this request ({}).",
+            field("reason")?
+        )),
+        "EnvironmentResourceNotFoundError" => Some(format!(
+            "The environment could not find what this request named ({}).",
+            field("reason")?
+        )),
         _ => None,
     }
 }
 
-fn error_message(error: &Value) -> String {
+pub(crate) fn error_message(error: &Value) -> String {
     if let Some(text) = error.as_str() {
         return text.to_owned();
     }
@@ -1175,6 +1232,36 @@ mod tests {
         assert_eq!(
             error_message(&json!({"_tag": "PullRequestUnavailableError", "reason": "cli-missing"})),
             "The tool this host is read through is not installed or set up."
+        );
+        let scope = json!({
+            "_tag": "EnvironmentScopeRequiredError",
+            "code": "insufficient_scope",
+            "requiredScope": "orchestration:read",
+            "traceId": "trace",
+        });
+        assert_eq!(
+            error_message(&scope),
+            "This request needs the orchestration:read scope, which this client does not have."
+        );
+        let auth = json!({
+            "_tag": "EnvironmentAuthInvalidError",
+            "code": "auth_invalid",
+            "reason": "expired",
+            "credentialFailureReason": "session_expired",
+            "traceId": "trace",
+        });
+        assert_eq!(
+            error_message(&auth),
+            "The environment rejected this client's credentials (session_expired)."
+        );
+        let unattached = json!({
+            "_tag": "PullRequestUnavailableError",
+            "reason": "repository-without-project",
+            "host": "github.com",
+        });
+        assert_eq!(
+            error_message(&unattached),
+            "No project in T3 Code is on github.com. Add any github.com project to read its change requests."
         );
     }
 
@@ -1281,6 +1368,22 @@ mod tests {
             .expect("create frame");
         let value: Value = serde_json::from_str(&frame).expect("json");
         assert_eq!(value["tag"], "sandboxes.create");
+        assert_eq!(value["payload"], payload);
+
+        let payload = json!({"id": "resource-1", "limit": 20});
+        let (_, frame) = session
+            .request::<SandboxesListConversations>(&payload)
+            .expect("conversation list frame");
+        let value: Value = serde_json::from_str(&frame).expect("json");
+        assert_eq!(value["tag"], "sandboxes.listConversations");
+        assert_eq!(value["payload"], payload);
+
+        let payload = json!({"id": "resource-1", "requestId": "command-2"});
+        let (_, frame) = session
+            .request::<SandboxesStartConversation>(&payload)
+            .expect("start conversation frame");
+        let value: Value = serde_json::from_str(&frame).expect("json");
+        assert_eq!(value["tag"], "sandboxes.startConversation");
         assert_eq!(value["payload"], payload);
     }
 

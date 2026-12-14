@@ -402,8 +402,6 @@ impl SettingsDialog {
         })
         .detach();
         let projects = cx.new(|cx| ProjectsPanel::new(actions.clone(), scope.clone(), window, cx));
-        // `OpenThread` opens this window only for `primary`. A linked environment has no
-        // in-window thread route, so the existing handoff opens that environment's web thread.
         let projects_events =
             cx.subscribe(&projects, |_, _, event: &ProjectsEvent, cx| match event {
                 ProjectsEvent::OpenConversation {
@@ -3535,5 +3533,53 @@ mod tests {
                 );
             });
         });
+    }
+    #[gpui::test]
+    fn both_thread_actions_keep_the_owning_linked_environment(cx: &mut gpui::TestAppContext) {
+        let (dialog, _calls, cx) = dialog(
+            cx,
+            scope(vec![
+                environment("primary", "Primary"),
+                environment("linked", "Linked"),
+            ]),
+        );
+        let (events, received) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            cx.subscribe(&dialog, move |_, event: &SettingsEvent, _| {
+                let _ = events.try_send(event.clone());
+            })
+            .detach();
+        });
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.scheduled_tasks.update(cx, |_, cx| {
+                    cx.emit(ScheduledTasksEvent::OpenThread {
+                        environment: "linked".to_owned(),
+                        thread_id: "thread-task".to_owned(),
+                    });
+                });
+                dialog.sandboxes.update(cx, |_, cx| {
+                    cx.emit(SandboxesEvent::OpenThread {
+                        environment: "linked".to_owned(),
+                        thread_id: "thread-sandbox".to_owned(),
+                    });
+                });
+            });
+        });
+
+        assert_eq!(
+            received.try_recv().expect("scheduled task thread"),
+            SettingsEvent::OpenThread {
+                environment: "linked".to_owned(),
+                thread_id: "thread-task".to_owned(),
+            }
+        );
+        assert_eq!(
+            received.try_recv().expect("sandbox thread"),
+            SettingsEvent::OpenThread {
+                environment: "linked".to_owned(),
+                thread_id: "thread-sandbox".to_owned(),
+            }
+        );
     }
 }

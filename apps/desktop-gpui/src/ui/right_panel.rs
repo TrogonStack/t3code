@@ -3,10 +3,10 @@
 //! have no counterpart yet, so the tab strip lists Diff and the opened pull requests.
 
 use super::*;
-use crate::diff::{self, Change, Kind, Preview};
+use crate::diff::{self, Change, Fold, Kind, Preview, PullRequestDiff};
 use crate::pull_request::Reference;
 use gpui::{ScrollStrategy, UniformListScrollHandle, uniform_list};
-use std::{ops::Range, rc::Rc};
+use std::{collections::HashMap, ops::Range, rc::Rc};
 
 /// `usePreviewPanelInlineSize`: the default, minimum and cap of the docked panel's width, and
 /// the width its sibling chat column keeps.
@@ -86,10 +86,13 @@ enum Row {
     Empty(usize),
 }
 
-fn rows(preview: &Preview) -> Vec<Row> {
+fn rows(preview: &Preview, fold: Option<&Fold>) -> Vec<Row> {
     let mut rows = Vec::new();
     for (file_ix, file) in preview.files.iter().enumerate() {
         rows.push(Row::File(file_ix));
+        if fold.is_some_and(|fold| fold.is_collapsed(&file.path)) {
+            continue;
+        }
         if file.hunks.is_empty() {
             rows.push(Row::Empty(file_ix));
         }
@@ -113,6 +116,9 @@ pub struct DiffList {
     load: Option<Load>,
     rows: Vec<Row>,
     scroll: UniformListScrollHandle,
+    fold: Option<Fold>,
+    folds: HashMap<String, Fold>,
+    empty_message: &'static str,
 }
 
 impl DiffList {
@@ -121,29 +127,115 @@ impl DiffList {
             load: None,
             rows: Vec::new(),
             scroll: UniformListScrollHandle::new(),
+            fold: None,
+            folds: HashMap::new(),
+            empty_message: "No changes in the working tree.",
         }
     }
 
     /// Shows `load`, `None` while it is on its way. The same load again keeps the scroll place.
     fn show(&mut self, load: Option<&Load>, cx: &mut Context<Self>) {
+        let had_fold = self.fold.take().is_some();
         let same = match (&self.load, load) {
             (None, None) => true,
             (Some(Load::Done(a)), Some(Load::Done(b))) => Rc::ptr_eq(a, b),
             (Some(Load::Failed(a)), Some(Load::Failed(b))) => a == b,
             _ => false,
         };
-        if same {
+        if same && !had_fold {
             return;
         }
         self.rows = match load {
-            Some(Load::Done(preview)) => rows(preview),
+            Some(Load::Done(preview)) => rows(preview, None),
             _ => Vec::new(),
         };
         self.load = load.cloned();
+        self.empty_message = "No changes in the working tree.";
         if !self.rows.is_empty() {
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
         cx.notify();
+    }
+
+    /// Shows one pull request diff page. Explicit folds survive switching away and back to the
+    /// same pull request, matching the web's `foldsByScopeKey`.
+    pub(super) fn show_pull_request(
+        &mut self,
+        diff: Rc<PullRequestDiff>,
+        scope: String,
+        ordinary_collapsed: bool,
+        generated_collapsed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let scope_changed = self.fold.as_ref().map(|fold| &fold.scope) != Some(&scope);
+        if self.fold.as_ref().is_some_and(|fold| fold.scope != scope) {
+            let previous = self.fold.take().expect("fold");
+            self.folds.insert(previous.scope.clone(), previous);
+        }
+        let mut fold = match self.fold.take() {
+            Some(fold) => fold,
+            None => self.folds.remove(&scope).unwrap_or_else(|| {
+                Fold::new(
+                    scope.clone(),
+                    ordinary_collapsed,
+                    generated_collapsed,
+                    diff.generated_paths.clone(),
+                )
+            }),
+        };
+        let generated_paths: std::collections::HashSet<String> =
+            diff.generated_paths.iter().cloned().collect();
+        let same = !scope_changed
+            && fold.scope == scope
+            && fold.ordinary_collapsed == ordinary_collapsed
+            && fold.generated_collapsed == generated_collapsed
+            && fold.generated_paths == generated_paths
+            && matches!(&self.load, Some(Load::Done(current)) if Rc::ptr_eq(current, &diff.preview));
+        fold.ordinary_collapsed = ordinary_collapsed;
+        fold.generated_collapsed = generated_collapsed;
+        fold.generated_paths = generated_paths;
+        self.fold = Some(fold);
+        if same {
+            return;
+        }
+        let first_load = !matches!(&self.load, Some(Load::Done(_)));
+        self.load = Some(Load::Done(diff.preview.clone()));
+        self.empty_message = "No changed files.";
+        self.rows = rows(&diff.preview, self.fold.as_ref());
+        if (scope_changed || first_load) && !self.rows.is_empty() {
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
+    fn toggle_file(&mut self, file_ix: usize, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .load
+            .as_ref()
+            .and_then(|load| match load {
+                Load::Done(preview) => preview.files.get(file_ix),
+                Load::Failed(_) => None,
+            })
+            .map(|file| file.path.clone())
+        else {
+            return;
+        };
+        let Some(fold) = &mut self.fold else {
+            return;
+        };
+        fold.toggle(&path);
+        if let Some(Load::Done(preview)) = &self.load {
+            self.rows = rows(preview, self.fold.as_ref());
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn collapsed_for_test(&self, scope: &str, path: &str) -> Option<bool> {
+        if let Some(fold) = self.fold.as_ref().filter(|fold| fold.scope == scope) {
+            return Some(fold.is_collapsed(path));
+        }
+        self.folds.get(scope).map(|fold| fold.is_collapsed(path))
     }
 
     fn note(text: impl Into<gpui::SharedString>, cx: &App) -> gpui::Div {
@@ -179,7 +271,7 @@ impl DiffList {
             .child(stat(additions, deletions))
     }
 
-    fn row(&self, row: Row, cx: &App) -> AnyElement {
+    fn row(&self, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let Some(Load::Done(preview)) = &self.load else {
             return div().into_any_element();
         };
@@ -189,6 +281,11 @@ impl DiffList {
             Row::File(file_ix) => {
                 let file = &preview.files[file_ix];
                 let (dir, name) = split_path(&file.path);
+                let collapsible = self.fold.is_some();
+                let collapsed = self
+                    .fold
+                    .as_ref()
+                    .is_some_and(|fold| fold.is_collapsed(&file.path));
                 let mut label = h_flex().flex_1().min_w_0().overflow_hidden().gap_1();
                 if let Some(previous) = &file.previous_path {
                     label = label.child(
@@ -197,13 +294,33 @@ impl DiffList {
                             .child(format!("{previous} \u{2192}")),
                     );
                 }
-                base.px_3()
+                base.id(("diff-file-row", file_ix))
+                    .px_3()
                     .gap_2()
                     .bg(theme.secondary)
                     .border_y_1()
                     .border_color(theme.border)
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
+                    .when(collapsible, |row| {
+                        row.cursor_pointer()
+                            .debug_selector(|| format!("pull-request-file-{file_ix}"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.toggle_file(file_ix, cx)),
+                            )
+                    })
+                    .when(collapsible, |row| {
+                        row.child(
+                            Icon::new(if collapsed {
+                                Icons::ChevronRight
+                            } else {
+                                Icons::ChevronDown
+                            })
+                            .size(px(14.))
+                            .flex_shrink_0()
+                            .text_color(theme.muted_foreground),
+                        )
+                    })
                     .child(
                         label
                             .child(
@@ -324,7 +441,7 @@ impl Render for DiffList {
                 Self::note(format!("Could not load the diff: {message}"), cx).into_any_element()
             }
             Some(Load::Done(preview)) if preview.files.is_empty() => {
-                Self::note("No changes in the working tree.", cx).into_any_element()
+                Self::note(self.empty_message, cx).into_any_element()
             }
             Some(Load::Done(preview)) => v_flex()
                 .flex_1()
@@ -798,7 +915,7 @@ mod tests {
             truncated: false,
         };
         assert_eq!(
-            rows(&preview),
+            rows(&preview, None),
             [
                 Row::File(0),
                 Row::Hunk(0, 0),
@@ -806,6 +923,28 @@ mod tests {
                 Row::Line(0, 0, 1),
                 Row::File(1),
                 Row::Empty(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn collapsed_files_keep_only_their_header_row() {
+        let files = parse(
+            "diff --git a/gen.ts b/gen.ts\n--- a/gen.ts\n+++ b/gen.ts\n@@ -1 +1 @@\n-x\n+y\ndiff --git a/src.ts b/src.ts\n--- a/src.ts\n+++ b/src.ts\n@@ -1 +1 @@\n-a\n+b\n",
+        );
+        let preview = Preview {
+            files,
+            truncated: false,
+        };
+        let fold = Fold::new("scope".to_owned(), false, true, vec!["gen.ts".to_owned()]);
+        assert_eq!(
+            rows(&preview, Some(&fold)),
+            [
+                Row::File(0),
+                Row::File(1),
+                Row::Hunk(1, 0),
+                Row::Line(1, 0, 0),
+                Row::Line(1, 0, 1),
             ]
         );
     }

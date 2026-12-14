@@ -69,6 +69,12 @@ pub enum Status {
         id: String,
         transcript: Result<Vec<Entry>, String>,
     },
+    /// A linked environment's selected thread, read through its own connection.
+    EnvironmentThread {
+        environment: String,
+        thread_id: String,
+        transcript: Result<Vec<Entry>, String>,
+    },
     /// The branch checked out in a workspace root; `None` when it is not a repository.
     Branch {
         root: String,
@@ -321,6 +327,11 @@ impl fmt::Display for Status {
             Self::ArchiveChanged { .. } => f.write_str("Archive changed"),
             Self::Providers(_) => f.write_str("Providers"),
             Self::Thread { id, .. } => write!(f, "Thread {id}"),
+            Self::EnvironmentThread {
+                environment,
+                thread_id,
+                ..
+            } => write!(f, "Thread {thread_id} on {environment}"),
             Self::Branch { root, .. } => write!(f, "Branch of {root}"),
             Self::Vcs { cwd, .. } => write!(f, "Status of {cwd}"),
             Self::Terminal {

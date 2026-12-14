@@ -1754,6 +1754,60 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_linked_tasks_bound_thread_link_opens_on_its_environment(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = panel(cx, &["orchestration:read", "orchestration:operate"]);
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-task-panel", Some(linked_actions));
+        test_support::draw(cx);
+        while calls.try_recv().is_ok() {}
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        scope.update(cx, |scope, cx| {
+            scope.set_data(
+                ScopeData {
+                    ready: true,
+                    environments: vec![environment(
+                        "linked-task-panel",
+                        "Linked",
+                        grants(&["orchestration:read", "orchestration:operate"]),
+                    )],
+                    projects: Vec::new(),
+                },
+                cx,
+            );
+        });
+        panel.update(cx, |panel, cx| panel.set_wide(true, cx));
+        test_support::draw(cx);
+        let (token, payload) = expect_call(&linked_calls, Call::WatchScheduledTasks);
+        assert_eq!(payload, json!({}));
+        panel.update(cx, |panel, cx| {
+            panel.on_call(token, CallEvent::Progress(fixture("tasks")), cx)
+        });
+        let titles = Arc::new(HashMap::from([(
+            "thread-7".to_owned(),
+            "Linked deploy".to_owned(),
+        )]));
+        panel.update(cx, |panel, cx| {
+            panel.set_thread_titles(
+                HashMap::from([("linked-task-panel".to_owned(), titles)]),
+                cx,
+            );
+        });
+        test_support::draw(cx);
+        let seen = events(&panel, cx);
+
+        test_support::click(cx, "scheduled-task-thread-link-1");
+
+        assert_eq!(
+            seen.borrow().as_slice(),
+            [ScheduledTasksEvent::OpenThread {
+                environment: "linked-task-panel".to_owned(),
+                thread_id: "thread-7".to_owned(),
+            }]
+        );
+        crate::environments::set_sender_for_test("linked-task-panel", None);
+    }
+
+    #[gpui::test]
     fn deliveries_list_detail_back_refresh_and_done(cx: &mut gpui::TestAppContext) {
         let (panel, calls, cx) = panel(cx, &["orchestration:read", "orchestration:operate"]);
         load_tasks(&panel, &calls, cx);
