@@ -5,7 +5,9 @@ use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::ActionSender;
-use crate::server_maintenance::{self, NpmRelease, ReleaseLookup, UpdateChannel, UpdatePlan};
+use crate::server_maintenance::{
+    self, NpmRelease, PlannedUpdate, ReleaseLookup, UpdateChannel, UpdatePlan,
+};
 use crate::ui::add_to_machine::Notice;
 use gpui::{Anchor, ClipboardItem, ElementId, img};
 
@@ -236,9 +238,9 @@ impl AboutPanel {
             channel,
             error: None,
         });
-        if matches!(
+        if !matches!(
             server_maintenance::release(channel.spec()),
-            None | Some(ReleaseLookup::Failed(_) | ReleaseLookup::Found(None))
+            Some(ReleaseLookup::Loading)
         ) {
             let candidate = server_maintenance::snapshot().into_iter().find(|machine| {
                 machine.connected
@@ -265,46 +267,65 @@ impl AboutPanel {
         cx.notify();
     }
 
-    fn review_plan(&self, release: &NpmRelease) -> UpdatePlan {
+    fn review_machines(&self) -> Vec<server_maintenance::Machine> {
         let primary = self.primary_environment_id.as_deref();
-        let machines: Vec<_> = server_maintenance::snapshot()
+        server_maintenance::snapshot()
             .into_iter()
-            .filter(|machine| Some(machine.id.as_str()) != primary)
-            .collect();
-        server_maintenance::plan_track_switch(&machines, release, self.channel)
+            .filter(|machine| {
+                // A GPUI-owned server has no desktop update control fd. An attached
+                // primary server can advertise the same capabilities as linked servers.
+                Some(machine.id.as_str()) != primary
+                    || machine.descriptor.can_self_update()
+                    || machine.descriptor.desktop_app_update
+            })
+            .map(|mut machine| {
+                machine.connected = machine.connected && self.sender_for(&machine.id).is_some();
+                machine
+            })
+            .collect()
     }
 
-    fn execute_review(&mut self, release: NpmRelease, cx: &mut Context<Self>) {
-        let plan = self.review_plan(&release);
+    fn review_plan(&self, release: &NpmRelease, channel: UpdateChannel) -> UpdatePlan {
+        server_maintenance::plan_track_switch(&self.review_machines(), release, channel)
+    }
+
+    fn execute_review(
+        &mut self,
+        release: &NpmRelease,
+        channel: UpdateChannel,
+        reviewed: &[PlannedUpdate],
+        cx: &mut Context<Self>,
+    ) {
+        if self.review.as_ref().map(|review| review.channel) != Some(channel) {
+            return;
+        }
+        let plan = self.review_plan(release, channel);
         let mut started = 0;
-        for update in plan.updates {
+        let mut failure = None;
+        for update in reviewed {
+            if !plan.updates.contains(update) {
+                failure = Some("A reviewed machine changed. Review the release again.".to_owned());
+                continue;
+            }
             let Some(sender) = self.sender_for(&update.environment_id) else {
+                failure = Some("A reviewed machine disconnected.".to_owned());
                 continue;
             };
-            if server_maintenance::start_update(
-                server_maintenance::UpdateRequest {
-                    environment_id: update.environment_id,
-                    target_version: update.target_version,
-                    channel: update.channel,
-                    target_database_migration: update.target_database_migration,
-                    allow_track_crossing: update.allow_track_crossing,
-                },
-                sender,
-            )
-            .is_ok()
-            {
-                started += 1;
+            match server_maintenance::start_reviewed_update(update, sender) {
+                Ok(()) => started += 1,
+                Err(error) => failure = Some(error),
             }
         }
         self.review = None;
         cx.emit(Notice {
-            title: if started == 1 {
-                "Updating 1 machine".to_owned()
-            } else {
-                format!("Updating {started} machines")
+            title: match started {
+                0 => "Could not switch machines".to_owned(),
+                1 => "Updating 1 machine".to_owned(),
+                _ => format!("Updating {started} machines"),
             },
-            description: Some("Progress stays on each machine's row.".to_owned()),
-            error: false,
+            error: failure.is_some(),
+            description: failure
+                .or_else(|| Some("Progress stays on each machine's row.".to_owned())),
         });
         cx.notify();
     }
@@ -314,7 +335,7 @@ impl AboutPanel {
         let channel = review.channel;
         let mut description: String;
         let mut extra = Vec::new();
-        let mut confirm_enabled = false;
+        let mut confirmation = None;
         if let Some(error) = review.error {
             description = error;
         } else {
@@ -330,9 +351,11 @@ impl AboutPanel {
                     );
                 }
                 Some(ReleaseLookup::Found(Some(release))) => {
-                    let plan = self.review_plan(&release);
+                    let plan = self.review_plan(&release, channel);
                     description = format!("Release {}.", release.version);
-                    confirm_enabled = !plan.updates.is_empty();
+                    if !plan.updates.is_empty() {
+                        confirmation = Some((release, plan.updates));
+                    }
                     if plan.rows.is_empty() {
                         description =
                             format!("Every connected machine is already on {}.", channel.label());
@@ -370,10 +393,6 @@ impl AboutPanel {
         }
         let view = cx.entity();
         let (accept, dismiss) = (view.clone(), view.clone());
-        let release = match server_maintenance::release(channel.spec()) {
-            Some(ReleaseLookup::Found(Some(release))) => Some(release),
-            _ => None,
-        };
         Some(confirm_dialog(
             ConfirmSpec::titled(
                 "machine-track-review",
@@ -381,11 +400,13 @@ impl AboutPanel {
                 description,
             )
             .confirm_label(format!("Switch to {}", channel.label()))
-            .confirm_enabled(confirm_enabled)
+            .confirm_enabled(confirmation.is_some())
             .extra(extra),
             move |_, cx| {
-                if let Some(release) = release.clone() {
-                    accept.update(cx, |this, cx| this.execute_review(release, cx));
+                if let Some((release, reviewed)) = confirmation.as_ref() {
+                    accept.update(cx, |this, cx| {
+                        this.execute_review(release, channel, reviewed, cx)
+                    });
                 }
             },
             move |_, cx| {
@@ -408,15 +429,29 @@ impl AboutPanel {
     }
 
     fn update_track_section(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let primary = self.primary_environment_id.as_deref();
-        let has_machines = server_maintenance::snapshot().iter().any(|machine| {
-            Some(machine.id.as_str()) != primary && machine.descriptor.server_version.is_some()
-        });
+        let machines = self.review_machines();
+        let has_machines = machines
+            .iter()
+            .any(|machine| machine.descriptor.server_version.is_some());
         if !has_machines {
             return None;
         }
         let view = cx.entity();
         let channel = self.channel;
+        let unswitched = machines
+            .iter()
+            .filter(|machine| server_maintenance::awaits_track_switch(machine, channel))
+            .count();
+        let other_track = match channel {
+            UpdateChannel::Latest => UpdateChannel::Nightly,
+            UpdateChannel::Nightly => UpdateChannel::Latest,
+        };
+        let description = match unswitched {
+            0 => "Review the Stable or Nightly release and switch eligible connected machines."
+                .to_owned(),
+            1 => format!("1 machine still runs {}.", other_track.label()),
+            count => format!("{count} machines still run {}.", other_track.label()),
+        };
         let channel_button = |target: UpdateChannel, cx: &mut Context<Self>| {
             let view = view.clone();
             xs_button(
@@ -462,15 +497,10 @@ impl AboutPanel {
             section(
                 "Machines",
                 group(
-                    vec![row(
-                        "Update track",
-                        "Review and switch connected machines between Stable and Nightly. This app updates separately.",
-                        None,
-                        controls,
-                        self.wide,
-                        cx,
-                    )
-                    .into_any_element()],
+                    vec![
+                        row("Update track", description, None, controls, self.wide, cx)
+                            .into_any_element(),
+                    ],
                     cx,
                 ),
             )
@@ -600,7 +630,7 @@ impl Render for AboutPanel {
 
         rows.push(row(
             "Version",
-            "Current version of the application.",
+            "Automatic app updates are unavailable in this build.",
             None,
             self.version_pill(window, cx),
             wide,
@@ -751,11 +781,11 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(gpui_component::init);
-        let (actions, _primary_calls) = async_channel::unbounded();
+        let (actions, b_calls) = async_channel::unbounded();
         let (a_sender, a_calls) = async_channel::unbounded();
-        let (b_sender, b_calls) = async_channel::unbounded();
+        let (locked_sender, locked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("review-a", Some(a_sender));
-        crate::environments::set_sender_for_test("review-b", Some(b_sender));
+        crate::environments::set_sender_for_test("review-locked", Some(locked_sender));
         let descriptor = server_maintenance::Descriptor {
             server_version: Some("1.0.0".into()),
             database_migration: Some(4),
@@ -765,9 +795,29 @@ mod tests {
             ..Default::default()
         };
         server_maintenance::upsert_descriptor("review-a", "A", true, descriptor.clone());
-        server_maintenance::upsert_descriptor("review-b", "B", true, descriptor);
+        let desktop = server_maintenance::Descriptor {
+            self_update: Some(server_maintenance::SelfUpdateCapability::DesktopManaged),
+            desktop_app_update: true,
+            desktop_app_channel_switch: true,
+            platform_os: Some("linux".to_owned()),
+            ..descriptor
+        };
+        server_maintenance::upsert_descriptor("review-b", "B", true, desktop.clone());
+        server_maintenance::upsert_descriptor(
+            "review-locked",
+            "Locked",
+            true,
+            server_maintenance::Descriptor {
+                managed: server_maintenance::ManagedUpdates {
+                    nightly_denied: true,
+                    ..Default::default()
+                },
+                ..desktop
+            },
+        );
         server_maintenance::set_maintain("review-a", true);
         server_maintenance::set_maintain("review-b", true);
+        server_maintenance::set_maintain("review-locked", true);
 
         let (host, cx) = cx.add_window_view(|_, cx| {
             let panel = cx.new(|cx| AboutPanel::new(actions, cx));
@@ -775,37 +825,57 @@ mod tests {
         });
         host.update(cx, |host, cx| {
             host.panel.update(cx, |panel, cx| {
-                panel.set_primary_environment_id("primary-real".to_owned(), cx)
+                panel.set_primary_environment_id("review-b".to_owned(), cx)
             });
         });
         draw(cx);
         click(cx, "about-track-nightly");
-        click(cx, "about-review-machines");
-
-        let (lookup_token, lookup, payload) = next_action(&a_calls);
-        assert_eq!(lookup, crate::connection::Call::GetNpmRelease);
-        assert_eq!(payload["spec"], "nightly");
-        server_maintenance::on_call(
-            lookup_token,
-            crate::status::CallEvent::Done(serde_json::json!({
-                "version": "2.0.0-nightly.20261202.1",
-                "databaseMigration": 5,
-            })),
-        );
-        host.update(cx, |_, cx| cx.notify());
-        draw(cx);
+        assert!(a_calls.is_empty());
+        let open_review = |cx: &mut gpui::VisualTestContext| {
+            click(cx, "about-review-machines");
+            let (lookup_token, lookup, payload) = next_action(&a_calls);
+            assert_eq!(lookup, crate::connection::Call::GetNpmRelease);
+            assert_eq!(payload["spec"], "nightly");
+            assert!(
+                server_maintenance::on_call(
+                    lookup_token,
+                    crate::status::CallEvent::Done(serde_json::json!({
+                        "version": "2.0.0-nightly.20261202.1",
+                        "databaseMigration": 5,
+                    })),
+                )
+                .is_none()
+            );
+            host.update(cx, |_, cx| cx.notify());
+            draw(cx);
+        };
+        open_review(cx);
+        for calls in [&a_calls, &b_calls, &locked_calls] {
+            assert!(calls.is_empty());
+        }
         assert!(cx.debug_bounds("machine-track-review-confirm").is_some());
+        click(cx, "machine-track-review-cancel");
+        for calls in [&a_calls, &b_calls, &locked_calls] {
+            assert!(calls.is_empty());
+        }
+        open_review(cx);
         click(cx, "machine-track-review-confirm");
 
-        for calls in [&a_calls, &b_calls] {
+        for (calls, channel) in [(&a_calls, None), (&b_calls, Some("nightly"))] {
             let (_, call, payload) = next_action(calls);
             assert_eq!(call, crate::connection::Call::UpdateServerWithProgress);
             assert_eq!(payload["targetVersion"], "2.0.0-nightly.20261202.1");
             assert_eq!(payload["targetDatabaseMigration"], 5);
-            assert!(payload.get("channel").is_none());
+            assert_eq!(
+                payload.get("channel").and_then(|value| value.as_str()),
+                channel
+            );
         }
+        assert!(locked_calls.is_empty());
         assert!(cx.update(|_, cx| host.read(cx).panel.read(cx).review.is_none()));
-        crate::environments::set_sender_for_test("review-a", None);
-        crate::environments::set_sender_for_test("review-b", None);
+        for id in ["review-a", "review-b", "review-locked"] {
+            crate::environments::set_sender_for_test(id, None);
+            server_maintenance::remove(id);
+        }
     }
 }

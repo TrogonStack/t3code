@@ -150,6 +150,14 @@ impl Method for ServerUpdateServerWithProgress {
     type Success = Value;
 }
 
+pub struct ServerCommitDesktopUpdate;
+
+impl Method for ServerCommitDesktopUpdate {
+    const TAG: &'static str = "server.commitDesktopUpdate";
+    type Payload = wire::generated::ServerCommitDesktopUpdatePayload;
+    type Success = wire::generated::ServerCommitDesktopUpdateSuccess;
+}
+
 pub struct SubscribeServerLifecycle;
 
 impl Method for SubscribeServerLifecycle {
@@ -840,9 +848,19 @@ untyped_method!(
     "projects.writeFile"
 );
 untyped_method!(
+    /// Publishes the checkout through the selected hosting provider.
+    SourceControlPublishRepository,
+    "sourceControl.publishRepository"
+);
+untyped_method!(
     /// `projectClone.start`: begins a clone and adds the project once it lands.
     ProjectCloneStart,
     "projectClone.start"
+);
+untyped_method!(
+    /// Retries a failed tracked clone for its existing project.
+    ProjectCloneRetry,
+    "projectClone.retry"
 );
 untyped_method!(
     /// `pullRequests.list`: the pull requests of the projects on the environment.

@@ -266,6 +266,13 @@ pub struct Machine {
     update_id: Option<String>,
     ready_at: Option<String>,
     update_from_ready_at: Option<String>,
+    desktop_handoff: Option<DesktopHandoff>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DesktopHandoff {
+    Committing,
+    AwaitingReady,
 }
 
 impl Machine {
@@ -281,6 +288,7 @@ impl Machine {
             update_id: None,
             ready_at: None,
             update_from_ready_at: None,
+            desktop_handoff: None,
         }
     }
 }
@@ -306,13 +314,20 @@ struct PendingUpdate {
     use_progress: bool,
     received_progress: bool,
     complete: bool,
+    desktop: bool,
+    channel: Option<UpdateChannel>,
+}
+
+struct PendingRelease {
+    environment_id: String,
+    spec: String,
 }
 
 struct Registry {
     entries: Mutex<HashMap<String, Machine>>,
     releases: Mutex<HashMap<String, ReleaseLookup>>,
     pending_updates: Mutex<HashMap<u64, PendingUpdate>>,
-    release_tokens: Mutex<HashMap<u64, String>>,
+    release_tokens: Mutex<HashMap<u64, PendingRelease>>,
     version: watch::Sender<u64>,
 }
 
@@ -378,7 +393,10 @@ pub fn upsert_descriptor(
                 stage: UpdateStage::Resuming,
                 target_version,
                 ..
-            } if entry.update_id.is_none() && version == Some(target_version.as_str()) => {
+            } if entry.desktop_handoff.is_none()
+                && entry.update_id.is_none()
+                && version == Some(target_version.as_str()) =>
+            {
                 entry.update = UpdateState::Idle;
                 entry.update_token = None;
             }
@@ -463,9 +481,31 @@ pub struct UpdateRequest {
     pub allow_track_crossing: bool,
 }
 
+pub fn start_reviewed_update(update: &PlannedUpdate, sender: ActionSender) -> Result<(), String> {
+    start_update_with_version(
+        UpdateRequest {
+            environment_id: update.environment_id.clone(),
+            target_version: update.target_version.clone(),
+            channel: update.channel,
+            target_database_migration: update.target_database_migration,
+            allow_track_crossing: update.allow_track_crossing,
+        },
+        sender,
+        Some(&update.from_version),
+    )
+}
+
 /// Sends `server.updateServer` or `server.updateServerWithProgress` on the environment's own
 /// connection. The caller checks permission and managed policy first.
 pub fn start_update(request: UpdateRequest, sender: ActionSender) -> Result<(), String> {
+    start_update_with_version(request, sender, None)
+}
+
+fn start_update_with_version(
+    request: UpdateRequest,
+    sender: ActionSender,
+    reviewed_version: Option<&str>,
+) -> Result<(), String> {
     let Some(machine) = get(&request.environment_id) else {
         return Err("This environment is not connected.".to_owned());
     };
@@ -475,7 +515,23 @@ pub fn start_update(request: UpdateRequest, sender: ActionSender) -> Result<(), 
     if !machine.connected || !machine.maintain {
         return Err("Your session on this environment cannot update it.".to_owned());
     }
-    if !machine.descriptor.can_self_update() {
+    let descriptor = &machine.descriptor;
+    if reviewed_version.is_some_and(|version| descriptor.server_version.as_deref() != Some(version))
+    {
+        return Err("A reviewed machine changed. Review the release again.".to_owned());
+    }
+    let desktop = descriptor.self_update == Some(SelfUpdateCapability::DesktopManaged);
+    if desktop {
+        let server_version = descriptor.server_version.as_deref().unwrap_or_default();
+        if let Some(channel) = request.channel {
+            if !is_on_track(&request.target_version, channel) {
+                return Err("The registry release does not match the requested track.".to_owned());
+            }
+            track_switch_move(descriptor, is_on_track(server_version, channel))?;
+        } else if !descriptor.desktop_app_update {
+            return Err("Update T3 Code on that machine.".to_owned());
+        }
+    } else if !descriptor.can_self_update() {
         return Err("This environment cannot update itself.".to_owned());
     }
     if let Some(denial) = machine
@@ -523,7 +579,22 @@ pub fn start_update(request: UpdateRequest, sender: ActionSender) -> Result<(), 
         return Err("The background service needs a newer version.".to_owned());
     }
     let token = next_token();
-    if let Ok(mut pending) = registry().pending_updates.lock() {
+    {
+        let unavailable = || "The environment is not connected.".to_owned();
+        let mut pending = registry()
+            .pending_updates
+            .lock()
+            .map_err(|_| unavailable())?;
+        let mut entries = registry().entries.lock().map_err(|_| unavailable())?;
+        let entry = entries
+            .get_mut(&request.environment_id)
+            .ok_or_else(unavailable)?;
+        if entry.update.is_running() {
+            return Ok(());
+        }
+        if !entry.connected || !entry.maintain || &entry.descriptor != descriptor {
+            return Err("The environment changed. Review the release again.".to_owned());
+        }
         pending.insert(
             token,
             PendingUpdate {
@@ -533,14 +604,13 @@ pub fn start_update(request: UpdateRequest, sender: ActionSender) -> Result<(), 
                 use_progress,
                 received_progress: false,
                 complete: false,
+                desktop,
+                channel: request.channel,
             },
         );
-    }
-    if let Ok(mut entries) = registry().entries.lock()
-        && let Some(entry) = entries.get_mut(&request.environment_id)
-    {
         entry.update_token = Some(token);
         entry.update_id = None;
+        entry.desktop_handoff = None;
         entry.update_from_ready_at = entry.ready_at.clone();
         entry.update = UpdateState::Running {
             stage: UpdateStage::Downloading,
@@ -576,11 +646,17 @@ pub fn start_update(request: UpdateRequest, sender: ActionSender) -> Result<(), 
     Ok(())
 }
 
-/// `server.getNpmRelease` through the server that can answer it. The result is cached by spec.
-pub fn lookup_release(_environment_id: &str, spec: &str, sender: ActionSender) {
+/// `server.getNpmRelease` through the server that can answer it.
+pub fn lookup_release(environment_id: &str, spec: &str, sender: ActionSender) {
     let token = next_token();
     if let Ok(mut tokens) = registry().release_tokens.lock() {
-        tokens.insert(token, spec.to_owned());
+        tokens.insert(
+            token,
+            PendingRelease {
+                environment_id: environment_id.to_owned(),
+                spec: spec.to_owned(),
+            },
+        );
     }
     if let Ok(mut releases) = registry().releases.lock() {
         releases.insert(spec.to_owned(), ReleaseLookup::Loading);
@@ -607,17 +683,17 @@ pub fn release(spec: &str) -> Option<ReleaseLookup> {
 }
 
 fn finish_release(token: u64, result: Result<Option<NpmRelease>, String>) {
-    let spec = registry()
+    let request = registry()
         .release_tokens
         .lock()
         .ok()
         .and_then(|mut tokens| tokens.remove(&token));
-    let Some(spec) = spec else {
+    let Some(request) = request else {
         return;
     };
     if let Ok(mut releases) = registry().releases.lock() {
         releases.insert(
-            spec,
+            request.spec,
             match result {
                 Ok(release) => ReleaseLookup::Found(release),
                 Err(message) => ReleaseLookup::Failed(message),
@@ -647,8 +723,12 @@ fn fail_pending(token: u64, pending: PendingUpdate, message: String) {
         }
         entry.update_token = None;
         entry.update_id = None;
+        let stage = match &entry.update {
+            UpdateState::Running { stage, .. } => *stage,
+            _ => UpdateStage::Downloading,
+        };
         entry.update = UpdateState::Failed {
-            stage: UpdateStage::Downloading,
+            stage,
             from_version: pending.from_version,
             target_version: pending.target_version,
             message,
@@ -657,8 +737,8 @@ fn fail_pending(token: u64, pending: PendingUpdate, message: String) {
     changed();
 }
 
-/// Routes a `Status::Call` owned by this module. Other tokens are ignored.
-pub fn on_call(token: u64, event: CallEvent) {
+/// Returns a desktop preparation's token to the socket that received it.
+pub fn on_call(token: u64, event: CallEvent) -> Option<String> {
     if registry()
         .release_tokens
         .lock()
@@ -678,10 +758,10 @@ pub fn on_call(token: u64, event: CallEvent) {
                 })
             }),
             CallEvent::Failed(message) => Err(message),
-            CallEvent::Progress(_) => return,
+            CallEvent::Progress(_) => return None,
         };
         finish_release(token, result);
-        return;
+        return None;
     }
 
     let terminal = !matches!(event, CallEvent::Progress(_));
@@ -697,8 +777,25 @@ pub fn on_call(token: u64, event: CallEvent) {
             }
         });
     let Some(mut pending) = pending else {
-        return;
+        return None;
     };
+
+    if pending.desktop {
+        match &event {
+            CallEvent::Progress(value)
+                if value.get("type").and_then(Value::as_str) == Some("complete") =>
+            {
+                if let Ok(mut updates) = registry().pending_updates.lock() {
+                    updates.remove(&token);
+                }
+                return finish_desktop_preparation(token, pending, value.get("result"));
+            }
+            CallEvent::Done(value) if !pending.use_progress => {
+                return finish_desktop_preparation(token, pending, Some(value));
+            }
+            _ => {}
+        }
+    }
 
     match event {
         CallEvent::Progress(value) => {
@@ -733,7 +830,7 @@ pub fn on_call(token: u64, event: CallEvent) {
                 } else {
                     fail_pending(token, pending, "Server update did not complete.".to_owned());
                 }
-                return;
+                return None;
             }
             if let Some(target) = value.get("targetVersion").and_then(Value::as_str) {
                 pending.target_version = target.to_owned();
@@ -742,7 +839,8 @@ pub fn on_call(token: u64, event: CallEvent) {
             update_running(token, &pending, UpdateStage::Resuming);
         }
         CallEvent::Failed(message) => {
-            let handoff = machine_handoff(&pending.environment_id)
+            let handoff = !pending.desktop
+                && machine_handoff(&pending.environment_id)
                 && (!pending.use_progress || pending.received_progress)
                 && looks_like_transport_loss(&message);
             if pending.complete || handoff {
@@ -751,6 +849,102 @@ pub fn on_call(token: u64, event: CallEvent) {
                 fail_pending(token, pending, message);
             }
         }
+    }
+    None
+}
+
+fn finish_desktop_preparation(
+    token: u64,
+    pending: PendingUpdate,
+    result: Option<&Value>,
+) -> Option<String> {
+    let fail = |message: &str| {
+        fail_pending(token, pending.clone(), message.to_owned());
+        None
+    };
+    let Some(result) = result.filter(|value| value["method"] == "desktop-app") else {
+        return fail("The desktop app did not confirm update preparation.");
+    };
+    let Some(target) = result["targetVersion"]
+        .as_str()
+        .filter(|version| parse_semver(version).is_some())
+    else {
+        return fail("The desktop app did not report a valid version.");
+    };
+    let expected_track = pending.channel.map_or_else(
+        || release_channel_of(&pending.from_version),
+        UpdateChannel::release_channel,
+    );
+    if release_channel_of(target) != expected_track
+        || pending.channel.is_some() && compare_semver(target, &pending.target_version).is_lt()
+    {
+        return fail("The desktop app prepared a version outside the reviewed release track.");
+    }
+    let track_only = pending.channel.is_some() && pending.target_version == pending.from_version;
+    let commit_token = match result.get("desktopUpdateToken") {
+        Some(_) if track_only => {
+            return fail("The desktop app requested an install during a track-only change.");
+        }
+        Some(value) => {
+            let Some(request_id) = value.as_str().filter(|value| !value.trim().is_empty()) else {
+                return fail("The desktop app returned an invalid install token.");
+            };
+            Some(request_id.to_owned())
+        }
+        None if pending.channel.is_some() && target == pending.from_version => None,
+        None => return fail("The desktop app did not return an install token."),
+    };
+
+    let mut entries = registry().entries.lock().ok()?;
+    let entry = entries.get_mut(&pending.environment_id)?;
+    if entry.update_token != Some(token) {
+        return None;
+    }
+    let denial = if !entry.connected || !entry.maintain {
+        Some("Your session on this environment cannot install the update.".to_owned())
+    } else {
+        entry.descriptor.managed.denial(Some(target))
+    };
+    if let Some(denial) = denial {
+        drop(entries);
+        return fail(&denial);
+    }
+    if commit_token.is_some() {
+        entry.desktop_handoff = Some(DesktopHandoff::Committing);
+        entry.update_from_ready_at = entry.ready_at.clone();
+        entry.update = UpdateState::Running {
+            stage: UpdateStage::Installing,
+            from_version: pending.from_version,
+            target_version: target.to_owned(),
+        };
+    } else {
+        entry.update_token = None;
+        entry.update = UpdateState::Idle;
+    }
+    changed();
+    commit_token
+}
+
+pub(crate) fn on_desktop_commit_failure(token: u64, message: String) {
+    if let Ok(mut entries) = registry().entries.lock()
+        && let Some(entry) = entries
+            .values_mut()
+            .find(|entry| entry.update_token == Some(token) && entry.desktop_handoff.is_some())
+        && let UpdateState::Running {
+            stage,
+            from_version,
+            target_version,
+        } = &entry.update
+    {
+        entry.update = UpdateState::Failed {
+            stage: *stage,
+            from_version: from_version.clone(),
+            target_version: target_version.clone(),
+            message,
+        };
+        entry.update_token = None;
+        entry.desktop_handoff = None;
+        changed();
     }
 }
 
@@ -830,6 +1024,26 @@ pub fn on_lifecycle_event(environment_id: &str, event: &Value) {
             .as_deref()
             .is_some_and(|baseline| baseline != at);
         let reached_target = version == Some(target_version.as_str());
+        if let Some(handoff) = entry.desktop_handoff {
+            if handoff != DesktopHandoff::AwaitingReady
+                || entry.update_from_ready_at.as_deref() == Some(at)
+            {
+                return None;
+            }
+            entry.update = if reached_target {
+                UpdateState::Idle
+            } else {
+                UpdateState::Failed {
+                    stage: *stage,
+                    from_version: version.unwrap_or(from_version).to_owned(),
+                    target_version: target_version.clone(),
+                    message: "The desktop app restarted without reaching the prepared version."
+                        .to_owned(),
+                }
+            };
+            entry.desktop_handoff = None;
+            return entry.update_token.take();
+        }
         let status = matching
             .and_then(|outcome| outcome.get("status"))
             .and_then(Value::as_str);
@@ -870,8 +1084,34 @@ pub fn on_lifecycle_event(environment_id: &str, event: &Value) {
 }
 
 pub fn on_transport_loss(environment_id: &str, reason: &str) {
+    let releases: Vec<_> = registry()
+        .release_tokens
+        .lock()
+        .map(|requests| {
+            requests
+                .iter()
+                .filter_map(|(&token, request)| {
+                    (request.environment_id == environment_id).then_some(token)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for token in releases {
+        finish_release(token, Err(reason.to_owned()));
+    }
+    if let Ok(mut entries) = registry().entries.lock()
+        && let Some(entry) = entries.get_mut(environment_id)
+        && entry.desktop_handoff.is_some()
+    {
+        entry.desktop_handoff = Some(DesktopHandoff::AwaitingReady);
+        if let UpdateState::Running { stage, .. } = &mut entry.update {
+            *stage = UpdateStage::Resuming;
+        }
+        changed();
+        return;
+    }
     if let Some(token) = get(environment_id).and_then(|machine| machine.update_token) {
-        on_call(token, CallEvent::Failed(reason.to_owned()));
+        let _ = on_call(token, CallEvent::Failed(reason.to_owned()));
     }
 }
 
@@ -894,6 +1134,7 @@ pub fn on_update_timeout(token: u64) {
         };
         entry.update_token = None;
         entry.update_id = None;
+        entry.desktop_handoff = None;
         changed();
     }
     if let Ok(mut updates) = registry().pending_updates.lock() {
@@ -1108,8 +1349,22 @@ pub fn crosses_release_track(from_version: &str, to_version: &str) -> bool {
 }
 
 fn is_on_track(version: &str, channel: UpdateChannel) -> bool {
-    release_channel_of(version) != ReleaseChannel::Preview
+    parse_semver(version).is_some()
+        && release_channel_of(version) != ReleaseChannel::Preview
         && desktop_channel_of(version) == channel.release_channel()
+}
+
+pub(crate) fn awaits_track_switch(machine: &Machine, channel: UpdateChannel) -> bool {
+    machine.connected
+        && machine.maintain
+        && machine
+            .descriptor
+            .server_version
+            .as_deref()
+            .is_some_and(|version| {
+                parse_semver(version).is_some() && !is_on_track(version, channel)
+            })
+        && track_switch_move(&machine.descriptor, false).is_ok()
 }
 
 fn track_switch_move(
@@ -1127,10 +1382,13 @@ fn track_switch_move(
     if self_update != SelfUpdateCapability::DesktopManaged {
         return Ok(self_update);
     }
+    if !descriptor.desktop_app_update || !descriptor.desktop_app_channel_switch {
+        return Err("change the update track on that machine".to_owned());
+    }
     if !same_track && descriptor.platform_os.as_deref() == Some("darwin") {
         return Err("switch the Mac app on that Mac".to_owned());
     }
-    Err("update T3 Code on that machine".to_owned())
+    Ok(self_update)
 }
 
 fn migration_block(
@@ -1167,6 +1425,7 @@ fn migration_block(
 pub struct PlannedUpdate {
     pub environment_id: String,
     pub label: String,
+    pub from_version: String,
     pub target_version: String,
     pub channel: Option<UpdateChannel>,
     pub target_database_migration: Option<i64>,
@@ -1253,6 +1512,7 @@ pub fn plan_updates(machines: &[Machine], target_version: &str) -> UpdatePlan {
             Some(PlannedUpdate {
                 environment_id: machine.id.clone(),
                 label: machine.label.clone(),
+                from_version: server_version.to_owned(),
                 target_version: target_version.to_owned(),
                 channel: None,
                 target_database_migration: None,
@@ -1276,6 +1536,14 @@ pub fn plan_track_switch(
             plan.push(machine, None, "still loading".to_owned());
             continue;
         };
+        if !is_on_track(&release.version, channel) {
+            plan.push(
+                machine,
+                None,
+                "the registry release is on a different track".to_owned(),
+            );
+            continue;
+        }
         if !machine.connected {
             plan.push(machine, None, "not connected".to_owned());
             continue;
@@ -1293,16 +1561,6 @@ pub fn plan_track_switch(
             continue;
         }
         let same_track = is_on_track(server_version, channel);
-        if same_track && resolve_version_mismatch(Some(server_version), &release.version).is_none()
-        {
-            match track_switch_move(&machine.descriptor, true) {
-                Ok(_) => {
-                    plan.push(machine, None, format!("already on {}", channel.label()));
-                }
-                Err(reason) => plan.push(machine, None, reason),
-            }
-            continue;
-        }
         let self_update = match track_switch_move(&machine.descriptor, same_track) {
             Ok(self_update) => self_update,
             Err(reason) => {
@@ -1310,6 +1568,13 @@ pub fn plan_track_switch(
                 continue;
             }
         };
+        let desktop = self_update == SelfUpdateCapability::DesktopManaged;
+        let track_only = same_track
+            && resolve_version_mismatch(Some(server_version), &release.version).is_none();
+        if track_only && !desktop {
+            plan.push(machine, None, format!("already on {}", channel.label()));
+            continue;
+        }
         if let Some(reason) = migration_block(
             server_version,
             release,
@@ -1336,17 +1601,33 @@ pub fn plan_track_switch(
             );
             continue;
         }
+        let target_version = if track_only {
+            server_version
+        } else {
+            &release.version
+        };
+        let note = if track_only {
+            format!("save the {} track", channel.label())
+        } else if desktop {
+            format!(
+                "update the desktop app to {target_version} or newer on {}",
+                channel.label()
+            )
+        } else {
+            format!("switch to {target_version}")
+        };
         plan.push(
             machine,
             Some(PlannedUpdate {
                 environment_id: machine.id.clone(),
                 label: machine.label.clone(),
-                target_version: release.version.clone(),
-                channel: None,
+                from_version: server_version.to_owned(),
+                target_version: target_version.to_owned(),
+                channel: desktop.then_some(channel),
                 target_database_migration: release.database_migration,
                 allow_track_crossing: true,
             }),
-            format!("switch to {}", release.version),
+            note,
         );
     }
     plan
@@ -1516,10 +1797,12 @@ mod tests {
             .iter()
             .map(|update| update.environment_id.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(targets, ["eligible"]);
+        assert_eq!(targets, ["desktop", "eligible"]);
         assert!(
-            plan.rows.iter().any(|row| row.environment_id == "desktop"
-                && row.note == "update T3 Code on that machine")
+            plan.updates
+                .iter()
+                .any(|update| update.environment_id == "desktop"
+                    && update.channel == Some(UpdateChannel::Nightly))
         );
         assert!(plan.rows.iter().any(|row| {
             row.environment_id == "old-db" && row.note.contains("does not support yet")
@@ -1533,6 +1816,141 @@ mod tests {
                 .any(|row| row.environment_id == "mac"
                     && row.note == "switch the Mac app on that Mac")
         );
+    }
+
+    #[test]
+    fn desktop_track_only_and_managed_lock_do_not_issue_install_tokens() {
+        let id = "desktop-track-only";
+        let version = "2.0.0";
+        let mut descriptor = Descriptor {
+            server_version: Some(version.to_owned()),
+            database_migration: Some(4),
+            self_update: Some(SelfUpdateCapability::DesktopManaged),
+            desktop_app_update: true,
+            desktop_app_channel_switch: true,
+            managed: ManagedUpdates {
+                nightly_denied: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        upsert_descriptor(id, "Desktop", true, descriptor.clone());
+        set_maintain(id, true);
+        let (sender, calls) = async_channel::unbounded();
+        let release = NpmRelease {
+            version: version.to_owned(),
+            database_migration: Some(4),
+        };
+        let plan = plan_track_switch(&[get(id).unwrap()], &release, UpdateChannel::Latest);
+        assert_eq!(plan.rows[0].note, "save the Stable track");
+        assert_eq!(plan.updates[0].channel, Some(UpdateChannel::Latest));
+        upsert_descriptor(
+            id,
+            "Desktop",
+            true,
+            Descriptor {
+                server_version: Some("1.9.0".to_owned()),
+                ..descriptor.clone()
+            },
+        );
+        assert!(start_reviewed_update(&plan.updates[0], sender.clone()).is_err());
+        assert!(calls.is_empty());
+        upsert_descriptor(id, "Desktop", true, descriptor.clone());
+        let request = || UpdateRequest {
+            environment_id: id.to_owned(),
+            target_version: version.to_owned(),
+            channel: Some(UpdateChannel::Latest),
+            target_database_migration: Some(4),
+            allow_track_crossing: true,
+        };
+        start_reviewed_update(&plan.updates[0], sender.clone()).unwrap();
+        let Action::Call { token, payload, .. } = calls.try_recv().unwrap() else {
+            panic!("expected a stable track request");
+        };
+        assert_eq!(payload["channel"], "latest");
+        assert!(
+            on_call(
+                token,
+                CallEvent::Done(json!({
+                    "method": "desktop-app", "targetVersion": version,
+                }))
+            )
+            .is_none()
+        );
+        assert_eq!(get(id).unwrap().update, UpdateState::Idle);
+
+        descriptor.managed.off = true;
+        upsert_descriptor(id, "Desktop", true, descriptor);
+        assert!(
+            start_update(request(), sender)
+                .unwrap_err()
+                .contains("manages T3 Code updates")
+        );
+        assert!(calls.is_empty());
+        remove(id);
+    }
+
+    #[test]
+    fn desktop_handoff_requires_a_valid_result_and_surfaces_install_refusal() {
+        let id = "desktop-install-refusal";
+        let version = "1.1.0";
+        let descriptor = Descriptor {
+            server_version: Some("1.0.0".to_owned()),
+            self_update: Some(SelfUpdateCapability::DesktopManaged),
+            desktop_app_update: true,
+            ..Default::default()
+        };
+        upsert_descriptor(id, "Desktop", true, descriptor);
+        set_maintain(id, true);
+        let (sender, calls) = async_channel::unbounded();
+        let request = || UpdateRequest {
+            environment_id: id.to_owned(),
+            target_version: version.to_owned(),
+            channel: None,
+            target_database_migration: None,
+            allow_track_crossing: false,
+        };
+        let prepare = || {
+            start_update(request(), sender.clone()).unwrap();
+            let Action::Call { token, .. } = calls.try_recv().unwrap() else {
+                panic!("expected an update request");
+            };
+            token
+        };
+        let token = prepare();
+        assert!(
+            on_call(
+                token,
+                CallEvent::Done(json!({
+                    "method": "desktop-app", "targetVersion": version,
+                }))
+            )
+            .is_none()
+        );
+        assert!(
+            matches!(get(id).unwrap().update, UpdateState::Failed { message, .. }
+            if message.contains("did not return an install token"))
+        );
+        let prepared = || {
+            CallEvent::Done(json!({
+                "method": "desktop-app", "targetVersion": version, "desktopUpdateToken": "prepared"
+            }))
+        };
+        let token = prepare();
+        set_maintain(id, false);
+        assert!(on_call(token, prepared()).is_none());
+        assert!(
+            matches!(get(id).unwrap().update, UpdateState::Failed { message, .. }
+            if message.contains("session on this environment cannot install"))
+        );
+        set_maintain(id, true);
+        let token = prepare();
+        assert_eq!(on_call(token, prepared()).as_deref(), Some("prepared"));
+        on_desktop_commit_failure(token, "Could not reach the desktop app.".to_owned());
+        assert!(matches!(get(id).unwrap().update,
+            UpdateState::Failed { stage: UpdateStage::Installing, message, .. }
+            if message == "Could not reach the desktop app."));
+        remove(id);
     }
 
     #[test]

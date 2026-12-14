@@ -25,24 +25,24 @@ use crate::rpc::{
     ProviderAuthRespond, ProviderAuthStart, ProviderAuthSubscribe, ProviderConsumeResetCredit,
     ReviewGetDiffPreview, SandboxesCreate, SandboxesList, SandboxesListConversations,
     SandboxesStartConversation, ServerAcceptAcpRegistryUrlAuth, ServerCheckOtlpEndpoint,
-    ServerCheckSecretSource, ServerDiscoverSourceControl, ServerGetConfig,
-    ServerGetDatabaseStorage, ServerGetNpmRelease, ServerGetResourceTelemetryHistory,
-    ServerGetStorageCleanupReport, ServerGetUsageSummary, ServerListOnePasswordAccounts,
-    ServerListTextGeneratorModels, ServerPrepareAcpRegistryAgent, ServerReclaimDatabaseSpace,
-    ServerRefreshProviders, ServerRefreshUsageRates, ServerRetryResourceTelemetry,
-    ServerRunStorageCleanup, ServerSearchAcpRegistry, ServerSignalProcess, ServerUpdateProvider,
-    ServerUpdateServer, ServerUpdateServerWithProgress, ServerUpdateSettings, Session,
-    ShellOpenInEditor, SubscribeDeviceState, SubscribeResourceTelemetry, SubscribeShell,
-    SubscribeThread, SubscribeVcsStatus, TerminalAttach, TerminalClose, TerminalResize,
-    TerminalWrite, ToolsAgentMcpServers, VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus,
-    VcsSwitchRef,
+    ServerCheckSecretSource, ServerCommitDesktopUpdate, ServerDiscoverSourceControl,
+    ServerGetConfig, ServerGetDatabaseStorage, ServerGetNpmRelease,
+    ServerGetResourceTelemetryHistory, ServerGetStorageCleanupReport, ServerGetUsageSummary,
+    ServerListOnePasswordAccounts, ServerListTextGeneratorModels, ServerPrepareAcpRegistryAgent,
+    ServerReclaimDatabaseSpace, ServerRefreshProviders, ServerRefreshUsageRates,
+    ServerRetryResourceTelemetry, ServerRunStorageCleanup, ServerSearchAcpRegistry,
+    ServerSignalProcess, ServerUpdateProvider, ServerUpdateServer, ServerUpdateServerWithProgress,
+    ServerUpdateSettings, Session, ShellOpenInEditor, SourceControlPublishRepository,
+    SubscribeDeviceState, SubscribeResourceTelemetry, SubscribeShell, SubscribeThread,
+    SubscribeVcsStatus, TerminalAttach, TerminalClose, TerminalResize, TerminalWrite,
+    ToolsAgentMcpServers, VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus, VcsSwitchRef,
 };
 use crate::rpc::{
-    FilesystemBrowse, FilesystemGetMetadata, ProjectCloneStart, ProjectsListIgnoredFiles,
-    ProjectsMutateJson, ProjectsReadFile, ProjectsSearchEntries, ProjectsWriteFile,
-    ServerRemoveKeybinding, ServerUpsertKeybinding, SubscribeProjectClones, SubscribeServerConfig,
-    WorkspaceApproveLayoutCommands, WorkspaceLayoutCommands, WorkspaceListFolders,
-    WorkspaceScanFolders,
+    FilesystemBrowse, FilesystemGetMetadata, ProjectCloneRetry, ProjectCloneStart,
+    ProjectsListIgnoredFiles, ProjectsMutateJson, ProjectsReadFile, ProjectsSearchEntries,
+    ProjectsWriteFile, ServerRemoveKeybinding, ServerUpsertKeybinding, SubscribeProjectClones,
+    SubscribeServerConfig, WorkspaceApproveLayoutCommands, WorkspaceLayoutCommands,
+    WorkspaceListFolders, WorkspaceScanFolders,
 };
 use crate::rpc::{
     ScheduledTasksDelete, ScheduledTasksGetWebhookDelivery, ScheduledTasksListWebhookDeliveries,
@@ -57,6 +57,7 @@ use crate::strip::{self, Branch};
 use crate::terminal::{self, Grid, Target};
 use crate::thread::ThreadState;
 use crate::upload::Uploader;
+use crate::wire::generated::ServerCommitDesktopUpdatePayload;
 use crate::wire::{
     ProjectMutation, ProjectMutationCreateType, ProjectMutationType, ShellItem,
     SubscribeShellPayload, SubscribeThreadPayload,
@@ -281,6 +282,7 @@ pub enum Call {
     DeviceEasAccount,
     DeviceSimlockIdentity,
     DiscoverSourceControl,
+    PublishRepository,
     IssueTrackersBindProject,
     IssueTrackersConnect,
     IssueTrackersList,
@@ -323,6 +325,7 @@ pub enum Call {
     GetMetadata,
     WriteFile,
     StartProjectClone,
+    RetryProjectClone,
     /// A stream of the clone list that never ends by itself.
     WatchProjectClones,
     /// A stream of an environment's scheduled tasks that never ends by itself.
@@ -448,6 +451,7 @@ impl Call {
             Self::DeviceEasAccount => "check the Expo account",
             Self::DeviceSimlockIdentity => "check the Simlock token",
             Self::DiscoverSourceControl => "scan the server environment",
+            Self::PublishRepository => "publish the repository",
             Self::IssueTrackersList => "load the issue trackers",
             Self::IssueTrackersConnect => "save the issue tracker account",
             Self::IssueTrackersBindProject => "bind the project's issue tracker",
@@ -483,6 +487,7 @@ impl Call {
             Self::GetMetadata => "read the file",
             Self::WriteFile => "write the file",
             Self::StartProjectClone => "start the clone",
+            Self::RetryProjectClone => "retry the clone",
             Self::WatchProjectClones => "watch the clones",
             Self::WatchScheduledTasks => "load the scheduled tasks",
             Self::SetScheduledTaskEnabled => "update the scheduled task",
@@ -594,6 +599,7 @@ impl Call {
             Self::DeviceEasAccount => session.request::<DeviceEasAccount>(payload),
             Self::DeviceSimlockIdentity => session.request::<DeviceSimlockIdentity>(payload),
             Self::DiscoverSourceControl => session.request::<ServerDiscoverSourceControl>(payload),
+            Self::PublishRepository => session.request::<SourceControlPublishRepository>(payload),
             Self::IssueTrackersList => {
                 let payload =
                     serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
@@ -667,6 +673,7 @@ impl Call {
             Self::GetMetadata => session.request::<FilesystemGetMetadata>(payload),
             Self::WriteFile => session.request::<ProjectsWriteFile>(payload),
             Self::StartProjectClone => session.request::<ProjectCloneStart>(payload),
+            Self::RetryProjectClone => session.request::<ProjectCloneRetry>(payload),
             Self::WatchProjectClones => session.request::<SubscribeProjectClones>(payload),
             Self::WatchScheduledTasks => session.request::<SubscribeScheduledTasks>(payload),
             Self::SetScheduledTaskEnabled => session.request::<ScheduledTasksSetEnabled>(payload),
@@ -1686,6 +1693,8 @@ async fn serve(
     let mut diffs: HashMap<String, String> = HashMap::new();
     // The card's calls by request id, with the token its answers carry.
     let mut calls: HashMap<String, u64> = HashMap::new();
+    // The prepare stream can still send its Exit after the commit RPC starts.
+    let mut desktop_commits = HashMap::new();
     // Peer-link calls need their typed error, so their replies are not `Status::Call`.
     let mut peer_calls: HashMap<String, u64> = HashMap::new();
     // Add project requests by request id, with the project id each created.
@@ -2270,8 +2279,24 @@ async fn serve(
                             publish_diff(cwd, event, status);
                             continue;
                         }
-                        let Some(event) = route_call(&mut calls, event, status) else {
-                            continue;
+                        let event = match route_call(&mut calls, &mut desktop_commits, event, status) {
+                            RoutedCall::Other(event) => event,
+                            RoutedCall::Handled => continue,
+                            RoutedCall::CommitDesktopUpdate { token, request_id } => {
+                                let payload = ServerCommitDesktopUpdatePayload { request_id };
+                                match session.request::<ServerCommitDesktopUpdate>(&payload) {
+                                    Ok((id, frame)) => {
+                                        desktop_commits.insert(id, token);
+                                        if let Err(error) = sink.send(Message::text(frame)).await {
+                                            return error.to_string();
+                                        }
+                                    }
+                                    Err(error) => {
+                                        crate::server_maintenance::on_desktop_commit_failure(token, error);
+                                    }
+                                }
+                                continue;
+                            }
                         };
                         if let Some(root) = request_id(&event).and_then(|id| branches.remove(id)) {
                             publish_branch(root, event, status);
@@ -2622,12 +2647,19 @@ fn owns(event: &Event, id: &str) -> bool {
     request_id(event) == Some(id)
 }
 
-/// Publishes the outcome of a card call; hands back what belongs to no call.
+enum RoutedCall {
+    Handled,
+    Other(Event),
+    CommitDesktopUpdate { token: u64, request_id: String },
+}
+
+/// A desktop preparation hands the commit back to the same socket.
 fn route_call(
     calls: &mut HashMap<String, u64>,
+    desktop_commits: &mut HashMap<String, u64>,
     event: Event,
     status: &StatusSender,
-) -> Option<Event> {
+) -> RoutedCall {
     let (id, answer) = match event {
         Event::Item { request_id, value } => (request_id, CallEvent::Progress(value)),
         Event::Done { request_id, value } => (request_id, CallEvent::Done(value)),
@@ -2636,10 +2668,19 @@ fn route_call(
             message,
             ..
         } => (request_id, CallEvent::Failed(message)),
-        other => return Some(other),
+        other => return RoutedCall::Other(other),
     };
+    if let Some(&token) = desktop_commits.get(&id) {
+        if !matches!(answer, CallEvent::Progress(_)) {
+            desktop_commits.remove(&id);
+        }
+        if let CallEvent::Failed(message) = answer {
+            crate::server_maintenance::on_desktop_commit_failure(token, message);
+        }
+        return RoutedCall::Handled;
+    }
     let Some(token) = calls.get(&id).copied() else {
-        return Some(match answer {
+        return RoutedCall::Other(match answer {
             CallEvent::Progress(value) => Event::Item {
                 request_id: id,
                 value,
@@ -2659,8 +2700,10 @@ fn route_call(
         calls.remove(&id);
     }
     if crate::server_maintenance::owns(token) {
-        crate::server_maintenance::on_call(token, answer);
-        return None;
+        if let Some(request_id) = crate::server_maintenance::on_call(token, answer) {
+            return RoutedCall::CommitDesktopUpdate { token, request_id };
+        }
+        return RoutedCall::Handled;
     }
     publish(
         status,
@@ -2669,7 +2712,7 @@ fn route_call(
             event: answer,
         },
     );
-    None
+    RoutedCall::Handled
 }
 
 /// The peer-link twin of `route_call`: it keeps the typed error the batch outcomes classify.
@@ -3435,24 +3478,34 @@ mod tests {
     fn call_events_carry_their_token_and_others_pass_through() {
         let (status, published) = async_channel::unbounded();
         let mut calls = HashMap::from([("4".to_owned(), 9u64)]);
+        let mut desktop_commits = HashMap::new();
         let item = Event::Item {
             request_id: "4".to_owned(),
             value: serde_json::json!({"type": "phase_started"}),
         };
-        assert!(route_call(&mut calls, item, &status).is_none());
+        assert!(matches!(
+            route_call(&mut calls, &mut desktop_commits, item, &status),
+            RoutedCall::Handled
+        ));
         assert!(calls.contains_key("4"));
         let done = Event::Done {
             request_id: "4".to_owned(),
             value: serde_json::Value::Null,
         };
-        assert!(route_call(&mut calls, done, &status).is_none());
+        assert!(matches!(
+            route_call(&mut calls, &mut desktop_commits, done, &status),
+            RoutedCall::Handled
+        ));
         assert!(calls.is_empty());
         let other = Event::Failed {
             request_id: "5".to_owned(),
             message: "no".to_owned(),
             error: None,
         };
-        assert!(route_call(&mut calls, other, &status).is_some());
+        assert!(matches!(
+            route_call(&mut calls, &mut desktop_commits, other, &status),
+            RoutedCall::Other(_)
+        ));
         assert!(matches!(
             published.try_recv(),
             Ok(Status::Call {
@@ -3468,6 +3521,177 @@ mod tests {
             })
         ));
         assert!(published.try_recv().is_err());
+    }
+
+    #[test]
+    fn desktop_update_routes_both_prepare_dialects_to_the_owning_socket() {
+        use crate::server_maintenance::{
+            self, Descriptor, SelfUpdateCapability, UpdateChannel, UpdateRequest, UpdateState,
+        };
+
+        for progress in [false, true] {
+            let environment = if progress {
+                "desktop-stream"
+            } else {
+                "desktop-unary"
+            };
+            let from = "1.0.0";
+            let target = "2.0.0-nightly.20261202.1";
+            let descriptor = Descriptor {
+                server_version: Some(from.to_owned()),
+                self_update: Some(SelfUpdateCapability::DesktopManaged),
+                self_update_progress: progress,
+                desktop_app_update: true,
+                desktop_app_channel_switch: true,
+                database_migration: Some(4),
+                platform_os: Some("linux".to_owned()),
+                ..Default::default()
+            };
+            server_maintenance::upsert_descriptor(environment, "Desktop", true, descriptor.clone());
+            server_maintenance::set_maintain(environment, true);
+            let ready = |at, version| {
+                json!({
+                    "type": "ready",
+                    "payload": {"at": at, "environment": {"serverVersion": version}}
+                })
+            };
+            server_maintenance::on_lifecycle_event(environment, &ready("before", from));
+
+            let (sender, actions) = async_channel::unbounded();
+            server_maintenance::start_update(
+                UpdateRequest {
+                    environment_id: environment.to_owned(),
+                    target_version: target.to_owned(),
+                    channel: Some(UpdateChannel::Nightly),
+                    target_database_migration: Some(5),
+                    allow_track_crossing: true,
+                },
+                sender,
+            )
+            .unwrap();
+            let Action::Call {
+                token,
+                call,
+                payload,
+            } = actions.try_recv().unwrap()
+            else {
+                panic!("expected a desktop preparation");
+            };
+            assert_eq!(
+                call,
+                if progress {
+                    Call::UpdateServerWithProgress
+                } else {
+                    Call::UpdateServer
+                }
+            );
+            assert_eq!(
+                payload,
+                json!({"channel": "nightly", "targetVersion": target, "targetDatabaseMigration": 5})
+            );
+
+            let (status, _) = async_channel::unbounded();
+            let mut session = Session::new();
+            let (prepare_id, _) = call.request(&mut session, &payload).unwrap();
+            let mut calls = HashMap::from([(prepare_id.clone(), token)]);
+            let mut commits = HashMap::new();
+            let mut other_socket = HashMap::new();
+            let result = json!({"method": "desktop-app", "targetVersion": target, "desktopUpdateToken": "prepared"});
+            let reply = || {
+                if progress {
+                    Event::Item {
+                        request_id: prepare_id.clone(),
+                        value: json!({"type": "complete", "result": result}),
+                    }
+                } else {
+                    Event::Done {
+                        request_id: prepare_id.clone(),
+                        value: result.clone(),
+                    }
+                }
+            };
+            assert!(matches!(
+                route_call(&mut other_socket, &mut commits, reply(), &status),
+                RoutedCall::Other(_)
+            ));
+            let RoutedCall::CommitDesktopUpdate {
+                token: owner,
+                request_id,
+            } = route_call(&mut calls, &mut commits, reply(), &status)
+            else {
+                panic!("the preparing socket should commit");
+            };
+            assert_eq!(owner, token);
+            let (commit_id, frame) = session
+                .request::<ServerCommitDesktopUpdate>(&ServerCommitDesktopUpdatePayload {
+                    request_id,
+                })
+                .unwrap();
+            let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
+            assert_eq!(frame["tag"], "server.commitDesktopUpdate");
+            assert_eq!(frame["payload"], json!({"requestId": "prepared"}));
+            assert_ne!(commit_id, prepare_id);
+            commits.insert(commit_id.clone(), token);
+            if progress {
+                assert!(matches!(
+                    route_call(
+                        &mut calls,
+                        &mut commits,
+                        Event::Done {
+                            request_id: prepare_id,
+                            value: serde_json::Value::Null
+                        },
+                        &status
+                    ),
+                    RoutedCall::Handled
+                ));
+            }
+            assert!(calls.is_empty());
+            assert!(actions.is_empty());
+
+            server_maintenance::upsert_descriptor(
+                environment,
+                "Desktop",
+                true,
+                Descriptor {
+                    server_version: Some(target.to_owned()),
+                    ..descriptor
+                },
+            );
+            server_maintenance::on_lifecycle_event(environment, &ready("before", target));
+            assert!(
+                server_maintenance::get(environment)
+                    .unwrap()
+                    .update
+                    .is_running()
+            );
+            server_maintenance::on_transport_loss(environment, "socket closed");
+            server_maintenance::on_lifecycle_event(environment, &ready("before", target));
+            assert!(
+                server_maintenance::get(environment)
+                    .unwrap()
+                    .update
+                    .is_running()
+            );
+            server_maintenance::on_lifecycle_event("desktop-unrelated", &ready("after", target));
+            assert!(
+                server_maintenance::get(environment)
+                    .unwrap()
+                    .update
+                    .is_running()
+            );
+            let resumed_version = if progress { target } else { from };
+            server_maintenance::on_lifecycle_event(environment, &ready("after", resumed_version));
+            let update = server_maintenance::get(environment).unwrap().update;
+            if progress {
+                assert_eq!(update, UpdateState::Idle);
+            } else {
+                assert!(matches!(update, UpdateState::Failed { message, .. }
+                    if message.contains("without reaching the prepared version")));
+            }
+            server_maintenance::remove(environment);
+        }
+        server_maintenance::remove("desktop-unrelated");
     }
 
     #[test]
