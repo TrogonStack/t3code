@@ -41,6 +41,19 @@ vp run --filter @t3tools/desktop-gpui build  # cargo build --release
 vp run --filter @t3tools/desktop-gpui test   # cargo test
 ```
 
+## Bundle the macOS CLI
+
+Set `T3CODE_GPUI_CLI_RUNTIME_DIR` to the extracted macOS archive produced by
+[`scripts/build-cli-archive.ts`](../../scripts/build-cli-archive.ts), then run
+`vp run --filter @t3tools/desktop-gpui bundle`. Pass the directory containing
+`t3`, `client/`, `resource-monitor/`, and `node_modules/` for the build's architecture.
+The packager checks `t3 --version` and copies the runtime into the app.
+
+In that bundle, Settings → About can install or remove `~/.local/bin/t3` and
+append its directory to PATH for zsh and fish. After moving the app, remove the
+old command link before installing it again. Existing links from other app
+locations are preserved. Bundles built without the archive omit the CLI row.
+
 ## How it connects
 
 1. Spawns `<command> [entry] --bootstrap-fd 3` and writes one JSON bootstrap line (`packages/contracts/src/desktopBootstrap.ts`) to a pipe dup'd onto fd 3, as Electron does. The secret is random per launch.

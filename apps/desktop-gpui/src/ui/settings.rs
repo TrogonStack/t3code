@@ -1646,7 +1646,11 @@ impl SettingsDialog {
             Section::SnapShot => self.snapshot.update(cx, |p, cx| p.reload(cx)),
             Section::Tools => self.tools.update(cx, |p, cx| p.reload(cx)),
             Section::About => {
-                self.about.update(cx, |p, cx| p.close_menu(cx));
+                self.about.update(cx, |p, cx| {
+                    p.close_menu(cx);
+                    #[cfg(unix)]
+                    p.refresh_cli_command(cx);
+                });
             }
             _ => {}
         }
