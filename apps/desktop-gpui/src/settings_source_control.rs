@@ -352,6 +352,7 @@ pub struct SourceControlConfig {
     overrides: HashMap<String, Map<String, Value>>,
     /// `sourceControlHosts`: each provider's token and host settings.
     hosts: Map<String, Value>,
+    offers: ProviderOffers,
     /// `projectSettingsFolded`: every project uses `defaultProjectScripts`.
     project_settings_folded: bool,
     /// `projectScriptOverrides`. `None` is JSON null, which means the environment default.
@@ -364,6 +365,26 @@ pub struct SourceControlConfig {
 }
 
 const TEXT_GENERATION: &str = "textGenerationModelSelection";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProviderOffers(BTreeMap<String, bool>);
+
+impl ProviderOffers {
+    pub(crate) fn from_settings(settings: &Value) -> Self {
+        Self(
+            settings["offeredSourceControlProviders"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(kind, enabled)| Some((kind.clone(), enabled.as_bool()?)))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn includes(&self, kind: &str) -> bool {
+        self.0.get(kind).copied().unwrap_or(kind == "github")
+    }
+}
 
 fn legacy_project_scripts(value: Option<&Value>) -> HashMap<String, Option<Vec<Script>>> {
     let Some(Value::Object(entries)) = value else {
@@ -572,6 +593,7 @@ impl SourceControlConfig {
             project_script_overrides: legacy_project_scripts(
                 settings.get("projectScriptOverrides"),
             ),
+            offers: ProviderOffers::from_settings(settings),
             secret_sources: Vec::new(),
             worktree_layout_denial: None,
             project_coordinator: false,
@@ -615,6 +637,22 @@ impl SourceControlConfig {
 
     pub fn secret_sources(&self) -> &[crate::secret_source::SecretSource] {
         &self.secret_sources
+    }
+
+    pub(crate) fn offers(&self) -> &ProviderOffers {
+        &self.offers
+    }
+
+    pub(crate) fn apply_offer(&mut self, kind: &str, offered: bool) {
+        self.offers.0.insert(kind.to_owned(), offered);
+    }
+
+    pub(crate) fn offer_patch(kind: &str, offered: bool) -> Value {
+        json!({"patch": {"offeredSourceControlProviders": {kind: offered}}})
+    }
+
+    pub(crate) fn host_fields(&self, kind: &str) -> Option<&Map<String, Value>> {
+        self.hosts.get(kind).and_then(Value::as_object)
     }
 
     /// One saved key of a provider's host settings (`sourceControlHosts[kind][key]`).
@@ -1325,6 +1363,22 @@ impl Discovery {
 }
 
 impl Item {
+    pub(crate) fn repository_unavailable(&self) -> Option<String> {
+        if !self.available {
+            return Some(if self.install_hint.is_empty() {
+                format!("{} is unavailable on this environment.", self.label)
+            } else {
+                self.install_hint.clone()
+            });
+        }
+        let auth = self.auth.as_ref()?;
+        (auth.status == AuthStatus::Unauthenticated).then(|| {
+            auth.detail
+                .clone()
+                .unwrap_or_else(|| format!("Sign in to {} in Source Control settings.", self.label))
+        })
+    }
+
     /// `isVcsNotReady`.
     pub fn not_ready(&self) -> bool {
         self.auth.is_none() && !self.implemented

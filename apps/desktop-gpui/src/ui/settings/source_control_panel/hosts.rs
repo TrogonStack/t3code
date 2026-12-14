@@ -28,6 +28,7 @@ pub(super) struct HostForms {
     pub github_token: Entity<SecretField>,
     /// What the token field was last loaded for: the host and the token saved under it.
     github_key: String,
+    environment: Option<String>,
     pub bitbucket_access: Entity<SecretField>,
     pub bitbucket_api: Entity<SecretField>,
     pub bitbucket_email: Entity<InputState>,
@@ -49,6 +50,7 @@ impl HostForms {
             github_host,
             github_token: cx.new(|cx| SecretField::new("github-token", "GitHub token", window, cx)),
             github_key: "\u{0}".to_owned(),
+            environment: None,
             bitbucket_access: cx
                 .new(|cx| SecretField::new("bitbucket-access-token", "Access token", window, cx)),
             bitbucket_api: cx
@@ -199,8 +201,8 @@ fn masked(value: &Value) -> Value {
 
 impl SourceControlPanel {
     /// Whether a host write is in flight (the web locks its fieldset meanwhile).
-    fn saving(&self) -> bool {
-        !self.host_writes.is_empty()
+    fn host_form_disabled(&self, cx: &App) -> bool {
+        self.host_write_block(cx).is_some()
     }
 
     /// Sends one `settings.update` of the provider's host settings, showing it at once.
@@ -212,7 +214,7 @@ impl SourceControlPanel {
         secrets: &[&str],
         cx: &mut Context<Self>,
     ) {
-        if fields.is_empty() || !self.ctx(cx).connected {
+        if fields.is_empty() || self.hosts.environment != self.discovery_environment {
             return;
         }
         let shown: Map<String, Value> = fields
@@ -226,37 +228,12 @@ impl SourceControlPanel {
                 (key.clone(), value)
             })
             .collect();
-        let previous = self.config.clone();
-        self.config.apply_host(kind, &shown);
-        let token = self.next_token;
-        self.next_token += 1;
-        let action = Action::Call {
-            token,
-            call: Call::UpdateSettings,
-            payload: SourceControlConfig::host_patch(kind, &fields),
-        };
-        if self.actions.try_send(action).is_ok() {
-            self.pending.insert(
-                token,
-                super::PendingWrite {
-                    environment: "primary".to_owned(),
-                    previous,
-                    generation: self.generation("primary"),
-                    confirmed: None,
-                },
-            );
-            self.host_writes.insert(token);
-        } else {
-            self.config = previous;
-        }
-        cx.notify();
-    }
-
-    /// The first rescan after a host write the server accepted.
-    pub(super) fn host_saved(&mut self, token: u64, cx: &mut Context<Self>) {
-        if self.host_writes.remove(&token) {
-            self.scan(cx);
-        }
+        self.write_host_setting(
+            SourceControlConfig::host_patch(kind, &fields),
+            |config| config.apply_host(kind, &shown),
+            true,
+            cx,
+        );
     }
 
     /// The outcome of a `server.checkSecretSource` request, reported to the field that asked.
@@ -289,6 +266,16 @@ impl SourceControlPanel {
         reference: String,
         cx: &mut Context<Self>,
     ) {
+        if self.host_form_disabled(cx) || self.hosts.environment != self.discovery_environment {
+            return;
+        }
+        let Some(sender) = self
+            .discovery_environment
+            .as_deref()
+            .and_then(|id| self.sender_for(id))
+        else {
+            return;
+        };
         let token = self.next_token;
         self.next_token += 1;
         let action = Action::Call {
@@ -296,7 +283,7 @@ impl SourceControlPanel {
             call: Call::CheckSecretSource,
             payload: secret::check_payload(&provider, &reference),
         };
-        if self.actions.try_send(action).is_ok() {
+        if sender.try_send(action).is_ok() {
             self.checks.insert(token, field.clone());
         } else {
             field.update(cx, |field, cx| {
@@ -347,7 +334,7 @@ impl SourceControlPanel {
         let Some(token) = self.hosts.github_token.read(cx).submission(cx) else {
             return;
         };
-        if host.is_empty() || self.saving() {
+        if host.is_empty() || self.host_form_disabled(cx) {
             return;
         }
         self.write_token(host, token, cx);
@@ -355,7 +342,12 @@ impl SourceControlPanel {
 
     fn write_token(&mut self, host: String, token: Value, cx: &mut Context<Self>) {
         // The whole map goes out; the other hosts' markers keep their values.
-        let mut tokens: Map<String, Value> = self.config.tokens("github").into_iter().collect();
+        let mut tokens: Map<String, Value> = self
+            .host_config(cx)
+            .map(|config| config.tokens("github"))
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         tokens.insert(host, token);
         let mut fields = Map::new();
         fields.insert("tokens".to_owned(), Value::Object(tokens));
@@ -372,7 +364,9 @@ impl SourceControlPanel {
         let (input, saved) = match (kind, key) {
             ("bitbucket", "email") => (
                 self.hosts.bitbucket_email.clone(),
-                self.config.host_value(kind, key),
+                self.host_config(cx)
+                    .map(|config| config.host_value(kind, key))
+                    .unwrap_or_default(),
             ),
             _ => return,
         };
@@ -386,9 +380,41 @@ impl SourceControlPanel {
 
     /// Puts what the server stores into the fields, once it changes; a typed draft goes with it.
     pub(super) fn sync_hosts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let saving = self.saving();
-        let sources = self.config.secret_sources().to_vec();
-        for (kind, key, field) in self.hosts.secrets() {
+        let saving = self.host_form_disabled(cx);
+        let environment = self.discovery_environment.clone();
+        if self.hosts.environment != environment {
+            self.hosts.environment = environment;
+            self.hosts.synced.clear();
+            self.hosts.github_key.clear();
+            self.checks.clear();
+            self.hosts
+                .github_host
+                .update(cx, |input, cx| input.set_value(GITHUB_HOST, window, cx));
+        }
+        let config = self.host_config(cx);
+        let sources = config
+            .map(|config| config.secret_sources().to_vec())
+            .unwrap_or_default();
+        let host = self.github_host(cx);
+        let saved = config
+            .and_then(|config| {
+                config
+                    .tokens("github")
+                    .into_iter()
+                    .find(|(candidate, _)| *candidate == host)
+            })
+            .map_or(Value::Null, |(_, value)| value);
+        let email = config
+            .map(|config| config.host_value("bitbucket", "email"))
+            .and_then(|email| email.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let fields = self.hosts.secrets().map(|(kind, key, field)| {
+            let value = config
+                .map(|config| config.host_value(kind, key))
+                .unwrap_or_default();
+            (kind, key, field, value)
+        });
+        for (kind, key, field, value) in fields {
             field.update(cx, |field, cx| {
                 field.set_sources(&sources, cx);
                 field.set_disabled(saving, cx);
@@ -396,20 +422,12 @@ impl SourceControlPanel {
             if kind == "github" {
                 continue;
             }
-            let saved = self.config.host_value(kind, key);
-            let signature = saved.to_string();
+            let signature = value.to_string();
             if self.hosts.synced.get(key) != Some(&signature) {
                 self.hosts.synced.insert(key, signature);
-                field.update(cx, |field, cx| field.load(&saved, window, cx));
+                field.update(cx, |field, cx| field.load(&value, window, cx));
             }
         }
-        let host = self.github_host(cx);
-        let saved = self
-            .config
-            .tokens("github")
-            .into_iter()
-            .find(|(candidate, _)| *candidate == host)
-            .map_or(Value::Null, |(_, value)| value);
         let key = format!("{host}|{saved}");
         if key != self.hosts.github_key {
             self.hosts.github_key = key;
@@ -417,8 +435,6 @@ impl SourceControlPanel {
                 .github_token
                 .update(cx, |field, cx| field.load(&saved, window, cx));
         }
-        let email = self.config.host_value("bitbucket", "email");
-        let email = email.as_str().unwrap_or_default().to_owned();
         let input = &self.hosts.bitbucket_email;
         if self.hosts.synced.get("email") != Some(&email) {
             let focused = input.read(cx).focus_handle(cx).is_focused(window);
@@ -440,6 +456,7 @@ impl SourceControlPanel {
             return None;
         }
         let kind = item.kind.clone();
+        let selector = format!("settings-source-control-details-{kind}");
         let open = self.expanded.contains(&kind);
         let view = cx.entity();
         let chevron = Icon::new(Icons::ChevronDown).size(px(14.));
@@ -455,6 +472,7 @@ impl SourceControlPanel {
                 true,
                 cx,
             )
+            .debug_selector(move || selector.clone())
             .size(px(24.))
             .tooltip(tooltip(format!("Toggle {} details", item.label)))
             .on_click(move |_, _, cx| {
@@ -487,7 +505,8 @@ impl SourceControlPanel {
         let body = match item.kind.as_str() {
             "github" => self.github_panel(item, window, cx),
             "bitbucket" => self.bitbucket_panel(window, cx),
-            _ => self.gitcafe_panel(window, cx),
+            "gitcafe" => self.gitcafe_panel(window, cx),
+            _ => return None,
         };
         Some(div().px_4().pb_4().pt_1().child(body).into_any_element())
     }
@@ -503,9 +522,12 @@ impl SourceControlPanel {
     /// `SourceControlTokenSettings`.
     fn token_form(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let theme = Tokens::of(cx);
-        let saving = self.saving();
+        let saving = self.host_form_disabled(cx);
         let host = self.github_host(cx);
-        let tokens = self.config.tokens("github");
+        let tokens = self
+            .host_config(cx)
+            .map(|config| config.tokens("github"))
+            .unwrap_or_default();
         let saved = tokens
             .iter()
             .find(|(candidate, _)| *candidate == host)
@@ -669,11 +691,18 @@ impl SourceControlPanel {
         account: Option<Option<&str>>,
         cx: &mut Context<Self>,
     ) {
-        if self.saving() {
+        if self.host_form_disabled(cx) {
             return;
         }
-        let next =
-            sc::next_host_account_choices(&self.config.host_choices(kind), host, enabled, account);
+        let next = sc::next_host_account_choices(
+            &self
+                .host_config(cx)
+                .map(|config| config.host_choices(kind))
+                .unwrap_or_default(),
+            host,
+            enabled,
+            account,
+        );
         let mut fields = Map::new();
         fields.insert("hosts".to_owned(), sc::host_choices_value(&next));
         self.save_host(kind, fields, &[], cx);
@@ -696,9 +725,12 @@ impl SourceControlPanel {
             )
             .into_any_element();
         }
-        let saving = self.saving();
+        let saving = self.host_form_disabled(cx);
         let revealed = self.reveal_accounts.contains(&item.kind);
-        let choices = self.config.host_choices(kind);
+        let choices = self
+            .host_config(cx)
+            .map(|config| config.host_choices(kind))
+            .unwrap_or_default();
         let view = cx.entity();
         let eye = {
             let view = view.clone();
@@ -1105,10 +1137,13 @@ impl SourceControlPanel {
         field: &Entity<SecretField>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let saved = self.config.host_value(kind, key);
+        let saved = self
+            .host_config(cx)
+            .map(|config| config.host_value(kind, key))
+            .unwrap_or_default();
         let configured = secret::is_set(&saved);
         let view = cx.entity();
-        let saving = self.saving();
+        let saving = self.host_form_disabled(cx);
         let clear = icon_button(
             SharedString::from(format!("settings-source-control-{kind}-{key}-clear")),
             Variant::GhostDestructive,
@@ -1138,28 +1173,15 @@ impl SourceControlPanel {
     }
 
     /// The `Remove` row under the schema rows, while any value is saved.
-    fn remove_row(
-        &self,
-        kind: &'static str,
-        keys: &[&'static str],
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let saved: Vec<&'static str> = keys
-            .iter()
-            .copied()
-            .filter(|key| {
-                let value = self.config.host_value(kind, key);
-                value
-                    .as_str()
-                    .map_or(!value.is_null(), |text| !text.is_empty())
-            })
-            .collect();
-        if saved.is_empty() {
-            return None;
-        }
-        let saving = self.saving();
+    fn remove_row(&self, kind: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.host_config(cx)?
+            .host_fields(kind)?
+            .values()
+            .any(|value| value.as_str() != Some(""))
+            .then_some(())?;
+        let saving = self.host_form_disabled(cx);
         let view = cx.entity();
-        let keys: Vec<&'static str> = keys.to_vec();
+        let selector = format!("settings-source-control-{kind}-remove");
         Some(
             div()
                 .flex()
@@ -1173,21 +1195,32 @@ impl SourceControlPanel {
                         "Remove",
                         cx,
                     )
+                    .debug_selector(move || selector.clone())
                     .when(!saving, |button| {
                         button.on_click(move |_, _, cx| {
-                            let keys = keys.clone();
-                            view.update(cx, |this, cx| {
-                                let fields = keys
-                                    .iter()
-                                    .map(|key| ((*key).to_owned(), Value::String(String::new())))
-                                    .collect();
-                                this.save_host(kind, fields, &[], cx);
-                            })
+                            view.update(cx, |this, cx| this.remove_host(kind, cx))
                         })
                     }),
                 )
                 .into_any_element(),
         )
+    }
+
+    fn remove_host(&mut self, kind: &str, cx: &mut Context<Self>) {
+        if !matches!(kind, "bitbucket" | "gitcafe") {
+            return;
+        }
+        let Some(fields) = self
+            .host_config(cx)
+            .and_then(|config| config.host_fields(kind))
+        else {
+            return;
+        };
+        let patch = fields
+            .keys()
+            .map(|key| (key.clone(), Value::String(String::new())))
+            .collect();
+        self.save_host(kind, patch, &[], cx);
     }
 
     fn bitbucket_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1205,7 +1238,7 @@ impl SourceControlPanel {
             &self.hosts.bitbucket_api,
             cx,
         );
-        let saving = self.saving();
+        let saving = self.host_form_disabled(cx);
         let email = div()
             .min_w_0()
             .when(self.wide, |control| control.w(px(224.)))
@@ -1238,7 +1271,7 @@ impl SourceControlPanel {
             ))
             .child(row(
                 "API token",
-                "Reaches every repository your Atlassian account can. Give it read and write access to repositories and pull requests, and read:user:bitbucket.",
+                "Reaches every repository your Atlassian account can. Give it read and write access to repositories and pull requests, plus read:user:bitbucket and read:workspace:bitbucket.",
                 None,
                 api,
                 self.wide,
@@ -1246,7 +1279,7 @@ impl SourceControlPanel {
             ));
         v_flex()
             .child(rows)
-            .children(self.remove_row("bitbucket", &["accessToken", "email", "apiToken"], cx))
+            .children(self.remove_row("bitbucket", cx))
             .into_any_element()
     }
 
@@ -1261,7 +1294,7 @@ impl SourceControlPanel {
                 self.wide,
                 cx,
             ))
-            .children(self.remove_row("gitcafe", &["token"], cx))
+            .children(self.remove_row("gitcafe", cx))
             .into_any_element()
     }
 }

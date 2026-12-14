@@ -19,6 +19,7 @@ const METHODS: &[&str] = &[
     "orchestration.subscribeThread",
     "projects.mutate",
     "server.checkOtlpEndpoint",
+    "server.commitDesktopUpdate",
     "server.getDatabaseStorage",
     "server.getStorageCleanupReport",
     "server.reclaimDatabaseSpace",

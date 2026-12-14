@@ -6653,6 +6653,105 @@ for ServerCheckOtlpEndpointSuccessVariant2Tag {
         value.parse()
     }
 }
+///`ServerCommitDesktopUpdateError`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum ServerCommitDesktopUpdateError {
+    ServerSelfUpdateErrorEncoded(ServerSelfUpdateErrorEncoded),
+    EnvironmentAuthorizationErrorEncoded(EnvironmentAuthorizationErrorEncoded),
+}
+impl ::std::convert::From<ServerSelfUpdateErrorEncoded>
+for ServerCommitDesktopUpdateError {
+    fn from(value: ServerSelfUpdateErrorEncoded) -> Self {
+        Self::ServerSelfUpdateErrorEncoded(value)
+    }
+}
+impl ::std::convert::From<EnvironmentAuthorizationErrorEncoded>
+for ServerCommitDesktopUpdateError {
+    fn from(value: EnvironmentAuthorizationErrorEncoded) -> Self {
+        Self::EnvironmentAuthorizationErrorEncoded(value)
+    }
+}
+///`ServerCommitDesktopUpdatePayload`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct ServerCommitDesktopUpdatePayload {
+    #[serde(rename = "requestId")]
+    pub request_id: ::std::string::String,
+}
+///`ServerCommitDesktopUpdateSuccess`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct ServerCommitDesktopUpdateSuccess {
+    #[serde(
+        rename = "desktopUpdateToken",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub desktop_update_token: ::std::option::Option<::std::string::String>,
+    pub method: ServerCommitDesktopUpdateSuccessMethod,
+    #[serde(rename = "targetVersion")]
+    pub target_version: ::std::string::String,
+    #[serde(rename = "updateId", skip_serializing_if = "::std::option::Option::is_none")]
+    pub update_id: ::std::option::Option<::std::string::String>,
+}
+///`ServerCommitDesktopUpdateSuccessMethod`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum ServerCommitDesktopUpdateSuccessMethod {
+    #[serde(rename = "boot-service")]
+    BootService,
+    #[serde(rename = "respawn")]
+    Respawn,
+    #[serde(rename = "desktop-app")]
+    DesktopApp,
+}
+impl ::std::fmt::Display for ServerCommitDesktopUpdateSuccessMethod {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::BootService => f.write_str("boot-service"),
+            Self::Respawn => f.write_str("respawn"),
+            Self::DesktopApp => f.write_str("desktop-app"),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerCommitDesktopUpdateSuccessMethod {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "boot-service" => Ok(Self::BootService),
+            "respawn" => Ok(Self::Respawn),
+            "desktop-app" => Ok(Self::DesktopApp),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ServerCommitDesktopUpdateSuccessMethod {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ServerCommitDesktopUpdateSuccessMethod {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`ServerGetDatabaseStorageSuccess`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(transparent)]
@@ -6710,6 +6809,192 @@ impl ::std::convert::From<EnvironmentAuthorizationErrorEncoded>
 for ServerReclaimDatabaseSpaceError {
     fn from(value: EnvironmentAuthorizationErrorEncoded) -> Self {
         Self::EnvironmentAuthorizationErrorEncoded(value)
+    }
+}
+///`ServerSelfUpdateErrorEncoded`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct ServerSelfUpdateErrorEncoded {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cause: ::std::option::Option<::serde_json::Value>,
+    pub reason: ::std::string::String,
+    #[serde(rename = "_tag")]
+    pub tag: ServerSelfUpdateErrorEncodedTag,
+    #[serde(
+        rename = "trackMismatch",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub track_mismatch: ::std::option::Option<ServerSelfUpdateErrorEncodedTrackMismatch>,
+}
+///`ServerSelfUpdateErrorEncodedTag`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum ServerSelfUpdateErrorEncodedTag {
+    ServerSelfUpdateError,
+}
+impl ::std::fmt::Display for ServerSelfUpdateErrorEncodedTag {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ServerSelfUpdateError => f.write_str("ServerSelfUpdateError"),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerSelfUpdateErrorEncodedTag {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "ServerSelfUpdateError" => Ok(Self::ServerSelfUpdateError),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ServerSelfUpdateErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ServerSelfUpdateErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`ServerSelfUpdateErrorEncodedTrackMismatch`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct ServerSelfUpdateErrorEncodedTrackMismatch {
+    #[serde(rename = "buildChannel")]
+    pub build_channel: ServerSelfUpdateErrorEncodedTrackMismatchBuildChannel,
+    #[serde(rename = "savedChannel")]
+    pub saved_channel: ServerSelfUpdateErrorEncodedTrackMismatchSavedChannel,
+}
+///`ServerSelfUpdateErrorEncodedTrackMismatchBuildChannel`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum ServerSelfUpdateErrorEncodedTrackMismatchBuildChannel {
+    #[serde(rename = "latest")]
+    Latest,
+    #[serde(rename = "nightly")]
+    Nightly,
+}
+impl ::std::fmt::Display for ServerSelfUpdateErrorEncodedTrackMismatchBuildChannel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Latest => f.write_str("latest"),
+            Self::Nightly => f.write_str("nightly"),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerSelfUpdateErrorEncodedTrackMismatchBuildChannel {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "latest" => Ok(Self::Latest),
+            "nightly" => Ok(Self::Nightly),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for ServerSelfUpdateErrorEncodedTrackMismatchBuildChannel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ServerSelfUpdateErrorEncodedTrackMismatchBuildChannel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`ServerSelfUpdateErrorEncodedTrackMismatchSavedChannel`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum ServerSelfUpdateErrorEncodedTrackMismatchSavedChannel {
+    #[serde(rename = "latest")]
+    Latest,
+    #[serde(rename = "nightly")]
+    Nightly,
+}
+impl ::std::fmt::Display for ServerSelfUpdateErrorEncodedTrackMismatchSavedChannel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Latest => f.write_str("latest"),
+            Self::Nightly => f.write_str("nightly"),
+        }
+    }
+}
+impl ::std::str::FromStr for ServerSelfUpdateErrorEncodedTrackMismatchSavedChannel {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "latest" => Ok(Self::Latest),
+            "nightly" => Ok(Self::Nightly),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str>
+for ServerSelfUpdateErrorEncodedTrackMismatchSavedChannel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for ServerSelfUpdateErrorEncodedTrackMismatchSavedChannel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`ServerSettingsErrorEncoded`

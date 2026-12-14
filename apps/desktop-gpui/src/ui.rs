@@ -5,7 +5,7 @@ use crate::attachments::{self, Upload};
 use crate::branch_picker::{self, BranchPicker};
 use crate::connection::{Action, ActionSender, Call, command_id, new_project_id};
 use crate::details::{self, VcsStatus};
-use crate::details_card::{DetailsCard, OpenDiff, Props};
+use crate::details_card::{DetailsCard, OpenDiff, OpenPublish, Props};
 use crate::history::History;
 use crate::minimap;
 use crate::model_picker;
@@ -83,6 +83,7 @@ mod composer_menu;
 mod keymap;
 mod model_popover;
 mod project_icon;
+mod project_source;
 mod pull_request_panel;
 mod pull_requests_page;
 mod right_panel;
@@ -94,6 +95,7 @@ mod workspace_menu;
 
 pub use add_to_machine::bindings as add_to_machine_bindings;
 pub use keymap::apply_defaults as apply_default_keybindings;
+pub use project_source::bindings as project_source_bindings;
 pub use settings::bindings as settings_bindings;
 pub use usage_dialog::bindings as usage_bindings;
 pub use welcome_view::bindings as welcome_bindings;
@@ -411,6 +413,7 @@ pub struct MainView {
     add_to_machine: Entity<add_to_machine::AddToMachine>,
     settings: Entity<settings::SettingsDialog>,
     welcome: Entity<welcome_view::WelcomeView>,
+    project_source: Entity<project_source::ProjectSource>,
     /// Optional sidebar links hidden by this device's General settings.
     navigation_entries: NavigationEntries,
     /// The slow requests toast; kept after the user dismisses it, like the web coordinator.
@@ -630,6 +633,47 @@ impl MainView {
         let card = cx.new(|cx| DetailsCard::new(actions.clone(), window, cx));
         cx.subscribe(&card, |this, _, _: &OpenDiff, cx| this.open_diff(cx))
             .detach();
+        let project_source =
+            cx.new(|cx| project_source::ProjectSource::new(actions.clone(), window, cx));
+        cx.subscribe_in(&card, window, |this, _, OpenPublish(cwd), window, cx| {
+            this.refresh_project_sources(cx);
+            this.project_source.update(cx, |dialog, cx| {
+                dialog.open_publish(cwd.clone(), window, cx)
+            });
+        })
+        .detach();
+        cx.subscribe(
+            &project_source,
+            |this, _, event: &project_source::Outcome, cx| match event {
+                project_source::Outcome::AddFolder(path) => this.create_project(path, cx),
+                project_source::Outcome::Added {
+                    primary: true,
+                    project,
+                    ..
+                } => {
+                    this.adding_project = Some(project.clone());
+                    this.open_added_project(cx);
+                }
+                project_source::Outcome::Added {
+                    primary: false,
+                    label,
+                    ..
+                } => {
+                    this.toast_notice(
+                        &add_to_machine::Notice {
+                            title: format!("Project added on {label}"),
+                            description: None,
+                            error: false,
+                        },
+                        cx,
+                    );
+                }
+                project_source::Outcome::Published => {
+                    this.card.update(cx, |card, _| card.refresh_status())
+                }
+            },
+        )
+        .detach();
         let pull_request_panel = cx.new({
             let actions = actions.clone();
             move |_| pull_request_panel::PullRequestPanel::new(actions)
@@ -764,6 +808,7 @@ impl MainView {
             add_to_machine,
             settings,
             welcome,
+            project_source,
             navigation_entries: device_settings.navigation_entries,
             slow_toast: None,
             notification_mode: notification_settings.mode,
@@ -1791,6 +1836,8 @@ impl MainView {
                 settings.set_environment_permission(&scope_id, state, cx)
             });
             self.refresh_welcome_access(cx);
+            self.refresh_project_sources(cx);
+            cx.notify();
             return;
         }
         if let Status::EnvironmentProjectSettings {
@@ -1798,6 +1845,9 @@ impl MainView {
             config,
         } = status
         {
+            self.project_source.update(cx, |dialog, cx| {
+                dialog.set_config(&environment, false, &config, cx)
+            });
             self.settings.update(cx, |settings, cx| {
                 settings.set_linked_project_config(environment, *config, cx)
             });
@@ -1865,6 +1915,7 @@ impl MainView {
                 None => self.environments.push(other),
             }
             self.refresh_welcome_access(cx);
+            self.refresh_project_sources(cx);
             self.sync_labs(cx);
             return cx.notify();
         }
@@ -1893,6 +1944,11 @@ impl MainView {
             self.settings.update(cx, |settings, cx| {
                 settings.set_device_approval("primary", &catalog, cx)
             });
+            if let Status::Connected { environment_id, .. } = &self.status {
+                self.project_source.update(cx, |dialog, cx| {
+                    dialog.set_config(environment_id, true, catalog.source_control(), cx)
+                });
+            }
             self.providers = Some(*catalog);
             self.sync_labs(cx);
             return cx.notify();
@@ -1986,8 +2042,13 @@ impl MainView {
             return;
         }
         if let Status::Call { token, event } = status {
+            if token >= project_source::TOKEN_BASE {
+                self.project_source
+                    .update(cx, |dialog, cx| dialog.on_call(token, event, cx));
+                return;
+            }
             if crate::server_maintenance::owns(token) {
-                crate::server_maintenance::on_call(token, event);
+                let _ = crate::server_maintenance::on_call(token, event);
                 return;
             }
             if crate::settings_tools::owns(token) {
@@ -2213,6 +2274,21 @@ impl MainView {
         };
         let projects_changed = status.projects_changed(&self.status);
         let connected = matches!(status, Status::Connected { .. });
+        let project_source_connection_changed = match (&self.status, &status) {
+            (
+                Status::Connected {
+                    environment_id: previous_id,
+                    label: previous_label,
+                    ..
+                },
+                Status::Connected {
+                    environment_id,
+                    label,
+                    ..
+                },
+            ) => previous_id != environment_id || previous_label != label,
+            (previous, _) => matches!(previous, Status::Connected { .. }) != connected,
+        };
         let archive_reconnected = matches!(status, Status::Connected { shell: Some(_), .. })
             && !matches!(self.status, Status::Connected { shell: Some(_), .. });
         if let Status::Connected { environment_id, .. } = &status {
@@ -2228,6 +2304,9 @@ impl MainView {
         }
         self.status = status;
         self.refresh_welcome_access(cx);
+        if project_source_connection_changed {
+            self.refresh_project_sources(cx);
+        }
         self.sync_notifications_from_status(cx);
         if connected {
             self.sync_archive_visibility(cx);
@@ -3048,28 +3127,49 @@ impl MainView {
         }
     }
 
-    /// The web's add project flow with the native folder picker standing in for its browse step.
-    fn add_project(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Add project".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let result = picked.await;
-            this.update(cx, |this, cx| match result {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.first() {
-                        this.create_project(&path.to_string_lossy(), cx);
-                    }
-                }
-                Ok(Err(error)) => this.error_toast("Failed to add project", error.to_string(), cx),
-                _ => {}
-            })
-            .ok();
-        })
-        .detach();
+    fn refresh_project_sources(&mut self, cx: &mut Context<Self>) {
+        let target = |id: &str, label: &str, primary| {
+            let permission = self.session_permissions.get(id);
+            let grants = |scope| permission.is_some_and(|state| state.grants(scope));
+            project_source::Target {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                primary,
+                read: grants(ScopeRequirement::OrchestrationRead),
+                operate: grants(ScopeRequirement::OrchestrationOperate),
+                source_write: permission
+                    .is_some_and(|state| state.grants_named("source-control:write")),
+            }
+        };
+        let primary = match &self.status {
+            Status::Connected {
+                environment_id,
+                label,
+                ..
+            } => Some(target(environment_id, label, true)),
+            _ => None,
+        };
+        let targets = primary
+            .into_iter()
+            .chain(
+                self.environments
+                    .iter()
+                    .filter(|environment| {
+                        environment.connected
+                            && Some(environment.id.as_str())
+                                != self.primary_environment_id.as_deref()
+                    })
+                    .map(|environment| target(&environment.id, &environment.label, false)),
+            )
+            .collect();
+        self.project_source
+            .update(cx, |dialog, cx| dialog.set_targets(targets, cx));
+    }
+
+    fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_project_sources(cx);
+        self.project_source
+            .update(cx, |dialog, cx| dialog.open_add(window, cx));
     }
 
     /// A folder that is already a project opens a new thread in it; any other becomes one.
@@ -3946,6 +4046,11 @@ impl MainView {
                 .map(|row| row.project_id.clone())
                 .or_else(|| project.map(|entry| entry.id.clone())),
             has_run: row.is_some_and(|row| row.has_run),
+            can_publish: self
+                .primary_environment_id
+                .as_ref()
+                .and_then(|id| self.session_permissions.get(id))
+                .is_some_and(|state| state.grants_named("source-control:write")),
             max_height,
             appearance: settings_appearance::runtime(),
             cwd,
@@ -4516,18 +4621,18 @@ impl MainView {
                             .child(Input::new(&self.search).appearance(false).small()),
                     ),
             )
-            .when(has_projects, |row| {
-                row.child(self.scope_menu(cx)).child(
-                    header_icon_button(
-                        "add-project",
-                        Icons::FolderPlus,
-                        "Add project".into(),
-                        true,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.add_project(cx))),
+            .when(has_projects, |row| row.child(self.scope_menu(cx)))
+            .child(
+                header_icon_button(
+                    "add-project",
+                    Icons::FolderPlus,
+                    "Add project".into(),
+                    true,
+                    cx,
                 )
-            })
+                .debug_selector(|| "sidebar-add-project".into())
+                .on_click(cx.listener(|this, _, window, cx| this.add_project(window, cx))),
+            )
             .child(
                 header_icon_button(
                     "new-thread",
@@ -8822,6 +8927,7 @@ impl Render for MainView {
             })
             .child(self.usage.clone())
             .child(self.add_to_machine.clone())
+            .child(self.project_source.clone())
             .child(self.settings.clone())
             .child(self.welcome.clone())
             .children(close_confirm)
@@ -8973,6 +9079,323 @@ mod tests {
 
     fn drain(receiver: &async_channel::Receiver<Action>) {
         while receiver.try_recv().is_ok() {}
+    }
+
+    fn project_source_call(
+        calls: &async_channel::Receiver<Action>,
+        wanted: Call,
+    ) -> (u64, serde_json::Value) {
+        while let Ok(action) = calls.try_recv() {
+            if let Action::Call {
+                token,
+                call,
+                payload,
+            } = action
+                && token >= project_source::TOKEN_BASE
+                && call == wanted
+            {
+                return (token, payload);
+            }
+        }
+        panic!("No {wanted:?} call");
+    }
+
+    fn project_source_reply(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        token: u64,
+        value: serde_json::Value,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.set_status(
+                    Status::Call {
+                        token,
+                        event: crate::status::CallEvent::Done(value),
+                    },
+                    cx,
+                );
+            })
+        });
+        draw(cx);
+    }
+
+    fn project_source_discovery() -> serde_json::Value {
+        serde_json::json!({"sourceControlProviders": [
+            {"kind": "github", "label": "GitHub", "status": "available", "auth": {"status": "authenticated", "account": "octo"}},
+            {"kind": "gitlab", "label": "GitLab", "status": "available", "auth": {"status": "authenticated", "account": "team"}},
+            {"kind": "bitbucket", "label": "Bitbucket", "status": "missing", "auth": {"status": "unauthenticated"}}
+        ]})
+    }
+
+    fn project_source_permissions(source_write: bool) -> PermissionState {
+        let mut scopes = vec![
+            "orchestration:read".to_owned(),
+            "orchestration:operate".to_owned(),
+        ];
+        if source_write {
+            scopes.push("source-control:write".to_owned());
+        }
+        PermissionState::Known(crate::permissions::SessionGrants::from_permissions(scopes))
+    }
+
+    fn project_source_primary(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        source_write: bool,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                if view.primary_environment_id.is_none() {
+                    view.set_status(view.status.clone(), cx);
+                    view.set_status(
+                        Status::Permissions {
+                            environment_id: "primary-real".into(),
+                            generation: 1,
+                            state: PermissionState::Unknown,
+                        },
+                        cx,
+                    );
+                }
+                view.set_status(
+                    Status::Permissions {
+                        environment_id: "primary-real".into(),
+                        generation: 1,
+                        state: project_source_permissions(source_write),
+                    },
+                    cx,
+                );
+            })
+        });
+    }
+
+    fn project_source_type(view: &Entity<MainView>, cx: &mut gpui::VisualTestContext, path: &str) {
+        cx.update(|window, cx| {
+            view.read(cx)
+                .project_source
+                .clone()
+                .update(cx, |dialog, cx| {
+                    dialog.set_repository_for_test(path, window, cx);
+                });
+        });
+    }
+
+    #[gpui::test]
+    fn source_control_parity_add_project_uses_the_chosen_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, primary, cx) = view(
+            cx,
+            connected(ShellView {
+                project_entries: vec![entry("project", false)],
+                ..ShellView::default()
+            }),
+        );
+        let id = "linked-source-project";
+        let (sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(id, Some(sender));
+        project_source_primary(&view, cx, true);
+        synthetic_linked(&view, cx, id, true, project_source_permissions(false));
+        click(cx, "sidebar-add-project");
+        let (config, _) = project_source_call(&primary, Call::GetConfig);
+        let (discover, _) = project_source_call(&primary, Call::DiscoverSourceControl);
+        project_source_reply(&view, cx, config, serde_json::json!({"settings": {}}));
+        project_source_reply(&view, cx, discover, project_source_discovery());
+        assert!(cx.debug_bounds("project-source-github").is_some());
+        assert!(cx.debug_bounds("project-source-gitlab").is_none());
+
+        click(cx, "project-source-environment-linked-source-project");
+        let (config, _) = project_source_call(&linked, Call::GetConfig);
+        let (discover, _) = project_source_call(&linked, Call::DiscoverSourceControl);
+        project_source_reply(
+            &view,
+            cx,
+            config,
+            serde_json::json!({"settings": {
+                "offeredSourceControlProviders": {"github": false, "gitlab": true},
+                "addProjectBaseDirectory": "/dev"
+            }}),
+        );
+        project_source_reply(&view, cx, discover, project_source_discovery());
+        assert!(cx.debug_bounds("project-source-github").is_none());
+        assert!(cx.debug_bounds("project-source-gitlab").is_some());
+        click(cx, "project-source-gitlab");
+        project_source_type(&view, cx, "team/tool");
+        click(cx, "project-source-submit");
+        assert!(
+            !std::iter::from_fn(|| linked.try_recv().ok()).any(|action| matches!(
+                action,
+                Action::Call {
+                    call: Call::StartProjectClone,
+                    ..
+                }
+            ))
+        );
+
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.set_status(
+                    Status::Permissions {
+                        environment_id: id.into(),
+                        generation: 1,
+                        state: project_source_permissions(true),
+                    },
+                    cx,
+                );
+            })
+        });
+        click(cx, "project-source-submit");
+        let (token, payload) = project_source_call(&linked, Call::StartProjectClone);
+        assert_eq!(payload["provider"], "gitlab");
+        assert_eq!(payload["repository"], "team/tool");
+        assert_eq!(payload["destinationPath"], "/dev/tool");
+        assert!(payload.get("remoteUrl").is_none());
+        project_source_reply(&view, cx, token, serde_json::json!({"cwd": "/dev/tool"}));
+        let (watch, _) = project_source_call(&linked, Call::WatchProjectClones);
+        cx.update(|_, cx| view.update(cx, |view, cx| {
+            view.set_status(Status::Call {
+                token: watch,
+                event: crate::status::CallEvent::Progress(serde_json::json!([
+                    {"projectId": payload["projectId"], "phase": "failed", "error": "Synthetic failure"}
+                ])),
+            }, cx);
+        }));
+        click(cx, "project-source-submit");
+        let (retry, retry_payload) = project_source_call(&linked, Call::RetryProjectClone);
+        assert_eq!(
+            retry_payload,
+            serde_json::json!({"projectId": payload["projectId"]})
+        );
+        project_source_reply(&view, cx, retry, serde_json::json!({"applied": true}));
+        let (watch, _) = project_source_call(&linked, Call::WatchProjectClones);
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.set_status(
+                    Status::Call {
+                        token: watch,
+                        event: crate::status::CallEvent::Progress(serde_json::json!([
+                            {"projectId": payload["projectId"], "phase": "done"}
+                        ])),
+                    },
+                    cx,
+                );
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("project-source-dialog").is_none());
+        assert!(
+            !std::iter::from_fn(|| primary.try_recv().ok()).any(|action| matches!(
+                action,
+                Action::Call {
+                    call: Call::StartProjectClone,
+                    ..
+                }
+            ))
+        );
+        crate::environments::set_sender_for_test(id, None);
+    }
+
+    #[gpui::test]
+    fn source_control_parity_publish_resets_a_disabled_host(cx: &mut gpui::TestAppContext) {
+        let mut project = entry("project", false);
+        project.root = "/work/project".into();
+        let mut thread = row("project");
+        thread.has_run = true;
+        let (view, primary, cx) = view(
+            cx,
+            connected(ShellView {
+                project_entries: vec![project],
+                rows: vec![thread],
+                ..ShellView::default()
+            }),
+        );
+        cx.update(|window, cx| {
+            window.resize(gpui::size(px(1670.), px(920.)));
+            view.update(cx, |view, cx| {
+                view.open_thread(Some("project".into()), cx);
+                view.vcs.insert(
+                    "/work/project".into(),
+                    Some(details::VcsStatus {
+                        local: details::Local {
+                            is_repo: true,
+                            is_default_ref: true,
+                            ref_name: Some("main".into()),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                );
+            });
+        });
+        project_source_primary(&view, cx, false);
+        click(cx, "git-quick-action");
+        assert!(cx.debug_bounds("project-source-dialog").is_none());
+
+        project_source_primary(&view, cx, true);
+        click(cx, "git-quick-action");
+        let (config, _) = project_source_call(&primary, Call::GetConfig);
+        let (discover, _) = project_source_call(&primary, Call::DiscoverSourceControl);
+        project_source_reply(
+            &view,
+            cx,
+            config,
+            serde_json::json!({"settings": {
+                "offeredSourceControlProviders": {"gitlab": true, "bitbucket": true}
+            }}),
+        );
+        project_source_reply(&view, cx, discover, project_source_discovery());
+        click(cx, "project-source-bitbucket");
+        click(cx, "project-source-gitlab");
+        project_source_type(&view, cx, "team/old-name");
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let catalog = Catalog::decode(serde_json::json!({"providers": [], "settings": {
+                    "offeredSourceControlProviders": {"gitlab": false, "bitbucket": true}
+                }}))
+                .unwrap();
+                view.set_status(Status::Providers(Box::new(catalog)), cx);
+            })
+        });
+        click(cx, "project-source-submit");
+        assert!(cx.debug_bounds("project-source-gitlab").is_none());
+        assert!(
+            !std::iter::from_fn(|| primary.try_recv().ok()).any(|action| matches!(
+                action,
+                Action::Call {
+                    call: Call::PublishRepository,
+                    ..
+                }
+            ))
+        );
+        project_source_type(&view, cx, "octo/new-name");
+        click(cx, "project-source-submit");
+        let (token, payload) = project_source_call(&primary, Call::PublishRepository);
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "cwd": "/work/project", "provider": "github", "repository": "octo/new-name",
+                "visibility": "private", "remoteName": "origin", "protocol": "ssh"
+            })
+        );
+        project_source_reply(
+            &view,
+            cx,
+            token,
+            serde_json::json!({
+                "repository": {"nameWithOwner": "octo/new-name"}, "status": "pushed"
+            }),
+        );
+        assert!(
+            std::iter::from_fn(|| primary.try_recv().ok()).any(|action| matches!(
+                action,
+                Action::Call {
+                    call: Call::RefreshStatus,
+                    ..
+                }
+            ))
+        );
+        click(cx, "project-source-close");
+        assert!(cx.debug_bounds("project-source-dialog").is_none());
     }
 
     #[gpui::test]

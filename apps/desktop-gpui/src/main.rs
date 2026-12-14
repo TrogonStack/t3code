@@ -181,6 +181,7 @@ fn main() {
         cx.bind_keys(ui::usage_bindings());
         cx.bind_keys(ui::add_to_machine_bindings());
         cx.bind_keys(ui::welcome_bindings());
+        cx.bind_keys(ui::project_source_bindings());
         cx.bind_keys(ui::settings_bindings());
         cx.bind_keys([
             // `CmdOrCtrl+,` of the desktop application menu (DesktopApplicationMenu.ts:174).

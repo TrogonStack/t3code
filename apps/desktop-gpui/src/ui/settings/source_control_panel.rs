@@ -113,6 +113,8 @@ pub struct SourceControlPanel {
     discovery: Option<Discovery>,
     scan_error: Option<String>,
     scan_token: Option<u64>,
+    discovery_environment: Option<String>,
+    host_error: Option<String>,
     requested: bool,
     /// Settings writes in flight, with the config to fall back to.
     pending: HashMap<u64, PendingWrite>,
@@ -137,7 +139,7 @@ pub struct SourceControlPanel {
     expanded: HashSet<String>,
     hosts: hosts::HostForms,
     /// Host writes in flight (also keyed in `pending`).
-    host_writes: HashSet<u64>,
+    host_writes: HashMap<u64, bool>,
     /// Secret checks in flight, with the field that asked.
     checks: HashMap<u64, Entity<super::secret_field::SecretField>>,
     /// Providers whose login names show in the details.
@@ -201,6 +203,9 @@ impl SourceControlPanel {
         let mut subscriptions = vec![
             cx.observe(&scope, |this, _, cx| {
                 this.sync_scope(cx);
+                if this.requested {
+                    this.ensure_scan(cx);
+                }
                 this.ensure_issue_trackers(cx);
                 cx.notify();
             }),
@@ -256,6 +261,8 @@ impl SourceControlPanel {
             discovery: None,
             scan_error: None,
             scan_token: None,
+            discovery_environment: None,
+            host_error: None,
             requested: false,
             pending: HashMap::new(),
             next_token: sc::TOKEN_BASE,
@@ -275,7 +282,7 @@ impl SourceControlPanel {
             chip_shows_traits: true,
             expanded: HashSet::new(),
             hosts,
-            host_writes: HashSet::new(),
+            host_writes: HashMap::new(),
             checks: HashMap::new(),
             reveal_accounts: HashSet::new(),
             account_menu: None,
@@ -494,6 +501,8 @@ impl SourceControlPanel {
         self.pending.retain(|_, pending| {
             pending.environment == "primary" || can_read(&pending.environment)
         });
+        self.host_writes
+            .retain(|token, _| self.pending.contains_key(token));
         for environment in self.selected_environment_ids(cx) {
             if environment == "primary"
                 || self.configs.contains_key(&environment)
@@ -730,6 +739,95 @@ impl SourceControlPanel {
             return Err("Saving source control settings…".to_owned());
         }
         Ok(ctx.targets.clone())
+    }
+
+    fn host_config(&self, cx: &App) -> Option<&SourceControlConfig> {
+        let environment = self.ctx(cx).environment?;
+        (self.discovery_environment.as_ref() == Some(&environment))
+            .then(|| self.config_for(&environment))
+            .flatten()
+    }
+
+    fn host_write_block(&self, cx: &App) -> Option<String> {
+        let Some(environment) = self.ctx(cx).environment else {
+            return Some("Connect an environment to edit source control settings.".into());
+        };
+        let data = self.scope.read(cx).data();
+        let Some(entry) = data
+            .environments
+            .iter()
+            .find(|entry| entry.id == environment)
+        else {
+            return Some("Connect an environment to edit source control settings.".into());
+        };
+        if !entry.connected || !entry.writable || self.host_config(cx).is_none() {
+            return Some(format!(
+                "Source control settings for {} are unavailable.",
+                entry.label
+            ));
+        }
+        if let Some(message) =
+            crate::settings_maintenance::permission_block(data, &[environment.clone()])
+        {
+            return Some(message);
+        }
+        if self
+            .pending
+            .values()
+            .any(|pending| pending.environment == environment)
+        {
+            return Some("Saving source control settings…".into());
+        }
+        None
+    }
+
+    fn write_host_setting(
+        &mut self,
+        patch: Value,
+        apply: impl FnOnce(&mut SourceControlConfig),
+        rescan: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.host_write_block(cx).is_some() {
+            return;
+        }
+        let Some(environment) = self.discovery_environment.clone() else {
+            return;
+        };
+        let Some(sender) = self.sender_for(&environment) else {
+            return;
+        };
+        let Some(previous) = self.config_for(&environment).cloned() else {
+            return;
+        };
+        let token = self.next_token;
+        self.next_token += 1;
+        self.host_error = None;
+        if sender
+            .try_send(Action::Call {
+                token,
+                call: Call::UpdateSettings,
+                payload: patch,
+            })
+            .is_ok()
+        {
+            if let Some(config) = self.config_for_mut(&environment) {
+                apply(config);
+            }
+            self.pending.insert(
+                token,
+                PendingWrite {
+                    generation: self.generation(&environment),
+                    environment,
+                    previous,
+                    confirmed: None,
+                },
+            );
+            self.host_writes.insert(token, rescan);
+        } else {
+            self.host_error = Some("Could not reach the server.".into());
+        }
+        cx.notify();
     }
 
     /// The selected scope's write targets, or `None` when the control should be inert.
@@ -1033,14 +1131,38 @@ impl SourceControlPanel {
 
     /// The first scan of an open page, once an environment is connected.
     fn ensure_scan(&mut self, cx: &mut Context<Self>) {
-        if !self.requested && self.ctx(cx).connected {
-            self.requested = true;
+        let ctx = self.ctx(cx);
+        let target = ctx.environment.filter(|id| {
+            ctx.connected
+                && self.scope.read(cx).data().environments.iter().any(|entry| {
+                    &entry.id == id && entry.permission.grants(ScopeRequirement::OrchestrationRead)
+                })
+        });
+        if self.discovery_environment != target {
+            self.discovery_environment = target;
+            self.requested = false;
+            self.scan_token = None;
+            self.scan_error = None;
+            self.host_error = None;
+            self.discovery = None;
+            self.expanded.clear();
+            self.account_menu = None;
+            self.revealed.clear();
+            self.reveal_accounts.clear();
+        }
+        if !self.requested {
             self.scan(cx);
-            self.ensure_issue_trackers(cx);
         }
     }
 
     fn scan(&mut self, cx: &mut Context<Self>) {
+        let Some(sender) = self
+            .discovery_environment
+            .as_deref()
+            .and_then(|id| self.sender_for(id))
+        else {
+            return;
+        };
         if self.scan_token.is_some() {
             return;
         }
@@ -1051,11 +1173,13 @@ impl SourceControlPanel {
             call: Call::DiscoverSourceControl,
             payload: json!({}),
         };
-        if self.actions.try_send(action).is_err() {
-            return;
+        self.requested = true;
+        if sender.try_send(action).is_ok() {
+            self.scan_token = Some(token);
+            self.scan_error = None;
+        } else {
+            self.scan_error = Some("Could not reach the selected environment.".into());
         }
-        self.scan_token = Some(token);
-        self.scan_error = None;
         cx.notify();
     }
 
@@ -1121,22 +1245,30 @@ impl SourceControlPanel {
         let Some(pending) = self.pending.remove(&token) else {
             return;
         };
+        let failed = match event {
+            CallEvent::Failed(message) => Some(message),
+            _ => None,
+        };
+        let host_write = self.host_writes.remove(&token);
         if let Some(confirmed) = pending.confirmed {
-            self.host_writes.remove(&token);
             if let Some(config) = self.config_for_mut(&pending.environment) {
                 *config = confirmed;
             }
             self.bump_generation(&pending.environment);
-        } else if matches!(event, CallEvent::Failed(_)) {
-            self.host_writes.remove(&token);
-            if self.generation(&pending.environment) == pending.generation {
-                if let Some(config) = self.config_for_mut(&pending.environment) {
-                    *config = pending.previous;
-                }
-                self.bump_generation(&pending.environment);
+        } else if failed.is_some() && self.generation(&pending.environment) == pending.generation {
+            if let Some(config) = self.config_for_mut(&pending.environment) {
+                *config = pending.previous;
             }
-        } else {
-            self.host_saved(token, cx);
+            self.bump_generation(&pending.environment);
+        }
+        if let Some(rescan) = host_write
+            && self.discovery_environment.as_deref() == Some(pending.environment.as_str())
+        {
+            self.host_error = failed;
+            if self.host_error.is_none() && rescan {
+                self.scan_token = None;
+                self.scan(cx);
+            }
         }
         cx.notify();
     }
@@ -1706,6 +1838,48 @@ impl SourceControlPanel {
         }
     }
 
+    fn offer_switch(&self, item: &Item, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let checked = self
+            .host_config(cx)
+            .map_or(item.kind == "github", |config| {
+                config.offers().includes(&item.kind)
+            });
+        let why = self.host_write_block(cx);
+        let view = cx.entity();
+        let kind = item.kind.clone();
+        let id = SharedString::from(format!("settings-source-control-offer-{kind}"));
+        let selector = id.to_string();
+        let target = self.discovery_environment.clone();
+        let toggle: Toggle = if why.is_some() {
+            Rc::new(|_, _| {})
+        } else {
+            Rc::new(move |_, cx| {
+                view.update(cx, |this, cx| {
+                    if this.discovery_environment == target
+                        && let Some(config) = this.host_config(cx)
+                    {
+                        let offered = !config.offers().includes(&kind);
+                        this.write_host_setting(
+                            SourceControlConfig::offer_patch(&kind, offered),
+                            |config| config.apply_offer(&kind, offered),
+                            false,
+                            cx,
+                        );
+                    }
+                });
+            })
+        };
+        div()
+            .id(SharedString::from(format!("{id}-tooltip")))
+            .debug_selector(move || selector.clone())
+            .when(why.is_some(), |row| row.opacity(0.5))
+            .tooltip(tooltip(why.unwrap_or_else(|| {
+                "Offer when adding or publishing a project".into()
+            })))
+            .child(switch(id, checked, toggle, window, cx))
+            .into_any_element()
+    }
+
     /// `DiscoveryItemRow` (SourceControlSettings.tsx:208-299).
     fn item_row(
         &self,
@@ -1749,13 +1923,20 @@ impl SourceControlPanel {
             .line_height(px(18.))
             .text_color(theme.muted_foreground.opacity(0.8))
             .children(item.summary().iter().map(|span| self.span(index, span, cx)));
-        let enabled = switch(
-            ELEMENT_SWITCH[index.min(ELEMENT_SWITCH.len() - 1)],
-            item.enabled(),
-            Rc::new(|_, _| {}),
-            window,
-            cx,
-        );
+        let control = if item.auth.is_some() {
+            Some(self.offer_switch(item, window, cx))
+        } else if !item.not_ready() {
+            let enabled = switch(
+                ELEMENT_SWITCH[index.min(ELEMENT_SWITCH.len() - 1)],
+                item.enabled(),
+                Rc::new(|_, _| {}),
+                window,
+                cx,
+            );
+            Some(div().opacity(0.64).child(enabled).into_any_element())
+        } else {
+            None
+        };
         div()
             .id(("settings-source-control-item", index))
             .when(position.0 == 0, |row| row.rounded_t(px(12.)))
@@ -1783,10 +1964,7 @@ impl SourceControlPanel {
                             .items_center()
                             .gap_2()
                             .children(self.details_toggle(index, item, cx))
-                            .children(
-                                (!item.not_ready())
-                                    .then(|| div().opacity(0.64).child(enabled).into_any_element()),
-                            ),
+                            .children(control),
                     ),
             )
             .children(self.host_details(item, window, cx))
@@ -2798,12 +2976,16 @@ impl Render for SourceControlPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ctx = self.ctx(cx);
         self.sync_inputs(&ctx, window, cx);
+        self.ensure_scan(cx);
         self.sync_hosts(window, cx);
         let mut page = v_flex()
             .w_full()
             .gap_8()
             .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
             .child(self.repositories(&ctx, window, cx));
+        if let Some(error) = &self.host_error {
+            page = page.child(note(error.clone(), cx));
+        }
         for part in self.discovery(&ctx, window, cx) {
             page = page.child(part);
         }
@@ -3010,6 +3192,141 @@ mod tests {
             "customInstructions": "Keep this.",
             "followChangeRequestTemplates": false
         })
+    }
+
+    #[gpui::test]
+    fn source_control_parity_offer_and_remove_are_scoped_and_reverse(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-source-hosts";
+        let (sender, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(sender));
+        let (panel, primary_calls, cx) = open(
+            cx,
+            scope(
+                vec![
+                    environment(PRIMARY, "Primary", read_write()),
+                    environment(linked, "Linked", grants(&["orchestration:read"])),
+                ],
+                Vec::new(),
+            ),
+            config(json!({})),
+            HashMap::new(),
+        );
+        let (primary_scan, _) =
+            test_support::expect_call(&primary_calls, Call::DiscoverSourceControl);
+        set_scope(&panel, cx, None, Some(linked));
+        let (config_token, _) = test_support::expect_call(&linked_calls, Call::GetConfig);
+        let (scan, _) = test_support::expect_call(&linked_calls, Call::DiscoverSourceControl);
+        answer(
+            &panel,
+            cx,
+            config_token,
+            CallEvent::Done(json!({"providers": [], "settings": {
+                "sourceControlHosts": {"bitbucket": {"email": "old@example.invalid", "accessToken": crate::secret_source::stored_literal()}, "gitcafe": {"token": crate::secret_source::stored_literal()}},
+                "offeredSourceControlProviders": {"github": false, "gitcafe": true}
+            }})),
+        );
+        answer(
+            &panel,
+            cx,
+            primary_scan,
+            CallEvent::Done(json!({"sourceControlProviders": [
+                {"kind":"github", "label":"GitHub", "status":"available", "auth":{"status":"authenticated"}}
+            ]})),
+        );
+        assert!(
+            cx.debug_bounds("settings-source-control-offer-github")
+                .is_none()
+        );
+        let host_discovery = json!({"sourceControlProviders": [
+            {"kind":"bitbucket", "label":"Bitbucket", "status":"available", "auth":{"status":"authenticated"}},
+            {"kind":"gitcafe", "label":"GitCafe", "status":"available", "auth":{"status":"authenticated"}},
+            {"kind":"gitlab", "label":"GitLab", "status":"available", "auth":{"status":"authenticated"}}
+        ]});
+        answer(&panel, cx, scan, CallEvent::Done(host_discovery.clone()));
+        click(cx, "settings-source-control-offer-gitcafe");
+        assert!(update_settings_payloads(&linked_calls).is_empty());
+        let scope_bar = cx.update(|_, cx| panel.read(cx).scope.clone());
+        let mut data = cx.update(|_, cx| scope_bar.read(cx).data().clone());
+        data.environments
+            .iter_mut()
+            .find(|entry| entry.id == linked)
+            .unwrap()
+            .permission = read_write();
+        cx.update(|_, cx| scope_bar.update(cx, |scope, cx| scope.set_data(data, cx)));
+        click(cx, "settings-source-control-offer-gitcafe");
+        let (disable, payload) = test_support::expect_call(&linked_calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"offeredSourceControlProviders": {"gitcafe": false}}})
+        );
+        answer(
+            &panel,
+            cx,
+            disable,
+            CallEvent::Failed("Synthetic refusal".into()),
+        );
+        click(cx, "settings-source-control-offer-gitcafe");
+        let (disable, payload) = test_support::expect_call(&linked_calls, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["offeredSourceControlProviders"]["gitcafe"],
+            false
+        );
+        answer(&panel, cx, disable, CallEvent::Done(json!({})));
+        click(cx, "settings-source-control-offer-gitcafe");
+        let (enable, payload) = test_support::expect_call(&linked_calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"offeredSourceControlProviders": {"gitcafe": true}}})
+        );
+        answer(&panel, cx, enable, CallEvent::Done(json!({})));
+
+        assert!(
+            cx.debug_bounds("settings-source-control-details-gitlab")
+                .is_none()
+        );
+        click(cx, "settings-source-control-details-bitbucket");
+        click(cx, "settings-source-control-details-gitcafe");
+        click(cx, "settings-source-control-bitbucket-remove");
+        let (remove, patch) = test_support::expect_call(&linked_calls, Call::UpdateSettings);
+        assert_eq!(
+            patch,
+            json!({"patch": {"sourceControlHosts": {"bitbucket": {"email": "", "accessToken": ""}}}})
+        );
+        answer(&panel, cx, remove, CallEvent::Done(json!({})));
+        let (rescan, _) = test_support::expect_call(&linked_calls, Call::DiscoverSourceControl);
+        answer(&panel, cx, rescan, CallEvent::Done(host_discovery));
+        assert!(
+            cx.debug_bounds("settings-source-control-bitbucket-remove")
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds("settings-source-control-gitcafe-remove")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-source-control-gitlab-remove")
+                .is_none()
+        );
+        click(cx, "settings-source-control-gitcafe-remove");
+        let (remove, patch) = test_support::expect_call(&linked_calls, Call::UpdateSettings);
+        assert_eq!(
+            patch,
+            json!({"patch": {"sourceControlHosts": {"gitcafe": {"token": ""}}}})
+        );
+        answer(
+            &panel,
+            cx,
+            remove,
+            CallEvent::Failed("Synthetic refusal".into()),
+        );
+        assert!(
+            cx.debug_bounds("settings-source-control-gitcafe-remove")
+                .is_some()
+        );
+        assert!(update_settings_payloads(&primary_calls).is_empty());
+        crate::environments::set_sender_for_test(linked, None);
     }
 
     #[gpui::test]

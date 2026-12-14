@@ -58,6 +58,7 @@ pub struct Props {
     pub thread_id: Option<String>,
     pub project_id: Option<String>,
     pub has_run: bool,
+    pub can_publish: bool,
     pub max_height: f32,
     pub appearance: Arc<RuntimeAppearance>,
 }
@@ -89,6 +90,10 @@ enum Notice {
 pub struct OpenDiff;
 
 impl EventEmitter<OpenDiff> for DetailsCard {}
+
+pub struct OpenPublish(pub String);
+
+impl EventEmitter<OpenPublish> for DetailsCard {}
 
 pub struct DetailsCard {
     actions: ActionSender,
@@ -207,7 +212,7 @@ impl DetailsCard {
         }
     }
 
-    fn refresh_status(&mut self) {
+    pub fn refresh_status(&mut self) {
         let Some(cwd) = self.props.as_ref().map(|props| props.cwd.clone()) else {
             return;
         };
@@ -1035,17 +1040,18 @@ impl DetailsCard {
             local.is_default_ref,
             local.has_primary_remote,
         );
-        // Publishing a repository needs the hosting flow, which this client does not have.
-        let unsupported = quick.kind == QuickKind::Publish;
-        let disabled = quick.disabled || unsupported;
-        let hint = if unsupported {
-            Some("Publishing a repository is not supported in this client yet.".to_owned())
+        let denied = quick.kind == QuickKind::Publish
+            && !self.props.as_ref().is_some_and(|props| props.can_publish);
+        let disabled = quick.disabled || denied;
+        let hint = if denied {
+            Some("This connection cannot publish repositories.".to_owned())
         } else {
             quick.hint.clone()
         };
         let icon = row_icon(quick_icon(quick.kind, &quick.label), cx);
         let mut primary =
-            primary_segment("git-quick-action", icon, quick.label.clone(), !disabled, cx);
+            primary_segment("git-quick-action", icon, quick.label.clone(), !disabled, cx)
+                .debug_selector(|| "git-quick-action".into());
         if disabled {
             if let Some(hint) = hint {
                 primary = primary.tooltip(tip(hint));
@@ -1055,7 +1061,14 @@ impl DetailsCard {
             primary = primary.on_click(cx.listener(move |this, _, window, cx| match kind {
                 QuickKind::Run(action) => this.request(action, window, cx),
                 QuickKind::Pull => this.start_pull(cx),
-                QuickKind::Publish | QuickKind::Hint => {}
+                QuickKind::Publish => {
+                    if let Some(props) = &this.props
+                        && props.can_publish
+                    {
+                        cx.emit(OpenPublish(props.cwd.clone()));
+                    }
+                }
+                QuickKind::Hint => {}
             }));
         }
         let items = git_actions::build_menu_items(Some(status), busy, local.has_primary_remote);
