@@ -165,7 +165,10 @@ impl ProjectsPanel {
         entry.members.iter().map(|m| m.id.clone()).collect()
     }
 
-    fn config_for_mut(&mut self, environment_id: &str) -> Option<&mut SourceControlConfig> {
+    pub(super) fn config_for_mut(
+        &mut self,
+        environment_id: &str,
+    ) -> Option<&mut SourceControlConfig> {
         if environment_id == "primary" {
             Some(&mut self.config)
         } else {
@@ -252,7 +255,7 @@ impl ProjectsPanel {
         model::importable_scripts(&read.scripts, &self.representative_scripts(cx))
     }
 
-    fn can_write_settings(&self, environment_id: &str, cx: &App) -> bool {
+    pub(super) fn can_write_settings(&self, environment_id: &str, cx: &App) -> bool {
         self.environment(environment_id, cx)
             .is_some_and(|environment| {
                 environment.connected
@@ -1184,20 +1187,32 @@ impl ProjectsPanel {
             let mut preview = v_flex().gap_3();
             if has_multiple {
                 for (index, checkout) in members {
+                    let instructions = self.instruction_editor(&checkout, index, window, cx);
                     preview = preview.child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .justify_between()
+                        v_flex()
+                            .gap_2()
                             .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(self.checkout_path(&checkout, index, cx)),
+                                h_flex()
+                                    .gap_3()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(self.checkout_path(&checkout, index, cx)),
+                                    )
+                                    .child(
+                                        self.checkout_controls(&checkout, index, many, window, cx),
+                                    ),
                             )
-                            .child(self.checkout_controls(&checkout, index, many, window, cx)),
+                            .children(instructions),
                     );
                 }
+            } else if let Some(instructions) =
+                self.instruction_editor(&first, first_index, window, cx)
+            {
+                preview = preview.child(instructions);
             }
             rows.push(
                 row_with_preview(
@@ -1242,9 +1257,110 @@ impl ProjectsPanel {
             })
             .child(self.checkout_path(&checkout, index, cx));
         let controls = self.checkout_controls(&checkout, index, many, window, cx);
-        row(title, description, None, controls, self.wide, cx)
+        let instructions = self.instruction_editor(&checkout, index, window, cx);
+        if let Some(instructions) = instructions {
+            row_with_preview(
+                title,
+                description,
+                None,
+                controls,
+                instructions,
+                self.wide,
+                cx,
+            )
             .debug_selector(|| format!("project-checkout-row-{index}"))
             .into_any_element()
+        } else {
+            row(title, description, None, controls, self.wide, cx)
+                .debug_selector(|| format!("project-checkout-row-{index}"))
+                .into_any_element()
+        }
+    }
+
+    /// `ProjectInstructionsEditor` under one checkout, when that environment runs a coordinator.
+    fn instruction_editor(
+        &mut self,
+        checkout: &Checkout,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let environment_id = checkout.environment.clone();
+        let project_id = checkout.member.id.clone();
+        if !self
+            .config_for(&environment_id)
+            .is_some_and(|config| config.project_coordinator())
+        {
+            return None;
+        }
+        let input = self.prepare_instruction_input(&environment_id, &project_id, window, cx);
+        self.capture_instruction_edit(&environment_id, &project_id, &input, window, cx);
+        self.sync_instruction_input(&environment_id, &project_id, &input, window, cx);
+        let saved = self.saved_instructions(&environment_id, &project_id);
+        let pending = self.instruction_pending(&environment_id, &project_id);
+        let can_write = self.can_write_settings(&environment_id, cx);
+        let key = (environment_id.clone(), project_id.clone());
+        let edited = self
+            .instruction_drafts
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| input.read(cx).value().to_string());
+        let show_save = can_write && edited.trim() != saved;
+        let theme = Tokens::of(cx);
+        let focused = input.read(cx).focus_handle(cx).contains_focused(window, cx);
+        let background = if theme.dark {
+            theme.input.opacity(0.32)
+        } else {
+            theme.background
+        };
+        let disabled = !can_write || pending;
+        let field = div()
+            .w_full()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if focused && !disabled {
+                theme.ring
+            } else {
+                theme.input
+            })
+            .bg(background)
+            .text_size(px(14.))
+            .when(disabled, |frame| frame.opacity(0.64))
+            .debug_selector(|| format!("project-instructions-input-{index}"))
+            .child(
+                Textarea::new(&input)
+                    .appearance(false)
+                    .bordered(false)
+                    .disabled(disabled)
+                    .aria_label("Project instructions"),
+            );
+        let save = show_save.then(|| {
+            let environment_id = environment_id.clone();
+            let project_id = project_id.clone();
+            button(
+                ("project-instructions-save", index),
+                Variant::Outline,
+                !pending,
+                cx,
+            )
+            .debug_selector(|| format!("project-instructions-save-{index}"))
+            .child("Save instructions")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.save_instructions(environment_id.clone(), project_id.clone(), cx);
+            }))
+        });
+        Some(
+            v_flex()
+                .w_full()
+                .gap_2()
+                .items_start()
+                .pt_2()
+                .debug_selector(|| format!("project-instructions-{index}"))
+                .child(div().w_full().text_sm().child("Project instructions"))
+                .child(field)
+                .children(save)
+                .into_any_element(),
+        )
     }
 
     fn checkout_path(&self, checkout: &Checkout, index: usize, cx: &App) -> AnyElement {

@@ -353,6 +353,9 @@ pub struct SourceControlConfig {
     hosts: Map<String, Value>,
     secret_sources: Vec<crate::secret_source::SecretSource>,
     worktree_layout_denial: Option<String>,
+    /// `environment.capabilities.projectCoordinator` from the same config payload. Instructions
+    /// are offered only where the server advertises them.
+    project_coordinator: bool,
 }
 
 const TEXT_GENERATION: &str = "textGenerationModelSelection";
@@ -454,11 +457,55 @@ impl SourceControlConfig {
                 }
             });
         }
+        decoded.project_coordinator = config
+            .pointer("/environment/capabilities/projectCoordinator")
+            .and_then(Value::as_bool)
+            == Some(true);
         decoded
     }
 
     pub fn worktree_layout_denial(&self) -> Option<&str> {
         self.worktree_layout_denial.as_deref()
+    }
+
+    pub fn project_coordinator(&self) -> bool {
+        self.project_coordinator
+    }
+
+    #[cfg(test)]
+    pub fn set_project_coordinator(&mut self, supported: bool) {
+        self.project_coordinator = supported;
+    }
+
+    /// `projectSettingsOverrides[projectId].projectInstructions`, or empty when unset.
+    pub fn project_instructions(&self, project_id: &str) -> String {
+        self.overrides
+            .get(project_id)
+            .and_then(|entry| entry.get("projectInstructions"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    }
+
+    /// Sets or clears one project's instructions and leaves every other key in its entry.
+    pub fn set_project_instructions(&mut self, project_id: &str, instructions: Option<&str>) {
+        let Some(instructions) = instructions.filter(|text| !text.is_empty()) else {
+            let Some(entry) = self.overrides.get_mut(project_id) else {
+                return;
+            };
+            entry.remove("projectInstructions");
+            if entry.is_empty() {
+                self.overrides.remove(project_id);
+            }
+            return;
+        };
+        self.overrides
+            .entry(project_id.to_owned())
+            .or_default()
+            .insert(
+                "projectInstructions".to_owned(),
+                Value::String(instructions.to_owned()),
+            );
     }
 
     /// Reads the tab's keys out of a `settings` object; anything else gives the defaults.
@@ -490,6 +537,7 @@ impl SourceControlConfig {
                 .unwrap_or_default(),
             secret_sources: Vec::new(),
             worktree_layout_denial: None,
+            project_coordinator: false,
         }
     }
 

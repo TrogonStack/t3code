@@ -1,8 +1,9 @@
 //! The Projects tab: `ProjectsSettings.tsx` (the list under "All projects") and
 //! `ProjectSettingsPanel.tsx` (Name, Location, Project icon, Pin, Archive, New threads, Actions,
-//! Checkouts and Danger). The icon picker dialogs are not here: the buttons show and stay off.
-//! Writes go out as `project.update` and `project.delete` per member, and as settings patches
-//! for the New threads and Actions overrides; the streams bring the result back.
+//! Checkouts, project instructions and Danger). The icon picker dialogs are not here: the buttons
+//! show and stay off. Writes go out as `project.update` and `project.delete` per member, and as
+//! settings patches for the New threads and Actions overrides and for each checkout's
+//! `setProjectInstructions`; the streams bring the result back.
 
 use super::components::{
     focus_ring, focus_visible, group, note_row, reset_button_labeled, row, section, switch,
@@ -111,6 +112,15 @@ pub(super) struct Checkout {
     pub member: Member,
 }
 
+/// One `setProjectInstructions` write. `confirmed` is a config snapshot that arrived while the
+/// write was in flight, so a late snapshot cannot put a stale copy over the saved text.
+struct InstructionSave {
+    environment_id: String,
+    project_id: String,
+    written: Option<String>,
+    confirmed: Option<SourceControlConfig>,
+}
+
 /// A settings write in flight, with the environment it went to and what to put back.
 struct PendingSave {
     environment_id: String,
@@ -178,6 +188,18 @@ pub struct ProjectsPanel {
     worktree_layouts: HashMap<CheckoutKey, WorktreeLayoutState>,
     /// Every request the workspace sections sent, so stale replies are swallowed.
     workspace_tokens: std::collections::HashSet<u64>,
+    /// Project instruction editors, keyed by the scope environment id and the checkout's project id.
+    instruction_inputs: HashMap<(String, String), Entity<TextareaState>>,
+    /// Text the user typed. Absent means the editor shows the stored instructions.
+    instruction_drafts: HashMap<(String, String), String>,
+    /// The text last written into each editor, so a refresh is not mistaken for a new edit.
+    instruction_shown: HashMap<(String, String), String>,
+    /// `setProjectInstructions` calls in flight, by token, so a late reply is ignored.
+    instruction_saves: HashMap<u64, InstructionSave>,
+    /// Succeeded writes that a snapshot from during the save must not roll back.
+    instruction_committed: HashMap<(String, String), Option<String>>,
+    /// Set while copying stored text into an editor, so that update is not a new draft.
+    instruction_syncing: bool,
     folder_dialog: Option<FolderDialog>,
     folder_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -268,6 +290,12 @@ impl ProjectsPanel {
             repositories: HashMap::new(),
             worktree_layouts: HashMap::new(),
             workspace_tokens: std::collections::HashSet::new(),
+            instruction_inputs: HashMap::new(),
+            instruction_drafts: HashMap::new(),
+            instruction_shown: HashMap::new(),
+            instruction_saves: HashMap::new(),
+            instruction_committed: HashMap::new(),
+            instruction_syncing: false,
             folder_dialog: None,
             folder_input,
             _subscriptions: subscriptions,
@@ -314,8 +342,17 @@ impl ProjectsPanel {
         changed |= self.chips.set_catalog(catalog);
         take!(keybindings, keybindings);
         take!(environment_projects, environment_projects);
-        if self.saves.is_empty() {
+        if self.instruction_pending_for("primary") {
+            let snapshot = config;
+            for save in self.instruction_saves.values_mut() {
+                if save.environment_id == "primary" {
+                    save.confirmed = Some(snapshot.clone());
+                }
+            }
+        } else if self.saves.is_empty() {
             take!(config, config);
+        } else {
+            drop(config);
         }
         self.sync_scope(cx);
         if changed {
@@ -607,6 +644,16 @@ impl ProjectsPanel {
         }
         self.saves
             .retain(|_, save| save.environment_id == "primary" || can_read(&save.environment_id));
+        let instruction_visible =
+            |environment_id: &str| environment_id == "primary" || can_read(environment_id);
+        self.instruction_saves
+            .retain(|_, save| instruction_visible(&save.environment_id));
+        self.instruction_drafts
+            .retain(|(environment_id, _), _| instruction_visible(environment_id));
+        self.instruction_shown
+            .retain(|(environment_id, _), _| instruction_visible(environment_id));
+        self.instruction_committed
+            .retain(|(environment_id, _), _| instruction_visible(environment_id));
         let scoped_environments = if scope.search().project.is_some() {
             self.scope_targets(cx)
                 .into_iter()
@@ -672,13 +719,22 @@ impl ProjectsPanel {
             return;
         }
         self.config_requests.retain(|_, id| *id != environment_id);
+        if self.instruction_pending_for(&environment_id) {
+            for save in self.instruction_saves.values_mut() {
+                if save.environment_id == environment_id {
+                    save.confirmed = Some(config.clone());
+                }
+            }
+        }
         if let Some(save) = self
             .saves
             .values_mut()
             .find(|save| save.environment_id == environment_id)
         {
             save.confirmed = Some(config);
-        } else if self.configs.get(&environment_id) != Some(&config) {
+        } else if !self.instruction_pending_for(&environment_id)
+            && self.configs.get(&environment_id) != Some(&config)
+        {
             self.configs.insert(environment_id, config);
             cx.notify();
         }
@@ -859,6 +915,13 @@ impl ProjectsPanel {
             cx.notify();
             return;
         }
+        if self.instruction_saves.contains_key(&token) {
+            if matches!(event, CallEvent::Progress(_)) {
+                return;
+            }
+            self.finish_instruction_save(token, event, cx);
+            return;
+        }
         if let Some(save) = self.saves.remove(&token) {
             if matches!(event, CallEvent::Progress(_)) {
                 self.saves.insert(token, save);
@@ -914,6 +977,309 @@ impl ProjectsPanel {
         } else {
             self.configs.insert(environment_id.to_owned(), previous);
         }
+    }
+
+    fn instruction_key(environment_id: &str, project_id: &str) -> (String, String) {
+        (environment_id.to_owned(), project_id.to_owned())
+    }
+
+    fn instruction_pending(&self, environment_id: &str, project_id: &str) -> bool {
+        self.instruction_saves
+            .values()
+            .any(|save| save.environment_id == environment_id && save.project_id == project_id)
+    }
+
+    fn instruction_pending_for(&self, environment_id: &str) -> bool {
+        self.instruction_saves
+            .values()
+            .any(|save| save.environment_id == environment_id)
+    }
+
+    fn saved_instructions(&self, environment_id: &str, project_id: &str) -> String {
+        self.config_for(environment_id)
+            .map(|config| config.project_instructions(project_id))
+            .unwrap_or_default()
+    }
+
+    fn prepare_instruction_input(
+        &mut self,
+        environment_id: &str,
+        project_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextareaState> {
+        let key = Self::instruction_key(environment_id, project_id);
+        if let Some(input) = self.instruction_inputs.get(&key) {
+            return input.clone();
+        }
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 3));
+        let watched = key.clone();
+        self._subscriptions.push(cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, event: &InputEvent, window, cx| {
+                this.on_instruction_input(&watched, &input, event, window, cx);
+            },
+        ));
+        self.instruction_inputs.insert(key, input.clone());
+        input
+    }
+
+    fn on_instruction_input(
+        &mut self,
+        key: &(String, String),
+        input: &Entity<TextareaState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.instruction_syncing || !matches!(event, InputEvent::Change) {
+            return;
+        }
+        if self.instruction_pending(&key.0, &key.1) || !self.can_write_settings(&key.0, cx) {
+            return;
+        }
+        let mut text = input.read(cx).value().to_string();
+        let clamped = model::clamp_project_instructions(&text);
+        if clamped != text {
+            text = clamped;
+            self.instruction_syncing = true;
+            input.update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+            self.instruction_syncing = false;
+        }
+        let saved = self.saved_instructions(&key.0, &key.1);
+        let changed = if text == saved {
+            self.instruction_drafts.remove(key).is_some()
+        } else {
+            self.instruction_drafts.insert(key.clone(), text.clone()) != Some(text)
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Keeps a focused edit, including one made without an input event, and enforces the length cap.
+    fn capture_instruction_edit(
+        &mut self,
+        environment_id: &str,
+        project_id: &str,
+        input: &Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.instruction_pending(environment_id, project_id)
+            || !self.can_write_settings(environment_id, cx)
+            || !input.read(cx).focus_handle(cx).is_focused(window)
+        {
+            return;
+        }
+        let mut text = input.read(cx).value().to_string();
+        let clamped = model::clamp_project_instructions(&text);
+        if clamped != text {
+            text = clamped;
+            self.instruction_syncing = true;
+            input.update(cx, |state, cx| state.set_value(text.clone(), window, cx));
+            self.instruction_syncing = false;
+        }
+        let key = Self::instruction_key(environment_id, project_id);
+        if self
+            .instruction_shown
+            .get(&key)
+            .is_some_and(|shown| shown == &text)
+        {
+            return;
+        }
+        self.instruction_shown.insert(key.clone(), text.clone());
+        let saved = self.saved_instructions(environment_id, project_id);
+        if text == saved {
+            self.instruction_drafts.remove(&key);
+        } else {
+            self.instruction_drafts.insert(key, text);
+        }
+    }
+
+    fn sync_instruction_input(
+        &mut self,
+        environment_id: &str,
+        project_id: &str,
+        input: &Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = Self::instruction_key(environment_id, project_id);
+        if self.instruction_pending(environment_id, project_id)
+            || self.instruction_drafts.contains_key(&key)
+        {
+            return;
+        }
+        let saved = self.saved_instructions(environment_id, project_id);
+        if input.read(cx).value().as_ref() == saved {
+            self.instruction_shown.insert(key, saved);
+            return;
+        }
+        self.instruction_syncing = true;
+        input.update(cx, |state, cx| state.set_value(saved.clone(), window, cx));
+        self.instruction_syncing = false;
+        self.instruction_shown.insert(key, saved);
+    }
+
+    fn save_instructions(
+        &mut self,
+        environment_id: String,
+        project_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let key = Self::instruction_key(&environment_id, &project_id);
+        if self.instruction_pending(&environment_id, &project_id)
+            || !self.can_write_settings(&environment_id, cx)
+            || !self
+                .config_for(&environment_id)
+                .is_some_and(SourceControlConfig::project_coordinator)
+            || !self.checkouts(cx).iter().any(|checkout| {
+                checkout.environment == environment_id && checkout.member.id == project_id
+            })
+        {
+            return;
+        }
+        let Some(input) = self.instruction_inputs.get(&key).cloned() else {
+            return;
+        };
+        let value = model::clamp_project_instructions(&input.read(cx).value());
+        let saved = self.saved_instructions(&environment_id, &project_id);
+        let written = match model::project_instructions_to_store(&value) {
+            Ok(written) => written,
+            Err(message) => {
+                self.error = Some(format!("Could not save settings: {message}"));
+                cx.notify();
+                return;
+            }
+        };
+        if written.as_deref().unwrap_or("") == saved {
+            return;
+        }
+        let token = model::next_token();
+        let sent = self.sender_for(&environment_id).is_some_and(|sender| {
+            sender
+                .try_send(Action::Call {
+                    token,
+                    call: Call::UpdateSettings,
+                    payload: model::project_instructions_patch(&project_id, written.as_deref()),
+                })
+                .is_ok()
+        });
+        if !sent {
+            self.error = Some("Could not save settings: could not send the request".to_owned());
+            cx.notify();
+            return;
+        }
+        if self
+            .error
+            .as_ref()
+            .is_some_and(|error| error.starts_with("Could not save settings"))
+        {
+            self.error = None;
+        }
+        self.instruction_drafts.insert(key, value);
+        self.instruction_saves.insert(
+            token,
+            InstructionSave {
+                environment_id,
+                project_id,
+                written,
+                confirmed: None,
+            },
+        );
+        cx.notify();
+    }
+
+    fn apply_project_instructions(
+        &mut self,
+        environment_id: &str,
+        project_id: &str,
+        instructions: Option<&str>,
+    ) {
+        if let Some(config) = self.config_for_mut(environment_id) {
+            config.set_project_instructions(project_id, instructions);
+        }
+    }
+
+    fn overlay_committed_instructions(
+        &self,
+        environment_id: &str,
+        config: &mut SourceControlConfig,
+    ) {
+        for ((env, project), written) in &self.instruction_committed {
+            if env == environment_id {
+                config.set_project_instructions(project, written.as_deref());
+            }
+        }
+    }
+
+    fn finish_instruction_save(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        let Some(save) = self.instruction_saves.remove(&token) else {
+            return;
+        };
+        let error = match &event {
+            CallEvent::Failed(message) => Some(message.as_str()),
+            CallEvent::Done(settings) => {
+                let confirmed = settings["projectSettingsOverrides"]
+                    .as_object()
+                    .is_some_and(|overrides| {
+                        overrides
+                            .get(&save.project_id)
+                            .and_then(|entry| entry["projectInstructions"].as_str())
+                            == save.written.as_deref()
+                    });
+                (!confirmed).then_some("The environment did not confirm the new instructions")
+            }
+            CallEvent::Progress(_) => {
+                self.instruction_saves.insert(token, save);
+                return;
+            }
+        };
+        if let Some(message) = error {
+            if self.error.is_none() {
+                self.error = Some(format!("Could not save settings: {message}"));
+            }
+        } else {
+            let key = Self::instruction_key(&save.environment_id, &save.project_id);
+            self.instruction_drafts.remove(&key);
+            self.instruction_committed.insert(key, save.written.clone());
+            self.apply_project_instructions(
+                &save.environment_id,
+                &save.project_id,
+                save.written.as_deref(),
+            );
+        }
+        let environment_id = save.environment_id.clone();
+        if self.instruction_pending_for(&environment_id) {
+            if let Some(confirmed) = save.confirmed.clone() {
+                for other in self.instruction_saves.values_mut() {
+                    if other.environment_id == environment_id {
+                        other.confirmed = Some(confirmed.clone());
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if self.saves.is_empty()
+            && let Some(mut confirmed) = save.confirmed
+        {
+            self.overlay_committed_instructions(&environment_id, &mut confirmed);
+            self.restore_config(&environment_id, confirmed);
+        }
+        if error.is_none()
+            && self
+                .error
+                .as_ref()
+                .is_some_and(|error| error.starts_with("Could not save settings"))
+        {
+            self.error = None;
+        }
+        self.instruction_committed
+            .retain(|(env, _), _| env != &environment_id);
+        cx.notify();
     }
 
     /// One removal answered: the next member goes out, or the removal ends (the web stops at the
@@ -1392,7 +1758,12 @@ impl ProjectsPanel {
         let mut page = v_flex().gap_8();
         page = page.child(Self::callout(INFO, cx));
         if let Some(error) = self.error.clone() {
-            page = page.child(div().px_4().child(problem(error, cx)));
+            page = page.child(
+                div()
+                    .px_4()
+                    .debug_selector(|| "project-settings-error".to_owned())
+                    .child(problem(error, cx)),
+            );
         }
         page = page.child(group(rows, cx));
 
@@ -3523,6 +3894,299 @@ mod tests {
             );
             assert!(panel.removal.is_none());
         });
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    fn resize(cx: &mut gpui::VisualTestContext) {
+        cx.simulate_resize(gpui::size(px(1500.), px(2000.)));
+    }
+
+    fn instruction_input(
+        panel: &Entity<ProjectsPanel>,
+        cx: &mut gpui::VisualTestContext,
+        index: usize,
+    ) -> Entity<TextareaState> {
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let checkout = panel.checkouts(cx)[index].clone();
+            let key = (checkout.environment, checkout.member.id);
+            panel
+                .instruction_inputs
+                .get(&key)
+                .unwrap_or_else(|| panic!("no instruction editor at {index}"))
+                .clone()
+        })
+    }
+
+    fn instruction_value(
+        panel: &Entity<ProjectsPanel>,
+        cx: &mut gpui::VisualTestContext,
+        index: usize,
+    ) -> String {
+        let input = instruction_input(panel, cx, index);
+        cx.update(|_, cx| input.read(cx).value().to_string())
+    }
+
+    fn set_instruction(
+        panel: &Entity<ProjectsPanel>,
+        cx: &mut gpui::VisualTestContext,
+        index: usize,
+        text: &str,
+    ) {
+        let input = instruction_input(panel, cx, index);
+        let text = text.to_owned();
+        cx.update(|window, cx| {
+            window.focus(&input.focus_handle(cx), cx);
+            input.update(cx, |state, cx| state.set_value(text, window, cx));
+        });
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn fail_with(
+        panel: &Entity<ProjectsPanel>,
+        cx: &mut gpui::VisualTestContext,
+        token: u64,
+        message: &str,
+    ) {
+        let message = message.to_owned();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Failed(message), cx);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn project_instructions_save_trim_retry_and_keep_the_other_checkout(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = panel(cx);
+        resize(cx);
+        draw(cx);
+        assert!(cx.debug_bounds("project-instructions-input-0").is_none());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.config.set_project_coordinator(true);
+                panel
+                    .config
+                    .set_project_instructions(TARGET_ID, Some("Ship it"));
+                cx.notify();
+            });
+        });
+        draw(cx);
+
+        assert!(cx.debug_bounds("project-instructions-0").is_some());
+        assert!(cx.debug_bounds("project-instructions-input-0").is_some());
+        assert!(cx.debug_bounds("project-instructions-input-1").is_some());
+        assert!(cx.debug_bounds("project-instructions-save-0").is_none());
+        assert_eq!(instruction_value(&panel, cx, 0), "Ship it");
+
+        set_instruction(&panel, cx, 1, "Keep this draft");
+        assert!(cx.debug_bounds("project-instructions-save-1").is_some());
+        set_instruction(&panel, cx, 0, "  Run smoke tests  ");
+        assert!(cx.debug_bounds("project-instructions-save-0").is_some());
+        click(cx, "project-instructions-save-0");
+
+        let (token, payload) = expect_any_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({
+                "patch": {
+                    "setProjectInstructions": {
+                        "projectId": TARGET_ID,
+                        "instructions": "Run smoke tests"
+                    }
+                }
+            })
+        );
+        assert!(calls.try_recv().is_err());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(1, CallEvent::Done(json!({})), cx);
+            });
+        });
+        draw(cx);
+        assert_eq!(instruction_value(&panel, cx, 0), "  Run smoke tests  ");
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).config.project_instructions(TARGET_ID)),
+            "Ship it"
+        );
+        assert!(cx.debug_bounds("project-instructions-save-0").is_some());
+
+        fail_with(&panel, cx, token, "Offline");
+        draw(cx);
+        assert!(cx.debug_bounds("project-settings-error").is_some());
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).error.clone()).as_deref(),
+            Some("Could not save settings: Offline")
+        );
+        assert_eq!(instruction_value(&panel, cx, 0), "  Run smoke tests  ");
+        assert_eq!(instruction_value(&panel, cx, 1), "Keep this draft");
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).config.project_instructions(TARGET_ID)),
+            "Ship it"
+        );
+
+        click(cx, "project-instructions-save-0");
+        let (retry, payload) = expect_any_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["setProjectInstructions"]["projectId"],
+            TARGET_ID
+        );
+        assert_eq!(
+            payload["patch"]["setProjectInstructions"]["instructions"],
+            "Run smoke tests"
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(json!({})), cx);
+            });
+        });
+        draw(cx);
+        assert_eq!(instruction_value(&panel, cx, 0), "  Run smoke tests  ");
+        assert!(cx.debug_bounds("project-instructions-save-0").is_some());
+
+        answer(&panel, cx, retry, json!({"projectSettingsOverrides": {}}));
+        draw(cx);
+        assert!(cx.debug_bounds("project-settings-error").is_some());
+        assert_eq!(instruction_value(&panel, cx, 0), "  Run smoke tests  ");
+        assert_eq!(instruction_value(&panel, cx, 1), "Keep this draft");
+
+        click(cx, "project-instructions-save-0");
+        let (confirmed, _) = expect_any_call(&calls, Call::UpdateSettings);
+        answer(
+            &panel,
+            cx,
+            confirmed,
+            json!({"projectSettingsOverrides": {
+                (TARGET_ID): {"projectInstructions": "Run smoke tests"}
+            }}),
+        );
+        draw(cx);
+        assert_eq!(instruction_value(&panel, cx, 0), "Run smoke tests");
+        assert!(cx.debug_bounds("project-instructions-save-0").is_none());
+        assert!(cx.debug_bounds("project-settings-error").is_none());
+        assert_eq!(instruction_value(&panel, cx, 1), "Keep this draft");
+        assert!(cx.debug_bounds("project-instructions-save-1").is_some());
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).config.project_instructions(OTHER_ID)),
+            ""
+        );
+        assert!(
+            cx.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .config
+                    .effective(Field::Scripts, &[TARGET_ID.to_owned()], true)
+            })
+            .as_array()
+            .is_some_and(|scripts| !scripts.is_empty())
+        );
+
+        set_instruction(&panel, cx, 0, "   ");
+        click(cx, "project-instructions-save-0");
+        let (clear, payload) = expect_any_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["setProjectInstructions"]["instructions"],
+            Value::Null
+        );
+        answer(&panel, cx, clear, json!({"projectSettingsOverrides": {}}));
+        draw(cx);
+        assert_eq!(instruction_value(&panel, cx, 0), "");
+        assert!(cx.debug_bounds("project-instructions-save-0").is_none());
+        assert_eq!(instruction_value(&panel, cx, 1), "Keep this draft");
+
+        let too_long = "a".repeat(model::MAX_PROJECT_INSTRUCTIONS_LENGTH + 1);
+        set_instruction(&panel, cx, 0, &too_long);
+        assert_eq!(
+            instruction_value(&panel, cx, 0).encode_utf16().count(),
+            model::MAX_PROJECT_INSTRUCTIONS_LENGTH
+        );
+        click(cx, "project-instructions-save-0");
+        let (_, payload) = expect_any_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["setProjectInstructions"]["instructions"]
+                .as_str()
+                .expect("instructions")
+                .encode_utf16()
+                .count(),
+            model::MAX_PROJECT_INSTRUCTIONS_LENGTH
+        );
+        assert_eq!(instruction_value(&panel, cx, 1), "Keep this draft");
+    }
+
+    #[gpui::test]
+    fn project_instructions_follow_each_checkout_and_stay_read_only_without_settings_write(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let environment_id = "linked-instructions";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read"]),
+            true,
+        );
+        resize(cx);
+        draw(cx);
+        assert!(cx.debug_bounds("project-instructions-input-0").is_none());
+        let (config_token, _) = expect_call(&linked_calls, Call::GetConfig);
+        let mut settings = linked_config_json();
+        settings["projectSettingsOverrides"][LINKED_TARGET_ID]["projectInstructions"] =
+            json!("On the server");
+        answer(
+            &panel,
+            cx,
+            config_token,
+            json!({
+                "settings": settings,
+                "environment": {"capabilities": {"projectCoordinator": true}}
+            }),
+        );
+        draw(cx);
+
+        assert!(cx.debug_bounds("project-instructions-input-0").is_some());
+        assert!(cx.debug_bounds("project-instructions-save-0").is_none());
+        assert_eq!(instruction_value(&panel, cx, 0), "On the server");
+        assert_eq!(instruction_value(&panel, cx, 1), "");
+        set_instruction(&panel, cx, 0, "Local edit");
+        draw(cx);
+        assert!(cx.debug_bounds("project-instructions-save-0").is_none());
+        assert!(!has_call(&linked_calls, Call::UpdateSettings));
+        assert_eq!(instruction_value(&panel, cx, 0), "On the server");
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.config.set_project_coordinator(true);
+                cx.notify();
+            });
+        });
+        set_search(
+            &panel,
+            cx,
+            ScopeSearch {
+                project: Some("repo".to_owned()),
+                machine: None,
+            },
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("project-instructions-input-0").is_some());
+        assert!(cx.debug_bounds("project-instructions-save-0").is_none());
+        assert!(cx.debug_bounds("project-instructions-input-2").is_some());
+        assert!(cx.debug_bounds("project-instructions-save-2").is_none());
+        assert_eq!(instruction_value(&panel, cx, 2), "On the server");
+
+        set_instruction(&panel, cx, 0, "  Primary note  ");
+        assert!(cx.debug_bounds("project-instructions-save-0").is_some());
+        click(cx, "project-instructions-save-0");
+        let (_, payload) = expect_any_call(&primary_calls, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["setProjectInstructions"],
+            json!({"projectId": TARGET_ID, "instructions": "Primary note"})
+        );
+        assert!(!has_call(&linked_calls, Call::UpdateSettings));
+        assert_eq!(instruction_value(&panel, cx, 2), "On the server");
         crate::environments::set_sender_for_test(environment_id, None);
     }
 }
