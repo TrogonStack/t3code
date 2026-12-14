@@ -52,6 +52,7 @@ pub struct EnvState {
     /// The T3 Connect endpoint's http base, when it lists this environment.
     pub relay_url: Option<String>,
     pub server_version: Option<String>,
+    pub offers_peer_links: bool,
     /// The live session's effective permissions; `Unknown` until it answers.
     pub permission: PermissionState,
     /// The socket lifetime `permission` belongs to.
@@ -79,6 +80,7 @@ impl EnvState {
             relay_listed: false,
             relay_url: None,
             server_version: None,
+            offers_peer_links: false,
             permission: PermissionState::Unknown,
             permission_generation: 0,
         }

@@ -49,6 +49,7 @@ use crate::rpc::{
     ScheduledTasksUpsert, SubscribeScheduledTasks,
 };
 use crate::settings_access::AccessMutation;
+use crate::settings_links::{LinkCallEvent, PeerLinkAccess};
 use crate::shell::ShellState;
 use crate::status::{CallEvent, Status, StatusSender, publish};
 use crate::strip::{self, Branch};
@@ -131,6 +132,7 @@ pub struct Environment {
     pub environment_icon: bool,
     /// The server keeps `pinned` from `project.update` (`capabilities.projectOrganization`).
     pub project_organization: bool,
+    pub peer_link_pairing_codes: bool,
 }
 
 /// A request from the window that the connection sends as an RPC.
@@ -295,6 +297,16 @@ pub enum Call {
     SignalProcess,
     GetSandboxInventory,
     SubscribeAuthAccess,
+    /// The environment's linked machines (`peerLinks.list`).
+    PeerLinksList,
+    /// `peerLinks.link` with a one-use code.
+    PeerLinksLink,
+    /// `peerLinks.unlink`.
+    PeerLinksUnlink,
+    /// `peerLinks.pairLink` through another environment's full-access link.
+    PeerLinksPairLink,
+    /// Mint a peer-link pairing code on this environment over its auth HTTP API.
+    MintPeerLinkCode,
     SandboxesList,
     SandboxesCreate,
     SandboxesListConversations,
@@ -449,6 +461,11 @@ impl Call {
             Self::SignalProcess => "signal the process",
             Self::GetSandboxInventory => "load sandbox inventory",
             Self::SubscribeAuthAccess => "load authorized clients",
+            Self::PeerLinksList => "list linked environments",
+            Self::PeerLinksLink => "link the environment",
+            Self::PeerLinksUnlink => "forget the linked environment",
+            Self::PeerLinksPairLink => "get a pairing code through a linked environment",
+            Self::MintPeerLinkCode => "create a pairing code",
             Self::SandboxesList => "load E2B sandboxes",
             Self::SandboxesCreate => "create an E2B sandbox",
             Self::SandboxesListConversations => "load sandbox conversations",
@@ -619,6 +636,11 @@ impl Call {
             Self::SubscribeAuthAccess => {
                 session.request::<crate::rpc::SubscribeAuthAccess>(payload)
             }
+            Self::PeerLinksList => session.request::<crate::rpc::PeerLinksList>(payload),
+            Self::PeerLinksLink => session.request::<crate::rpc::PeerLinksLink>(payload),
+            Self::PeerLinksUnlink => session.request::<crate::rpc::PeerLinksUnlink>(payload),
+            Self::PeerLinksPairLink => session.request::<crate::rpc::PeerLinksPairLink>(payload),
+            Self::MintPeerLinkCode => Err("the pairing-code mint is an HTTP request".to_owned()),
             Self::SandboxesList => session.request::<SandboxesList>(payload),
             Self::SandboxesCreate => session.request::<SandboxesCreate>(payload),
             Self::SandboxesListConversations => {
@@ -685,6 +707,18 @@ impl Call {
             Self::AgentSessionsScan => session.request::<AgentSessionsScan>(payload),
             Self::AgentSessionsImport => session.request::<AgentSessionsImport>(payload),
         }
+    }
+
+    /// Whether the reply belongs to the linked-environments surfaces, which need the typed
+    /// PeerLinkError that a plain `Status::Call` message would lose.
+    fn is_peer_link(self) -> bool {
+        matches!(
+            self,
+            Self::PeerLinksList
+                | Self::PeerLinksLink
+                | Self::PeerLinksUnlink
+                | Self::PeerLinksPairLink
+        )
     }
 }
 
@@ -1111,6 +1145,52 @@ impl EnvironmentHttp {
                 Err(message) => CallEvent::Failed(message),
             };
             publish(&status, Status::Call { token, event });
+        });
+    }
+
+    /// Mint a one-use peer-link pairing code with this environment's own session. The reply is
+    /// a credential and stays out of logs and the Debug output of the request.
+    fn start_peer_link_mint(&self, token: u64, access: PeerLinkAccess, status: &StatusSender) {
+        let http = self.clone();
+        let status = status.clone();
+        tokio::spawn(async move {
+            let request = async {
+                let payload = crate::settings_links::mint_payload(access);
+                let response = http
+                    .auth
+                    .post_json(
+                        &http.client,
+                        &http.base,
+                        "/api/auth/pairing-token",
+                        Some(&payload),
+                    )
+                    .await
+                    .map_err(|_| {
+                        "Could not contact the environment to create a pairing code.".to_owned()
+                    })?;
+                let status = response.status();
+                if !status.is_success() {
+                    return Err(format!(
+                        "The pairing code could not be created (HTTP {status})."
+                    ));
+                }
+                response
+                    .json::<serde_json::Value>()
+                    .await
+                    .map_err(|_| "The pairing code response could not be read.".to_owned())
+            };
+            let event = match tokio::time::timeout(Duration::from_secs(8), request).await {
+                Ok(Ok(value)) => LinkCallEvent::Done(value),
+                Ok(Err(message)) => LinkCallEvent::Failed {
+                    message,
+                    error: None,
+                },
+                Err(_) => LinkCallEvent::Failed {
+                    message: "The pairing code request timed out.".to_owned(),
+                    error: None,
+                },
+            };
+            publish(&status, Status::PeerLinkCall { token, event });
         });
     }
 }
@@ -1585,6 +1665,8 @@ async fn serve(
     let mut diffs: HashMap<String, String> = HashMap::new();
     // The card's calls by request id, with the token its answers carry.
     let mut calls: HashMap<String, u64> = HashMap::new();
+    // Peer-link calls need their typed error, so their replies are not `Status::Call`.
+    let mut peer_calls: HashMap<String, u64> = HashMap::new();
     // Add project requests by request id, with the project id each created.
     let mut adds: HashMap<String, String> = HashMap::new();
     let mut ping = interval(PING_INTERVAL);
@@ -1625,6 +1707,49 @@ async fn serve(
                             Status::AccessMutation {
                                 token: *token,
                                 result: Err("The environment's connection is unavailable.".to_owned()),
+                            },
+                        ),
+                    }
+                    continue;
+                }
+                if let Action::Call {
+                    token,
+                    call: Call::MintPeerLinkCode,
+                    payload,
+                } = &action
+                {
+                    let access = payload
+                        .get("access")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|access| {
+                            serde_json::from_value::<PeerLinkAccess>(serde_json::Value::String(
+                                access.to_owned(),
+                            ))
+                            .ok()
+                        });
+                    if !environment.peer_link_pairing_codes {
+                        publish(status, Status::PeerLinkCall {
+                            token: *token,
+                            event: LinkCallEvent::Failed {
+                                message: "This environment does not support peer-link pairing codes.".to_owned(),
+                                error: None,
+                            },
+                        });
+                        continue;
+                    }
+                    match (environment_http.clone(), access) {
+                        (Some(http), Some(access)) => {
+                            http.start_peer_link_mint(*token, access, status)
+                        }
+                        _ => publish(
+                            status,
+                            Status::PeerLinkCall {
+                                token: *token,
+                                event: LinkCallEvent::Failed {
+                                    message: "The environment's connection is unavailable."
+                                        .to_owned(),
+                                    error: None,
+                                },
                             },
                         ),
                     }
@@ -1808,31 +1933,63 @@ async fn serve(
                         }
                         continue;
                     }
-                    Action::Call { token, call, payload } => Some((*token, call.request(&mut session, payload))),
+                    Action::Call { token, call, payload } => {
+                        Some((*token, call.is_peer_link(), call.request(&mut session, payload)))
+                    }
                     Action::CompleteMcpSignIn { token, input } => {
-                        Some((*token, session.request::<McpGatewaySignInComplete>(input)))
+                        Some((
+                            *token,
+                            false,
+                            session.request::<McpGatewaySignInComplete>(input),
+                        ))
                     }
                     _ => None,
                 };
-                if let Some((token, request)) = call {
+                if let Some((token, peer, request)) = call {
                     match request {
                         Ok((id, frame)) => {
-                            calls.insert(id, token);
+                            if peer {
+                                peer_calls.insert(id, token);
+                            } else {
+                                calls.insert(id, token);
+                            }
                             if let Err(error) = sink.send(Message::text(frame)).await {
                                 return error.to_string();
                             }
                         }
-                        Err(error) => publish(
-                            status,
-                            Status::Call { token, event: CallEvent::Failed(error) },
-                        ),
+                        Err(error) => {
+                            if peer {
+                                publish(
+                                    status,
+                                    Status::PeerLinkCall {
+                                        token,
+                                        event: LinkCallEvent::Failed {
+                                            message: error,
+                                            error: None,
+                                        },
+                                    },
+                                );
+                            } else {
+                                publish(
+                                    status,
+                                    Status::Call {
+                                        token,
+                                        event: CallEvent::Failed(error),
+                                    },
+                                );
+                            }
+                        }
                     }
                     continue;
                 }
                 if let Action::EndCall { token } = &action {
-                    let id = calls.iter().find_map(|(id, owner)| (owner == token).then(|| id.clone()));
+                    let id = calls
+                        .iter()
+                        .chain(peer_calls.iter())
+                        .find_map(|(id, owner)| (owner == token).then(|| id.clone()));
                     if let Some(id) = id {
                         calls.remove(&id);
+                        peer_calls.remove(&id);
                         let frame = session.interrupt(&id);
                         if let Err(error) = sink.send(Message::text(frame)).await {
                             return error.to_string();
@@ -2012,6 +2169,11 @@ async fn serve(
                         }
                     }
                     for event in reaction.events {
+                        let Some(event) =
+                            route_peer_call(&mut peer_calls, event, status)
+                        else {
+                            continue;
+                        };
                         let Some(event) = threads.route(event, status) else {
                             continue;
                         };
@@ -2039,6 +2201,7 @@ async fn serve(
                                 Event::Failed {
                                     request_id,
                                     message,
+                                    ..
                                 } if request_id == id => {
                                     eprintln!("[rpc] the server config stream failed: {message}");
                                     config_stream = None;
@@ -2432,6 +2595,7 @@ fn route_call(
         Event::Failed {
             request_id,
             message,
+            ..
         } => (request_id, CallEvent::Failed(message)),
         other => return Some(other),
     };
@@ -2448,6 +2612,7 @@ fn route_call(
             CallEvent::Failed(message) => Event::Failed {
                 request_id: id,
                 message,
+                error: None,
             },
         });
     };
@@ -2461,6 +2626,38 @@ fn route_call(
             event: answer,
         },
     );
+    None
+}
+
+/// The peer-link twin of `route_call`: it keeps the typed error the batch outcomes classify.
+fn route_peer_call(
+    calls: &mut HashMap<String, u64>,
+    event: Event,
+    status: &StatusSender,
+) -> Option<Event> {
+    let (id, event) = match event {
+        Event::Done { request_id, value } => (request_id, LinkCallEvent::Done(value)),
+        Event::Failed {
+            request_id,
+            message,
+            error,
+        } => (request_id, LinkCallEvent::Failed { message, error }),
+        other => return Some(other),
+    };
+    let Some(token) = calls.remove(&id) else {
+        return Some(match event {
+            LinkCallEvent::Done(value) => Event::Done {
+                request_id: id,
+                value,
+            },
+            LinkCallEvent::Failed { message, error } => Event::Failed {
+                request_id: id,
+                message,
+                error,
+            },
+        });
+    };
+    publish(status, Status::PeerLinkCall { token, event });
     None
 }
 
@@ -2538,6 +2735,7 @@ fn route_add(adds: &mut HashMap<String, String>, event: &Event, status: &StatusS
         Event::Failed {
             request_id,
             message,
+            ..
         } => adds.remove(request_id).is_some_and(|_| {
             publish(status, Status::ProjectFailed(message.clone()));
             true
@@ -2553,6 +2751,7 @@ fn settle(pending: &mut HashMap<String, &'static str>, event: &Event) -> bool {
         Event::Failed {
             request_id,
             message,
+            ..
         } => pending.remove(request_id).is_some_and(|what| {
             eprintln!("[rpc] could not {what}: {message}");
             true
@@ -2917,6 +3116,7 @@ mod tests {
                     environment_name: false,
                     environment_icon: false,
                     project_organization: false,
+                    peer_link_pairing_codes: false,
                 },
                 None,
                 &requests,
@@ -3141,6 +3341,7 @@ mod tests {
         let failed = |id: &str| Event::Failed {
             request_id: id.to_owned(),
             message: "boom".to_owned(),
+            error: None,
         };
         assert!(!route_add(&mut adds, &failed("0"), &status));
         assert!(route_add(&mut adds, &done, &status));
@@ -3179,6 +3380,7 @@ mod tests {
         let failed = |id: &str| Event::Failed {
             request_id: id.to_owned(),
             message: "no".to_owned(),
+            error: None,
         };
         assert!(!settle(&mut pending, &failed("0")));
         assert!(settle(&mut pending, &failed("7")));
@@ -3205,6 +3407,7 @@ mod tests {
         let other = Event::Failed {
             request_id: "5".to_owned(),
             message: "no".to_owned(),
+            error: None,
         };
         assert!(route_call(&mut calls, other, &status).is_some());
         assert!(matches!(
@@ -3276,6 +3479,7 @@ mod tests {
         let failed = Event::Failed {
             request_id: "5".to_owned(),
             message: "gone".to_owned(),
+            error: None,
         };
         assert!(threads.route(failed, &status).is_none());
         assert!(threads.open.is_none());

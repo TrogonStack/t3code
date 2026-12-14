@@ -160,12 +160,17 @@ impl SandboxesPanel {
         }
     }
 
-    fn sender(&self, environment: &str) -> Option<ActionSender> {
+    pub(super) fn sender_for(&self, environment: &str) -> Option<ActionSender> {
         if environment == "primary" {
             Some(self.actions.clone())
         } else {
             crate::environments::sender(environment)
         }
+    }
+
+    /// The scope bar's current environments, for sibling settings surfaces.
+    pub(super) fn scope_data(&self, cx: &App) -> crate::settings_labs::ScopeData {
+        self.scope.read(cx).data().clone()
     }
 
     fn sync_environments(&mut self, cx: &mut Context<Self>) {
@@ -210,7 +215,7 @@ impl SandboxesPanel {
         let senders = environments
             .iter()
             .filter_map(|environment| {
-                self.sender(&environment.id)
+                self.sender_for(&environment.id)
                     .map(|sender| (environment.id.clone(), sender))
             })
             .collect();
@@ -342,7 +347,7 @@ impl SandboxesPanel {
         }) {
             return;
         }
-        let Some(sender) = self.sender(&environment.id) else {
+        let Some(sender) = self.sender_for(&environment.id) else {
             self.loads.insert(
                 environment.id.clone(),
                 Load {
@@ -398,7 +403,7 @@ impl SandboxesPanel {
             load.inventory = InventoryState::Idle;
             return;
         }
-        let sender = self.sender(environment);
+        let sender = self.sender_for(environment);
         let load = self
             .loads
             .get_mut(environment)

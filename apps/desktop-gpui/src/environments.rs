@@ -483,7 +483,10 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
         let mut archive_hidden: Option<Vec<String>> = None;
         let mut archive_live: Arc<[crate::settings_archive::Thread]> = Arc::default();
         while let Ok(update) = own_rx.recv().await {
-            if matches!(&update, Status::Call { .. } | Status::AccessMutation { .. }) {
+            if matches!(
+                &update,
+                Status::Call { .. } | Status::AccessMutation { .. } | Status::PeerLinkCall { .. }
+            ) {
                 publish(&status, update);
                 continue;
             }
@@ -503,6 +506,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
             let (projects, thread_titles, connected) = match update {
                 Status::Providers(catalog) => {
                     environment_state::update(&id, |state| {
+                        state.offers_peer_links = catalog.offers_peer_links();
                         if let Some(label) = catalog.environment_label() {
                             state.label = label.to_owned();
                         }
@@ -589,6 +593,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         .unwrap_or(&message)
                         .to_owned();
                     environment_state::update(&id, |state| {
+                        state.offers_peer_links = false;
                         let mut failure = Failure::new(Reason::Network, detail);
                         failure.hop = Some(Hop::Server);
                         failure.via = state.via;
