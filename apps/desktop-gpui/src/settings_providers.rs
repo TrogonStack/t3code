@@ -107,6 +107,43 @@ impl AuthState {
     }
 }
 
+/// `ProviderInstallState`, the initial value and each update of `provider.install.subscribe`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallState {
+    #[serde(default)]
+    pub driver: String,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub downloaded_bytes: u64,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub installed_version: Option<String>,
+    #[serde(default)]
+    pub executable_path: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub can_remove: bool,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+impl InstallState {
+    pub fn active(&self) -> bool {
+        matches!(
+            self.phase.as_str(),
+            "downloading" | "extracting" | "verifying"
+        )
+    }
+}
+
 /// Call tokens, above every other range.
 pub const TOKEN_BASE: u64 = 1 << 51;
 

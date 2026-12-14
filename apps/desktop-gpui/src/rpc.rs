@@ -826,12 +826,42 @@ untyped_method!(
     ProviderAuthCancel,
     "provider.auth.cancel"
 );
+untyped_method!(
+    /// `provider.auth.logout`: signs the instance out.
+    ProviderAuthLogout,
+    "provider.auth.logout"
+);
+untyped_method!(
+    /// `provider.install.start`: installs or updates a provider runtime.
+    ProviderInstallStart,
+    "provider.install.start"
+);
+untyped_method!(
+    /// `provider.install.cancel`: stops the active runtime install.
+    ProviderInstallCancel,
+    "provider.install.cancel"
+);
+untyped_method!(
+    /// `provider.install.remove`: removes a managed runtime.
+    ProviderInstallRemove,
+    "provider.install.remove"
+);
 
 /// `provider.auth.subscribe`: the current auth state, then every change for one instance.
 pub struct ProviderAuthSubscribe;
 
 impl Method for ProviderAuthSubscribe {
     const TAG: &'static str = "provider.auth.subscribe";
+    const STREAMING: bool = true;
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `provider.install.subscribe`: the current install state, then every change for one instance.
+pub struct ProviderInstallSubscribe;
+
+impl Method for ProviderInstallSubscribe {
+    const TAG: &'static str = "provider.install.subscribe";
     const STREAMING: bool = true;
     type Payload = Value;
     type Success = Value;
