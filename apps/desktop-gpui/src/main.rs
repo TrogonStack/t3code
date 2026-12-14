@@ -5,6 +5,8 @@ mod attachments;
 mod auth;
 mod auth_dpop;
 mod branch_picker;
+#[cfg(unix)]
+mod cli_command;
 mod clone_flow;
 mod cloud;
 mod config;

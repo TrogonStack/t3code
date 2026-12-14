@@ -10,6 +10,8 @@ use crate::server_maintenance::{
 };
 use crate::ui::add_to_machine::Notice;
 use gpui::{Anchor, ClipboardItem, ElementId, img};
+#[cfg(unix)]
+use std::sync::Arc;
 
 // Keep the fork name in sync with packages/shared/src/desktopDistribution.ts.
 const FORK_NAME: &str = "TrogonAi Code Desktop";
@@ -67,6 +69,13 @@ pub struct AboutPanel {
     primary_environment_id: Option<String>,
     channel: UpdateChannel,
     review: Option<Review>,
+    #[cfg(unix)]
+    cli: Option<(
+        Arc<crate::cli_command::CliCommand>,
+        crate::cli_command::Status,
+    )>,
+    #[cfg(unix)]
+    cli_busy: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -100,7 +109,150 @@ impl AboutPanel {
             primary_environment_id: None,
             channel: UpdateChannel::Latest,
             review: None,
+            #[cfg(unix)]
+            cli: None,
+            #[cfg(unix)]
+            cli_busy: false,
         }
+    }
+
+    #[cfg(unix)]
+    pub fn refresh_cli_command(&mut self, cx: &mut Context<Self>) {
+        self.run_cli_command(None, cx);
+    }
+
+    #[cfg(unix)]
+    fn run_cli_command(
+        &mut self,
+        action: Option<crate::cli_command::Action>,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::cli_command::{Action, CliCommand};
+        if self.cli_busy {
+            return;
+        }
+        let current = self.cli.as_ref().map(|(command, _)| command.clone());
+        self.cli_busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (state, failure) = cx
+                .background_executor()
+                .spawn(async move {
+                    let command = if action.is_some() {
+                        current
+                    } else {
+                        CliCommand::discover().map(Arc::new)
+                    };
+                    let Some(command) = command else {
+                        return (None, None);
+                    };
+                    let failure = action.and_then(|action| {
+                        let title = match action {
+                            Action::Install => "Could not install t3",
+                            Action::Remove => "Could not remove t3",
+                            Action::AddToPath => "Could not add t3 to PATH",
+                        };
+                        command.run(action).err().map(|error| (title, error))
+                    });
+                    let status = command.status();
+                    (Some((command, status)), failure)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.cli = state;
+                this.cli_busy = false;
+                if let Some((title, error)) = failure {
+                    cx.emit(Notice {
+                        title: title.into(),
+                        description: Some(error.to_string().into()),
+                        error: true,
+                    });
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[cfg(unix)]
+    fn cli_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        use crate::cli_command::Action;
+        let (command, state) = self.cli.as_ref()?;
+        let path = command.link().display();
+        let description = if let Some(conflict) = &state.conflict {
+            format!("Another t3 is present at {}.", conflict.display())
+        } else if !state.installed {
+            "Run T3 Code’s CLI as t3 from any terminal.".into()
+        } else if state.on_path {
+            format!("Installed at {path}. Open a new terminal to use it.")
+        } else if let Some((file, true)) = &state.path_setup {
+            format!(
+                "Installed at {path} and added to PATH in {}. Open a new terminal to use it.",
+                file.display()
+            )
+        } else {
+            format!("Installed at {path}. Add its folder to PATH to run t3.")
+        };
+        let mut controls = h_flex().gap_2().flex_wrap();
+        if let Some((_, false)) = &state.path_setup {
+            controls = controls.child(self.cli_button(
+                "about-cli-path",
+                "Add to PATH",
+                Action::AddToPath,
+                !self.cli_busy,
+                window,
+                cx,
+            ));
+        }
+        let (label, action) = if state.installed {
+            ("Remove", Action::Remove)
+        } else {
+            ("Install", Action::Install)
+        };
+        controls = controls.child(self.cli_button(
+            "about-cli-install",
+            label,
+            action,
+            !self.cli_busy && (state.installed || state.conflict.is_none()),
+            window,
+            cx,
+        ));
+        Some(row(
+            "CLI command",
+            description,
+            None,
+            controls.into_any_element(),
+            self.wide,
+            cx,
+        ))
+    }
+
+    #[cfg(unix)]
+    fn cli_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        action: crate::cli_command::Action,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let button = outline_button(id, cx).child(label);
+        if !enabled {
+            return button.opacity(0.5).into_any_element();
+        }
+        let handle = tab_stop(&ElementId::Name(id.into()), window, cx);
+        button
+            .track_focus(&handle)
+            .on_click(cx.listener(move |this, _, _, cx| this.run_cli_command(Some(action), cx)))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.run_cli_command(Some(action), cx);
+                }
+            }))
+            .into_any_element()
     }
 
     pub fn set_primary_environment_id(&mut self, id: String, cx: &mut Context<Self>) {
@@ -636,6 +788,9 @@ impl Render for AboutPanel {
             wide,
             cx,
         ));
+
+        #[cfg(unix)]
+        rows.extend(self.cli_row(window, cx));
 
         rows.push(row(
             "Mobile app",

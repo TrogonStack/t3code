@@ -9,6 +9,18 @@ action="${2:-run}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 binary="t3-desktop-gpui"
 
+# An extracted CLI archive supplies the entire standalone runtime, including native modules.
+cli_root="${T3CODE_GPUI_CLI_RUNTIME_DIR:-}"
+if [ -n "$cli_root" ]; then
+  cli_root="$(cd "$cli_root" && pwd -P)"
+  if [ ! -x "$cli_root/t3" ] || [ -L "$cli_root/t3" ] ||
+     [ ! -f "$cli_root/client/index.html" ] ||
+     [ ! -d "$cli_root/resource-monitor" ] || [ ! -d "$cli_root/node_modules" ]; then
+    echo "T3CODE_GPUI_CLI_RUNTIME_DIR must point to the extracted macOS t3 CLI archive." >&2
+    exit 1
+  fi
+fi
+
 if [ "$profile" = "release" ]; then
   scheme="t3code"
   name="T3 Code (GPUI)"
@@ -24,9 +36,33 @@ else
 fi
 
 app="$here/target/bundle/$profile/$name.app"
+if [ -n "$cli_root" ]; then
+  mkdir -p "$(dirname "$app")"
+  app_parent="$(cd "$(dirname "$app")" && pwd -P)"
+  app="$app_parent/$(basename "$app")"
+  case "$cli_root/" in
+    "$app/"*) echo "The CLI archive must be outside the app bundle." >&2; exit 1 ;;
+  esac
+  case "$app/" in
+    "$cli_root/"*) echo "The app bundle must be outside the CLI archive." >&2; exit 1 ;;
+  esac
+  cli_archs="$(lipo -archs "$cli_root/t3")"
+  app_archs="$(lipo -archs "$here/target/$profile/$binary")"
+  for arch in $app_archs; do
+    case " $cli_archs " in
+      *" $arch "*) ;;
+      *) echo "The CLI archive does not contain the app's $arch architecture." >&2; exit 1 ;;
+    esac
+  done
+fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$here/target/$profile/$binary" "$app/Contents/MacOS/$binary"
+if [ -n "$cli_root" ]; then
+  mkdir "$app/Contents/Resources/cli"
+  cp -pR "$cli_root/." "$app/Contents/Resources/cli/"
+  "$app/Contents/Resources/cli/t3" --version >/dev/null
+fi
 
 source="$here/resources/$icon.png"
 icns="$here/target/bundle/$icon.icns"
