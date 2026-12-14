@@ -164,6 +164,12 @@ pub enum Action {
         tab_id: String,
         feed: crate::preview_stream::Feed,
     },
+    FetchHtmlSource {
+        environment_id: String,
+        thread_id: String,
+        attachment_id: std::sync::Arc<str>,
+        reply: crate::html_source::Reply,
+    },
     /// The directory whose version control status the details card shows; `None` stops watching.
     WatchVcs(Option<String>),
     /// The working-tree diff of `cwd`, for the right panel's Diff surface.
@@ -393,6 +399,7 @@ impl Action {
             Self::Fetch { .. } => "load the asset",
             Self::SelectThread(_) => "open the thread",
             Self::ViewBrowserPreview { .. } => "view the browser preview",
+            Self::FetchHtmlSource { .. } => "load HTML source",
             Self::WatchVcs(_) => "watch the version control status",
             Self::LoadDiff { .. } => "load the diff",
             Self::OpenInEditor { .. } => "open in the editor",
@@ -1691,7 +1698,8 @@ async fn serve(
             Err(_) => None,
         };
     let mut preview_watches = PreviewWatches::default();
-    let mut browser_viewers = tokio::task::JoinSet::new();
+    let mut preview_tasks = tokio::task::JoinSet::new();
+    let mut html_source: Option<(String, crate::html_source::Reply, Instant)> = None;
     let mut streamed_config = None;
     let mut keybindings_path: Option<String> = None;
     // Whatever was clicked while disconnected is stale by now, except which thread is open.
@@ -1757,6 +1765,19 @@ async fn serve(
         // Parked far out when nothing waits; any frame or action wakes the loop anyway.
         let slow_wait = session.next_slow(now).unwrap_or(Duration::from_secs(3600));
         tokio::select! {
+            Some(_) = preview_tasks.join_next(), if !preview_tasks.is_empty() => {}
+            _ = async {
+                if let Some((_, reply, deadline)) = &html_source {
+                    let _ = tokio::time::timeout_at(*deadline, reply.closed()).await;
+                }
+            }, if html_source.is_some() => {
+                if let Some((id, reply, _)) = html_source.take() {
+                    reply.finish(None);
+                    if let Err(error) = sink.send(Message::text(session.interrupt(&id))).await {
+                        return error.to_string();
+                    }
+                }
+            }
             _ = sleep(slow_wait) => {}
             _ = ping.tick() => {
                 if let Err(error) = sink.send(Message::text(PING_FRAME)).await {
@@ -2083,14 +2104,45 @@ async fn serve(
                         continue;
                     }
                     Action::ViewBrowserPreview { environment_id, thread_id, tab_id, feed } => {
-                        while browser_viewers.try_join_next().is_some() {}
                         if environment_id == &environment.id
                             && let Some(http) = &environment_http
                         {
-                            browser_viewers.spawn(crate::preview_stream::view(
+                            preview_tasks.spawn(crate::preview_stream::view(
                                 http.base.clone(), http.auth.clone(), thread_id.clone(),
                                 tab_id.clone(), feed.clone(),
                             ));
+                        }
+                        continue;
+                    }
+                    Action::FetchHtmlSource { environment_id, thread_id, attachment_id, reply } => {
+                        if reply.is_closed() {
+                            continue;
+                        }
+                        if environment_id != &environment.id || selected.as_ref() != Some(thread_id) {
+                            reply.clone().finish(None);
+                            continue;
+                        }
+                        if let Some((id, previous, _)) = html_source.take() {
+                            previous.finish(None);
+                            if let Err(error) = sink.send(Message::text(session.interrupt(&id))).await {
+                                return error.to_string();
+                            }
+                        }
+                        let payload = serde_json::json!({"resource": {
+                            "_tag": "attachment",
+                            "attachmentId": attachment_id.as_ref(),
+                            "fileName": "page.html",
+                            "mimeType": "text/html",
+                            "disposition": "inline",
+                        }});
+                        match session.request::<AssetsCreateUrl>(&payload) {
+                            Ok((id, frame)) => {
+                                html_source = Some((id, reply.clone(), Instant::now() + PING_TIMEOUT));
+                                if let Err(error) = sink.send(Message::text(frame)).await {
+                                    return error.to_string();
+                                }
+                            }
+                            Err(_) => reply.clone().finish(None),
                         }
                         continue;
                     }
@@ -2264,6 +2316,25 @@ async fn serve(
                         }
                     }
                     for event in reaction.events {
+                        if html_source.as_ref().is_some_and(|(id, _, _)| owns(&event, id)) {
+                            let Some((_, reply, _)) = html_source.take() else { unreachable!() };
+                            if let Event::Done { value, .. } = event
+                                && let Some(url) = value.get("relativeUrl").and_then(serde_json::Value::as_str)
+                                && !reply.is_closed()
+                            {
+                                let fetch = fetcher.html_source(url);
+                                preview_tasks.spawn(async move {
+                                    tokio::select! {
+                                        biased;
+                                        () = reply.closed() => {}
+                                        source = fetch => reply.finish(source),
+                                    }
+                                });
+                            } else {
+                                reply.finish(None);
+                            }
+                            continue;
+                        }
                         let Some(event) =
                             route_peer_call(&mut peer_calls, event, status)
                         else {
