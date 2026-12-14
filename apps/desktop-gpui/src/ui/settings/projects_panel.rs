@@ -13,7 +13,7 @@ use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
 use super::devices_panel::widgets::{
     Variant, button, dialog_of, note, problem, warning, xs_button,
 };
-use super::model_chips::{ChipCtx, ChipHost, Chips};
+use super::model_chips::Chips;
 use super::scope_pickers::ScopeBar;
 use super::secret_field::sm_field;
 use super::tokens::Tokens;
@@ -39,6 +39,7 @@ use std::rc::Rc;
 
 mod file_picker;
 mod icon_picker;
+mod project_model;
 mod sections;
 mod workspace_sections;
 
@@ -191,6 +192,7 @@ pub struct ProjectsPanel {
     selection: crate::settings_labs::ScopeSearch,
     /// Each linked environment's settings, read through its own connection.
     configs: HashMap<String, SourceControlConfig>,
+    linked_catalogs: HashMap<String, crate::providers::Catalog>,
     /// `server.getConfig` requests in flight, by token and environment.
     config_requests: HashMap<u64, String>,
     /// Linked environments whose config this panel already asked for.
@@ -263,6 +265,7 @@ pub struct ProjectsPanel {
     icon_letters: Entity<InputState>,
     icon_custom_emoji: Entity<InputState>,
     file_picker: Option<file_picker::FilePicker>,
+    local_server_managed: bool,
     file_query: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -381,6 +384,7 @@ impl ProjectsPanel {
             config: SourceControlConfig::default(),
             selection: Default::default(),
             configs: HashMap::new(),
+            linked_catalogs: HashMap::new(),
             config_requests: HashMap::new(),
             config_attempted: std::collections::HashSet::new(),
             environment_projects: HashMap::new(),
@@ -426,6 +430,8 @@ impl ProjectsPanel {
             icon_letters,
             icon_custom_emoji,
             file_picker: None,
+            local_server_managed: crate::config::Attach::from_env().is_none()
+                && crate::config::Config::from_env().is_some(),
             file_query,
             _subscriptions: subscriptions,
         }
@@ -2433,7 +2439,7 @@ impl ProjectsPanel {
         }
         page = page.child(group(rows, cx));
 
-        page = page.child(self.new_threads(&entry, editable, window, cx));
+        page = page.child(self.new_threads(window, cx));
         page = page.child(self.actions_section(&entry, window, cx));
         if let Some(section) = self.repositories_section(cx) {
             page = page.child(section);
@@ -2643,52 +2649,6 @@ impl Render for ProjectsPanel {
                 .selected_primary(cx)
                 .is_some_and(|entry| !entry.members.is_empty());
         self.detail(entry, editable, window, cx)
-    }
-}
-
-impl ChipHost for ProjectsPanel {
-    fn chips(&self) -> &Chips {
-        &self.chips
-    }
-
-    fn chips_mut(&mut self) -> &mut Chips {
-        &mut self.chips
-    }
-
-    fn chip_ctx(&self, cx: &App) -> ChipCtx {
-        ChipCtx {
-            in_project: true,
-            members: self
-                .selected_primary(cx)
-                .map(Self::member_ids)
-                .unwrap_or_default(),
-            connected: true,
-            environment: Some("primary".to_owned()),
-        }
-    }
-
-    fn chip_config(&self) -> &SourceControlConfig {
-        &self.config
-    }
-
-    fn chip_write(&mut self, changes: Vec<(Field, Option<Value>)>, cx: &mut Context<Self>) {
-        if let Some(entry) = self.selected_primary(cx).cloned() {
-            self.write_settings(&entry, changes, "Failed to save model", cx);
-        }
-    }
-
-    fn chip_call(&mut self, payload: Value, _cx: &App) -> Option<u64> {
-        let token = model::next_token();
-        let action = Action::Call {
-            token,
-            call: Call::UpdateSettings,
-            payload,
-        };
-        self.actions.try_send(action).ok().map(|()| token)
-    }
-
-    fn chip_opened(&mut self) {
-        self.menu = None;
     }
 }
 
@@ -3031,13 +2991,16 @@ mod tests {
                 scope.set_data(
                     ScopeData {
                         ready: true,
-                        environments: vec![environment(
-                            "primary",
-                            "Primary",
-                            PermissionState::granted(
-                                crate::permissions::ScopeRequirement::SettingsWrite,
-                            ),
-                        )],
+                        environments: vec![Environment {
+                            display_url: "http://127.0.0.1:3773".to_owned(),
+                            ..environment(
+                                "primary",
+                                "Primary",
+                                PermissionState::granted(
+                                    crate::permissions::ScopeRequirement::SettingsWrite,
+                                ),
+                            )
+                        }],
                         projects: vec![crate::settings_labs::Project {
                             key: "repo".to_owned(),
                             name: "Repo".to_owned(),
@@ -6257,6 +6220,87 @@ mod tests {
     }
 
     #[gpui::test]
+    fn native_file_selection_validates_on_the_local_owner_before_saving(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = panel(cx);
+        resize(cx);
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        let editable = grants(&["orchestration:operate", "filesystem:read"]);
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission("primary", editable.clone(), cx)
+            });
+        });
+        draw(cx);
+        click(cx, "project-file-choose");
+        let (search, _) = expect_any_call(&calls, Call::SearchEntries);
+        answer(&panel, cx, search, json!({"entries": []}));
+        draw(cx);
+
+        assert!(cx.debug_bounds("project-file-native").is_none());
+        panel.update(cx, |panel, cx| {
+            panel.local_server_managed = true;
+            cx.notify();
+        });
+
+        let respond = |cx: &mut gpui::VisualTestContext, path: Option<&'static str>| {
+            assert!(cx.did_prompt_for_paths());
+            cx.simulate_path_prompt_response(move |options| {
+                assert!(options.files && !options.directories && !options.multiple);
+                path.map(|path| vec![path.into()])
+            });
+            draw(cx);
+        };
+        click(cx, "project-file-native");
+        respond(cx, None);
+        assert!(!has_call(&calls, Call::GetMetadata));
+        click(cx, "project-file-native");
+        respond(cx, Some("/fixture/external.txt"));
+        assert!(!has_call(&calls, Call::GetMetadata));
+        assert!(cx.debug_bounds("project-file-picker-status").is_some());
+
+        click(cx, "project-file-native");
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission("primary", grants(&["filesystem:read"]), cx)
+            });
+        });
+        respond(cx, Some("/fixture/external.png"));
+        assert!(!has_call(&calls, Call::GetMetadata));
+        assert!(cx.debug_bounds("project-file-native").is_none());
+
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission("primary", editable, cx)
+            });
+        });
+        draw(cx);
+        if cx.debug_bounds("project-file-picker").is_none() {
+            click(cx, "project-file-choose");
+            let (search, _) = expect_any_call(&calls, Call::SearchEntries);
+            answer(&panel, cx, search, json!({"entries": []}));
+            draw(cx);
+        }
+        click(cx, "project-file-native");
+        respond(cx, Some("/fixture/external.png"));
+        let (read, payload) = expect_any_call(&calls, Call::GetMetadata);
+        assert_eq!(payload, json!({"paths": ["/fixture/external.png"]}));
+        assert!(project_mutates(&calls).is_empty());
+        answer(
+            &panel,
+            cx,
+            read,
+            json!({"entries": [{"kind": "file", "byteLength": 64, "mimeType": "image/png"}]}),
+        );
+        let writes = project_mutates(&calls);
+        assert_eq!(writes.len(), 2);
+        assert!(writes.iter().all(|(_, write)| {
+            write["faviconPath"] == "/fixture/external.png" && write["projectIcon"].is_null()
+        }));
+    }
+
+    #[gpui::test]
     fn choose_file_reports_type_and_size_without_saving(cx: &mut gpui::TestAppContext) {
         let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
         resize(cx);
@@ -6325,6 +6369,8 @@ mod tests {
         let _ = take_calls(&primary_calls);
 
         click(cx, "project-file-choose");
+        assert!(cx.debug_bounds("project-file-native").is_none());
+        assert!(!cx.did_prompt_for_paths());
         let (search, payload) = expect_any_call(&linked_calls, Call::SearchEntries);
         assert_eq!(payload["cwd"], "/srv/repo");
         assert_eq!(payload["imageOnly"], true);
@@ -6447,5 +6493,231 @@ mod tests {
         assert!(cx.debug_bounds("project-file-picker-status").is_some());
         assert!(cx.debug_bounds("project-file-entry-0").is_none());
         assert!(project_mutates(&calls).is_empty());
+    }
+
+    fn project_model_catalog(default: &str, other: &str) -> Catalog {
+        let mut models = vec![
+            json!({"slug": default, "name": default, "isDefault": true}),
+            json!({"slug": other, "name": other}),
+        ];
+        for model in &mut models {
+            if model["slug"] == "shared" {
+                model["capabilities"] = json!({"optionDescriptors": [
+                    {"id": "reasoningEffort", "label": "Reasoning", "type": "select",
+                     "promptInjectedValues": ["ultrathink"],
+                     "options": [
+                         {"id": "low", "label": "Low"}, {"id": "high", "label": "High", "isDefault": true},
+                         {"id": "ultrathink", "label": "Ultrathink"}
+                     ]},
+                    {"id": "fastMode", "label": "Fast mode", "type": "boolean", "currentValue": false}
+                ]});
+            }
+        }
+        Catalog::decode(json!({
+            "settings": {},
+            "providers": [{"instanceId": "codex", "driver": "codex", "status": "ready",
+                           "enabled": true, "installed": true, "models": models}]
+        }))
+        .unwrap()
+    }
+
+    #[gpui::test]
+    fn project_model_traits_preserve_other_options_and_reset_to_the_inherited_model(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::model_chips::{ChipHost, Slot};
+
+        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:read", "settings:write"]);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.config = SourceControlConfig::from_settings(&json!({
+                    "defaultModelSelection": {"instanceId": "codex", "model": "attached"},
+                    "projectSettingsOverrides": {
+                        TARGET_ID: {"defaultAutoPull": true, "defaultModelSelection": {"instanceId": "codex", "model": "shared",
+                            "options": {"fastMode": true, "reasoningEffort": "high"}}}
+                    }
+                }));
+                panel.chips.set_catalog(Some(project_model_catalog("shared", "attached")));
+                cx.notify();
+            });
+        });
+        draw(cx);
+        click(cx, "settings-model-pill-0");
+        click(cx, "model-row-0");
+        assert!(!has_call(&calls, Call::UpdateSettings));
+        click(cx, "settings-traits-pill-0");
+        assert!(cx.debug_bounds("settings-traits-item-0-2").is_none());
+        assert!(cx.debug_bounds("settings-traits-item-1-0").is_some());
+        click(cx, "settings-traits-item-0-0");
+        let (saved, payload) = expect_any_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["projectSettingsOverrides"][TARGET_ID]["defaultModelSelection"],
+            json!({
+                "instanceId": "codex", "model": "shared",
+                "options": [{"id": "fastMode", "value": true}, {"id": "reasoningEffort", "value": "low"}]
+            })
+        );
+        answer(&panel, cx, saved, json!({}));
+        draw(cx);
+        click(cx, "project-default-model-reset");
+        let (reset, payload) = expect_any_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["projectSettingsOverrides"][TARGET_ID],
+            json!({"defaultAutoPull": true})
+        );
+        assert!(payload["patch"].get("defaultModelSelection").is_none());
+        answer(&panel, cx, reset, json!({}));
+        draw(cx);
+        assert!(cx.debug_bounds("project-default-model-reset").is_none());
+        assert!(cx.debug_bounds("settings-traits-pill-0").is_none());
+        assert_eq!(
+            cx.update(|_, cx| {
+                let panel = panel.read(cx);
+                panel
+                    .chip_selection(Slot::Default, &panel.chip_ctx(cx))
+                    .unwrap()
+                    .model
+            }),
+            "attached"
+        );
+        click(cx, "settings-model-pill-0");
+        click(cx, "model-row-1");
+        let (_, payload) = expect_any_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["projectSettingsOverrides"][TARGET_ID]["defaultModelSelection"],
+            json!({"instanceId": "codex", "model": "attached"})
+        );
+    }
+
+    #[gpui::test]
+    fn shared_project_models_gate_each_checkout_and_linked_model_edits_use_its_owner(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::model_chips::{ChipHost, Slot};
+
+        let environment_id = "linked-project-model";
+        let (panel, calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read", "settings:write"]),
+            true,
+        );
+        resize(cx);
+        draw(cx);
+        let (config, _) = expect_any_call(&linked_calls, Call::GetConfig);
+        answer(&panel, cx, config, json!({"settings": {}}));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .chips
+                    .set_catalog(Some(project_model_catalog("shared", "attached")));
+                panel.set_linked_catalog(
+                    environment_id,
+                    Some(&project_model_catalog("linked", "shared")),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        click(cx, "settings-model-pill-0");
+        click(cx, "model-row-1");
+        let (saved, payload) = expect_any_call(&linked_calls, Call::UpdateSettings);
+        for id in [LINKED_TARGET_ID, LINKED_OTHER_ID] {
+            assert_eq!(
+                payload["patch"]["projectSettingsOverrides"][id]["defaultModelSelection"],
+                json!({"instanceId": "codex", "model": "shared"})
+            );
+        }
+        assert!(!has_call(&calls, Call::UpdateSettings));
+        answer(&panel, cx, saved, json!({}));
+        draw(cx);
+        click(cx, "settings-traits-pill-0");
+        click(cx, "settings-traits-item-1-0");
+        let (traits, payload) = expect_any_call(&linked_calls, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["projectSettingsOverrides"][LINKED_TARGET_ID]["defaultModelSelection"]
+                ["options"],
+            json!([{"id": "fastMode", "value": true}])
+        );
+        assert!(!has_call(&calls, Call::UpdateSettings));
+        answer(&panel, cx, traits, json!({}));
+        draw(cx);
+        click(cx, "project-default-model-reset");
+        let (reset, _) = expect_any_call(&linked_calls, Call::UpdateSettings);
+        answer(&panel, cx, reset, json!({}));
+
+        set_search(
+            &panel,
+            cx,
+            ScopeSearch {
+                project: Some("repo".to_owned()),
+                ..ScopeSearch::default()
+            },
+        );
+        draw(cx);
+        let label = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let panel = panel.read(cx);
+                panel.chip_label(Slot::Default, &panel.chip_ctx(cx), cx)
+            })
+        };
+        assert_eq!(label(cx).as_deref(), Some("Automatic (mixed)"));
+        assert!(cx.debug_bounds("settings-traits-pill-0").is_none());
+        let disabled = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel.chip_instances(Slot::Default, &panel.chip_ctx(cx), cx)[0].models[1]
+                .disabled_reason
+                .clone()
+        });
+        assert_eq!(
+            disabled.as_deref(),
+            Some(
+                "This model is unavailable on Linked. Select that environment to choose its model separately."
+            )
+        );
+        click(cx, "settings-model-pill-0");
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
+        click(cx, "model-row-1");
+        assert!(!has_call(&calls, Call::UpdateSettings));
+        assert!(!has_call(&linked_calls, Call::UpdateSettings));
+        click(cx, "model-row-0");
+        let (primary, primary_payload) = expect_any_call(&calls, Call::UpdateSettings);
+        let (linked, linked_payload) = expect_any_call(&linked_calls, Call::UpdateSettings);
+        for (payload, ids) in [
+            (primary_payload, [TARGET_ID, OTHER_ID]),
+            (linked_payload, [LINKED_TARGET_ID, LINKED_OTHER_ID]),
+        ] {
+            for id in ids {
+                assert_eq!(
+                    payload["patch"]["projectSettingsOverrides"][id]["defaultModelSelection"],
+                    json!({"instanceId": "codex", "model": "shared"})
+                );
+            }
+        }
+        answer(&panel, cx, primary, json!({}));
+        fail(&panel, cx, linked);
+        draw(cx);
+        assert_eq!(label(cx).as_deref(), Some("Mixed"));
+        assert!(cx.debug_bounds("settings-traits-pill-0").is_none());
+
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission(
+                    environment_id,
+                    grants(&["orchestration:read"]),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        click(cx, "settings-model-pill-0");
+        assert!(cx.debug_bounds("model-row-0").is_none());
+        assert!(cx.debug_bounds("project-default-model-reset").is_none());
+        assert!(!has_call(&calls, Call::UpdateSettings));
+        assert!(!has_call(&linked_calls, Call::UpdateSettings));
+        crate::environments::set_sender_for_test(environment_id, None);
     }
 }

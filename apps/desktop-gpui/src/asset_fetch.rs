@@ -1,6 +1,7 @@
 //! The HTTP half of an asset load: the signed URL `assets.createUrl` minted is fetched and the
 //! bytes come back through `Status::Call`, as the web's `<img src>` fetches a favicon.
 
+use crate::favicon::MAX_IMAGE_BYTES;
 use crate::status::{CallEvent, Status, StatusSender, publish};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -8,8 +9,6 @@ use serde_json::json;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-/// A favicon is a few KiB; anything bigger is not one.
-const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// Fetches assets of one environment.
 pub struct Fetcher {
@@ -18,9 +17,13 @@ pub struct Fetcher {
 }
 
 impl Fetcher {
-    pub fn new(client: reqwest::Client, base: &str) -> Self {
+    pub fn new(base: &str) -> Self {
         Self {
-            client,
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("the asset client configuration is static"),
             base: base.to_owned(),
         }
     }
@@ -43,16 +46,20 @@ impl Fetcher {
 
 /// `resolveAssetUrl`: the relative URL against the HTTP base.
 fn resolve(base: &str, relative_url: &str) -> Result<reqwest::Url, String> {
-    reqwest::Url::parse(base)
-        .and_then(|base| base.join(relative_url))
-        .map_err(|_| "The asset URL is not valid".to_owned())
+    let invalid = |_| "The asset URL is not valid".to_owned();
+    let base = reqwest::Url::parse(base).map_err(invalid)?;
+    let asset = base.join(relative_url).map_err(invalid)?;
+    if asset.origin() != base.origin() {
+        return Err("The asset URL belongs to another environment".to_owned());
+    }
+    Ok(asset)
 }
 
 async fn get(
     client: &reqwest::Client,
     url: Result<reqwest::Url, String>,
 ) -> Result<serde_json::Value, String> {
-    let response = client
+    let mut response = client
         .get(url?)
         .send()
         .await
@@ -64,12 +71,16 @@ async fn get(
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    let bytes = response
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|_| "The asset could not be loaded".to_owned())?;
-    if bytes.len() > MAX_BYTES {
-        return Err("The asset is too large".to_owned());
+        .map_err(|_| "The asset could not be loaded".to_owned())?
+    {
+        if chunk.len() > MAX_IMAGE_BYTES - bytes.len() {
+            return Err("The asset is too large".to_owned());
+        }
+        bytes.extend_from_slice(&chunk);
     }
     Ok(json!({ "type": kind, "data": STANDARD.encode(&bytes) }))
 }
@@ -83,5 +94,6 @@ mod tests {
         let url = resolve("http://127.0.0.1:3773/", "/api/assets/x?token=1").unwrap();
         assert_eq!(url.as_str(), "http://127.0.0.1:3773/api/assets/x?token=1");
         assert!(resolve("not a url", "/x").is_err());
+        assert!(resolve("http://127.0.0.1:3773/", "//other.invalid/api/assets/x").is_err());
     }
 }

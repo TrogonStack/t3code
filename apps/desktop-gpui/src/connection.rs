@@ -932,7 +932,7 @@ pub async fn run(
 ) -> Ended {
     let client = auth::http_client();
     let uploader = Uploader::new(client.clone(), http_base);
-    let fetcher = Fetcher::new(client.clone(), http_base);
+    let fetcher = Fetcher::new(http_base);
     let mut bearer: Option<String> = None;
     // Outlives a socket: a reconnect subscribes to the thread again.
     let mut selected: Option<String> = None;

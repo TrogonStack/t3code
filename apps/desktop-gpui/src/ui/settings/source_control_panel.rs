@@ -2752,11 +2752,11 @@ impl ChipHost for SourceControlPanel {
         }
     }
 
-    fn chip_label(&self, _slot: Slot, _ctx: &ChipCtx) -> Option<SharedString> {
+    fn chip_label(&self, _slot: Slot, _ctx: &ChipCtx, _cx: &App) -> Option<SharedString> {
         self.chip_label.clone()
     }
 
-    fn chip_shows_traits(&self, _slot: Slot, _ctx: &ChipCtx) -> bool {
+    fn chip_shows_traits(&self, _slot: Slot, _ctx: &ChipCtx, _cx: &App) -> bool {
         self.chip_shows_traits
     }
 

@@ -377,7 +377,11 @@ impl Panel {
         palette: Palette,
         cx: &App,
     ) -> impl IntoElement {
-        let usable = instance.unavailable.is_none();
+        let disabled_reason = model
+            .disabled_reason
+            .clone()
+            .or_else(|| instance.unavailable.clone());
+        let usable = disabled_reason.is_none();
         let chosen =
             instance.instance_id == self.trigger.instance_id && model.slug == self.trigger.slug;
         let group: SharedString = format!("model-row-{index}").into();
@@ -447,7 +451,9 @@ impl Panel {
                 row.cursor_pointer()
                     .hover(move |style| style.bg(palette.hover))
             })
-            .when(!usable, |row| row.opacity(0.45))
+            .when_some(disabled_reason, |row, reason| {
+                row.opacity(0.45).tooltip(tooltip(reason))
+            })
             .child(provider_mark(&instance.mark, 1., cx))
             .child(
                 h_flex()

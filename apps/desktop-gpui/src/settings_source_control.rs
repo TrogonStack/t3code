@@ -904,6 +904,22 @@ impl SourceControlConfig {
             }
         }
     }
+
+    pub fn clear_project_override(&mut self, field: Field, members: &[String]) -> Value {
+        let mut overrides = Map::new();
+        for id in members {
+            let mut entry = self.overrides.remove(id).unwrap_or_default();
+            write(&mut entry, field, None);
+            let next = if entry.is_empty() {
+                Value::Null
+            } else {
+                self.overrides.insert(id.clone(), entry.clone());
+                Value::Object(entry)
+            };
+            overrides.insert(id.clone(), next);
+        }
+        json!({"patch": {"projectSettingsOverrides": overrides}})
+    }
 }
 
 /// Why a control is inert, or that its write reaches the attached environment
