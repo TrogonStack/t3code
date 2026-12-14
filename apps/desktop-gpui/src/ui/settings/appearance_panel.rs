@@ -466,9 +466,17 @@ impl AppearancePanel {
         let import = cx.entity();
         let duplicate = cx.entity();
         let cancel = cx.entity();
-        let on_import = Rc::new(move |theme, action, window: &mut Window, cx: &mut App| {
-            import.update(cx, |this, cx| this.import_theme(theme, action, window, cx))
-        });
+        let on_import = Rc::new(
+            move |themes: Vec<ThemeDefinition>,
+                  action,
+                  close: bool,
+                  window: &mut Window,
+                  cx: &mut App| {
+                import.update(cx, |this, cx| {
+                    this.import_themes(themes, action, close, window, cx)
+                })
+            },
+        );
         let on_duplicate = Rc::new(move |theme, window: &mut Window, cx: &mut App| {
             duplicate.update(cx, |this, cx| {
                 this.theme_dialog = None;
@@ -515,23 +523,41 @@ impl AppearancePanel {
         Ok(())
     }
 
-    fn import_theme(
+    fn import_themes(
         &mut self,
-        theme: ThemeDefinition,
+        themes: Vec<ThemeDefinition>,
         action: ThemeImportAction,
+        close: bool,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let saved = match action {
-            ThemeImportAction::Install => self.custom_themes.install(theme)?,
-            ThemeImportAction::Update => self.custom_themes.update(theme)?,
-        };
+        if themes.is_empty() {
+            return Ok(());
+        }
+        let mut library = self.custom_themes.clone();
+        let mut saved = Vec::with_capacity(themes.len());
+        for theme in themes {
+            saved.push(match action {
+                ThemeImportAction::Install => library.install(theme)?,
+                ThemeImportAction::Update => library.update(theme)?,
+            });
+        }
+        self.custom_themes = library;
         if self.persist_changes {
             self.custom_themes.save();
         }
-        self.select_custom_theme(&saved, cx);
-        self.theme_dialog = None;
-        self.export_notice = Some(format!("{} added.", saved.label));
+        let notice = if saved.len() == 1 {
+            format!("{} added.", saved[0].label)
+        } else {
+            format!("{} themes added.", saved.len())
+        };
+        if let Some(theme) = saved.last() {
+            self.select_custom_theme(theme, cx);
+        }
+        self.export_notice = Some(notice);
+        if close {
+            self.theme_dialog = None;
+        }
         cx.notify();
         Ok(())
     }
@@ -2240,6 +2266,153 @@ mod tests {
             cx.update(|_, cx| editor.read(cx).name.read(cx).value().to_string()),
             "Rosewood copy"
         );
+    }
+
+    struct ThemeFiles {
+        dir: std::path::PathBuf,
+    }
+
+    impl ThemeFiles {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "t3-theme-import-{label}-{}",
+                crate::settings_voice::uuid()
+            ));
+            std::fs::create_dir(&dir).expect("theme import temp dir");
+            Self { dir }
+        }
+
+        fn write(&self, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+            let path = self.dir.join(name);
+            std::fs::write(&path, bytes).expect("write theme file");
+            path
+        }
+
+        fn sparse(&self, name: &str, len: u64) -> std::path::PathBuf {
+            let path = self.dir.join(name);
+            let file = std::fs::File::create(&path).expect("create theme file");
+            file.set_len(len).expect("size theme file");
+            path
+        }
+    }
+
+    impl Drop for ThemeFiles {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn choose_theme_files(cx: &mut gpui::VisualTestContext, paths: Vec<std::path::PathBuf>) {
+        click(cx, "settings-theme-import-files");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(move |options| {
+            assert!(options.files);
+            assert!(options.multiple);
+            assert!(!options.directories);
+            Some(paths)
+        });
+        cx.run_until_parked();
+    }
+
+    fn theme_json(name: &str) -> String {
+        format!(
+            r##"{{"version":1,"name":"{name}","appearance":"light","colors":{{"canvas":"#fafafa"}}}}"##
+        )
+    }
+
+    #[gpui::test]
+    fn import_dialog_loads_a_chosen_theme_file_and_installs_it(cx: &mut gpui::TestAppContext) {
+        let files = ThemeFiles::new("chosen");
+        let path = files.write("cedar.json", theme_json("Cedar").as_bytes());
+        let (panel, cx) = host(cx);
+        click(cx, "settings-add-theme");
+        click(cx, "settings-theme-import-files");
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let dialog = import_dialog(&panel, cx);
+            assert!(dialog.read(cx).error.is_none());
+            assert!(!dialog.read(cx).reading);
+            assert!(panel.read(cx).theme_dialog.is_some());
+        });
+
+        choose_theme_files(cx, vec![path]);
+        cx.update(|_, cx| {
+            let dialog = import_dialog(&panel, cx);
+            let dialog = dialog.read(cx);
+            assert_eq!(dialog.file_name.as_deref(), Some("cedar.json"));
+            assert_eq!(
+                dialog.json.read(cx).value().to_string(),
+                theme_json("Cedar")
+            );
+            assert!(dialog.error.is_none());
+            assert!(!dialog.reading);
+        });
+        click(cx, "settings-theme-import-add");
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert!(panel.custom_themes.contains("cedar"));
+            assert!(panel.theme_dialog.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn import_dialog_installs_every_chosen_theme_file(cx: &mut gpui::TestAppContext) {
+        let files = ThemeFiles::new("batch");
+        let cedar = files.write("cedar.json", theme_json("Cedar").as_bytes());
+        let birch = files.write("birch.json", theme_json("Birch").as_bytes());
+        let (panel, cx) = host(cx);
+        click(cx, "settings-add-theme");
+        choose_theme_files(cx, vec![cedar, birch]);
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert!(panel.custom_themes.contains("cedar"));
+            assert!(panel.custom_themes.contains("birch"));
+            assert!(panel.theme_dialog.is_none());
+            assert_eq!(panel.export_notice.as_deref(), Some("2 themes added."));
+        });
+    }
+
+    #[gpui::test]
+    fn import_dialog_refuses_an_oversized_theme_file_without_loading_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let files = ThemeFiles::new("oversized");
+        let path = files.sparse(
+            "huge.json",
+            crate::settings_themes::MAX_THEME_FILE_BYTES as u64 + 1,
+        );
+        let (panel, cx) = host(cx);
+        click(cx, "settings-add-theme");
+        choose_theme_files(cx, vec![path]);
+        cx.update(|_, cx| {
+            let dialog = import_dialog(&panel, cx);
+            let dialog = dialog.read(cx);
+            assert!(dialog.json.read(cx).value().is_empty());
+            assert!(dialog.file_name.is_none());
+            let error = dialog.error.as_deref().expect("oversized theme file");
+            assert!(error.contains("was not read"), "{error}");
+            assert!(error.contains("256 KB"), "{error}");
+            assert!(panel.read(cx).theme_dialog.is_some());
+            assert!(!panel.read(cx).custom_themes.contains("huge"));
+        });
+    }
+
+    #[gpui::test]
+    fn import_dialog_reports_an_unreadable_theme_pick(cx: &mut gpui::TestAppContext) {
+        let files = ThemeFiles::new("unreadable");
+        let (panel, cx) = host(cx);
+        click(cx, "settings-add-theme");
+        choose_theme_files(cx, vec![files.dir.clone()]);
+        cx.update(|_, cx| {
+            let dialog = import_dialog(&panel, cx);
+            let dialog = dialog.read(cx);
+            assert!(dialog.json.read(cx).value().is_empty());
+            assert_eq!(
+                dialog.error.as_deref(),
+                Some("Could not read that file. Paste the JSON below instead.")
+            );
+        });
     }
 
     #[gpui::test]

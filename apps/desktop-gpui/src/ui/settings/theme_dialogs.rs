@@ -1,7 +1,8 @@
 //! The custom theme editor and import dialog of Appearance > Themes. Both are native overlays:
 //! the editor writes the same `ThemeDefinition` the web editor writes, and the import dialog
 //! accepts a versioned `ThemeFile` (or a pasted stored theme) through the shared validation in
-//! `settings_themes`.
+//! `settings_themes`. Chosen files use that same parser after a size check, so an oversized
+//! pick is never loaded.
 
 use super::appearance_themes::orb_palette;
 use super::devices_panel::widgets::{Variant, button, dialog_of, field, labeled, note, problem};
@@ -17,6 +18,8 @@ use gpui::{ClipboardItem, Entity, Subscription};
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::Path;
 use std::rc::Rc;
 
 const EDITOR_WIDTH: f32 = 640.;
@@ -529,15 +532,26 @@ pub(crate) enum ThemeImportAction {
     Update,
 }
 
+type ImportThemes = Rc<
+    dyn Fn(
+        Vec<ThemeDefinition>,
+        ThemeImportAction,
+        bool,
+        &mut Window,
+        &mut App,
+    ) -> Result<(), String>,
+>;
+
 pub(crate) struct ThemeImportDialog {
     pub(crate) json: Entity<TextareaState>,
     pub(crate) search: Entity<InputState>,
     themes: Vec<ThemeDefinition>,
     installed_ids: BTreeSet<String>,
+    pub(crate) file_name: Option<String>,
+    pub(crate) reading: bool,
     pub(crate) error: Option<String>,
-    pub(crate) conflict: Option<ThemeDefinition>,
-    on_import:
-        Rc<dyn Fn(ThemeDefinition, ThemeImportAction, &mut Window, &mut App) -> Result<(), String>>,
+    pub(crate) conflict: Vec<ThemeDefinition>,
+    on_import: ImportThemes,
     on_duplicate: Rc<dyn Fn(ThemeDefinition, &mut Window, &mut App)>,
     on_cancel: Cancel,
     _subscriptions: Vec<Subscription>,
@@ -547,9 +561,7 @@ impl ThemeImportDialog {
     pub(crate) fn new(
         themes: Vec<ThemeDefinition>,
         installed_ids: BTreeSet<String>,
-        on_import: Rc<
-            dyn Fn(ThemeDefinition, ThemeImportAction, &mut Window, &mut App) -> Result<(), String>,
-        >,
+        on_import: ImportThemes,
         on_duplicate: Rc<dyn Fn(ThemeDefinition, &mut Window, &mut App)>,
         on_cancel: Cancel,
         window: &mut Window,
@@ -582,8 +594,10 @@ impl ThemeImportDialog {
             search,
             themes,
             installed_ids,
+            file_name: None,
+            reading: false,
             error: None,
-            conflict: None,
+            conflict: Vec::new(),
             on_import,
             on_duplicate,
             on_cancel,
@@ -594,47 +608,164 @@ impl ThemeImportDialog {
         dialog
     }
 
-    fn import(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.json.read(cx).value().to_string();
-        if text.len() > MAX_THEME_FILE_BYTES {
-            self.error = Some(format!(
-                "That theme file is too large. Theme files are limited to {} KB.",
-                MAX_THEME_FILE_BYTES / 1024
-            ));
-            cx.notify();
+    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading {
             return;
         }
-        let value: Value = match serde_json::from_str(&text) {
-            Ok(value) => value,
-            Err(_) => {
-                self.error = Some("That theme file is invalid.".into());
+        let text = self.json.read(cx).value().to_string();
+        let theme = match parse_import_text(&text) {
+            Ok(theme) => theme,
+            Err(message) => {
+                self.error = Some(message);
                 cx.notify();
                 return;
             }
         };
-        let theme = match parse_theme_file(&value) {
-            Ok(theme) => theme,
-            Err(theme_error) => match parse_environment_theme_file(&value) {
-                Ok(theme) => theme,
-                Err(_) => {
-                    self.error = Some(theme_error);
-                    cx.notify();
-                    return;
-                }
-            },
-        };
-        if !replace && self.installed_ids.contains(&theme.id) {
-            self.conflict = Some(theme);
+        if self.installed_ids.contains(&theme.id) {
+            self.conflict = vec![theme];
             self.error = None;
             cx.notify();
             return;
         }
-        let action = if replace {
-            ThemeImportAction::Update
+        self.finish_import(vec![theme], ThemeImportAction::Install, true, window, cx);
+    }
+
+    fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading {
+            return;
+        }
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Choose theme files".into()),
+        });
+        let executor = cx.background_executor().clone();
+        self.reading = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match picked.await {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => Ok(Some(
+                    executor
+                        .spawn(
+                            async move { paths.iter().map(|path| read_theme_file(path)).collect() },
+                        )
+                        .await,
+                )),
+                Ok(Err(error)) => Err(error),
+                _ => Ok(None),
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.reading = false;
+                match result {
+                    Ok(Some(files)) => {
+                        this.ingest_files(files, window, cx);
+                    }
+                    Err(error) => {
+                        this.error = Some(format!("Could not choose theme files: {error}"));
+                        cx.notify();
+                    }
+                    _ => cx.notify(),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn ingest_files(
+        &mut self,
+        files: Vec<ReadThemeFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if files.len() == 1 {
+            let file = files.into_iter().next().expect("one theme file");
+            match file.body {
+                ThemeFileBody::Text(text) => {
+                    self.file_name = Some(file.name);
+                    self.json.update(cx, |json, cx| {
+                        json.set_value(text, window, cx);
+                    });
+                    self.error = None;
+                }
+                ThemeFileBody::Oversized(size) => {
+                    self.error = Some(unread_theme_message(size));
+                }
+                ThemeFileBody::Unreadable => {
+                    self.error =
+                        Some("Could not read that file. Paste the JSON below instead.".into());
+                }
+            }
+            cx.notify();
+            return;
+        }
+
+        let mut failures = Vec::new();
+        let mut parsed = Vec::new();
+        for file in files {
+            match file.body {
+                ThemeFileBody::Oversized(size) => {
+                    failures.push(format!("{}: {}", file.name, unread_theme_message(size)));
+                }
+                ThemeFileBody::Unreadable => {
+                    failures.push(format!(
+                        "{}: Could not read that file. Paste the JSON below instead.",
+                        file.name
+                    ));
+                }
+                ThemeFileBody::Text(text) => match parse_import_text(&text) {
+                    Ok(theme) => parsed.push((file.name, theme)),
+                    Err(message) => failures.push(format!("{}: {message}", file.name)),
+                },
+            }
+        }
+        let mut install = Vec::new();
+        let mut conflicts = Vec::new();
+        let mut claimed = self.installed_ids.clone();
+        for (name, theme) in parsed {
+            if self.installed_ids.contains(&theme.id) {
+                conflicts.push(theme);
+            } else if !claimed.insert(theme.id.clone()) {
+                failures.push(format!(
+                    "{name}: A theme named \"{}\" is already in this import.",
+                    theme.label
+                ));
+            } else {
+                install.push(theme);
+            }
+        }
+        if !install.is_empty() {
+            let close = conflicts.is_empty() && failures.is_empty();
+            let ids: Vec<String> = install.iter().map(|theme| theme.id.clone()).collect();
+            match (self.on_import)(install, ThemeImportAction::Install, close, window, cx) {
+                Ok(()) => {
+                    self.installed_ids.extend(ids);
+                    if close {
+                        return;
+                    }
+                }
+                Err(message) => failures.push(message),
+            }
+        }
+        self.conflict = conflicts;
+        self.error = if failures.is_empty() {
+            None
         } else {
-            ThemeImportAction::Install
+            Some(failures.join("; "))
         };
-        match (self.on_import)(theme, action, window, cx) {
+        cx.notify();
+    }
+
+    fn finish_import(
+        &mut self,
+        themes: Vec<ThemeDefinition>,
+        action: ThemeImportAction,
+        close: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (self.on_import)(themes, action, close, window, cx) {
             Ok(()) => {}
             Err(message) => {
                 self.error = Some(message);
@@ -643,33 +774,83 @@ impl ThemeImportDialog {
         }
     }
 
-    fn keep_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut theme) = self.conflict.take() else {
+    fn update_existing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conflict.is_empty() {
             return;
-        };
-        let mut copy = 1;
-        let base = theme.label.clone();
-        loop {
-            let label = if copy == 1 {
-                format!("{base} copy")
-            } else {
-                format!("{base} copy {copy}")
-            };
-            let id = theme_id_from_name(&label);
-            if !self.installed_ids.contains(&id) {
-                theme.label = label;
-                theme.id = id;
-                break;
-            }
-            copy += 1;
         }
-        match (self.on_import)(theme, ThemeImportAction::Install, window, cx) {
-            Ok(()) => {}
-            Err(message) => {
-                self.error = Some(message);
-                cx.notify();
+        let themes = self.conflict.clone();
+        self.finish_import(themes, ThemeImportAction::Update, true, window, cx);
+    }
+
+    fn keep_copies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conflict.is_empty() {
+            return;
+        }
+        let mut copies = Vec::new();
+        for theme in self.conflict.clone() {
+            match versioned_copy(theme, &self.installed_ids, &copies) {
+                Ok(copy) => copies.push(copy),
+                Err(message) => {
+                    self.error = Some(message);
+                    cx.notify();
+                    return;
+                }
             }
         }
+        self.finish_import(copies, ThemeImportAction::Install, true, window, cx);
+    }
+
+    fn file_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tokens = Tokens::of(cx);
+        let view = cx.entity();
+        let reading = self.reading;
+        let hint = self
+            .file_name
+            .clone()
+            .unwrap_or_else(|| "Choose a theme JSON file".into());
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tokens.foreground)
+                            .child("Theme file"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(tokens.muted_foreground)
+                            .truncate()
+                            .child(hint),
+                    ),
+            )
+            .child(
+                button(
+                    "settings-theme-import-files",
+                    Variant::Outline,
+                    !reading,
+                    cx,
+                )
+                .debug_selector(|| "settings-theme-import-files".to_owned())
+                .child(if reading {
+                    "Reading…"
+                } else {
+                    "Choose files"
+                })
+                .on_click(move |_, window, cx| {
+                    view.update(cx, |this, cx| this.choose_files(window, cx))
+                }),
+            )
+            .into_any_element()
     }
 
     fn search_results(&self, cx: &App) -> Vec<ThemeDefinition> {
@@ -775,7 +956,13 @@ impl ThemeImportDialog {
                 .bg(Tokens::of(cx).border)
                 .into_any_element(),
         );
-        if let Some(conflict) = &self.conflict {
+        if !self.conflict.is_empty() {
+            let labels = self
+                .conflict
+                .iter()
+                .map(|theme| theme.label.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             body.push(
                 v_flex()
                     .gap_2()
@@ -789,11 +976,12 @@ impl ThemeImportDialog {
                         div()
                             .text_xs()
                             .text_color(Tokens::of(cx).muted_foreground)
-                            .child(conflict.label.clone()),
+                            .child(labels),
                     )
                     .into_any_element(),
             );
         } else {
+            body.push(self.file_row(cx));
             body.push(
                 v_flex()
                     .gap_2()
@@ -832,7 +1020,7 @@ impl ThemeImportDialog {
                 .on_click(move |_, window, cx| cancel_click(window, cx))
                 .into_any_element(),
         ];
-        if self.conflict.is_some() {
+        if !self.conflict.is_empty() {
             let back = cx.entity();
             let update = cx.entity();
             let keep = cx.entity();
@@ -842,7 +1030,7 @@ impl ThemeImportDialog {
                     .child("Back")
                     .on_click(move |_, _, cx| {
                         back.update(cx, |this, cx| {
-                            this.conflict = None;
+                            this.conflict.clear();
                             cx.notify();
                         })
                     })
@@ -853,7 +1041,7 @@ impl ThemeImportDialog {
                     .debug_selector(|| "settings-theme-import-update".to_owned())
                     .child("Update existing")
                     .on_click(move |_, window, cx| {
-                        update.update(cx, |this, cx| this.import(true, window, cx))
+                        update.update(cx, |this, cx| this.update_existing(window, cx))
                     })
                     .into_any_element(),
             );
@@ -862,18 +1050,19 @@ impl ThemeImportDialog {
                     .debug_selector(|| "settings-theme-import-copy".to_owned())
                     .child("Keep both")
                     .on_click(move |_, window, cx| {
-                        keep.update(cx, |this, cx| this.keep_copy(window, cx))
+                        keep.update(cx, |this, cx| this.keep_copies(window, cx))
                     })
                     .into_any_element(),
             );
         } else {
             let add = cx.entity();
+            let reading = self.reading;
             footer.push(
-                button("settings-theme-import-add", Variant::Primary, true, cx)
+                button("settings-theme-import-add", Variant::Primary, !reading, cx)
                     .debug_selector(|| "settings-theme-import-add".to_owned())
                     .child("Add theme")
                     .on_click(move |_, window, cx| {
-                        add.update(cx, |this, cx| this.import(false, window, cx))
+                        add.update(cx, |this, cx| this.import(window, cx))
                     })
                     .into_any_element(),
             );
@@ -882,13 +1071,156 @@ impl ThemeImportDialog {
             "settings-theme-import",
             IMPORT_WIDTH,
             "Add a theme",
-            "Search the themes you already have, or paste a theme JSON file.",
+            "Search the themes you already have, choose a theme JSON file, or paste one.",
             body,
             footer,
             move |window, cx| cancel(window, cx),
             cx,
         )
     }
+}
+
+enum ThemeFileBody {
+    Text(String),
+    Oversized(u64),
+    Unreadable,
+}
+
+struct ReadThemeFile {
+    name: String,
+    body: ThemeFileBody,
+}
+
+/// Stat before open. A file over the limit is never read, and a file that grows past the
+/// limit between the stat and the read is discarded.
+fn read_theme_file(path: &Path) -> ReadThemeFile {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "theme.json".to_owned());
+    let unread = |name: String| ReadThemeFile {
+        name,
+        body: ThemeFileBody::Unreadable,
+    };
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return unread(name);
+    };
+    if !metadata.is_file() {
+        return unread(name);
+    }
+    let size = metadata.len();
+    if size > MAX_THEME_FILE_BYTES as u64 {
+        return ReadThemeFile {
+            name,
+            body: ThemeFileBody::Oversized(size),
+        };
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return unread(name);
+    };
+    let mut buffer = Vec::new();
+    let limit = (MAX_THEME_FILE_BYTES as u64).saturating_add(1);
+    if file.take(limit).read_to_end(&mut buffer).is_err() {
+        return unread(name);
+    }
+    if buffer.len() > MAX_THEME_FILE_BYTES {
+        return ReadThemeFile {
+            name,
+            body: ThemeFileBody::Oversized(buffer.len() as u64),
+        };
+    }
+    match String::from_utf8(buffer) {
+        Ok(text) => ReadThemeFile {
+            name,
+            body: ThemeFileBody::Text(text),
+        },
+        Err(_) => unread(name),
+    }
+}
+
+fn parse_import_text(text: &str) -> Result<ThemeDefinition, String> {
+    if text.len() > MAX_THEME_FILE_BYTES {
+        return Err(format!(
+            "That theme file is too large. Theme files are limited to {} KB.",
+            MAX_THEME_FILE_BYTES / 1024
+        ));
+    }
+    let value: Value =
+        serde_json::from_str(text).map_err(|_| "That theme file is invalid.".to_owned())?;
+    match parse_theme_file(&value) {
+        Ok(theme) => Ok(theme),
+        Err(theme_error) => parse_environment_theme_file(&value).map_err(|_| theme_error),
+    }
+}
+
+fn unread_theme_message(size: u64) -> String {
+    format!(
+        "That file is {}. Theme files are only a few KB, so this one was not read (limit {}).",
+        format_bytes(size),
+        format_bytes(MAX_THEME_FILE_BYTES as u64)
+    )
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes < 1_024 {
+        return format!("{bytes} B");
+    }
+    let units = ["KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64 / 1_024.0;
+    let mut unit = 0usize;
+    loop {
+        let (rounded, digits) = round_scaled(value);
+        if rounded < 1_024.0 || unit + 1 == units.len() {
+            return format!("{} {}", format_fixed(rounded, digits), units[unit]);
+        }
+        value /= 1_024.0;
+        unit += 1;
+    }
+}
+
+fn round_scaled(value: f64) -> (f64, usize) {
+    let two = round_places(value, 2);
+    if two < 10.0 {
+        return (two, 2);
+    }
+    let one = round_places(value, 1);
+    if one < 100.0 {
+        return (one, 1);
+    }
+    (round_places(value, 0), 0)
+}
+
+fn round_places(value: f64, digits: i32) -> f64 {
+    let factor = 10_f64.powi(digits);
+    (value * factor).round() / factor
+}
+
+fn format_fixed(value: f64, digits: usize) -> String {
+    format!("{value:.digits$}")
+}
+
+fn versioned_copy(
+    mut theme: ThemeDefinition,
+    installed_ids: &BTreeSet<String>,
+    pending: &[ThemeDefinition],
+) -> Result<ThemeDefinition, String> {
+    let base = theme.label.clone();
+    for copy in 1..100 {
+        let label = if copy == 1 {
+            format!("{base} copy")
+        } else {
+            format!("{base} copy {copy}")
+        };
+        let id = theme_id_from_name(&label);
+        let taken = installed_ids.contains(&id) || pending.iter().any(|theme| theme.id == id);
+        if !taken {
+            theme.label = label;
+            theme.id = id;
+            return Ok(theme);
+        }
+    }
+    Err(format!("Too many copies of \"{base}\"."))
 }
 
 /// The export action: native has no browser download, so the file lands on the clipboard and the
