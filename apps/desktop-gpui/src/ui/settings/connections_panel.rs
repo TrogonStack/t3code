@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 const ICON_SIZE: f32 = 16.;
-const ROUTE_ROW_HEIGHT: f32 = 40.;
+const ROUTE_ROW_HEIGHT: f32 = 56.;
 
 /// The panel's `server.updateSettings` calls live below OpenTelemetry export's range.
 pub(crate) const TOKEN_BASE: u64 = 1 << 34;
@@ -1184,16 +1184,35 @@ impl ConnectionsPanel {
     ) -> AnyElement {
         let theme = Tokens::of(cx);
         let items = routes.iter().enumerate().map(|(index, route)| {
-            let badge = route.in_use.then(|| {
-                div()
-                    .px(px(6.))
-                    .rounded(px(4.))
-                    .text_size(px(10.))
-                    .line_height(px(16.))
-                    .bg(gpui::Hsla::from(gpui::rgb(0x22c55e)).opacity(0.12))
-                    .text_color(gpui::rgb(if theme.dark { 0x4ade80 } else { 0x15803d }))
-                    .child("In use")
-            });
+            let mut badges = Vec::new();
+            if route.in_use {
+                badges.push(
+                    div()
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .text_size(px(10.))
+                        .line_height(px(16.))
+                        .bg(gpui::Hsla::from(gpui::rgb(0x22c55e)).opacity(0.12))
+                        .text_color(gpui::rgb(if theme.dark { 0x4ade80 } else { 0x15803d }))
+                        .child("In use"),
+                );
+            }
+            if route.refused {
+                badges.push(
+                    div()
+                        .debug_selector({
+                            let id = format!("route-refused-{}-{}", env.id, route.id);
+                            move || id.clone()
+                        })
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .text_size(px(10.))
+                        .line_height(px(16.))
+                        .bg(theme.destructive.opacity(0.08))
+                        .text_color(theme.destructive)
+                        .child("Sign-in refused"),
+                );
+            }
             let signed_in = cloud::service().subscribe().borrow().signed_in;
             let removable = can_remove_route(env, routes, route.id, signed_in);
             let remove = removable.then(|| {
@@ -1318,16 +1337,33 @@ impl ConnectionsPanel {
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(route.label.clone()),
                                 )
-                                .children(badge),
+                                .children(badges),
                         )
                         .child(
                             div()
+                                .debug_selector({
+                                    let id = format!("route-address-{}-{}", env.id, route.id);
+                                    move || id.clone()
+                                })
                                 .text_size(px(11.))
                                 .line_height(px(14.))
                                 .text_color(theme.muted_foreground)
                                 .truncate()
                                 .child(route.address.clone()),
-                        ),
+                        )
+                        .children((route.refused && !route.address.is_empty()).then(|| {
+                            div()
+                                .debug_selector({
+                                    let id = format!("route-refusal-help-{}-{}", env.id, route.id);
+                                    move || id.clone()
+                                })
+                                .text_size(px(11.))
+                                .line_height(px(14.))
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    "The host refused this device's sign-in. Pair this address again with Add route.",
+                                )
+                        })),
                 )
                 .child(move_button(true, index > 0))
                 .child(move_button(false, index + 1 < routes.len()))
@@ -2344,6 +2380,7 @@ mod tests {
             address: env.url.clone(),
             in_use: true,
             relay: false,
+            refused: false,
         };
         let relay = presentation::RouteRow {
             id: "relay",
@@ -2351,6 +2388,7 @@ mod tests {
             address: "https://relay.example/env".into(),
             in_use: false,
             relay: true,
+            refused: false,
         };
         let routes = vec![direct, relay];
         assert!(!can_remove_route(&env, &routes, "direct", false));
@@ -2373,6 +2411,7 @@ mod tests {
         envs: Vec<EnvState>,
     ) -> (Entity<ConnectionsPanel>, &'a mut gpui::VisualTestContext) {
         cx.update(gpui_component::init);
+        let environment_ids = envs.iter().map(|env| env.id.clone()).collect::<Vec<_>>();
         for env in envs {
             environment_state::put(env);
         }
@@ -2381,7 +2420,11 @@ mod tests {
             let (actions, _calls) = async_channel::unbounded();
             let scope = cx.new(|cx| ScopeBar::new(window, cx));
             let sandboxes = cx.new(|cx| SandboxesPanel::new(actions, scope, cx));
-            let entity = cx.new(|cx| ConnectionsPanel::new(sandboxes, cx));
+            let entity = cx.new(|cx| {
+                let mut panel = ConnectionsPanel::new(sandboxes, cx);
+                panel.envs.retain(|env| environment_ids.contains(&env.id));
+                panel
+            });
             panel = Some(entity.clone());
             Harness { panel: entity }
         });
@@ -2532,6 +2575,68 @@ mod tests {
     }
 
     #[gpui::test]
+    fn route_refusal_is_scoped_to_its_environment_and_route(cx: &mut gpui::TestAppContext) {
+        for id in ["route-auth-a", "route-auth-b"] {
+            environment_prefs::forget(id);
+        }
+        let mut refused = remote("route-auth-a", "Route Auth A");
+        refused.direct_url = Some("http://192.168.1.20:13774".into());
+        refused.relay_listed = true;
+        refused.relay_url = Some("https://relay.example/a".into());
+        refused.url = refused.relay_url.clone().expect("relay url");
+        refused.via = Some(Via::Relay);
+        refused.note_route_failure(
+            "direct",
+            &Failure::new(Reason::Authentication, "the saved pairing was rejected"),
+        );
+
+        let mut offline = remote("route-auth-b", "Route Auth B");
+        offline.direct_url = Some("http://192.168.1.21:13774".into());
+        offline.phase = Phase::Offline;
+        let failure = Failure::new(Reason::Network, "offline");
+        offline.note_route_failure("direct", &failure);
+        offline.failure = Some(failure);
+
+        let (_panel, cx) = open(cx, vec![refused, offline]);
+        click(cx, "routes-route-auth-a");
+        click(cx, "routes-route-auth-b");
+
+        assert!(
+            cx.debug_bounds("route-refused-route-auth-a-direct")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("route-refusal-help-route-auth-a-direct")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("route-refused-route-auth-a-relay")
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds("route-refused-route-auth-b-direct")
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds("route-refused-route-auth-b-relay")
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds("route-address-route-auth-a-direct")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("route-address-route-auth-b-direct")
+                .is_some()
+        );
+
+        for id in ["route-auth-a", "route-auth-b"] {
+            environment_prefs::forget(id);
+            environment_state::remove(id);
+        }
+    }
+
+    #[gpui::test]
     fn dragging_a_route_updates_its_saved_order(cx: &mut gpui::TestAppContext) {
         let mut env = remote("route-drag", "Route Drag");
         env.relay_listed = true;
@@ -2544,12 +2649,13 @@ mod tests {
             .center();
         let button = gpui::MouseButton::Left;
         let modifiers = gpui::Modifiers::default();
+        let drop_y = ROUTE_ROW_HEIGHT + 24.;
         cx.simulate_mouse_down(grip, button, modifiers);
-        for offset in [8., 16., 64.] {
+        for offset in [8., 16., drop_y] {
             cx.simulate_mouse_move(grip + gpui::point(px(0.), px(offset)), button, modifiers);
             draw(cx);
         }
-        cx.simulate_mouse_up(grip + gpui::point(px(0.), px(64.)), button, modifiers);
+        cx.simulate_mouse_up(grip + gpui::point(px(0.), px(drop_y)), button, modifiers);
         assert_eq!(
             environment_prefs::load().route_order("route-drag"),
             ["relay", "direct"]

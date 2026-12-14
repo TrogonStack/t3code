@@ -50,6 +50,8 @@ pub struct Prefs {
     pub route_order: BTreeMap<String, Vec<String>>,
     /// Routes the user removed while another route kept the environment usable.
     pub hidden_routes: BTreeMap<String, BTreeSet<String>>,
+    /// The preferred advertised endpoint in Sharing & access, per environment.
+    pub default_advertised_endpoints: BTreeMap<String, String>,
     pub dismissed_database_notices: BTreeSet<String>,
 }
 
@@ -75,6 +77,12 @@ impl Prefs {
             .hidden_routes
             .get(id)
             .is_some_and(|hidden| hidden.contains(route))
+    }
+
+    pub fn default_advertised_endpoint(&self, id: &str) -> Option<&str> {
+        self.default_advertised_endpoints
+            .get(id)
+            .map(String::as_str)
     }
 
     pub fn parse(text: &str) -> Self {
@@ -122,12 +130,14 @@ impl Prefs {
                     .collect()
             })
             .unwrap_or_default();
+        let default_advertised_endpoints = string_map(&map, "defaultAdvertisedEndpoints");
         Self {
             disabled: read_ids("disabled"),
             pinned: read_ids("pinned"),
             sharing,
             route_order,
             hidden_routes,
+            default_advertised_endpoints,
             dismissed_database_notices: read_ids("dismissedDatabaseNotices"),
         }
     }
@@ -154,6 +164,7 @@ impl Prefs {
             "pullRequestRouting": routing,
             "routeOrder": order,
             "hiddenRoutes": hidden,
+            "defaultAdvertisedEndpoints": self.default_advertised_endpoints,
             "dismissedDatabaseNotices": self.dismissed_database_notices,
         })
         .to_string()
@@ -174,6 +185,21 @@ fn string_arrays(map: &Map<String, Value>, key: &str) -> BTreeMap<String, Vec<St
                         .map(str::to_owned)
                         .collect();
                     (!values.is_empty()).then(|| (id.clone(), values))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn string_map(map: &Map<String, Value>, key: &str) -> BTreeMap<String, String> {
+    map.get(key)
+        .and_then(Value::as_object)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|(id, value)| {
+                    let value = value.as_str()?;
+                    (!value.is_empty()).then(|| (id.clone(), value.to_owned()))
                 })
                 .collect()
         })
@@ -281,6 +307,18 @@ pub fn set_sharing(id: &str, sharing: Sharing) {
     });
 }
 
+pub fn set_default_advertised_endpoint(id: &str, endpoint_key: Option<String>) {
+    update(|prefs| {
+        if let Some(endpoint_key) = endpoint_key.filter(|key| !key.is_empty()) {
+            prefs
+                .default_advertised_endpoints
+                .insert(id.to_owned(), endpoint_key);
+        } else {
+            prefs.default_advertised_endpoints.remove(id);
+        }
+    });
+}
+
 /// Forgets everything kept for a removed environment.
 pub fn forget(id: &str) {
     update(|prefs| {
@@ -289,6 +327,7 @@ pub fn forget(id: &str) {
         prefs.sharing.remove(id);
         prefs.route_order.remove(id);
         prefs.hidden_routes.remove(id);
+        prefs.default_advertised_endpoints.remove(id);
         prefs.dismissed_database_notices.remove(id);
     });
 }
@@ -302,11 +341,18 @@ mod tests {
         let mut prefs = Prefs::default();
         prefs.disabled.insert("a".into());
         prefs.sharing.insert("b".into(), Sharing::ReadWrite);
+        prefs
+            .default_advertised_endpoints
+            .insert("a".into(), "desktop-core:lan:http".into());
         prefs.dismissed_database_notices.insert("a".into());
         let back = Prefs::parse(&prefs.to_json());
         assert_eq!(back, prefs);
         assert!(!back.enabled("a"));
         assert!(back.enabled("b"));
+        assert_eq!(
+            back.default_advertised_endpoint("a"),
+            Some("desktop-core:lan:http")
+        );
         assert_eq!(back.sharing_of("zzz"), Sharing::Off);
         let parsed = Prefs::parse(r#"{"pullRequestRouting":{"x":"off","y":"read","z":"bogus"}}"#);
         assert_eq!(parsed.sharing.len(), 1);

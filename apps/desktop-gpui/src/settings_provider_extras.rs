@@ -6,6 +6,8 @@
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
+use crate::providers::{Mark, PickerInstance, PickerModel, accent_badge};
+
 pub const HEALTH_INTERVAL_STEP_SECONDS: i64 = 30;
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -274,6 +276,24 @@ pub enum Brand {
     OpenAiCompatible,
 }
 
+/// A text generator's model list, as its picker sees it.
+#[derive(Clone, Debug)]
+pub enum ModelList {
+    Loading,
+    Loaded(Vec<Model>),
+    Failed(String),
+}
+
+pub fn driver_key(brand: Brand) -> Option<&'static str> {
+    match brand {
+        Brand::Anthropic => Some("anthropic"),
+        Brand::OpenRouter => Some("openrouter"),
+        Brand::OpenAi => Some("openai"),
+        Brand::Ollama => Some("ollama"),
+        Brand::OpenAiCompatible => None,
+    }
+}
+
 pub fn brand(config: &Value) -> Brand {
     if text(config, "kind") == "anthropic" {
         return Brand::Anthropic;
@@ -292,6 +312,86 @@ pub fn brand(config: &Value) -> Brand {
         Brand::Ollama
     } else {
         Brand::OpenAiCompatible
+    }
+}
+
+/// The picker's text-writing instances: agent providers that can write text, then the enabled
+/// text-only generators. A generator replaces a provider instance with the same id, as the server
+/// does. `selections` keeps its selected models visible before the model list arrives.
+pub fn picker_instances<'a>(
+    generators: &[TextGenerator],
+    agents: &[PickerInstance],
+    models: impl Fn(&str) -> Option<&'a ModelList>,
+    selections: &[(String, String)],
+    favorites: &[(String, String)],
+) -> Vec<PickerInstance> {
+    let mut instances: Vec<PickerInstance> = agents
+        .iter()
+        .filter(|agent| {
+            generators
+                .iter()
+                .all(|generator| generator.id != agent.instance_id)
+        })
+        .cloned()
+        .collect();
+    for generator in generators.iter().filter(|generator| generator.enabled()) {
+        let (loaded, unavailable) = match models(&generator.id) {
+            Some(ModelList::Loaded(models)) => (models.as_slice(), None),
+            Some(ModelList::Failed(message)) => (&[][..], Some(message.clone())),
+            _ => (&[][..], None),
+        };
+        let mut models: Vec<PickerModel> = loaded
+            .iter()
+            .map(|model| generator_model(&model.id, &model.name))
+            .collect();
+        for (instance, slug) in selections {
+            if instance == &generator.id
+                && !slug.is_empty()
+                && models.iter().all(|model| &model.slug != slug)
+            {
+                models.push(generator_model(slug, slug));
+            }
+        }
+        let driver = driver_key(generator.brand()).unwrap_or("openaiCompatible");
+        let name = generator.name();
+        let shared = instances
+            .iter()
+            .any(|instance| instance.mark.driver == driver);
+        instances.push(PickerInstance {
+            instance_id: generator.id.clone(),
+            mark: Mark {
+                driver: driver.to_owned(),
+                badge: shared.then(|| accent_badge(&name, None)),
+                display_name: name.clone(),
+            },
+            name,
+            unavailable,
+            models,
+            driver: driver.to_owned(),
+            text_only: true,
+        });
+    }
+    for instance in &mut instances {
+        for model in &mut instance.models {
+            model.favorite = favorites.iter().any(|(instance_id, slug)| {
+                *instance_id == instance.instance_id && *slug == model.slug
+            });
+        }
+    }
+    instances
+}
+
+pub fn generator_model(slug: &str, name: &str) -> PickerModel {
+    PickerModel {
+        slug: slug.to_owned(),
+        label: name.to_owned(),
+        title: name.to_owned(),
+        name: name.to_owned(),
+        short_name: None,
+        sub_provider: None,
+        favorite: false,
+        legacy: false,
+        new: false,
     }
 }
 

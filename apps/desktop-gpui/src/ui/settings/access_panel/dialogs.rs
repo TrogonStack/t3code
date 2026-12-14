@@ -361,6 +361,7 @@ impl AccessPanel {
     }
 
     fn reveal_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_reveal(cx);
         let Some(reveal) = self.reveal.clone() else {
             return div().into_any_element();
         };
@@ -371,10 +372,93 @@ impl AccessPanel {
         };
         let description = if reveal.is_url {
             "Open or copy this pairing URL on the device you want to connect."
+        } else if reveal.mode == RevealMode::Share {
+            "This endpoint only works on this machine. Use the pairing code here."
         } else {
             "Copy this one-time code into another client."
         };
-        let mut body = vec![
+        let mut body = Vec::new();
+        if reveal.mode == RevealMode::Share
+            && let Some(environment) = self.selected_environment(cx)
+        {
+            let inventory = self.endpoint_inventory(&environment, cx);
+            let options = inventory
+                .all
+                .iter()
+                .filter(|endpoint| endpoint.status != settings_access::EndpointStatus::Unavailable)
+                .collect::<Vec<_>>();
+            if options.len() > 1 {
+                let mut choices = v_flex().gap_1();
+                for (index, endpoint) in options.into_iter().enumerate() {
+                    let selected = reveal.endpoint_id.as_deref() == Some(endpoint.id.as_str());
+                    let id = endpoint.id.clone();
+                    let link_id = reveal.link_id.clone();
+                    let view = cx.entity();
+                    choices = choices.child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "settings-access-share-endpoint-{index}"
+                            )))
+                            .debug_selector({
+                                let id = format!("settings-access-share-endpoint-{index}");
+                                move || id.clone()
+                            })
+                            .cursor_pointer()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(if selected {
+                                Tokens::of(cx).foreground.opacity(0.6)
+                            } else {
+                                Tokens::of(cx).border.opacity(0.5)
+                            })
+                            .bg(if selected {
+                                Tokens::of(cx).muted.opacity(0.3)
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .px_3()
+                            .py(px(6.))
+                            .child(
+                                h_flex()
+                                    .items_baseline()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(endpoint.label.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(Tokens::of(cx).muted_foreground)
+                                            .child(settings_access::endpoint_share_hint(endpoint)),
+                                    ),
+                            )
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.select_reveal_endpoint(&link_id, id.clone(), cx)
+                                });
+                            }),
+                    );
+                }
+                body.push(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(Tokens::of(cx).muted_foreground)
+                                .child("Reach this machine via"),
+                        )
+                        .child(choices)
+                        .into_any_element(),
+                );
+            }
+        }
+        body.push(
             div()
                 .id("settings-access-reveal-value")
                 .debug_selector(|| "settings-access-reveal-value".to_owned())
@@ -387,7 +471,7 @@ impl AccessPanel {
                 .line_height(px(18.))
                 .child(reveal.value.clone())
                 .into_any_element(),
-        ];
+        );
         if reveal.is_url {
             if let Some(qr) = qr_image(&reveal.value) {
                 body.push(

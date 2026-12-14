@@ -3,6 +3,10 @@
 //! (`ConnectionsSettings.tsx`, `useAccessEnvironment`, `SessionPermissions`,
 //! `AuthorizedClientsSettings`).
 
+mod endpoints;
+
+pub use endpoints::*;
+
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings_labs::{Environment, ScopeData};
 use crate::usage::parse_timestamp;
@@ -320,12 +324,7 @@ pub fn pairing_url(base: &str, credential: &str) -> Option<String> {
 /// Loopback URLs would make another device dial itself, so they get code-only sharing.
 pub fn shareable_pairing_url(base: &str, credential: &str) -> Option<String> {
     let url = reqwest::Url::parse(base).ok()?;
-    let host = url.host_str()?;
-    if host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
-    {
+    if endpoints::is_loopback_url(&url) {
         return None;
     }
     pairing_url(base, credential)
@@ -1053,6 +1052,14 @@ mod tests {
         );
         assert_eq!(
             shareable_pairing_url("http://127.0.0.1:3773", "FIXTURE-CODE"),
+            None
+        );
+        assert_eq!(
+            shareable_pairing_url("http://[::1]:3773", "FIXTURE-CODE"),
+            None
+        );
+        assert_eq!(
+            shareable_pairing_url("http://127.8.9.10:3773", "FIXTURE-CODE"),
             None
         );
         assert_eq!(

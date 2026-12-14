@@ -327,6 +327,7 @@ mod tests {
             unavailable: None,
             models,
             driver: driver.to_owned(),
+            text_only: false,
         }
     }
 

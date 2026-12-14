@@ -14,7 +14,7 @@ use super::super::wizard::{
 use super::*;
 use crate::providers::PickerInstance;
 use crate::settings_provider_extras::{
-    self as ext, Brand, IdleMode, Model, PRESETS, TASKS, TextGenerator,
+    self as ext, Brand, IdleMode, Model, ModelList as Models, PRESETS, TASKS, TextGenerator,
 };
 use gpui::{Anchor, ElementId, Stateful, img};
 use gpui_component::input::Input;
@@ -77,12 +77,6 @@ enum Pending {
     Favorite {
         before: Vec<(String, String)>,
     },
-}
-
-enum Models {
-    Loading,
-    Loaded(Vec<Model>),
-    Failed(String),
 }
 
 struct Wizard {
@@ -270,13 +264,7 @@ fn xs_button(
 }
 
 fn driver_key(brand: Brand) -> Option<&'static str> {
-    match brand {
-        Brand::Anthropic => Some("anthropic"),
-        Brand::OpenRouter => Some("openrouter"),
-        Brand::OpenAi => Some("openai"),
-        Brand::Ollama => Some("ollama"),
-        Brand::OpenAiCompatible => None,
-    }
+    ext::driver_key(brand)
 }
 
 /// `ProviderInstanceIcon` without a badge: the brand's art, or the initials of `name`.

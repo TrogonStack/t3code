@@ -320,7 +320,13 @@ async fn open(
                 &grant.credential,
             )
             .await
-            .map_err(|error| fail(Hop::Tunnel, Reason::Network, error.to_string()))?;
+            .map_err(|error| {
+                let reason = match &error {
+                    auth::AuthError::Rejected(_) => Reason::Authentication,
+                    _ => Reason::Network,
+                };
+                fail(Hop::Tunnel, reason, error.to_string())
+            })?;
             (
                 listed.endpoint.http_base_url.clone(),
                 Credential::Dpop(DpopSession {
@@ -460,6 +466,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
     );
     initial.url = url.lock().map(|url| url.clone()).unwrap_or_default();
     initial.saved = target.saved.is_some();
+    initial.direct_url = target.saved.as_ref().map(|saved| saved.http_base.clone());
     initial.relay_listed = target.relay.is_some();
     initial.relay_url = target
         .relay
@@ -714,6 +721,10 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                             state.environment_name = ready.environment.environment_name;
                             state.environment_icon = ready.environment.environment_icon;
                             state.url.clone_from(&ready.http_base);
+                            if route == Route::Direct && state.direct_url.is_none() {
+                                state.direct_url = Some(ready.http_base.clone());
+                            }
+                            state.note_route_connected(route.id());
                             state.via = Some(match route {
                                 Route::Direct => Via::Direct,
                                 Route::Relay => Via::Relay,
@@ -732,12 +743,20 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         };
                         match ended {
                             Some(Ended::SessionRejected) => {
+                                environment_state::update(&id, |state| {
+                                    state.refused_route_ids.insert(route.id().to_owned());
+                                });
                                 if route == Route::Direct {
+                                    let direct_url =
+                                        target.saved.as_ref().map(|saved| saved.http_base.clone());
                                     // The session is dead for good, so forget it; it shows again once paired.
                                     let _ = pairing::forget(&store, &target.id).await;
                                     target.saved = None;
                                     environment_state::update(&id, |state| {
                                         state.saved = false;
+                                        if state.direct_url.is_none() {
+                                            state.direct_url = direct_url;
+                                        }
                                         let mut failure = Failure::new(
                                             Reason::Authentication,
                                             "the saved pairing was rejected",
@@ -772,6 +791,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         pause = Some(delay);
                         environment_state::update(&id, |state| {
                             state.attempt += 1;
+                            state.note_route_failure(route.id(), &failure);
                             state.failure = Some(failure);
                             state.phase = Phase::Reconnecting;
                             state.retry_at_ms = Some(auth::now_ms() + delay.as_millis() as u64);

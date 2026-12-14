@@ -721,6 +721,16 @@ untyped_method!(
     "projects.readFile"
 );
 untyped_method!(
+    /// `projects.searchEntries`: workspace paths matching a query. `imageOnly` keeps image files.
+    ProjectsSearchEntries,
+    "projects.searchEntries"
+);
+untyped_method!(
+    /// `filesystem.getMetadata`: kind, size, and type for absolute host paths.
+    FilesystemGetMetadata,
+    "filesystem.getMetadata"
+);
+untyped_method!(
     /// `projects.writeFile`: writes a workspace file.
     ProjectsWriteFile,
     "projects.writeFile"

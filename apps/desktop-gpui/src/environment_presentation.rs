@@ -135,6 +135,7 @@ pub struct RouteRow {
     pub address: String,
     pub in_use: bool,
     pub relay: bool,
+    pub refused: bool,
 }
 
 /// The routes this app can reach an environment by: its saved pairing first, then T3 Connect.
@@ -146,24 +147,26 @@ pub fn routes(state: &EnvState) -> Vec<RouteRow> {
 pub fn routes_with_prefs(state: &EnvState, prefs: &Prefs) -> Vec<RouteRow> {
     let connected = state.phase == Phase::Connected;
     let mut rows = Vec::new();
-    if state.saved && !state.url.is_empty() && prefs.route_visible(&state.id, "direct") {
-        // `state.url` follows the live route, so a relay session would name the relay base.
-        let direct =
-            if state.via == Some(Via::Relay) && state.relay_url.as_deref() == Some(&state.url) {
-                None
-            } else {
-                Some(state.url.clone())
-            };
-        if let Some(url) = direct {
-            let kind = host_of(&url).map_or(RouteKind::Public, |host| classify_host(&host));
-            rows.push(RouteRow {
-                id: "direct",
-                label: route_label(kind, &url),
-                address: url,
-                in_use: connected && state.via == Some(Via::Direct),
-                relay: false,
-            });
-        }
+    // `state.url` follows the live route. The saved direct address stays the direct route's
+    // identity even while a relay session is active.
+    let direct = state.direct_url.clone().or_else(|| {
+        (state.saved
+            && !state.url.is_empty()
+            && !(state.via == Some(Via::Relay) && state.relay_url.as_deref() == Some(&state.url)))
+        .then(|| state.url.clone())
+    });
+    if let Some(url) = direct.filter(|url| !url.is_empty())
+        && prefs.route_visible(&state.id, "direct")
+    {
+        let kind = host_of(&url).map_or(RouteKind::Public, |host| classify_host(&host));
+        rows.push(RouteRow {
+            id: "direct",
+            label: route_label(kind, &url),
+            address: url,
+            in_use: connected && state.via == Some(Via::Direct),
+            relay: false,
+            refused: state.refused_route_ids.contains("direct"),
+        });
     }
     if let Some(url) = &state.relay_url
         && prefs.route_visible(&state.id, "relay")
@@ -174,6 +177,7 @@ pub fn routes_with_prefs(state: &EnvState, prefs: &Prefs) -> Vec<RouteRow> {
             address: url.clone(),
             in_use: connected && state.via == Some(Via::Relay),
             relay: true,
+            refused: state.refused_route_ids.contains("relay"),
         });
     }
     let order = prefs.route_order(&state.id);
@@ -372,6 +376,91 @@ mod tests {
         assert_eq!(routes_button_label(1), "Routes");
         s.via = Some(Via::Direct);
         assert_eq!(transport_label(&s), "via LAN");
+    }
+
+    #[test]
+    fn a_live_relay_does_not_replace_the_saved_direct_address() {
+        let mut s = state("http://192.168.1.20:13774");
+        s.direct_url = Some("http://10.0.0.5:3773".into());
+        s.relay_listed = true;
+        s.relay_url = Some("https://relay.example/env".into());
+        s.url = s.relay_url.clone().expect("relay url");
+        s.phase = Phase::Connected;
+        s.via = Some(Via::Relay);
+
+        let rows = routes_with_prefs(&s, &crate::environment_prefs::Prefs::default());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "direct");
+        assert_eq!(rows[0].address, "http://10.0.0.5:3773");
+        assert_eq!(rows[0].label, "LAN");
+        assert!(!rows[0].in_use);
+        assert_eq!(rows[1].id, "relay");
+        assert!(rows[1].in_use);
+    }
+
+    #[test]
+    fn a_rejected_direct_route_remains_visible_without_its_credential() {
+        let mut s = state("http://192.168.1.20:13774");
+        s.direct_url = Some("http://192.168.1.20:13774".into());
+        s.saved = false;
+        s.phase = Phase::Error;
+        s.note_route_failure(
+            "direct",
+            &Failure::new(Reason::Authentication, "the saved pairing was rejected"),
+        );
+
+        let rows = routes_with_prefs(&s, &crate::environment_prefs::Prefs::default());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "direct");
+        assert!(rows[0].refused);
+    }
+
+    #[test]
+    fn refusal_belongs_only_to_the_route_that_failed_sign_in() {
+        let mut s = state("http://192.168.1.20:13774");
+        s.relay_listed = true;
+        s.relay_url = Some("https://relay.example/env".into());
+        s.refused_route_ids.insert("direct".into());
+        let rows = routes_with_prefs(&s, &crate::environment_prefs::Prefs::default());
+        assert!(
+            rows.iter()
+                .find(|row| row.id == "direct")
+                .expect("direct")
+                .refused
+        );
+        assert!(
+            !rows
+                .iter()
+                .find(|row| row.id == "relay")
+                .expect("relay")
+                .refused
+        );
+
+        s.refused_route_ids.clear();
+        s.refused_route_ids.insert("relay".into());
+        let rows = routes_with_prefs(&s, &crate::environment_prefs::Prefs::default());
+        assert!(
+            !rows
+                .iter()
+                .find(|row| row.id == "direct")
+                .expect("direct")
+                .refused
+        );
+        assert!(
+            rows.iter()
+                .find(|row| row.id == "relay")
+                .expect("relay")
+                .refused
+        );
+    }
+
+    #[test]
+    fn offline_is_not_an_authentication_refusal() {
+        let mut s = state("http://192.168.1.20:13774");
+        s.phase = Phase::Offline;
+        s.failure = Some(Failure::new(Reason::Network, "offline"));
+        let rows = routes_with_prefs(&s, &crate::environment_prefs::Prefs::default());
+        assert!(rows.iter().all(|row| !row.refused));
     }
 
     #[test]
