@@ -221,6 +221,16 @@ impl ProjectEntry {
         self.member_ids.iter().any(|id| id == project_id)
     }
 
+    pub fn root_for(&self, project_id: &str) -> Option<&str> {
+        if self.id == project_id {
+            return Some(&self.root);
+        }
+        self.members
+            .iter()
+            .find(|member| member.id == project_id)
+            .map(|member| member.root.as_str())
+    }
+
     /// The project picking the row selects: the active one when it belongs to the group, as the
     /// web's `targetProject`, else the representative.
     pub fn target<'a>(&'a self, active_id: Option<&'a str>) -> &'a str {

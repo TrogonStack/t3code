@@ -3927,12 +3927,12 @@ impl MainView {
             .projects
             .iter()
             .find(|entry| entry.contains(&scope.project_id))?;
-        if entry.root.is_empty() {
-            return None;
-        }
+        let root = entry
+            .root_for(&scope.project_id)
+            .filter(|root| !root.is_empty())?;
         Some(Target {
             thread_id: linked.thread_id.clone(),
-            project_root: entry.root.clone(),
+            project_root: root.to_owned(),
             worktree_path: scope.worktree_path.clone(),
             terminal_id: terminal::DEFAULT_TERMINAL_ID.into(),
         })
@@ -4349,7 +4349,7 @@ impl MainView {
                 "This linked thread's project is not available.",
             );
         };
-        if entry.root.is_empty() {
+        if entry.root_for(&scope.project_id).is_none_or(str::is_empty) {
             return ProjectActionOffer::OutOfScope(
                 "This linked thread has no folder to run the action in.",
             );
@@ -4397,23 +4397,10 @@ impl MainView {
             let Some((environment, scope)) = self.linked_action_context(&linked) else {
                 return false;
             };
-            let Some(entry) = environment
-                .projects
-                .iter()
-                .find(|entry| entry.contains(&scope.project_id))
-            else {
+            let Some(base) = self.linked_terminal_target(&linked) else {
                 return false;
             };
-            if entry.root.is_empty() {
-                return false;
-            }
             let project_id = scope.project_id.clone();
-            let base = Target {
-                thread_id: linked.thread_id.clone(),
-                project_root: entry.root.clone(),
-                worktree_path: scope.worktree_path.clone(),
-                terminal_id: terminal::DEFAULT_TERMINAL_ID.into(),
-            };
             let project_scripts = environment
                 .project_scripts
                 .get(&project_id)
@@ -6472,6 +6459,8 @@ impl MainView {
             |environment| environment.label.clone(),
         );
         let title = self.linked_thread_title(linked);
+        let environment_id = linked.environment.clone();
+        let thread_id = linked.thread_id.clone();
         let border = cx.theme().border;
         let muted = cx.theme().muted_foreground;
         let hover = cx.theme().list_hover;
@@ -6500,7 +6489,27 @@ impl MainView {
                     })),
             )
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-            .child(div().text_xs().text_color(muted).child(label));
+            .child(div().text_xs().text_color(muted).child(label))
+            .child(div().flex_1())
+            .child(
+                header_icon_button(
+                    "linked-panel-open-in-main",
+                    Icons::ExternalLink,
+                    "Open in main view".into(),
+                    true,
+                    cx,
+                )
+                .debug_selector(|| "linked-panel-open-in-main".to_owned())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_thread_target_with_intent(
+                        &environment_id,
+                        &thread_id,
+                        crate::settings::SideThreadOpenIntent::Main,
+                        window,
+                        cx,
+                    );
+                })),
+            );
         v_flex()
             .size_full()
             .child(header)
@@ -10368,6 +10377,7 @@ mod tests {
             true,
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
+        open_linked_threads_in_main(&view, cx);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.open_thread_target(environment, "first", window, cx)
@@ -10580,6 +10590,7 @@ mod tests {
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
         drain(&linked);
+        open_linked_threads_in_main(&view, cx);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.open_thread_target("linked-preview", "first", window, cx);
@@ -12263,9 +12274,19 @@ mod tests {
         drain(&calls);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
+                let project = &mut this.environments[0].projects[0];
+                project.members.push(crate::projects::Member {
+                    id: project.id.clone(),
+                    root: "/work/linked-member".to_owned(),
+                    ..Default::default()
+                });
+                project.id = "representative".to_owned();
+                project.member_ids.push(project.id.clone());
                 this.open_thread_target("linked-actions-success", "thread-1", window, cx);
             });
         });
+        draw(cx);
+        click(cx, "linked-panel-open-in-main");
         drain(&calls);
         draw(cx);
         assert!(cx.debug_bounds("project-action-run").is_some());
@@ -12279,7 +12300,7 @@ mod tests {
             action,
             Action::AttachTerminals(targets)
                 if targets.iter().any(|target| target.thread_id == "thread-1"
-                    && target.project_root == "/work/app")
+                    && target.project_root == "/work/linked-member")
         )));
         assert!(taken(&calls).iter().all(|action| !matches!(
             action,
@@ -12360,6 +12381,7 @@ mod tests {
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
         drain(&calls);
+        open_linked_threads_in_main(&view, cx);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.open_thread_target("linked-actions-permission", "thread-1", window, cx);
@@ -12406,6 +12428,7 @@ mod tests {
             vec![build_action(true)],
             linked_action_permission(),
         );
+        open_linked_threads_in_main(&view, cx);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.open_thread_target("linked-actions-isolation", "thread-1", window, cx);
@@ -12492,6 +12515,7 @@ mod tests {
             linked_action_permission(),
         );
         drain(&calls);
+        open_linked_threads_in_main(&view, cx);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.open_thread_target("linked-actions-scope", "thread-1", window, cx);
@@ -12532,6 +12556,7 @@ mod tests {
             linked_action_permission(),
         );
         drain(&calls);
+        open_linked_threads_in_main(&view, cx);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.open_thread_target("linked-actions-failure", "thread-1", window, cx);
@@ -12604,6 +12629,7 @@ mod tests {
             linked_action_permission(),
         );
         drain(&calls);
+        open_linked_threads_in_main(&view, cx);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.open_thread_target("linked-actions-cancel", "thread-1", window, cx);
