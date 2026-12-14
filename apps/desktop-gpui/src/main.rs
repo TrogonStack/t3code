@@ -36,6 +36,7 @@ mod open_vsx_themes;
 mod pairing;
 mod permissions;
 mod preview;
+mod preview_stream;
 mod projects;
 mod providers;
 mod pull_request;

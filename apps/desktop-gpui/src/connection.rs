@@ -158,6 +158,12 @@ pub enum Action {
     },
     /// The thread whose transcript the window shows; `None` closes the subscription.
     SelectThread(Option<String>),
+    ViewBrowserPreview {
+        environment_id: String,
+        thread_id: String,
+        tab_id: String,
+        feed: crate::preview_stream::Feed,
+    },
     /// The directory whose version control status the details card shows; `None` stops watching.
     WatchVcs(Option<String>),
     /// The working-tree diff of `cwd`, for the right panel's Diff surface.
@@ -386,6 +392,7 @@ impl Action {
             Self::LoadBranch { .. } => "load the branch",
             Self::Fetch { .. } => "load the asset",
             Self::SelectThread(_) => "open the thread",
+            Self::ViewBrowserPreview { .. } => "view the browser preview",
             Self::WatchVcs(_) => "watch the version control status",
             Self::LoadDiff { .. } => "load the diff",
             Self::OpenInEditor { .. } => "open in the editor",
@@ -1022,6 +1029,7 @@ pub async fn run(
                 } else {
                     socket.await
                 };
+                PreviewWatches::publish(&environment.id, preview::Update::BrowserReset, status);
                 crate::server_maintenance::on_transport_loss(&environment.id, &failure);
                 // The requests died with the socket.
                 publish(
@@ -1683,6 +1691,7 @@ async fn serve(
             Err(_) => None,
         };
     let mut preview_watches = PreviewWatches::default();
+    let mut browser_viewers = tokio::task::JoinSet::new();
     let mut streamed_config = None;
     let mut keybindings_path: Option<String> = None;
     // Whatever was clicked while disconnected is stale by now, except which thread is open.
@@ -2071,6 +2080,18 @@ async fn serve(
                     }
                     Action::Fetch { token, relative_url } => {
                         fetcher.start(*token, relative_url, status);
+                        continue;
+                    }
+                    Action::ViewBrowserPreview { environment_id, thread_id, tab_id, feed } => {
+                        while browser_viewers.try_join_next().is_some() {}
+                        if environment_id == &environment.id
+                            && let Some(http) = &environment_http
+                        {
+                            browser_viewers.spawn(crate::preview_stream::view(
+                                http.base.clone(), http.auth.clone(), thread_id.clone(),
+                                tab_id.clone(), feed.clone(),
+                            ));
+                        }
                         continue;
                     }
                     Action::SelectThread(id) => {
