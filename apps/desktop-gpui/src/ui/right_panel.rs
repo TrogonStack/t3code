@@ -39,6 +39,10 @@ pub(super) enum Active {
     Diff,
     PullRequest(String),
     Preview(Source),
+    LinkedThread {
+        environment: String,
+        thread_id: String,
+    },
 }
 
 /// A `pull-request` tab, the web's `RightPanelSurface` with its reference.
@@ -498,6 +502,7 @@ impl MainView {
     pub(super) fn right_panel_available(&self) -> bool {
         self.preview_thread().is_some()
             && (self.panel_diff_available()
+                || matches!(self.active_surface(), Some(Active::LinkedThread { .. }))
                 || self
                     .current_previews()
                     .is_some_and(|previews| previews.tabs().next().is_some()))
@@ -592,6 +597,18 @@ impl MainView {
                 }) =>
             {
                 Some(Active::PullRequest(reference.clone()))
+            }
+            Some(Active::LinkedThread {
+                environment,
+                thread_id,
+            }) if self.panel_linked_thread.as_ref().is_some_and(|linked| {
+                linked.environment == *environment && linked.thread_id == *thread_id
+            }) =>
+            {
+                Some(Active::LinkedThread {
+                    environment: environment.clone(),
+                    thread_id: thread_id.clone(),
+                })
             }
             Some(Active::Preview(source))
                 if previews.is_some_and(|previews| previews.metadata(source).is_some()) =>
@@ -822,6 +839,31 @@ impl MainView {
                 )
             })
             .collect::<Vec<_>>();
+        let linked_tab = self.panel_linked_thread.as_ref().map(|linked| {
+            let selected = matches!(&active, Some(Active::LinkedThread { .. }));
+            let target = Active::LinkedThread {
+                environment: linked.environment.clone(),
+                thread_id: linked.thread_id.clone(),
+            };
+            tab(
+                "right-panel-tab-linked-thread".into(),
+                Icons::MessagesSquare,
+                self.linked_thread_title(linked),
+                selected,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.select_surface(target.clone(), cx)))
+            .child(
+                div()
+                    .id("right-panel-tab-linked-thread-close")
+                    .cursor_pointer()
+                    .child(Icon::new(IconName::Close).size(px(10.)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.close_panel_linked_thread();
+                        cx.notify();
+                    })),
+            )
+        });
         let strip = h_flex()
             .h(px(STRIP_HEIGHT))
             .flex_shrink_0()
@@ -837,7 +879,8 @@ impl MainView {
                     .gap_1()
                     .when(self.panel_diff_available(), |strip| strip.child(diff_tab))
                     .children(pull_request_tabs)
-                    .children(preview_tabs),
+                    .children(preview_tabs)
+                    .children(linked_tab),
             )
             .child(div().flex_1())
             .when(active == Some(Active::Diff), |strip| {
@@ -873,6 +916,7 @@ impl MainView {
                 .p_4()
                 .size_full()
                 .into_any_element(),
+            Some(Active::LinkedThread { .. }) => self.linked_panel_content(cx),
             None => div().into_any_element(),
         };
         v_flex()

@@ -1497,6 +1497,7 @@ mod tests {
                 entry("only-b", false, None),
             ],
             thread_titles: Default::default(),
+            notification_activities: Vec::new(),
         };
         let data = scope_data(
             "env-1",
@@ -1537,6 +1538,7 @@ mod tests {
             machine: MachineKind::Laptop,
             projects: Vec::new(),
             thread_titles: Default::default(),
+            notification_activities: Vec::new(),
         };
         let permissions = HashMap::from([
             (

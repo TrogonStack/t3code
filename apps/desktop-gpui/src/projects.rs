@@ -97,6 +97,8 @@ pub struct EnvironmentProjects {
     pub projects: Vec<ProjectEntry>,
     /// Active thread titles by id from the environment's shell, when its stream is up.
     pub thread_titles: ThreadTitles,
+    /// The environment's notification selector output, when its shell stream is up.
+    pub notification_activities: Vec<crate::thread_notifications::ThreadNotificationActivity>,
 }
 
 /// One picker row: a `ProjectGroup` of the web, seen from the attached environment.
@@ -1277,6 +1279,7 @@ mod tests {
                 [],
             ),
             thread_titles: Default::default(),
+            notification_activities: Vec::new(),
         };
         let others = [
             other("devbox1", MachineKind::Linux, "host/o/atlas"),

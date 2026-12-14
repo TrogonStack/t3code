@@ -349,6 +349,9 @@ pub struct MainView {
     /// environment's selection or route.
     linked_thread: Option<LinkedThread>,
     linked_transcript_list: ListState,
+    /// A linked environment's thread open in the selected thread's right panel.
+    panel_linked_thread: Option<LinkedThread>,
+    panel_linked_transcript_list: ListState,
     minimap_items: Vec<minimap::Item>,
     /// The hovered tick and its card text, parsed once when the hover lands on it.
     minimap_hover: Option<(usize, minimap::Preview)>,
@@ -441,6 +444,9 @@ pub struct MainView {
     in_app_notifications: bool,
     notification_platform: SharedThreadNotificationPlatform,
     notification_coordinator: ThreadNotificationCoordinator,
+    /// The latest linked-environment shell activity, observed once read permission is known.
+    linked_notification_activities:
+        HashMap<String, Vec<thread_notifications::ThreadNotificationActivity>>,
     notification_wake_at_ms: Option<i64>,
     notification_wake_generation: u64,
     notification_delivery_generation: Arc<AtomicU64>,
@@ -780,6 +786,8 @@ impl MainView {
             transcript_list: ListState::new(0, ListAlignment::Top, px(600.)),
             linked_thread: None,
             linked_transcript_list: ListState::new(0, ListAlignment::Top, px(600.)),
+            panel_linked_thread: None,
+            panel_linked_transcript_list: ListState::new(0, ListAlignment::Top, px(600.)),
             minimap_items: Vec::new(),
             minimap_hover: None,
             runtime_mode: None,
@@ -843,6 +851,7 @@ impl MainView {
             in_app_notifications: notification_settings.in_app,
             notification_platform,
             notification_coordinator: ThreadNotificationCoordinator::new(notification_settings),
+            linked_notification_activities: HashMap::new(),
             notification_wake_at_ms: None,
             notification_wake_generation: 0,
             notification_delivery_generation: Arc::default(),
@@ -1053,23 +1062,82 @@ impl MainView {
             )),
             _ => None,
         };
-        let Some((environment_id, activities)) = connected else {
+        if let Some((environment_id, activities)) = connected {
+            let output =
+                self.notification_coordinator
+                    .observe(&environment_id, &activities, unix_now_ms());
+            self.apply_notification_output(output, cx);
+        } else if let Some(environment_id) = self.primary_environment_id.clone() {
+            self.notification_coordinator
+                .disconnect_environment(&environment_id);
+            self.clear_notifications_for_environment(&environment_id, cx);
+            self.schedule_notification_wake(None, cx);
+        } else {
             self.invalidate_notification_delivery();
             self.notification_coordinator.disconnect();
             self.clear_pending_notifications(cx);
             self.schedule_notification_wake(None, cx);
-            return;
-        };
+        }
+        let eligible: HashSet<String> = self
+            .notification_pending
+            .values()
+            .map(|notification| notification.environment_id.clone())
+            .filter(|environment| self.notification_environment_eligible(environment))
+            .collect();
         let pending = self.notification_pending.len();
         self.notification_pending
-            .retain(|_, notification| notification.environment_id == environment_id);
+            .retain(|_, notification| eligible.contains(&notification.environment_id));
         if self.notification_pending.len() != pending {
             self.sync_notification_badge(cx);
         }
-        let output =
-            self.notification_coordinator
-                .observe(&environment_id, &activities, unix_now_ms());
+    }
+
+    fn linked_environment_notification_eligible(&self, environment: &str) -> bool {
+        self.environments
+            .iter()
+            .any(|candidate| candidate.id == environment && candidate.connected)
+            && self
+                .session_permissions
+                .get(environment)
+                .is_some_and(|state| state.grants(ScopeRequirement::OrchestrationRead))
+    }
+
+    fn notification_environment_eligible(&self, environment: &str) -> bool {
+        if self.primary_environment_id.as_deref() == Some(environment) {
+            return matches!(
+                &self.status,
+                Status::Connected { environment_id, shell: Some(_), .. }
+                    if environment_id == environment
+            );
+        }
+        self.linked_environment_notification_eligible(environment)
+    }
+
+    fn sync_linked_notifications(&mut self, environment: &str, cx: &mut Context<Self>) {
+        if !self.linked_environment_notification_eligible(environment) {
+            return;
+        }
+        let Some(activities) = self
+            .linked_notification_activities
+            .get(environment)
+            .cloned()
+        else {
+            return;
+        };
+        let output = self
+            .notification_coordinator
+            .observe(environment, &activities, unix_now_ms());
         self.apply_notification_output(output, cx);
+    }
+
+    fn clear_notifications_for_environment(&mut self, environment: &str, cx: &mut Context<Self>) {
+        self.invalidate_notification_delivery();
+        let pending = self.notification_pending.len();
+        self.notification_pending
+            .retain(|_, notification| notification.environment_id != environment);
+        if self.notification_pending.len() != pending {
+            self.sync_notification_badge(cx);
+        }
     }
 
     fn notification_app_active(&self, cx: &mut Context<Self>) -> bool {
@@ -1091,13 +1159,17 @@ impl MainView {
             let app_active = self.notification_app_active(cx);
             let sound_supported = settings.mode.has_notification_sound()
                 && self.notification_platform.sound_supported();
+            let (active_environment, active_thread) = self.active_notification_thread();
+            let active_environment = active_environment.map(str::to_owned);
+            let active_thread = active_thread.map(str::to_owned);
             let mut played_sounds = HashSet::new();
             for event in &output.events {
-                for delivery in thread_notifications::plan_delivery(
+                for delivery in thread_notifications::plan_delivery_for_environment(
                     event,
                     settings,
                     app_active,
-                    self.selected_thread.as_deref(),
+                    active_environment.as_deref(),
+                    active_thread.as_deref(),
                     false,
                     NotificationPermission::NotDetermined,
                     sound_supported,
@@ -1111,21 +1183,53 @@ impl MainView {
                 }
             }
             if !app_active && settings.mode.has_desktop_notifications() {
-                self.schedule_notification_permission(output.events, settings, cx);
+                let mut by_environment: Vec<(
+                    String,
+                    Vec<thread_notifications::ObservedNotification>,
+                )> = Vec::new();
+                for event in output.events {
+                    match by_environment
+                        .iter_mut()
+                        .find(|(environment, _)| *environment == event.environment_id)
+                    {
+                        Some((_, events)) => events.push(event),
+                        None => by_environment.push((event.environment_id.clone(), vec![event])),
+                    }
+                }
+                for (environment_id, events) in by_environment {
+                    self.schedule_notification_permission(environment_id, events, settings, cx);
+                }
             }
         }
         self.schedule_notification_wake(output.wake_at_ms, cx);
     }
 
+    fn active_notification_thread(&self) -> (Option<&str>, Option<&str>) {
+        if let Some(linked) = &self.linked_thread {
+            return (
+                Some(linked.environment.as_str()),
+                Some(linked.thread_id.as_str()),
+            );
+        }
+        match &self.status {
+            Status::Connected { environment_id, .. } => (
+                Some(environment_id.as_str()),
+                self.selected_thread.as_deref(),
+            ),
+            _ => (None, None),
+        }
+    }
+
     fn schedule_notification_permission(
         &mut self,
+        environment_id: String,
         events: Vec<thread_notifications::ObservedNotification>,
         settings: NotificationSettingsSnapshot,
         cx: &mut Context<Self>,
     ) {
-        let Some(environment_id) = self.notification_environment_id().map(str::to_owned) else {
+        if !self.notification_environment_eligible(&environment_id) {
             return;
-        };
+        }
         let fence = NotificationDeliveryFence {
             generation: self
                 .notification_delivery_generation
@@ -1157,13 +1261,6 @@ impl MainView {
             .detach();
     }
 
-    fn notification_environment_id(&self) -> Option<&str> {
-        match &self.status {
-            Status::Connected { environment_id, .. } => Some(environment_id),
-            _ => None,
-        }
-    }
-
     fn notification_fence_is_current(
         &self,
         fence: &NotificationDeliveryFence,
@@ -1172,7 +1269,7 @@ impl MainView {
         self.notification_delivery_generation
             .load(Ordering::Relaxed)
             == fence.generation
-            && self.notification_environment_id() == Some(fence.environment_id.as_str())
+            && self.notification_environment_eligible(&fence.environment_id)
             && NotificationSettingsSnapshot {
                 mode: self.notification_mode,
                 in_app: self.in_app_notifications,
@@ -1203,12 +1300,16 @@ impl MainView {
         if permission != NotificationPermission::Granted {
             return;
         }
+        let (active_environment, active_thread) = self.active_notification_thread();
+        let active_environment = active_environment.map(str::to_owned);
+        let active_thread = active_thread.map(str::to_owned);
         for event in &events {
-            for delivery in thread_notifications::plan_delivery(
+            for delivery in thread_notifications::plan_delivery_for_environment(
                 event,
                 fence.settings,
                 false,
-                self.selected_thread.as_deref(),
+                active_environment.as_deref(),
+                active_thread.as_deref(),
                 true,
                 permission,
                 false,
@@ -1332,7 +1433,13 @@ impl MainView {
                     .update(cx, |_, window, cx| {
                         window.activate_window();
                         view.update(cx, |this, cx| {
-                            this.open_thread_target(&environment, &thread_id, window, cx)
+                            this.open_thread_target_with_intent(
+                                &environment,
+                                &thread_id,
+                                crate::settings::SideThreadOpenIntent::Main,
+                                window,
+                                cx,
+                            )
                         });
                     })
                     .ok();
@@ -1770,6 +1877,23 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_thread_target_with_intent(
+            environment,
+            thread_id,
+            crate::settings::SideThreadOpenIntent::Primary,
+            window,
+            cx,
+        );
+    }
+
+    fn open_thread_target_with_intent(
+        &mut self,
+        environment: &str,
+        thread_id: &str,
+        intent: crate::settings::SideThreadOpenIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if environment == "primary" {
             self.settings
                 .update(cx, |settings, cx| settings.close(window, cx));
@@ -1795,7 +1919,22 @@ impl MainView {
         {
             return;
         }
-        if self.open_linked_thread(environment, thread_id, window, cx) {
+        let preference = self.settings.read(cx).side_thread_open_target();
+        let target = crate::settings::resolve_side_thread_open_target(
+            preference,
+            intent,
+            self.side_panel_available(),
+        );
+        let opened = match target {
+            crate::settings::SideThreadOpenTarget::Panel => {
+                self.open_linked_thread_in_panel(environment, thread_id, window, cx)
+                    || self.open_linked_thread(environment, thread_id, window, cx)
+            }
+            crate::settings::SideThreadOpenTarget::Main => {
+                self.open_linked_thread(environment, thread_id, window, cx)
+            }
+        };
+        if opened {
             return;
         }
         // The followed connection can be gone while its environment is still reachable in a
@@ -1811,6 +1950,14 @@ impl MainView {
             return;
         };
         cx.open_url(url.as_str());
+    }
+
+    fn side_panel_available(&self) -> bool {
+        !self.pull_requests_open
+            && self.linked_thread.is_none()
+            && self.selected_thread.is_some()
+            && self.shell().is_some()
+            && self.preview_thread().is_some()
     }
 
     /// Shows a linked environment's thread in the native window. Returns false when that
@@ -1829,6 +1976,7 @@ impl MainView {
                 .update(cx, |settings, cx| settings.close(window, cx));
             return true;
         }
+        self.close_panel_linked_thread();
         let Some(sender) = crate::environments::sender(environment) else {
             return false;
         };
@@ -1862,6 +2010,71 @@ impl MainView {
         true
     }
 
+    /// Opens a linked environment's thread in the selected thread's right panel. Returns false
+    /// when there is no panel to host it or the environment has no live action channel.
+    fn open_linked_thread_in_panel(
+        &mut self,
+        environment: &str,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.side_panel_available() {
+            return false;
+        }
+        if self.panel_linked_thread.as_ref().is_some_and(|linked| {
+            linked.environment == environment && linked.thread_id == thread_id
+        }) {
+            self.settings
+                .update(cx, |settings, cx| settings.close(window, cx));
+            if let Some(key) = self.preview_thread() {
+                self.right_panel_open.insert(key.clone());
+                self.right_panel_active.insert(
+                    key,
+                    right_panel::Active::LinkedThread {
+                        environment: environment.to_owned(),
+                        thread_id: thread_id.to_owned(),
+                    },
+                );
+            }
+            cx.notify();
+            return true;
+        }
+        let Some(sender) = crate::environments::sender(environment) else {
+            return false;
+        };
+        self.close_panel_linked_thread();
+        if sender
+            .try_send(Action::SelectThread(Some(thread_id.to_owned())))
+            .is_err()
+        {
+            return false;
+        }
+        self.settings
+            .update(cx, |settings, cx| settings.close(window, cx));
+        self.pull_requests_open = false;
+        self.panel_linked_thread = Some(LinkedThread {
+            environment: environment.to_owned(),
+            thread_id: thread_id.to_owned(),
+            transcript: None,
+        });
+        self.panel_linked_transcript_list.reset(0);
+        self.panel_linked_transcript_list
+            .set_follow_mode(FollowMode::Tail);
+        if let Some(key) = self.preview_thread() {
+            self.right_panel_open.insert(key.clone());
+            self.right_panel_active.insert(
+                key,
+                right_panel::Active::LinkedThread {
+                    environment: environment.to_owned(),
+                    thread_id: thread_id.to_owned(),
+                },
+            );
+        }
+        cx.notify();
+        true
+    }
+
     fn linked_thread_title(&self, linked: &LinkedThread) -> String {
         self.environments
             .iter()
@@ -1877,9 +2090,41 @@ impl MainView {
     fn close_linked_thread(&mut self) {
         if let Some(linked) = self.linked_thread.take() {
             self.html_source = None;
+            if self
+                .panel_linked_thread
+                .as_ref()
+                .is_some_and(|panel| panel.environment == linked.environment)
+            {
+                return;
+            }
             if let Some(sender) = crate::environments::sender(&linked.environment) {
                 let _ = sender.try_send(Action::SelectThread(None));
             }
+        }
+    }
+
+    /// Closes the right panel's linked thread and stops its subscription unless the main linked
+    /// view is using the same environment.
+    fn close_panel_linked_thread(&mut self) {
+        let Some(linked) = self.panel_linked_thread.take() else {
+            return;
+        };
+        self.right_panel_active.retain(|_, active| {
+            !matches!(
+                active,
+                right_panel::Active::LinkedThread { environment, thread_id }
+                    if *environment == linked.environment && *thread_id == linked.thread_id
+            )
+        });
+        if self
+            .linked_thread
+            .as_ref()
+            .is_some_and(|main| main.environment == linked.environment)
+        {
+            return;
+        }
+        if let Some(sender) = crate::environments::sender(&linked.environment) {
+            let _ = sender.try_send(Action::SelectThread(None));
         }
     }
 
@@ -1952,17 +2197,35 @@ impl MainView {
                 self.update_previews(&environment_id, crate::preview::Update::BrowserReset, cx);
                 self.update_previews(&environment_id, crate::preview::Update::DeviceReset, cx);
             }
-            if !state.grants(ScopeRequirement::OrchestrationRead) {
-                self.clear_html_source_on(&environment_id);
+            let has_read = state.grants(ScopeRequirement::OrchestrationRead);
+            let linked = self.primary_environment_id.as_deref() != Some(environment_id.as_str());
+            if linked {
+                if has_read {
+                    self.sync_linked_notifications(&environment_id, cx);
+                } else {
+                    self.notification_coordinator
+                        .disconnect_environment(&environment_id);
+                    self.clear_notifications_for_environment(&environment_id, cx);
+                }
             }
-            if !state.grants(ScopeRequirement::OrchestrationRead)
-                && self
+            if !has_read {
+                self.clear_html_source_on(&environment_id);
+                if self
                     .linked_thread
                     .as_ref()
                     .is_some_and(|linked| linked.environment == environment_id)
-            {
-                self.close_linked_thread();
-                cx.notify();
+                {
+                    self.close_linked_thread();
+                    cx.notify();
+                }
+                if self
+                    .panel_linked_thread
+                    .as_ref()
+                    .is_some_and(|linked| linked.environment == environment_id)
+                {
+                    self.close_panel_linked_thread();
+                    cx.notify();
+                }
             }
             crate::server_maintenance::set_maintain(
                 &environment_id,
@@ -2055,31 +2318,53 @@ impl MainView {
             return;
         }
         if let Status::Environment(other) = status {
+            let environment_id = other.id.clone();
             if !other.connected {
                 crate::favicon::reset(Some(&other.id), cx);
-                self.session_permissions.remove(&other.id);
-                self.session_permission_generations.remove(&other.id);
                 self.issue_capabilities.insert(other.id.clone(), false);
                 if self.issues_open {
                     self.refresh_issues_access(cx);
                 }
+                self.linked_notification_activities.remove(&environment_id);
+                self.notification_coordinator
+                    .disconnect_environment(&environment_id);
+                self.clear_notifications_for_environment(&environment_id, cx);
+                self.session_permissions.remove(&environment_id);
+                self.session_permission_generations.remove(&environment_id);
                 if self
                     .linked_thread
                     .as_ref()
-                    .is_some_and(|linked| linked.environment == other.id)
+                    .is_some_and(|linked| linked.environment == environment_id)
                 {
                     self.close_linked_thread();
                 }
+                if self
+                    .panel_linked_thread
+                    .as_ref()
+                    .is_some_and(|linked| linked.environment == environment_id)
+                {
+                    self.close_panel_linked_thread();
+                }
                 self.settings.update(cx, |settings, cx| {
-                    settings.set_environment_connected(&other.id, false, cx);
-                    settings.set_environment_permission(&other.id, PermissionState::Unknown, cx);
-                    settings.archive_disconnected(&other.id, cx);
+                    settings.set_environment_connected(&environment_id, false, cx);
+                    settings.set_environment_permission(
+                        &environment_id,
+                        PermissionState::Unknown,
+                        cx,
+                    );
+                    settings.archive_disconnected(&environment_id, cx);
                 });
+            } else {
+                self.linked_notification_activities.insert(
+                    environment_id.clone(),
+                    other.notification_activities.clone(),
+                );
             }
             match self.environments.iter_mut().find(|e| e.id == other.id) {
                 Some(known) => *known = other,
                 None => self.environments.push(other),
             }
+            self.sync_linked_notifications(&environment_id, cx);
             self.refresh_welcome_access(cx);
             self.refresh_project_sources(cx);
             self.sync_labs(cx);
@@ -3220,17 +3505,32 @@ impl MainView {
         thread_id: &str,
         result: Result<Vec<Entry>, String>,
     ) {
-        let Some(linked) = self.linked_thread.as_mut() else {
-            return;
-        };
-        if linked.environment != environment || linked.thread_id != thread_id {
-            return;
+        if let Some(linked) = self
+            .linked_thread
+            .as_mut()
+            .filter(|linked| linked.environment == environment && linked.thread_id == thread_id)
+        {
+            let previous = linked.transcript.replace(result.clone());
+            let Some(current) = linked.transcript.as_ref() else {
+                return;
+            };
+            reconcile_transcript(&mut self.linked_transcript_list, previous.as_ref(), current);
         }
-        let previous = linked.transcript.replace(result);
-        let Some(current) = linked.transcript.as_ref() else {
-            return;
-        };
-        reconcile_transcript(&mut self.linked_transcript_list, previous.as_ref(), current);
+        if let Some(linked) = self
+            .panel_linked_thread
+            .as_mut()
+            .filter(|linked| linked.environment == environment && linked.thread_id == thread_id)
+        {
+            let previous = linked.transcript.replace(result);
+            let Some(current) = linked.transcript.as_ref() else {
+                return;
+            };
+            reconcile_transcript(
+                &mut self.panel_linked_transcript_list,
+                previous.as_ref(),
+                current,
+            );
+        }
         self.reconcile_html_source();
     }
 
@@ -3252,6 +3552,7 @@ impl MainView {
         self.pull_requests_open = false;
         self.issues_open = false;
         self.close_linked_thread();
+        self.close_panel_linked_thread();
         // A thread the scope hides widens it to all projects, like the web's route reveal.
         let hidden = self
             .shell()
@@ -5819,6 +6120,107 @@ impl MainView {
             .child(header)
             .child(self.linked_transcript_view(cx))
             .into_any_element()
+    }
+
+    /// The right panel's linked thread. It is read-only and shares the owning environment's
+    /// connection with the main linked view.
+    fn linked_panel_content(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(linked) = self.panel_linked_thread.as_ref() else {
+            return div().into_any_element();
+        };
+        let environment = self
+            .environments
+            .iter()
+            .find(|candidate| candidate.id == linked.environment);
+        let label = environment.map_or_else(
+            || linked.environment.clone(),
+            |environment| environment.label.clone(),
+        );
+        let title = self.linked_thread_title(linked);
+        let border = cx.theme().border;
+        let muted = cx.theme().muted_foreground;
+        let hover = cx.theme().list_hover;
+        let header = h_flex()
+            .h(px(40.))
+            .px_3()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .id("linked-panel-thread-close")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .tooltip(tooltip("Close linked thread"))
+                    .child(Icon::new(Icons::X).size(px(14.)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_panel_linked_thread();
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+            .child(div().text_xs().text_color(muted).child(label));
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(self.linked_panel_transcript_view(cx))
+            .into_any_element()
+    }
+
+    fn linked_panel_transcript_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let note = |text: String| {
+            centered(cx)
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+                .into_any_element()
+        };
+        let Some(linked) = self.panel_linked_thread.as_ref() else {
+            return note("Loading...".to_owned());
+        };
+        match linked.transcript.as_ref() {
+            None => note("Loading...".to_owned()),
+            Some(Err(message)) => note(format!("Could not load this thread: {message}")),
+            Some(Ok(entries)) if entries.is_empty() => note("No messages yet".to_owned()),
+            Some(Ok(_)) => self.linked_panel_transcript_list_view(cx),
+        }
+    }
+
+    fn linked_panel_transcript_list_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(
+                list(
+                    self.panel_linked_transcript_list.clone(),
+                    cx.processor(|this, ix, _, cx| this.linked_panel_transcript_item(ix, cx)),
+                )
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
+    fn linked_panel_transcript_item(&self, ix: usize, cx: &App) -> AnyElement {
+        let Some(entries) = self
+            .panel_linked_thread
+            .as_ref()
+            .and_then(|linked| linked.transcript.as_ref())
+            .and_then(|result| result.as_ref().ok())
+        else {
+            return div().into_any_element();
+        };
+        let Some(entry) = entries.get(ix) else {
+            return div().into_any_element();
+        };
+        self.transcript_entry_row(entry, ix + 1 == entries.len(), false, cx)
     }
 
     fn linked_transcript_view(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -9872,6 +10274,7 @@ mod tests {
                             "thread-linked".to_owned(),
                             "Linked title".to_owned(),
                         )])),
+                        notification_activities: Vec::new(),
                     }),
                     cx,
                 );
@@ -9893,6 +10296,48 @@ mod tests {
                 );
             });
         });
+    }
+
+    fn open_linked_threads_in_main(view: &Entity<MainView>, cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.settings.update(cx, |settings, _| {
+                    settings.set_side_thread_open_target_for_test(
+                        crate::settings::SideThreadOpenTarget::Main,
+                    );
+                });
+            });
+        });
+    }
+
+    fn linked_snapshot_activity(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        environment: &str,
+        activities: Vec<thread_notifications::ThreadNotificationActivity>,
+    ) {
+        let status = linked_activity_snapshot(environment, activities);
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(status, cx);
+            });
+        });
+    }
+
+    fn linked_activity_snapshot(
+        environment: &str,
+        activities: Vec<thread_notifications::ThreadNotificationActivity>,
+    ) -> Status {
+        Status::Environment(EnvironmentProjects {
+            id: environment.to_owned(),
+            label: "Linked".to_owned(),
+            url: "https://linked.example.invalid".to_owned(),
+            connected: true,
+            machine: MachineKind::Laptop,
+            projects: Vec::new(),
+            thread_titles: Default::default(),
+            notification_activities: activities,
+        })
     }
 
     fn drain(receiver: &async_channel::Receiver<Action>) {
@@ -10274,6 +10719,7 @@ mod tests {
             ..ShellView::default()
         };
         let (view, primary, cx) = view(cx, connected(shell));
+        open_linked_threads_in_main(&view, cx);
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-target", Some(linked_sender));
         synthetic_linked(
@@ -10326,6 +10772,7 @@ mod tests {
             ..ShellView::default()
         };
         let (view, primary, cx) = view(cx, connected(shell));
+        open_linked_threads_in_main(&view, cx);
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-identity", Some(linked_sender));
         synthetic_linked(
@@ -10367,6 +10814,92 @@ mod tests {
         assert_eq!(linked_environment.as_deref(), Some("linked-identity"));
         assert!(cx.opened_url().is_none());
         crate::environments::set_sender_for_test("linked-identity", None);
+    }
+
+    #[gpui::test]
+    fn linked_thread_links_follow_the_chat_open_target(cx: &mut gpui::TestAppContext) {
+        let shell = ShellView {
+            project_entries: vec![entry("project", false)],
+            rows: vec![row("same")],
+            ..ShellView::default()
+        };
+        let (view, primary, cx) = view(cx, connected(shell));
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-panel", Some(linked_sender));
+        synthetic_linked(
+            &view,
+            cx,
+            "linked-panel",
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.selected_thread = Some("same".to_owned());
+            });
+        });
+        drain(&primary);
+        drain(&linked);
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-panel", "thread-linked", window, cx)
+            })
+        });
+        assert_eq!(
+            linked.try_recv().expect("linked thread selected"),
+            Action::SelectThread(Some("thread-linked".to_owned()))
+        );
+        let (panel, main, active) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            (
+                view.panel_linked_thread.clone(),
+                view.linked_thread.clone(),
+                view.active_surface(),
+            )
+        });
+        assert!(main.is_none());
+        let panel = panel.expect("linked thread in the side panel");
+        assert_eq!(panel.environment, "linked-panel");
+        assert_eq!(panel.thread_id, "thread-linked");
+        assert!(matches!(
+            active,
+            Some(right_panel::Active::LinkedThread { environment, thread_id })
+                if environment == "linked-panel" && thread_id == "thread-linked"
+        ));
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.settings.update(cx, |settings, _| {
+                    settings.set_side_thread_open_target_for_test(
+                        crate::settings::SideThreadOpenTarget::Main,
+                    );
+                });
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-panel", "thread-linked", window, cx)
+            })
+        });
+        assert_eq!(
+            linked.try_recv().expect("panel subscription released"),
+            Action::SelectThread(None)
+        );
+        assert_eq!(
+            linked.try_recv().expect("main linked thread selected"),
+            Action::SelectThread(Some("thread-linked".to_owned()))
+        );
+        let (panel, main) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            (view.panel_linked_thread.clone(), view.linked_thread.clone())
+        });
+        assert!(panel.is_none());
+        let main = main.expect("linked thread in the main view");
+        assert_eq!(main.environment, "linked-panel");
+        assert_eq!(main.thread_id, "thread-linked");
+        assert!(cx.opened_url().is_none());
+        crate::environments::set_sender_for_test("linked-panel", None);
     }
 
     #[gpui::test]
@@ -11220,6 +11753,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        open_linked_threads_in_main(&view, cx);
         grant_terminal(&view, cx, true);
         let (linked_sender, _linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-actions", Some(linked_sender));
@@ -11767,6 +12301,180 @@ mod tests {
             "{actions:?}"
         );
         assert_eq!(platform.badges(), [1, 0]);
+    }
+
+    #[gpui::test]
+    fn linked_notifications_keep_primary_and_linked_same_thread_ids_separate(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let platform =
+            std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
+        platform.set_permission_script([
+            Ok(NotificationPermission::Granted),
+            Ok(NotificationPermission::Granted),
+            Ok(NotificationPermission::Granted),
+            Ok(NotificationPermission::Granted),
+        ]);
+        let (view, _calls, cx) = notification_view(cx, platform.clone());
+        synthetic_linked(
+            &view,
+            cx,
+            "linked-activity",
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        let baseline = |view: &Entity<MainView>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |this, cx| {
+                    this.set_status(
+                        notification_status(
+                            "primary-real",
+                            vec![
+                                notification_activity("thread-1"),
+                                notification_activity("same"),
+                            ],
+                        ),
+                        cx,
+                    );
+                    this.set_status(
+                        linked_activity_snapshot(
+                            "linked-activity",
+                            vec![notification_activity("same")],
+                        ),
+                        cx,
+                    );
+                });
+            });
+            cx.run_until_parked();
+        };
+        baseline(&view, cx);
+        assert!(platform.deliveries().is_empty());
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    notification_status(
+                        "primary-real",
+                        vec![
+                            notification_activity("thread-1"),
+                            completed_activity("same"),
+                        ],
+                    ),
+                    cx,
+                );
+                this.set_status(
+                    linked_activity_snapshot("linked-activity", vec![completed_activity("same")]),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+
+        let deliveries = platform.deliveries();
+        let mut ids = deliveries
+            .iter()
+            .map(|notification| notification.id.as_str())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        assert_eq!(ids, ["linked-activity:same", "primary-real:same"]);
+        assert!(platform.badges().contains(&2));
+
+        baseline(&view, cx);
+        assert_eq!(
+            platform.deliveries().len(),
+            2,
+            "an unchanged snapshot is not announced twice"
+        );
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Permissions {
+                        environment_id: "linked-activity".to_owned(),
+                        generation: 1,
+                        state: PermissionState::denied(),
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            platform.badges().last(),
+            Some(&1),
+            "the linked notification leaves the badge when read permission is lost"
+        );
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    linked_activity_snapshot(
+                        "linked-activity",
+                        vec![thread_notifications::ThreadNotificationActivity {
+                            settled: true,
+                            completed_at_ms: Some(200),
+                            ..completed_activity("same")
+                        }],
+                    ),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(platform.deliveries().len(), 2);
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Permissions {
+                        environment_id: "linked-activity".to_owned(),
+                        generation: 1,
+                        state: PermissionState::granted(ScopeRequirement::OrchestrationRead),
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            platform.deliveries().len(),
+            2,
+            "activity observed while access was lost is not announced on re-grant"
+        );
+    }
+
+    #[gpui::test]
+    fn linked_environment_snapshots_feed_notifications(cx: &mut gpui::TestAppContext) {
+        let platform =
+            std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
+        let (view, _calls, cx) = notification_view(cx, platform.clone());
+        synthetic_linked(
+            &view,
+            cx,
+            "linked-snapshot",
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        linked_snapshot_activity(
+            &view,
+            cx,
+            "linked-snapshot",
+            vec![notification_activity("same")],
+        );
+        cx.run_until_parked();
+        assert!(platform.deliveries().is_empty());
+
+        linked_snapshot_activity(
+            &view,
+            cx,
+            "linked-snapshot",
+            vec![completed_activity("same")],
+        );
+        cx.run_until_parked();
+
+        let deliveries = platform.deliveries();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].id, "linked-snapshot:same");
     }
 
     #[test]
