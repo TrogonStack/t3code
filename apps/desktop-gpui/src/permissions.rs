@@ -34,6 +34,8 @@ pub enum ScopeRequirement {
     AccessRead,
     AccessWrite,
     RelayRead,
+    RelayWrite,
+    RelayConfigure,
 }
 
 impl ScopeRequirement {
@@ -49,6 +51,8 @@ impl ScopeRequirement {
             Self::AccessRead => "access:read",
             Self::AccessWrite => "access:write",
             Self::RelayRead => "relay:read",
+            Self::RelayWrite => "relay:write",
+            Self::RelayConfigure => "relay:configure",
         }
     }
 }

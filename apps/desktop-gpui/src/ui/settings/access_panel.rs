@@ -5,13 +5,14 @@ mod dialogs;
 mod rename;
 
 use super::access_devices_panel::{AccessDevicesPanel, ConfigFacts};
-use super::components::{group, note_row, row, section_with_action, switch};
+use super::components::{Toggle, group, note_row, row, section_with_action, switch};
 use super::connections_panel::{MACHINES, machine_icon};
 use super::devices_panel::widgets::{Variant, icon_button, menu_item, problem, xs_button};
 use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::scope_pickers::{Picker, PickerStyle, picker};
 use super::tokens::Tokens;
 use super::*;
+use crate::cloud::{self, CloudState};
 use crate::connection::{Action, ActionSender, Call};
 use crate::environment_prefs;
 use crate::environment_state;
@@ -88,11 +89,15 @@ struct AccessRequest {
 enum CloudLink {
     #[default]
     Idle,
-    Loading(AccessRequest),
+    Loading {
+        request: AccessRequest,
+        /// The last good state, which stays visible while a refresh is in flight.
+        previous: Option<CloudLinkFacts>,
+    },
     Loaded(Option<CloudLinkFacts>),
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CloudLinkFacts {
     linked: bool,
@@ -101,9 +106,15 @@ struct CloudLinkFacts {
     link_revoked: bool,
     tunnel_hostname: Option<String>,
     reachability: Option<CloudReachability>,
+    #[serde(default)]
+    publish_agent_activity: bool,
+    #[serde(default)]
+    hold_webhooks_while_offline: bool,
+    #[serde(default)]
+    linkable_here: Option<bool>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize)]
 struct CloudReachability {
     status: String,
 }
@@ -135,6 +146,13 @@ struct PendingAccessMutation {
     environment: String,
     generation: u64,
     mutation: AccessMutation,
+}
+
+#[derive(Clone)]
+struct PendingCloudPreferences {
+    token: u64,
+    environment: String,
+    generation: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,6 +226,8 @@ pub(super) struct AccessPanel {
     generation: u64,
     request: Option<AccessRequest>,
     cloud_link: CloudLink,
+    cloud: CloudState,
+    cloud_preferences_pending: Option<PendingCloudPreferences>,
     snapshot: Option<AccessSnapshot>,
     error: Option<String>,
     mutation_error: Option<String>,
@@ -251,6 +271,25 @@ impl AccessPanel {
                 cx.notify();
             }
         });
+        let mut cloud_changes = cloud::service().subscribe();
+        let cloud = cloud_changes.borrow_and_update().clone();
+        if !cfg!(test) {
+            cx.spawn(async move |this, cx| {
+                while cloud_changes.changed().await.is_ok() {
+                    let state = cloud_changes.borrow_and_update().clone();
+                    if this
+                        .update(cx, |panel, cx| {
+                            panel.cloud = state;
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         Self {
             actions,
             scope,
@@ -262,6 +301,8 @@ impl AccessPanel {
             generation: 0,
             request: None,
             cloud_link: CloudLink::Idle,
+            cloud,
+            cloud_preferences_pending: None,
             snapshot: None,
             error: None,
             mutation_error: None,
@@ -404,6 +445,27 @@ impl AccessPanel {
     }
 
     fn sync_cloud_link(&mut self, environment: Option<&Environment>) {
+        let eligible = environment.is_some_and(|environment| {
+            environment.connected
+                && environment
+                    .permission
+                    .grants(crate::permissions::ScopeRequirement::RelayRead)
+        });
+        if !eligible {
+            self.cloud_link = CloudLink::Idle;
+            return;
+        }
+        if !matches!(self.cloud_link, CloudLink::Idle) {
+            return;
+        }
+        self.load_cloud_link(environment, None);
+    }
+
+    fn load_cloud_link(
+        &mut self,
+        environment: Option<&Environment>,
+        previous: Option<CloudLinkFacts>,
+    ) {
         let Some(environment) = environment.filter(|environment| {
             environment.connected
                 && environment
@@ -413,9 +475,6 @@ impl AccessPanel {
             self.cloud_link = CloudLink::Idle;
             return;
         };
-        if !matches!(self.cloud_link, CloudLink::Idle) {
-            return;
-        }
         let Some(sender) = self.sender_for(&environment.id) else {
             return;
         };
@@ -428,20 +487,38 @@ impl AccessPanel {
             })
             .is_ok()
         {
-            self.cloud_link = CloudLink::Loading(AccessRequest {
-                token,
-                environment: environment.id.clone(),
-                generation: self.generation,
-            });
+            self.cloud_link = CloudLink::Loading {
+                request: AccessRequest {
+                    token,
+                    environment: environment.id.clone(),
+                    generation: self.generation,
+                },
+                previous,
+            };
         }
     }
 
     fn cloud_link_facts(&self) -> Option<&CloudLinkFacts> {
-        if let CloudLink::Loaded(facts) = &self.cloud_link {
-            facts.as_ref()
-        } else {
-            None
+        match &self.cloud_link {
+            CloudLink::Loaded(facts) => facts.as_ref(),
+            CloudLink::Loading { previous, .. } => previous.as_ref(),
+            CloudLink::Idle => None,
         }
+    }
+
+    fn cloud_link_visible(&self) -> bool {
+        !matches!(self.cloud_link, CloudLink::Idle)
+    }
+
+    fn cloud_link_pending(&self) -> bool {
+        matches!(self.cloud_link, CloudLink::Loading { .. })
+    }
+
+    fn refresh_cloud_link(&mut self, cx: &mut Context<Self>) {
+        let previous = self.cloud_link_facts().cloned();
+        let environment = self.selected_environment(cx);
+        self.cloud_link = CloudLink::Idle;
+        self.load_cloud_link(environment.as_ref(), previous);
     }
 
     fn action_id(&self, environment: &Environment) -> String {
@@ -652,6 +729,7 @@ impl AccessPanel {
 
     fn clear_mutations(&mut self) {
         self.pending_mutations.clear();
+        self.cloud_preferences_pending = None;
         self.created.clear();
         self.create_dialog = None;
         self.reveal = None;
@@ -1236,7 +1314,64 @@ impl AccessPanel {
         event: crate::status::CallEvent,
         cx: &mut Context<Self>,
     ) {
-        if let CloudLink::Loading(request) = &self.cloud_link
+        if self
+            .cloud_preferences_pending
+            .as_ref()
+            .is_some_and(|pending| pending.token == token)
+        {
+            if matches!(event, crate::status::CallEvent::Progress(_)) {
+                return;
+            }
+            let pending = self.cloud_preferences_pending.take().expect("pending");
+            let current = self.active
+                && pending.generation == self.generation
+                && self.environment.as_deref() == Some(pending.environment.as_str())
+                && self.selected_environment(cx).is_some_and(|environment| {
+                    environment.id == pending.environment
+                        && environment.connected
+                        && environment
+                            .permission
+                            .grants(crate::permissions::ScopeRequirement::RelayWrite)
+                        && environment
+                            .permission
+                            .grants(crate::permissions::ScopeRequirement::RelayRead)
+                });
+            if !current {
+                cx.notify();
+                return;
+            }
+            match event {
+                crate::status::CallEvent::Done(value) => {
+                    match serde_json::from_value::<CloudLinkFacts>(value) {
+                        Ok(mut facts) => {
+                            if facts.linkable_here.is_none() {
+                                facts.linkable_here = self
+                                    .cloud_link_facts()
+                                    .and_then(|facts| facts.linkable_here);
+                            }
+                            self.cloud_link = CloudLink::Loaded(Some(facts));
+                        }
+                        Err(_) => {
+                            self.notice(
+                                "Could not update T3 Connect",
+                                Some("The environment's answer could not be read.".to_owned()),
+                                true,
+                                cx,
+                            );
+                            self.refresh_cloud_link(cx);
+                        }
+                    }
+                }
+                crate::status::CallEvent::Failed(message) => {
+                    self.notice("Could not update T3 Connect", Some(message), true, cx);
+                    self.refresh_cloud_link(cx);
+                }
+                crate::status::CallEvent::Progress(_) => {}
+            }
+            cx.notify();
+            return;
+        }
+        if let CloudLink::Loading { request, .. } = &self.cloud_link
             && request.token == token
         {
             if matches!(event, crate::status::CallEvent::Progress(_)) {
@@ -1580,6 +1715,12 @@ impl AccessPanel {
             rows.push(notice);
         }
         rows.extend(self.advertised_endpoint_rows(environment, cx));
+        if let Some(publish) = self.publish_activity_row(environment, window, cx) {
+            rows.push(publish);
+        }
+        if let Some(hold) = self.hold_webhooks_row(environment, window, cx) {
+            rows.push(hold);
+        }
         if let Some(approval) = self.approval_row(window, cx) {
             rows.push(approval);
         }
@@ -2074,6 +2215,324 @@ impl AccessPanel {
                 .id("settings-access-mcp-url")
                 .debug_selector(|| "settings-access-mcp-url".to_owned())
                 .child(row("MCP URL", description, None, copy, true, cx))
+                .into_any_element(),
+        )
+    }
+
+    fn can_manage_relay(environment: &Environment) -> bool {
+        environment.connected
+            && environment
+                .permission
+                .grants(crate::permissions::ScopeRequirement::RelayWrite)
+    }
+
+    fn can_configure_relay(environment: &Environment) -> bool {
+        environment.connected
+            && environment
+                .permission
+                .grants(crate::permissions::ScopeRequirement::RelayConfigure)
+    }
+
+    fn connect_denial(&self, cx: &App) -> Option<String> {
+        let facts = self.devices.read(cx).config_facts();
+        facts
+            .managed_policy
+            .as_ref()
+            .and_then(|policy| policy.connect_denial())
+    }
+
+    /// `cloudChangeReplacesLink`: the change needs relay:configure because it links or relinks.
+    fn cloud_change_replaces_link(&self, managed_tunnel: bool, publish: bool) -> bool {
+        let Some(facts) = self.cloud_link_facts() else {
+            return false;
+        };
+        (managed_tunnel || publish)
+            && (!facts.linked || facts.link_revoked || facts.tunnel_active() != managed_tunnel)
+    }
+
+    fn needs_relay_configuration(
+        &self,
+        environment: &Environment,
+        managed_tunnel: bool,
+        publish: bool,
+    ) -> bool {
+        !Self::can_configure_relay(environment)
+            && self.cloud_link_facts().is_some()
+            && self.cloud_change_replaces_link(managed_tunnel, publish)
+    }
+
+    fn start_cloud_preferences(
+        &mut self,
+        environment: &Environment,
+        payload: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        if !Self::can_manage_relay(environment)
+            || self.cloud_preferences_pending.is_some()
+            || self.connect_denial(cx).is_some()
+        {
+            return;
+        }
+        let Some(sender) = self.sender_for(&environment.id) else {
+            self.notice(
+                "Could not update T3 Connect",
+                Some("The environment's connection is unavailable.".to_owned()),
+                true,
+                cx,
+            );
+            return;
+        };
+        let token = settings_access::next_token();
+        if sender
+            .try_send(Action::Call {
+                token,
+                call: Call::CloudLinkPreferences,
+                payload,
+            })
+            .is_err()
+        {
+            self.notice(
+                "Could not update T3 Connect",
+                Some("The environment's connection is unavailable.".to_owned()),
+                true,
+                cx,
+            );
+            return;
+        }
+        self.cloud_preferences_pending = Some(PendingCloudPreferences {
+            token,
+            environment: environment.id.clone(),
+            generation: self.generation,
+        });
+        cx.notify();
+    }
+
+    fn toggle_publish_agent_activity(&mut self, cx: &mut Context<Self>) {
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        let Some(facts) = self.cloud_link_facts() else {
+            return;
+        };
+        if !Self::can_manage_relay(&environment)
+            || self.cloud_preferences_pending.is_some()
+            || self.cloud_link_pending()
+            || self.connect_denial(cx).is_some()
+        {
+            return;
+        }
+        let publish = !facts.publish_agent_activity;
+        let managed_tunnel = facts.tunnel_active();
+        if self.needs_relay_configuration(&environment, managed_tunnel, publish) {
+            return;
+        }
+        self.start_cloud_preferences(&environment, json!({ "publishAgentActivity": publish }), cx);
+    }
+
+    fn toggle_hold_webhooks(&mut self, cx: &mut Context<Self>) {
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        let Some(facts) = self.cloud_link_facts() else {
+            return;
+        };
+        if !facts.tunnel_active()
+            || !Self::can_manage_relay(&environment)
+            || self.cloud_preferences_pending.is_some()
+            || self.cloud_link_pending()
+            || self.connect_denial(cx).is_some()
+        {
+            return;
+        }
+        let hold = !facts.hold_webhooks_while_offline;
+        self.start_cloud_preferences(
+            &environment,
+            json!({
+                "publishAgentActivity": facts.publish_agent_activity,
+                "holdWebhooksWhileOffline": hold,
+            }),
+            cx,
+        );
+    }
+
+    fn cloud_switch_control(
+        &self,
+        id: &'static str,
+        checked: bool,
+        disabled: bool,
+        reason: Option<String>,
+        on_toggle: Toggle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .when(disabled, |control| control.opacity(0.55))
+            .when_some(reason, |control, reason| control.tooltip(tooltip(reason)))
+            .child(switch(
+                format!("{id}-toggle"),
+                checked,
+                on_toggle,
+                window,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn publish_activity_row(
+        &self,
+        environment: &Environment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.cloud_link_visible() {
+            return None;
+        }
+        let denial = self.connect_denial(cx);
+        let can_write = Self::can_manage_relay(environment);
+        let tunnel_active = self
+            .cloud_link_facts()
+            .is_some_and(CloudLinkFacts::tunnel_active);
+        let linkable_here = self
+            .cloud_link_facts()
+            .and_then(|facts| facts.linkable_here)
+            .unwrap_or(false);
+        let show_switch = denial.is_some() || (linkable_here && can_write) || tunnel_active;
+        let signed_out = !self.cloud.signed_in;
+        if signed_out && show_switch {
+            return None;
+        }
+        let publish = self
+            .cloud_link_facts()
+            .is_some_and(|facts| facts.publish_agent_activity);
+        let needs_configure = self.needs_relay_configuration(environment, tunnel_active, !publish);
+        let pending = self.cloud_preferences_pending.is_some() || self.cloud_link_pending();
+        let data_loaded = self.cloud_link_facts().is_some();
+        let disabled = denial.is_some() || !can_write || !data_loaded || pending || needs_configure;
+        let reason = denial.clone().or_else(|| {
+            if !can_write {
+                Some("Your session does not have permission to manage T3 Connect access.".to_owned())
+            } else if needs_configure {
+                Some(
+                    "This connection needs the relay configuration permission to configure T3 Connect."
+                        .to_owned(),
+                )
+            } else {
+                None
+            }
+        });
+        let view = cx.entity();
+        let control = if signed_out {
+            let enabled = denial.is_none() && !self.cloud.signing_in;
+            let button = xs_button(
+                "settings-access-publish-agent-activity-sign-in",
+                Variant::Outline,
+                enabled,
+                cx,
+            )
+            .debug_selector(|| "settings-access-publish-agent-activity-sign-in".to_owned())
+            .child(if self.cloud.signing_in {
+                "Waiting for browser"
+            } else {
+                "Sign in"
+            })
+            .when(enabled, |button| {
+                button.on_click(|_, _, _| cloud::spawn_sign_in())
+            });
+            if let Some(reason) = denial {
+                div()
+                    .id("settings-access-publish-agent-activity-managed")
+                    .opacity(0.55)
+                    .tooltip(tooltip(reason))
+                    .child(button)
+                    .into_any_element()
+            } else {
+                button.into_any_element()
+            }
+        } else {
+            let toggle: Toggle = Rc::new({
+                let view = view.clone();
+                move |_, cx| {
+                    view.update(cx, |this, cx| this.toggle_publish_agent_activity(cx));
+                }
+            });
+            self.cloud_switch_control(
+                "settings-access-publish-agent-activity-switch",
+                publish,
+                disabled,
+                reason,
+                toggle,
+                window,
+                cx,
+            )
+        };
+        Some(
+            div()
+                .id("settings-access-publish-agent-activity")
+                .debug_selector(|| "settings-access-publish-agent-activity".to_owned())
+                .child(row(
+                    "Publish agent activity",
+                    "Send activity to mobile notifications and Live Activities without T3 Connect.",
+                    None,
+                    control,
+                    true,
+                    cx,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    fn hold_webhooks_row(
+        &self,
+        environment: &Environment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.cloud.signed_in {
+            return None;
+        }
+        let facts = self.cloud_link_facts()?;
+        if !facts.tunnel_active() {
+            return None;
+        }
+        let denial = self.connect_denial(cx);
+        let can_write = Self::can_manage_relay(environment);
+        let pending = self.cloud_preferences_pending.is_some() || self.cloud_link_pending();
+        let disabled = denial.is_some() || !can_write || pending;
+        let reason = denial.clone().or_else(|| {
+            (!can_write).then(|| {
+                "Your session does not have permission to manage T3 Connect access.".to_owned()
+            })
+        });
+        let view = cx.entity();
+        let toggle: Toggle = Rc::new({
+            let view = view.clone();
+            move |_, cx| {
+                view.update(cx, |this, cx| this.toggle_hold_webhooks(cx));
+            }
+        });
+        let control = self.cloud_switch_control(
+            "settings-access-hold-webhooks-switch",
+            facts.hold_webhooks_while_offline,
+            disabled,
+            reason,
+            toggle,
+            window,
+            cx,
+        );
+        Some(
+            div()
+                .id("settings-access-hold-webhooks")
+                .debug_selector(|| "settings-access-hold-webhooks".to_owned())
+                .child(row(
+                    "Hold webhooks while offline",
+                    "Keep webhook requests for up to 24 hours while this environment is offline, then deliver them. Off: T3 Connect only forwards requests and stores nothing.",
+                    None,
+                    control,
+                    true,
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
@@ -4361,5 +4820,508 @@ mod tests {
                 .is_some()
         );
         assert!(cx.debug_bounds("settings-access-create-link").is_none());
+    }
+
+    fn permission_with(scopes: &[&str]) -> PermissionState {
+        PermissionState::Known(SessionGrants::from_permissions(
+            scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+        ))
+    }
+
+    fn set_cloud_signed_in(
+        panel: &Entity<AccessPanel>,
+        cx: &mut gpui::VisualTestContext,
+        signed_in: bool,
+    ) {
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.cloud.signed_in = signed_in;
+                panel.cloud.signing_in = false;
+                cx.notify();
+            });
+        });
+    }
+
+    fn load_cloud(
+        panel: &Entity<AccessPanel>,
+        cx: &mut gpui::VisualTestContext,
+        token: u64,
+        value: serde_json::Value,
+    ) {
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, crate::status::CallEvent::Done(value), cx);
+            });
+        });
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn publish_activity_and_hold_webhooks_write_preferences(cx: &mut gpui::TestAppContext) {
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, full_permission())]),
+        );
+        let (cloud_token, call, _) = next_rpc(&calls);
+        assert_eq!(call, Call::CloudLinkState);
+        let (token, _, _) = next_action(&calls);
+        prime_config(
+            &panel,
+            &calls,
+            cx,
+            token,
+            config_payload(false, true, true, false),
+        );
+        set_cloud_signed_in(&panel, cx, true);
+        load_cloud(
+            &panel,
+            cx,
+            cloud_token,
+            json!({
+                "linked": true,
+                "managedTunnelActive": true,
+                "publishAgentActivity": true,
+                "holdWebhooksWhileOffline": true,
+                "linkableHere": true,
+            }),
+        );
+        assert!(
+            cx.debug_bounds("settings-access-publish-agent-activity")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("settings-access-hold-webhooks").is_some());
+        assert_eq!(
+            cx.update(|_, cx| {
+                let panel = panel.read(cx);
+                let facts = panel.cloud_link_facts()?;
+                Some((
+                    facts.publish_agent_activity,
+                    facts.hold_webhooks_while_offline,
+                ))
+            }),
+            Some((true, true))
+        );
+
+        click(cx, "settings-access-publish-agent-activity-switch");
+        let (token, call, payload) = next_action(&calls);
+        assert_eq!(call, Call::CloudLinkPreferences);
+        assert_eq!(payload, json!({"publishAgentActivity": false}));
+        assert!(cx.update(|_, cx| panel.read(cx).cloud_preferences_pending.is_some()));
+        // The switch waits for the server instead of flipping optimistically.
+        assert_eq!(
+            cx.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .cloud_link_facts()
+                    .map(|facts| facts.publish_agent_activity)
+            }),
+            Some(true)
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    crate::status::CallEvent::Done(json!({
+                        "linked": true,
+                        "managedTunnelActive": true,
+                        "publishAgentActivity": false,
+                        "holdWebhooksWhileOffline": true,
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| {
+                let panel = panel.read(cx);
+                panel.cloud_link_facts().map(|facts| {
+                    (
+                        facts.publish_agent_activity,
+                        facts.hold_webhooks_while_offline,
+                    )
+                })
+            }),
+            Some((false, true))
+        );
+        assert!(cx.update(|_, cx| panel.read(cx).cloud_preferences_pending.is_none()));
+
+        click(cx, "settings-access-hold-webhooks-switch");
+        let (token, call, payload) = next_action(&calls);
+        assert_eq!(call, Call::CloudLinkPreferences);
+        assert_eq!(
+            payload,
+            json!({
+                "publishAgentActivity": false,
+                "holdWebhooksWhileOffline": false,
+            })
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    crate::status::CallEvent::Done(json!({
+                        "linked": true,
+                        "managedTunnelActive": true,
+                        "publishAgentActivity": false,
+                        "holdWebhooksWhileOffline": false,
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .cloud_link_facts()
+                    .map(|facts| facts.hold_webhooks_while_offline)
+            }),
+            Some(false)
+        );
+    }
+
+    #[gpui::test]
+    fn cloud_preference_failure_keeps_state_and_refreshes(cx: &mut gpui::TestAppContext) {
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, full_permission())]),
+        );
+        let (cloud_token, call, _) = next_rpc(&calls);
+        assert_eq!(call, Call::CloudLinkState);
+        let (token, _, _) = next_action(&calls);
+        prime_config(
+            &panel,
+            &calls,
+            cx,
+            token,
+            config_payload(false, true, true, false),
+        );
+        set_cloud_signed_in(&panel, cx, true);
+        load_cloud(
+            &panel,
+            cx,
+            cloud_token,
+            json!({
+                "linked": true,
+                "managedTunnelActive": true,
+                "publishAgentActivity": true,
+                "holdWebhooksWhileOffline": true,
+            }),
+        );
+        click(cx, "settings-access-publish-agent-activity-switch");
+        let (token, _, _) = next_action(&calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    crate::status::CallEvent::Failed("denied".to_owned()),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| panel.read(cx).cloud_preferences_pending.is_none()));
+        assert_eq!(
+            cx.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .cloud_link_facts()
+                    .map(|facts| facts.publish_agent_activity)
+            }),
+            Some(true)
+        );
+        let (refresh, call, _) = next_rpc(&calls);
+        assert_eq!(call, Call::CloudLinkState);
+        load_cloud(
+            &panel,
+            cx,
+            refresh,
+            json!({
+                "linked": true,
+                "managedTunnelActive": true,
+                "publishAgentActivity": true,
+                "holdWebhooksWhileOffline": true,
+            }),
+        );
+        assert_eq!(
+            cx.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .cloud_link_facts()
+                    .map(|facts| facts.publish_agent_activity)
+            }),
+            Some(true)
+        );
+    }
+
+    #[gpui::test]
+    fn cloud_preferences_write_uses_the_selected_environment_sender(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-cloud-preferences";
+        let (sender, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(sender));
+        let (panel, _scope, primary_calls, cx) = open_panel(
+            cx,
+            scope_data(vec![
+                environment("primary", true, full_permission()),
+                environment(linked, true, full_permission()),
+            ]),
+        );
+        let (primary_cloud, call, _) = next_rpc(&primary_calls);
+        assert_eq!(call, Call::CloudLinkState);
+        let _ = next_action(&primary_calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment(linked.to_owned(), cx)
+            });
+        });
+        let (linked_cloud, call, _) = next_rpc(&linked_calls);
+        assert_eq!(call, Call::CloudLinkState);
+        let (stream, call, _) = next_action(&linked_calls);
+        assert_eq!(call, Call::SubscribeAuthAccess);
+        prime_config(
+            &panel,
+            &linked_calls,
+            cx,
+            stream,
+            config_payload(false, true, true, false),
+        );
+        set_cloud_signed_in(&panel, cx, true);
+        load_cloud(
+            &panel,
+            cx,
+            linked_cloud,
+            json!({
+                "linked": true,
+                "managedTunnelActive": true,
+                "publishAgentActivity": true,
+            }),
+        );
+        load_cloud(
+            &panel,
+            cx,
+            primary_cloud,
+            json!({
+                "linked": true,
+                "managedTunnelActive": true,
+                "publishAgentActivity": true,
+            }),
+        );
+        click(cx, "settings-access-publish-agent-activity-switch");
+        let (_, call, payload) = next_action(&linked_calls);
+        assert_eq!(call, Call::CloudLinkPreferences);
+        assert_eq!(payload, json!({"publishAgentActivity": false}));
+        while let Ok(action) = primary_calls.try_recv() {
+            assert!(!matches!(
+                action,
+                Action::Call {
+                    call: Call::CloudLinkPreferences,
+                    ..
+                }
+            ));
+        }
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn cloud_preference_rows_follow_permission_managed_policy_and_signin(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let read_write = permission_with(&[
+            ScopeRequirement::AccessRead.as_str(),
+            ScopeRequirement::OrchestrationRead.as_str(),
+            ScopeRequirement::RelayRead.as_str(),
+            ScopeRequirement::RelayWrite.as_str(),
+        ]);
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, read_write)]),
+        );
+        let (cloud_token, call, _) = next_rpc(&calls);
+        assert_eq!(call, Call::CloudLinkState);
+        let (token, _, _) = next_action(&calls);
+        prime_config(
+            &panel,
+            &calls,
+            cx,
+            token,
+            config_payload(false, true, true, false),
+        );
+        set_cloud_signed_in(&panel, cx, true);
+        load_cloud(
+            &panel,
+            cx,
+            cloud_token,
+            json!({
+                "linked": false,
+                "managedTunnelActive": false,
+                "publishAgentActivity": false,
+            }),
+        );
+        // Without relay:configure, linking to publish needs the configure permission.
+        assert!(
+            cx.debug_bounds("settings-access-publish-agent-activity")
+                .is_some()
+        );
+        click(cx, "settings-access-publish-agent-activity-switch");
+        assert!(calls.try_recv().is_err());
+
+        let read_only = permission_with(&[
+            ScopeRequirement::AccessRead.as_str(),
+            ScopeRequirement::OrchestrationRead.as_str(),
+            ScopeRequirement::RelayRead.as_str(),
+        ]);
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, read_only)]),
+        );
+        let (cloud_token, call, _) = next_rpc(&calls);
+        assert_eq!(call, Call::CloudLinkState);
+        let (token, _, _) = next_action(&calls);
+        prime_config(
+            &panel,
+            &calls,
+            cx,
+            token,
+            config_payload(false, true, true, false),
+        );
+        set_cloud_signed_in(&panel, cx, true);
+        load_cloud(
+            &panel,
+            cx,
+            cloud_token,
+            json!({
+                "linked": true,
+                "managedTunnelActive": true,
+                "publishAgentActivity": true,
+                "holdWebhooksWhileOffline": true,
+            }),
+        );
+        assert!(
+            cx.debug_bounds("settings-access-publish-agent-activity")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("settings-access-hold-webhooks").is_some());
+        click(cx, "settings-access-publish-agent-activity-switch");
+        assert!(calls.try_recv().is_err());
+
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, full_permission())]),
+        );
+        let (cloud_token, call, _) = next_rpc(&calls);
+        assert_eq!(call, Call::CloudLinkState);
+        let (token, _, _) = next_action(&calls);
+        let mut config = config_payload(false, true, true, false);
+        config["managedPolicy"] = json!({
+            "organization": "Example Org",
+            "lockedSettings": [],
+            "limits": {"connect": false},
+        });
+        prime_config(&panel, &calls, cx, token, config);
+        set_cloud_signed_in(&panel, cx, true);
+        load_cloud(
+            &panel,
+            cx,
+            cloud_token,
+            json!({
+                "linked": true,
+                "managedTunnelActive": true,
+                "publishAgentActivity": true,
+                "holdWebhooksWhileOffline": true,
+            }),
+        );
+        assert!(
+            cx.debug_bounds("settings-access-publish-agent-activity")
+                .is_some()
+        );
+        click(cx, "settings-access-publish-agent-activity-switch");
+        assert!(calls.try_recv().is_err());
+
+        // Signed out, a host-managed environment hides both rows; a publish-only host keeps
+        // the publish row with a sign-in control.
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, full_permission())]),
+        );
+        let (cloud_token, call, _) = next_rpc(&calls);
+        assert_eq!(call, Call::CloudLinkState);
+        let (token, _, _) = next_action(&calls);
+        prime_config(
+            &panel,
+            &calls,
+            cx,
+            token,
+            config_payload(false, true, true, false),
+        );
+        set_cloud_signed_in(&panel, cx, false);
+        load_cloud(
+            &panel,
+            cx,
+            cloud_token,
+            json!({
+                "linked": true,
+                "managedTunnelActive": true,
+                "publishAgentActivity": true,
+            }),
+        );
+        assert!(
+            cx.debug_bounds("settings-access-publish-agent-activity")
+                .is_none()
+        );
+        assert!(cx.debug_bounds("settings-access-hold-webhooks").is_none());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                let environment = panel.selected_environment(cx);
+                panel.cloud_link = CloudLink::Idle;
+                panel.sync_cloud_link(environment.as_ref());
+            });
+        });
+        let (cloud_token, call, _) = next_rpc(&calls);
+        assert_eq!(call, Call::CloudLinkState);
+        load_cloud(
+            &panel,
+            cx,
+            cloud_token,
+            json!({
+                "linked": false,
+                "managedTunnelActive": false,
+                "publishAgentActivity": false,
+                "linkableHere": false,
+            }),
+        );
+        assert!(
+            cx.debug_bounds("settings-access-publish-agent-activity")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-access-publish-agent-activity-sign-in")
+                .is_some()
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                let environment = panel.selected_environment(cx);
+                panel.cloud_link = CloudLink::Idle;
+                panel.sync_cloud_link(environment.as_ref());
+            });
+        });
+        let (cloud_token, call, _) = next_rpc(&calls);
+        assert_eq!(call, Call::CloudLinkState);
+        load_cloud(
+            &panel,
+            cx,
+            cloud_token,
+            json!({
+                "linked": false,
+                "managedTunnelActive": false,
+                "publishAgentActivity": false,
+                "linkableHere": true,
+            }),
+        );
+        assert!(
+            cx.debug_bounds("settings-access-publish-agent-activity")
+                .is_none()
+        );
     }
 }

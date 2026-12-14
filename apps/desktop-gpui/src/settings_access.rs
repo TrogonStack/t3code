@@ -8,6 +8,7 @@ mod endpoints;
 pub use endpoints::*;
 
 use crate::permissions::{PermissionState, ScopeRequirement};
+use crate::settings::{SearchItem, Section};
 use crate::settings_labs::{Environment, ScopeData};
 use crate::usage::parse_timestamp;
 use serde::Deserialize;
@@ -31,6 +32,24 @@ pub fn next_token() -> u64 {
 }
 
 pub const PRIMARY_ENVIRONMENT: &str = "primary";
+
+/// The Sharing & access rows that have native controls (`settingsSearch.ts`).
+pub const ACCESS_ITEMS: &[SearchItem] = &[
+    SearchItem {
+        id: "hold-webhooks-while-offline",
+        title: "Hold webhooks while offline",
+        section: Section::Access,
+        terms: "webhook automations offline queue mailbox t3 connect",
+        desktop_only: false,
+    },
+    SearchItem {
+        id: "publish-agent-activity",
+        title: "Publish agent activity",
+        section: Section::Access,
+        terms: "mobile push notifications live activities cloud tunnel",
+        desktop_only: false,
+    },
+];
 
 /// `useAccessEnvironment`: the primary, a requested environment, and every enabled one.
 pub fn candidates(

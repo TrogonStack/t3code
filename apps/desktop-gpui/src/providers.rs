@@ -576,6 +576,12 @@ impl ManagedPolicy {
         self.limits.as_ref().and_then(|limits| limits.connect) == Some(false)
     }
 
+    /// `managedCapabilityDenial(policy, "connect")`: the row-level reason T3 Connect is managed.
+    pub fn connect_denial(&self) -> Option<String> {
+        self.connect_disabled()
+            .then(|| format!("{}'s policy does not allow T3 Connect.", self.organization))
+    }
+
     pub fn preview_tunnel_disabled(&self) -> bool {
         self.limits
             .as_ref()

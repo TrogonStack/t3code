@@ -119,6 +119,11 @@ pub const VOICE_ITEMS: &[SearchItem] = &[
         "speech voice stt advanced gpu cpu acceleration memory unload idle",
     ),
     item(
+        "speech-streaming",
+        "Streaming transcription",
+        "speech voice stt advanced native live preview batch after stopping slow lag",
+    ),
+    item(
         "microphone-test",
         "Test microphone",
         "test mic audio playback loopback record input level",
@@ -337,6 +342,8 @@ pub struct VoiceSettings {
     pub shortcut: String,
     pub words: Vec<Word>,
     pub silence_filtering: bool,
+    /// `speechStreaming`. The web voice session reads this when a recording starts.
+    pub speech_streaming: bool,
     pub remove_fillers: bool,
     pub custom_prompt: bool,
     pub instructions: String,
@@ -351,6 +358,7 @@ impl Default for VoiceSettings {
             shortcut: "auto".to_owned(),
             words: Vec::new(),
             silence_filtering: true,
+            speech_streaming: true,
             remove_fillers: true,
             custom_prompt: false,
             instructions: String::new(),
@@ -395,6 +403,7 @@ impl VoiceSettings {
                 .map(decode_words)
                 .unwrap_or_default(),
             silence_filtering: flag("speechSilenceFiltering", defaults.silence_filtering),
+            speech_streaming: flag("speechStreaming", defaults.speech_streaming),
             remove_fillers: flag("speechRemoveFillerWords", defaults.remove_fillers),
             custom_prompt: prompt
                 .and_then(|p| p.get("mode")?.as_str())
@@ -418,6 +427,7 @@ impl VoiceSettings {
             ("voiceShortcutMode", json!(self.shortcut)),
             ("speechCustomWords", encode_words(&self.words)),
             ("speechSilenceFiltering", json!(self.silence_filtering)),
+            ("speechStreaming", json!(self.speech_streaming)),
             ("speechRemoveFillerWords", json!(self.remove_fillers)),
             (
                 "speechPostProcessingPrompt",
@@ -555,6 +565,283 @@ impl Grants {
     }
 }
 
+/// Idle-unload choices (`SpeechModelUnloadTimeout`), in the web select's order.
+pub const UNLOAD_TIMEOUTS: &[(&str, &str)] = &[
+    ("never", "Never"),
+    ("immediately", "Immediately"),
+    ("min_2", "After 2 minutes"),
+    ("min_5", "After 5 minutes"),
+    ("min_10", "After 10 minutes"),
+    ("min_15", "After 15 minutes"),
+    ("hour_1", "After 1 hour"),
+];
+
+/// One catalog row (`EnvironmentSpeechModel`), limited to what the model actions need.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub state: String,
+    pub active: bool,
+    pub size: f64,
+    pub supports_streaming: bool,
+}
+
+/// `EnvironmentSpeechStatus` fields the Voice rows read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpeechStatus {
+    pub supported: bool,
+    pub reason: String,
+    pub supports_streaming: bool,
+    pub acceleration: String,
+    pub gpu_devices: Vec<(String, String)>,
+    pub unload_timeout: String,
+    /// Absent on a server that does not report whether a model is loaded.
+    pub load_state: Option<String>,
+}
+
+/// The catalog last read for one environment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Catalog {
+    pub environment: Option<String>,
+    pub models: Vec<Model>,
+    pub status: Option<SpeechStatus>,
+    pub error: Option<String>,
+}
+
+/// Which voice HTTP effect a token is waiting on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingKind {
+    Status,
+    Models,
+    Download,
+    Remove,
+    Select,
+    Cancel,
+    Acceleration,
+    Unload,
+    UnloadTimeout,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub environment: String,
+    pub kind: PendingKind,
+}
+
+/// The environment HTTP call for one `Call::VoiceEffect` payload.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VoiceHttp {
+    pub method: &'static str,
+    pub path: &'static str,
+    pub body: Option<Value>,
+    pub timeout_secs: u64,
+}
+
+const MODEL_EFFECTS: &[(&str, &str)] = &[
+    ("download", "/api/voice/models/download"),
+    ("remove", "/api/voice/models/remove"),
+    ("select", "/api/voice/models/select"),
+    ("cancel", "/api/voice/models/cancel"),
+];
+
+/// Maps a panel payload onto the speech HTTP API. Anything else is refused, so the
+/// connection never receives a path the payload invented.
+pub fn voice_http(payload: &Value) -> Result<VoiceHttp, String> {
+    let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
+    let get = |path| {
+        Ok(VoiceHttp {
+            method: "GET",
+            path,
+            body: None,
+            timeout_secs: 30,
+        })
+    };
+    let post = |path, body, timeout_secs| {
+        Ok(VoiceHttp {
+            method: "POST",
+            path,
+            body,
+            timeout_secs,
+        })
+    };
+    match kind {
+        "status" => get("/api/voice/status"),
+        "models" => get("/api/voice/models?benchmarks=1"),
+        "download" | "remove" | "select" | "cancel" => {
+            let id = model_id(payload)?;
+            let path = MODEL_EFFECTS
+                .iter()
+                .find(|(name, _)| *name == kind)
+                .map(|(_, path)| *path)
+                .ok_or_else(|| refused())?;
+            let timeout = if kind == "download" { 30 * 60 } else { 30 };
+            post(path, Some(json!({ "modelId": id })), timeout)
+        }
+        "acceleration" => post(
+            "/api/voice/acceleration",
+            Some(json!({ "acceleration": acceleration_wire(payload)? })),
+            30,
+        ),
+        "unload" => post("/api/voice/models/unload", None, 30),
+        "unload-timeout" => post(
+            "/api/voice/model-unload-timeout",
+            Some(json!({ "timeout": unload_timeout_wire(payload)? })),
+            30,
+        ),
+        _ => Err(refused()),
+    }
+}
+
+fn refused() -> String {
+    "The transcription model request could not be sent.".to_owned()
+}
+
+fn model_id(payload: &Value) -> Result<String, String> {
+    let id = payload.get("modelId").and_then(Value::as_str).unwrap_or("");
+    if (1..=160).contains(&id.chars().count()) {
+        Ok(id.to_owned())
+    } else {
+        Err(refused())
+    }
+}
+
+fn acceleration_wire(payload: &Value) -> Result<String, String> {
+    let value = payload
+        .get("acceleration")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let gpu = value
+        .strip_prefix("gpu:")
+        .is_some_and(|rest| !rest.is_empty());
+    if (value == "auto" || value == "cpu" || gpu) && value.chars().count() <= 500 {
+        Ok(value.to_owned())
+    } else {
+        Err(refused())
+    }
+}
+
+fn unload_timeout_wire(payload: &Value) -> Result<&'static str, String> {
+    let value = payload.get("timeout").and_then(Value::as_str).unwrap_or("");
+    UNLOAD_TIMEOUTS
+        .iter()
+        .find(|(wire, _)| *wire == value)
+        .map(|(wire, _)| *wire)
+        .ok_or_else(refused)
+}
+
+pub fn format_size(bytes: f64) -> String {
+    format!("{} MB", (bytes / 1024.0 / 1024.0).round() as u64)
+}
+
+pub fn memory_description(load_state: &str) -> &'static str {
+    match load_state {
+        "busy" => "The speech engine is busy.",
+        "unloaded" => "No speech model is loaded.",
+        "loaded" => "The model reloads the next time you transcribe.",
+        _ => "Model memory status is unavailable.",
+    }
+}
+
+pub fn decode_models(value: &Value) -> Option<Vec<Model>> {
+    let list = value.get("models")?.as_array()?;
+    Some(list.iter().filter_map(decode_model).collect())
+}
+
+fn decode_model(value: &Value) -> Option<Model> {
+    let id = value.get("id")?.as_str()?;
+    let size = value.get("size")?.as_f64()?;
+    let state = value.get("state")?.as_str()?;
+    if id.is_empty()
+        || id.chars().count() > 160
+        || !size.is_finite()
+        || !matches!(
+            state,
+            "downloadable" | "downloading" | "verifying" | "installed"
+        )
+    {
+        return None;
+    }
+    Some(Model {
+        id: id.to_owned(),
+        name: value.get("name")?.as_str()?.to_owned(),
+        state: state.to_owned(),
+        active: value.get("active")?.as_bool()?,
+        size,
+        supports_streaming: value.get("supportsStreaming")?.as_bool()?,
+    })
+}
+
+pub fn decode_status(value: &Value) -> Option<SpeechStatus> {
+    match value.get("supported")?.as_bool()? {
+        false => Some(SpeechStatus {
+            supported: false,
+            reason: value
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("this environment cannot transcribe")
+                .to_owned(),
+            supports_streaming: false,
+            acceleration: String::new(),
+            gpu_devices: Vec::new(),
+            unload_timeout: String::new(),
+            load_state: None,
+        }),
+        true => {
+            let acceleration = value.get("acceleration")?.as_str()?.to_owned();
+            let unload_timeout = value.get("modelUnloadTimeout")?.as_str()?.to_owned();
+            if !UNLOAD_TIMEOUTS
+                .iter()
+                .any(|(wire, _)| *wire == unload_timeout)
+            {
+                return None;
+            }
+            let gpu_devices = value
+                .get("gpuDevices")?
+                .as_array()?
+                .iter()
+                .filter_map(|device| {
+                    Some((
+                        device.get("id")?.as_str()?.to_owned(),
+                        device.get("name")?.as_str()?.to_owned(),
+                    ))
+                })
+                .collect();
+            let load_state = value
+                .get("modelLoadState")
+                .and_then(Value::as_str)
+                .filter(|state| matches!(*state, "unloaded" | "loaded" | "busy"))
+                .map(str::to_owned);
+            Some(SpeechStatus {
+                supported: true,
+                reason: String::new(),
+                supports_streaming: value.get("supportsStreaming")?.as_bool()?,
+                acceleration,
+                gpu_devices,
+                unload_timeout,
+                load_state,
+            })
+        }
+    }
+}
+
+/// Auto, CPU, then each reported GPU. The wire value is what `updateAcceleration` stores.
+pub fn acceleration_options(status: &SpeechStatus) -> Vec<(String, String)> {
+    let mut options = vec![
+        ("auto".to_owned(), "Auto".to_owned()),
+        ("cpu".to_owned(), "CPU".to_owned()),
+    ];
+    for (id, name) in &status.gpu_devices {
+        let label = if name.trim().is_empty() {
+            id.clone()
+        } else {
+            name.clone()
+        };
+        options.push((format!("gpu:{id}"), label));
+    }
+    options
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,6 +953,7 @@ mod tests {
             "voiceShortcutMode":"hold",
             "speechCustomWords":[{"term":"Zed","aliases":["said"]}],
             "speechSilenceFiltering":false,
+            "speechStreaming":false,
             "speechRemoveFillerWords":false,
             "speechPostProcessingPrompt":{"mode":"custom","customInstructions":"Be terse"},
             "speechCorrectionWord":"sorry"
@@ -675,7 +963,7 @@ mod tests {
         assert_eq!(parsed.microphones, vec![device("a", "A"), Mic::Default]);
         assert_eq!(parsed.shortcut, "hold");
         assert_eq!(parsed.words, vec![word("Zed", &["said"])]);
-        assert!(!parsed.silence_filtering && !parsed.remove_fillers);
+        assert!(!parsed.silence_filtering && !parsed.speech_streaming && !parsed.remove_fillers);
         assert!(parsed.custom_prompt);
         assert_eq!(parsed.instructions, "Be terse");
         assert_eq!(parsed.correction_word, "sorry");
@@ -700,6 +988,7 @@ mod tests {
         assert_eq!(value["settings"]["theme"], "dark");
         assert_eq!(value["settings"]["speechLanguage"], "fr");
         assert_eq!(value["settings"]["voiceShortcutMode"], "toggle");
+        assert_eq!(value["settings"]["speechStreaming"], true);
         assert_eq!(VoiceSettings::parse(&text).unwrap(), settings);
         let bare: Value = serde_json::from_str(&settings.to_json(None)).unwrap();
         assert_eq!(bare["speechPostProcessingPrompt"]["mode"], "custom");
@@ -720,5 +1009,90 @@ mod tests {
         let off = Grants::default().to_json();
         assert_eq!(Grants::parse(&off), Grants::default());
         assert!(off.contains(r#""audio":"off""#));
+    }
+
+    #[test]
+    fn voice_model_http_maps_each_effect_and_refuses_the_rest() {
+        let status = voice_http(&json!({"kind": "status"})).unwrap();
+        assert_eq!(status.method, "GET");
+        assert_eq!(status.path, "/api/voice/status");
+        assert!(status.body.is_none());
+        let models = voice_http(&json!({"kind": "models"})).unwrap();
+        assert_eq!(models.path, "/api/voice/models?benchmarks=1");
+        for (kind, path) in [
+            ("download", "/api/voice/models/download"),
+            ("remove", "/api/voice/models/remove"),
+            ("select", "/api/voice/models/select"),
+            ("cancel", "/api/voice/models/cancel"),
+        ] {
+            let call = voice_http(&json!({"kind": kind, "modelId": "tiny"})).unwrap();
+            assert_eq!(call.method, "POST");
+            assert_eq!(call.path, path);
+            assert_eq!(call.body.unwrap()["modelId"], "tiny");
+            assert_eq!(
+                call.timeout_secs,
+                if kind == "download" { 1800 } else { 30 }
+            );
+        }
+        let acceleration =
+            voice_http(&json!({"kind": "acceleration", "acceleration": "gpu:0"})).unwrap();
+        assert_eq!(acceleration.path, "/api/voice/acceleration");
+        assert_eq!(acceleration.body.unwrap()["acceleration"], "gpu:0");
+        let unload = voice_http(&json!({"kind": "unload"})).unwrap();
+        assert_eq!(unload.path, "/api/voice/models/unload");
+        assert!(unload.body.is_none());
+        let timeout = voice_http(&json!({"kind": "unload-timeout", "timeout": "min_5"})).unwrap();
+        assert_eq!(timeout.path, "/api/voice/model-unload-timeout");
+        assert_eq!(timeout.body.unwrap()["timeout"], "min_5");
+        assert!(voice_http(&json!({"kind": "download", "modelId": ""})).is_err());
+        assert!(
+            voice_http(&json!({"kind": "download", "path": "/api/auth/clients/revoke"})).is_err()
+        );
+        assert!(voice_http(&json!({"kind": "acceleration", "acceleration": "gpu:"})).is_err());
+        assert!(voice_http(&json!({"kind": "unload-timeout", "timeout": "soon"})).is_err());
+        assert!(voice_http(&json!({"kind": "link"})).is_err());
+    }
+
+    #[test]
+    fn voice_model_catalog_keeps_load_state_only_when_the_server_sends_it() {
+        let models = decode_models(&json!({"models": [
+            {
+                "id": "tiny",
+                "name": "Tiny",
+                "size": 80000000,
+                "state": "downloadable",
+                "active": false,
+                "supportsStreaming": true
+            },
+            {"id": "", "name": "Nope", "size": 1, "state": "installed", "active": false, "supportsStreaming": false}
+        ]})).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].name, "Tiny");
+        assert_eq!(format_size(models[0].size), "76 MB");
+        let mut status = json!({
+            "supported": true,
+            "supportsStreaming": true,
+            "acceleration": "auto",
+            "modelUnloadTimeout": "min_5",
+            "gpuDevices": [{"id": "0", "name": "GPU"}]
+        });
+        let missing = decode_status(&status).unwrap();
+        assert!(missing.load_state.is_none());
+        assert_eq!(acceleration_options(&missing)[2].0, "gpu:0");
+        status["modelLoadState"] = json!("loaded");
+        assert_eq!(
+            decode_status(&status).unwrap().load_state.as_deref(),
+            Some("loaded")
+        );
+        assert_eq!(
+            memory_description("loaded"),
+            "The model reloads the next time you transcribe."
+        );
+        assert_eq!(memory_description("unloaded"), "No speech model is loaded.");
+        let unsupported =
+            decode_status(&json!({"supported": false, "reason": "no engine"})).unwrap();
+        assert!(!unsupported.supported);
+        assert_eq!(unsupported.reason, "no engine");
+        assert!(decode_status(&json!({"supported": true})).is_none());
     }
 }
