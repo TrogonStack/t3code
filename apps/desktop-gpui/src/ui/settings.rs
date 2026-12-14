@@ -1474,6 +1474,24 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    pub(super) fn open_provider_setup(
+        &mut self,
+        environment: &str,
+        instance: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search = crate::settings_labs::ScopeSearch {
+            project: None,
+            machine: Some(environment.to_owned()),
+        };
+        self.enter_section_with_scope(Section::Providers, Some(search), window, cx);
+        self.providers.update(cx, |panel, cx| {
+            panel.open_provider_setup(environment, instance, cx)
+        });
+        cx.notify();
+    }
+
     /// Opens the environment diagnostics subpage with the environment selected on Maintenance.
     fn open_diagnostics(
         &mut self,

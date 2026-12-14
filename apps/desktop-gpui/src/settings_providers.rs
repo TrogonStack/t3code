@@ -1048,6 +1048,29 @@ fn with_config(mut instance: Value, config: serde_json::Map<String, Value>) -> V
     instance
 }
 
+/// The literal launch arguments of a local ACP Registry instance, in order.
+pub fn command_args(instance: &Value) -> Vec<String> {
+    instance
+        .get("config")
+        .and_then(|config| config.get("commandArgs"))
+        .and_then(Value::as_array)
+        .map(|args| {
+            args.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `instance` with its literal launch arguments replaced. Always stores the array, even empty,
+/// matching the web editor; every other config key is preserved.
+pub fn with_command_args(instance: &Value, args: &[String]) -> Value {
+    let mut config = config_object(instance).unwrap_or_default();
+    config.insert("commandArgs".to_owned(), json!(args));
+    with_config(instance.clone(), config)
+}
+
 /// `instance` with one Runtime field set. An empty value drops the key unless the field persists it.
 pub fn with_runtime(instance: &Value, key: &str, value: &str) -> Value {
     let mut config = config_object(instance).unwrap_or_default();
