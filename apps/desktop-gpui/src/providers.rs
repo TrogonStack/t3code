@@ -655,6 +655,8 @@ pub struct Catalog {
     available_editors: Vec<String>,
     /// `environment.capabilities.fileAttachments.maxUploadBytes`.
     max_file_upload_bytes: Option<u64>,
+    /// `server.getConfig` `scratchWorkspaceRoot`, when this server publishes one.
+    scratch_workspace_root: Option<String>,
     /// `environment.capabilities.usageModelAliases`.
     usage_model_aliases: bool,
     /// `environment.capabilities.serverBrowser`: the server runs browser tabs and owns profile data.
@@ -1337,6 +1339,12 @@ pub fn instance_rows_from_snapshot(
 
 impl Catalog {
     pub fn decode(value: Value) -> Result<Self, String> {
+        let scratch_workspace_root = value
+            .get("scratchWorkspaceRoot")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|root| !root.is_empty())
+            .map(str::to_owned);
         let devices = crate::settings_devices::DeviceConfig::from_settings(&value["settings"]);
         let source_control =
             crate::settings_source_control::SourceControlConfig::from_config(&value);
@@ -1429,7 +1437,13 @@ impl Catalog {
             max_file_upload_bytes: environment
                 .and_then(|environment| environment.capabilities.file_attachments)
                 .map(|files| files.max_upload_bytes),
+            scratch_workspace_root,
         })
+    }
+
+    /// The managed scratch workspace (`scratchWorkspaceRoot`), when this server publishes one.
+    pub fn scratch_workspace_root(&self) -> Option<&str> {
+        self.scratch_workspace_root.as_deref()
     }
 
     /// The server-reported environment name (`environment.label`).

@@ -20,6 +20,7 @@ use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call, command_id};
 use crate::keybindings::Keybindings;
+use crate::projects::SCRATCH_TITLE;
 use crate::projects::{MachineKind, Member, ProjectEntry};
 use crate::providers::Catalog;
 use crate::settings::{DeviceSettings, GroupingMode};
@@ -27,7 +28,10 @@ use crate::settings_labs::{Scope, ScopeSearch, resolve};
 use crate::settings_projects::{self as model};
 use crate::settings_source_control::{Field, SourceControlConfig};
 use crate::status::CallEvent;
-use gpui::{ElementId, KeyDownEvent, PathPromptOptions, Subscription};
+use gpui::{
+    ElementId, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, PathPromptOptions,
+    Subscription,
+};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -121,6 +125,14 @@ struct InstructionSave {
     confirmed: Option<SourceControlConfig>,
 }
 
+/// The name field's seed, so a blur after the scope changes cannot rename the next group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NameSeed {
+    scope: ScopeSearch,
+    key: String,
+    title: String,
+}
+
 /// A settings write in flight, with the environment it went to and what to put back.
 struct PendingSave {
     environment_id: String,
@@ -175,7 +187,16 @@ pub struct ProjectsPanel {
     delete_script: Option<(String, String)>,
     name: Entity<InputState>,
     /// The group and title the name input shows.
-    seeded: Option<(String, String)>,
+    seeded: Option<NameSeed>,
+    /// The scope whose scratch reset the next blur must not write back over.
+    name_reset_guard: Option<ScopeSearch>,
+    /// A left press on the reset control, cleared unless that press becomes a click.
+    /// The press blurs the name field before the click exists.
+    name_blur_hold: Option<ScopeSearch>,
+    /// Rename tokens, so a reply from a previous scope cannot restore this field.
+    rename_scope: HashMap<u64, ScopeSearch>,
+    /// `scratchWorkspaceRoot` from each linked environment's `server.getConfig`.
+    scratch_roots: HashMap<String, String>,
     /// Writes in flight, with the failure title each reports.
     pending: HashMap<u64, &'static str>,
     removal: Option<Removal>,
@@ -234,6 +255,7 @@ impl ProjectsPanel {
                 window,
                 |this, _, event: &InputEvent, _, cx| match event {
                     InputEvent::Blur | InputEvent::PressEnter { .. } => this.commit_name(cx),
+                    InputEvent::Change => this.release_name_reset_on_edit(cx),
                     _ => {}
                 },
             ),
@@ -282,6 +304,10 @@ impl ProjectsPanel {
             delete_script: None,
             name,
             seeded: None,
+            name_reset_guard: None,
+            name_blur_hold: None,
+            rename_scope: HashMap::new(),
+            scratch_roots: HashMap::new(),
             pending: HashMap::new(),
             removal: None,
             error: None,
@@ -373,6 +399,9 @@ impl ProjectsPanel {
         self.repositories.clear();
         self.worktree_layouts.clear();
         self.seeded = None;
+        self.name_reset_guard = None;
+        self.name_blur_hold = None;
+        self.rename_scope.clear();
         self.grouping = DeviceSettings::grouping_overrides();
         self.global_grouping = DeviceSettings::load().project_grouping;
         cx.notify();
@@ -625,6 +654,10 @@ impl ProjectsPanel {
             self.confirm = None;
             self._keys = None;
             let _ = self.chips.close();
+            self.name_reset_guard = None;
+            self.name_blur_hold = None;
+            self.rename_scope.clear();
+            self.seeded = None;
         }
         let data = scope.data();
         let can_read = |id: &str| {
@@ -633,6 +666,7 @@ impl ProjectsPanel {
                 .any(|environment| environment.id == id && Self::can_read_config(environment))
         };
         self.configs.retain(|id, _| can_read(id));
+        self.scratch_roots.retain(|id, _| can_read(id));
         self.config_attempted.retain(|id| can_read(id));
         self.config_requests.retain(|_, id| can_read(id));
         if self
@@ -877,6 +911,13 @@ impl ProjectsPanel {
             }
             self.config_requests.remove(&token);
             if let CallEvent::Done(config) = &event {
+                if self
+                    .environment(&environment_id, cx)
+                    .as_ref()
+                    .is_some_and(Self::can_read_config)
+                {
+                    self.note_scratch_root(&environment_id, config, cx);
+                }
                 self.set_linked_config(
                     environment_id,
                     SourceControlConfig::from_config(config),
@@ -958,17 +999,76 @@ impl ProjectsPanel {
         let Some(failure) = self.pending.get(&token).copied() else {
             return;
         };
-        match event {
+        let failed = match event {
             CallEvent::Progress(_) => return,
-            CallEvent::Done(_) => {}
-            CallEvent::Failed(message) => {
-                if self.error.is_none() {
-                    self.error = Some(format!("{failure}: {message}"));
-                }
+            CallEvent::Failed(message) => Some(message),
+            CallEvent::Done(_) => None,
+        };
+        self.pending.remove(&token);
+        let recorded = self.rename_scope.remove(&token);
+        let rename = failure == "Failed to rename project";
+        let same_scope = recorded.as_ref() == Some(self.scope.read(cx).search());
+        if let Some(message) = failed {
+            if self.error.is_none() && (!rename || same_scope) {
+                self.error = Some(format!("{failure}: {message}"));
+            }
+            if rename && same_scope && self.name_reset_guard.is_some() {
+                self.name_reset_guard = None;
+                self.seeded = None;
             }
         }
-        self.pending.remove(&token);
         cx.notify();
+    }
+
+    fn note_scratch_root(&mut self, environment_id: &str, config: &Value, cx: &mut Context<Self>) {
+        let root = config
+            .get("scratchWorkspaceRoot")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|root| !root.is_empty());
+        if self.scratch_roots.get(environment_id).map(String::as_str) == root {
+            return;
+        }
+        match root {
+            Some(root) => {
+                self.scratch_roots
+                    .insert(environment_id.to_owned(), root.to_owned());
+            }
+            None => {
+                self.scratch_roots.remove(environment_id);
+            }
+        }
+        cx.notify();
+    }
+
+    fn scratch_root(&self, environment: &str) -> Option<&str> {
+        if environment == "primary" {
+            self.chips
+                .catalog()
+                .and_then(crate::providers::Catalog::scratch_workspace_root)
+        } else {
+            self.scratch_roots.get(environment).map(String::as_str)
+        }
+    }
+
+    fn checkout_is_scratch(&self, checkout: &Checkout) -> bool {
+        crate::projects::is_scratch_project(
+            &checkout.member.title,
+            &checkout.member.root,
+            self.scratch_root(&checkout.environment),
+        )
+    }
+
+    /// `canResetScratchTitle` for the checkouts the current scope actually owns.
+    fn can_reset_scratch_title(&self, cx: &App) -> bool {
+        let checkouts = self.checkouts(cx);
+        !checkouts.is_empty()
+            && checkouts
+                .iter()
+                .all(|checkout| self.checkout_is_scratch(checkout))
+            && checkouts
+                .iter()
+                .any(|checkout| checkout.member.title != SCRATCH_TITLE)
     }
 
     fn restore_config(&mut self, environment_id: &str, previous: SourceControlConfig) {
@@ -1335,32 +1435,114 @@ impl ProjectsPanel {
         }
     }
 
+    /// An edit after the reset leaves the field, so the next blur can commit it.
+    /// Putting the reset title into the field does not count: `set_value` emits nothing.
+    fn release_name_reset_on_edit(&mut self, cx: &App) {
+        if self.name_reset_guard.is_some() && self.name.read(cx).value().trim() != SCRATCH_TITLE {
+            self.name_reset_guard = None;
+        }
+    }
+
+    fn hold_name_blur(&mut self, cx: &App) {
+        if self.can_edit_name(cx) && self.can_reset_scratch_title(cx) {
+            self.name_blur_hold = Some(self.scope.read(cx).search().clone());
+        }
+    }
+
+    fn can_edit_name(&self, cx: &App) -> bool {
+        let scope = self.scope.read(cx).search();
+        !self.rename_scope.values().any(|pending| pending == scope) && self.can_edit_group(cx)
+    }
+
     fn commit_name(&mut self, cx: &mut Context<Self>) {
-        let Some(entry) = self.selected_primary(cx).cloned() else {
-            return;
-        };
-        if !self
-            .seeded
-            .as_ref()
-            .is_some_and(|(key, _)| key == &entry.key)
-        {
+        let scope = self.scope.read(cx).search().clone();
+        if self.name_blur_hold.as_ref() == Some(&scope) {
+            self.name_blur_hold = None;
             return;
         }
+        if self.name_reset_guard.as_ref() == Some(&scope) {
+            return;
+        }
+        let Some(seed) = self.seeded.clone() else {
+            return;
+        };
+        if seed.scope != scope {
+            return;
+        }
+        let Some(entry) = self.selected(cx) else {
+            return;
+        };
+        if entry.key != seed.key {
+            return;
+        }
+        let checkouts = self.checkouts(cx);
+        let members: Vec<Member> = checkouts
+            .iter()
+            .map(|checkout| checkout.member.clone())
+            .collect();
         let value = self.name.read(cx).value().to_string();
-        match model::title_to_write(&entry.members, &value) {
+        match model::title_to_write(&members, &value) {
             Err(message) => {
                 self.error = Some(message.to_owned());
                 cx.notify();
             }
             Ok(None) => {}
-            Ok(Some(title)) => {
-                self.update(
-                    &entry.members,
-                    json!({ "title": title }),
-                    "Failed to rename project",
-                    cx,
-                );
+            Ok(Some(title)) => self.write_title(&checkouts, &title, &scope, cx),
+        }
+    }
+
+    /// One `project.update` per scoped checkout, on that checkout's own connection and id.
+    fn write_title(
+        &mut self,
+        checkouts: &[Checkout],
+        title: &str,
+        scope: &ScopeSearch,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_edit_name(cx) {
+            return;
+        }
+        self.error = None;
+        for checkout in checkouts {
+            let payload =
+                model::update_payload(&checkout.member.id, command_id(), json!({ "title": title }));
+            if let Some(token) = self.send_to(
+                &checkout.environment,
+                &checkout.member.id,
+                payload,
+                "Failed to rename project",
+            ) {
+                self.pending.insert(token, "Failed to rename project");
+                self.rename_scope.insert(token, scope.clone());
             }
+        }
+        cx.notify();
+    }
+
+    fn reset_scratch_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.name_blur_hold = None;
+        if !self.can_edit_name(cx) || !self.can_reset_scratch_title(cx) {
+            return;
+        }
+        let Some(entry) = self.selected(cx).cloned() else {
+            return;
+        };
+        let scope = self.scope.read(cx).search().clone();
+        let checkouts = self.checkouts(cx);
+        self.name_reset_guard = Some(scope.clone());
+        self.name.update(cx, |state, cx| {
+            state.set_value(SCRATCH_TITLE.to_owned(), window, cx);
+        });
+        self.seeded = Some(NameSeed {
+            scope: scope.clone(),
+            key: entry.key,
+            title: SCRATCH_TITLE.to_owned(),
+        });
+        let pending = self.pending.len();
+        self.write_title(&checkouts, SCRATCH_TITLE, &scope, cx);
+        if self.pending.len() == pending {
+            self.name_reset_guard = None;
+            self.seeded = None;
         }
     }
 
@@ -1427,12 +1609,41 @@ impl ProjectsPanel {
     }
 
     fn seed_name(&mut self, entry: &ProjectEntry, window: &mut Window, cx: &mut Context<Self>) {
-        let seed = (entry.key.clone(), entry.title.clone());
+        let scope = self.scope.read(cx).search().clone();
+        if self
+            .name_reset_guard
+            .as_ref()
+            .is_some_and(|guard| guard != &scope)
+        {
+            self.name_reset_guard = None;
+        }
+        if self.name_reset_guard.is_some() && entry.title == SCRATCH_TITLE {
+            self.name_reset_guard = None;
+        }
+        // Keep the reset title on screen until this scope's group arrives with it.
+        if self.name_reset_guard.is_some() {
+            self.seeded = Some(NameSeed {
+                scope,
+                key: entry.key.clone(),
+                title: SCRATCH_TITLE.to_owned(),
+            });
+            return;
+        }
+        let seed = NameSeed {
+            scope,
+            key: entry.key.clone(),
+            title: entry.title.clone(),
+        };
         if self.seeded.as_ref() == Some(&seed) {
             return;
         }
         let editing = self.name.read(cx).focus_handle(cx).is_focused(window);
-        if editing && self.seeded.as_ref().is_some_and(|(key, _)| *key == seed.0) {
+        if editing
+            && self
+                .seeded
+                .as_ref()
+                .is_some_and(|seeded| seeded.key == seed.key && seeded.scope == seed.scope)
+        {
             return;
         }
         self.name.update(cx, |state, cx| {
@@ -1604,9 +1815,46 @@ impl ProjectsPanel {
         let archived = !members.is_empty() && members.iter().all(|m| m.archived);
         let view = cx.entity();
 
-        let name_field = div()
-            .w(px(256.))
-            .child(sm_field(&self.name, false, false, !editable, window, cx));
+        let name_editable = self.can_edit_name(cx);
+        let name_field = div().w(px(256.)).child(sm_field(
+            &self.name,
+            false,
+            false,
+            !name_editable,
+            window,
+            cx,
+        ));
+        let name_reset = (name_editable
+            && self.name_reset_guard.is_none()
+            && self.can_reset_scratch_title(cx))
+        .then(|| {
+            let view = view.clone();
+            div()
+                .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if event.button == MouseButton::Left {
+                        this.hold_name_blur(cx);
+                    }
+                }))
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseUpEvent, _, _| {
+                        this.name_blur_hold = None;
+                    }),
+                )
+                .child(reset_button_labeled(
+                    "project-name-reset",
+                    "Reset project name to default",
+                    move |event, window, cx| {
+                        if !event.standard_click() {
+                            return;
+                        }
+                        view.update(cx, |this, cx| this.reset_scratch_title(window, cx));
+                    },
+                    window,
+                    cx,
+                ))
+                .into_any_element()
+        });
         let mut rows = Vec::new();
         if let Some(text) = self.permission_note(cx) {
             rows.push(
@@ -1622,7 +1870,7 @@ impl ProjectsPanel {
             row(
                 "Name",
                 "The shared name for this project group in the sidebar and thread lists.",
-                None,
+                name_reset,
                 name_field.into_any_element(),
                 wide,
                 cx,
@@ -2020,8 +2268,9 @@ mod tests {
     use super::super::test_support::{self, environment, expect_call};
     use super::*;
     use crate::permissions::{PermissionState, SessionGrants};
-    use crate::projects::{Member, ProjectEntry, ProjectIcon, TrackedFolder};
-    use crate::settings_labs::{Environment, ScopeData, ScopeSearch};
+    use crate::projects::{Member, ProjectEntry, ProjectIcon, TrackedFolder, build_entries};
+    use crate::providers::Catalog;
+    use crate::settings_labs::{Environment, ScopeData, ScopeSearch, scope_data};
     use gpui::Entity;
     use serde_json::json;
     use std::collections::HashMap;
@@ -4188,5 +4437,573 @@ mod tests {
         assert!(!has_call(&linked_calls, Call::UpdateSettings));
         assert_eq!(instruction_value(&panel, cx, 2), "On the server");
         crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    fn project_mutates(calls: &async_channel::Receiver<Action>) -> Vec<(u64, Value)> {
+        take_calls(calls)
+            .into_iter()
+            .filter_map(|(token, call, payload)| {
+                (call == Call::ProjectsMutate).then_some((token, payload))
+            })
+            .collect()
+    }
+
+    fn shell_project(
+        id: &str,
+        title: &str,
+        root: &str,
+        created: &str,
+        updated: &str,
+    ) -> crate::wire::Project {
+        let mut value: Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/shell-snapshot.json"))
+                .expect("shell snapshot");
+        let mut project = value["snapshot"]["projects"][0].take();
+        project["id"] = id.into();
+        project["title"] = title.into();
+        project["workspaceRoot"] = root.into();
+        project["createdAt"] = created.into();
+        project["updatedAt"] = updated.into();
+        project["archivedAt"] = Value::Null;
+        project["pinnedAt"] = Value::Null;
+        project["repositoryIdentity"] = Value::Null;
+        serde_json::from_value(project).expect("project decodes")
+    }
+
+    fn scratch_catalog(root: &str) -> Catalog {
+        Catalog::decode(json!({
+            "providers": [],
+            "settings": {},
+            "scratchWorkspaceRoot": format!("{root}/"),
+        }))
+        .expect("config decodes")
+    }
+
+    fn operate() -> PermissionState {
+        grants(&["orchestration:read", "orchestration:operate"])
+    }
+
+    fn install_scope(
+        panel: &Entity<ProjectsPanel>,
+        cx: &mut gpui::App,
+        entries: Vec<ProjectEntry>,
+        catalog: Option<Catalog>,
+        linked: Option<(&str, Vec<ProjectEntry>)>,
+        permission: PermissionState,
+    ) {
+        let mut environment_projects = HashMap::from([("primary".to_owned(), entries.clone())]);
+        let mut environments = vec![environment("primary", "Primary", permission.clone())];
+        let mut projects = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for entry in entries.iter().filter(|entry| !entry.scratch) {
+            let key = entry.scope_key().to_owned();
+            if seen.insert(key.clone()) {
+                projects.push(crate::settings_labs::Project {
+                    key,
+                    name: entry.title.clone(),
+                    root: entry.root.clone(),
+                    icon: entry.icon.clone(),
+                    archived: entry.archived,
+                    environments: vec!["primary".to_owned()],
+                });
+            }
+        }
+        if let Some((id, linked_entries)) = linked {
+            environment_projects.insert(id.to_owned(), linked_entries.clone());
+            environments.push(Environment {
+                machine: MachineKind::Laptop,
+                writable: false,
+                ..environment(id, "Linked", permission)
+            });
+            for entry in linked_entries.iter().filter(|entry| !entry.scratch) {
+                let key = entry.scope_key().to_owned();
+                if let Some(project) = projects.iter_mut().find(|project| project.key == key) {
+                    project.environments.push(id.to_owned());
+                } else {
+                    projects.push(crate::settings_labs::Project {
+                        key,
+                        name: entry.title.clone(),
+                        root: entry.root.clone(),
+                        icon: entry.icon.clone(),
+                        archived: entry.archived,
+                        environments: vec![id.to_owned()],
+                    });
+                }
+            }
+        }
+        panel.update(cx, |panel, cx| {
+            panel.set_data(
+                ProjectsData {
+                    live: entries
+                        .iter()
+                        .filter(|entry| !entry.archived)
+                        .cloned()
+                        .collect(),
+                    archived: Vec::new(),
+                    can_organize: true,
+                    environment: "Primary".to_owned(),
+                    environment_id: "primary".to_owned(),
+                    machine: MachineKind::Desktop,
+                    thread_projects: Vec::new(),
+                    config: SourceControlConfig::default(),
+                    catalog,
+                    keybindings: Keybindings::default(),
+                    environment_projects,
+                },
+                cx,
+            );
+        });
+        let scope = panel.read(cx).scope.clone();
+        scope.update(cx, |scope, cx| {
+            scope.set_data(
+                ScopeData {
+                    ready: true,
+                    environments,
+                    projects,
+                },
+                cx,
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn renamed_scratch_from_shell_config_resets_without_rewriting_on_blur(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = "/home/me/.t3/userdata/scratch";
+        let projects = [
+            shell_project(
+                "scratch-old",
+                "No project",
+                root,
+                "2026-01-01T00:00:00.000Z",
+                "2026-01-01T00:00:00.000Z",
+            ),
+            shell_project(
+                "scratch-new",
+                "Notes",
+                root,
+                "2026-01-02T00:00:00.000Z",
+                "2026-02-01T00:00:00.000Z",
+            ),
+            shell_project(
+                "folder-scratch",
+                "scratch",
+                "/work/scratch",
+                "2026-01-01T00:00:00.000Z",
+                "2026-01-01T00:00:00.000Z",
+            ),
+            shell_project(
+                "scratch-legacy",
+                "No project",
+                "/tmp/legacy/scratch",
+                "2026-01-01T00:00:00.000Z",
+                "2026-01-01T00:00:00.000Z",
+            ),
+        ];
+        let entries = build_entries(&projects, []);
+        let renamed = entries
+            .iter()
+            .find(|entry| {
+                entry
+                    .members
+                    .iter()
+                    .any(|member| member.id == "scratch-new")
+            })
+            .expect("renamed scratch group")
+            .clone();
+        let folder = entries
+            .iter()
+            .find(|entry| entry.id == "folder-scratch")
+            .expect("regular scratch folder")
+            .clone();
+        assert!(!renamed.scratch);
+        assert!(renamed.members.iter().any(|member| !member.is_scratch));
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.id == "scratch-legacy" && entry.scratch)
+        );
+        assert!(!folder.scratch);
+        let scoped = scope_data(
+            "env-1",
+            "Primary",
+            MachineKind::Desktop,
+            "http://127.0.0.1:13773",
+            &entries,
+            &[],
+            &HashMap::from([("env-1".to_owned(), operate())]),
+        );
+        let listed: Vec<_> = scoped
+            .projects
+            .iter()
+            .map(|project| project.key.as_str())
+            .collect();
+        assert!(listed.contains(&renamed.scope_key()));
+        assert!(listed.contains(&folder.scope_key()));
+        assert!(
+            entries
+                .iter()
+                .filter(|entry| entry.scratch)
+                .all(|entry| { !listed.contains(&entry.scope_key()) })
+        );
+
+        let (panel, calls, cx) = panel(cx);
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            install_scope(&panel, cx, entries, None, None, operate());
+            scope.update(cx, |scope, cx| {
+                scope.set_data(scoped.clone(), cx);
+                scope.select_project(renamed.scope_key(), cx);
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("project-name-reset").is_none());
+        let _ = take_calls(&calls);
+
+        cx.update(|_, cx| {
+            install_scope(
+                &panel,
+                cx,
+                build_entries(&projects, []),
+                Some(scratch_catalog(root)),
+                None,
+                operate(),
+            );
+            scope.update(cx, |scope, cx| {
+                scope.set_data(scoped.clone(), cx);
+                scope.select_project(renamed.scope_key(), cx);
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("project-name-reset").is_some());
+
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| scope.select_project(folder.scope_key(), cx));
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("project-name-reset").is_none());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.select_project(renamed.scope_key(), cx)
+            });
+        });
+        draw(cx);
+        let _ = take_calls(&calls);
+
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission("primary", grants(&["orchestration:read"]), cx);
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("project-name-reset").is_none());
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.reset_scratch_title(window, cx));
+        });
+        assert!(project_mutates(&calls).is_empty());
+
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission("primary", operate(), cx);
+            });
+        });
+        draw(cx);
+        let name = cx.update(|_, cx| panel.read(cx).name.clone());
+        cx.update(|window, cx| {
+            window.focus(&name.read(cx).focus_handle(cx), cx);
+            name.update(cx, |state, cx| state.set_value("Draft", window, cx));
+        });
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| scope.select_project(folder.scope_key(), cx));
+        });
+        draw(cx);
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert!(project_mutates(&calls).is_empty());
+        assert_ne!(
+            cx.update(|_, cx| panel.read(cx).name.read(cx).value().to_string()),
+            "Draft"
+        );
+
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.select_project(renamed.scope_key(), cx)
+            });
+        });
+        draw(cx);
+        let point = cx
+            .debug_bounds("project-name-reset")
+            .expect("reset")
+            .center();
+        cx.update(|window, cx| {
+            window.focus(&name.read(cx).focus_handle(cx), cx);
+            name.update(cx, |state, cx| state.set_value("Side", window, cx));
+        });
+        cx.simulate_mouse_down(point, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(point, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let side = project_mutates(&calls);
+        assert!(side.iter().all(|(_, payload)| payload["title"] == "Side"));
+        for (token, _) in side {
+            answer(&panel, cx, token, json!({}));
+        }
+
+        cx.update(|window, cx| {
+            window.focus(&name.read(cx).focus_handle(cx), cx);
+            name.update(cx, |state, cx| state.set_value("Temporary", window, cx));
+        });
+        cx.simulate_mouse_down(point, gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(
+            point + gpui::point(px(400.), px(400.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert!(project_mutates(&calls).is_empty());
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).name.read(cx).value().to_string()),
+            "Temporary"
+        );
+        cx.update(|window, cx| {
+            window.focus(&name.read(cx).focus_handle(cx), cx);
+            window.blur(cx);
+        });
+        cx.run_until_parked();
+        for (token, payload) in project_mutates(&calls) {
+            assert_eq!(payload["title"], "Temporary");
+            answer(&panel, cx, token, json!({}));
+        }
+
+        click(cx, "project-name-reset");
+        let reset = project_mutates(&calls);
+        assert_eq!(reset.len(), 2);
+        let mut ids: Vec<&str> = reset
+            .iter()
+            .map(|(_, payload)| {
+                assert_eq!(payload["type"], "project.update");
+                assert_eq!(payload["title"], "No project");
+                payload["projectId"].as_str().unwrap()
+            })
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["scratch-new", "scratch-old"]);
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert!(project_mutates(&calls).is_empty());
+        for (token, _) in &reset {
+            fail(&panel, cx, *token);
+        }
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel.pending.is_empty()
+                && panel.name_reset_guard.is_none()
+                && panel
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.starts_with("Failed to rename project"))
+                && panel.name.read(cx).value() == "Notes"
+        }));
+
+        click(cx, "project-name-reset");
+        let reset = project_mutates(&calls);
+        assert_eq!(reset.len(), 2);
+        for (token, _) in reset {
+            answer(&panel, cx, token, json!({}));
+        }
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).name.read(cx).value().to_string()),
+            "No project"
+        );
+        cx.update(|window, cx| {
+            name.update(cx, |state, cx| state.set_value("Notes", window, cx));
+            window.focus(&name.read(cx).focus_handle(cx), cx);
+        });
+        draw(cx);
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert!(project_mutates(&calls).is_empty());
+        assert!(cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .name_reset_guard
+                .as_ref()
+                .is_some_and(|guard| guard.project.as_deref() == Some(renamed.scope_key()))
+        }));
+    }
+
+    #[gpui::test]
+    fn linked_scratch_reset_uses_the_linked_sender_and_project(cx: &mut gpui::TestAppContext) {
+        let linked_id = "linked-scratch-host";
+        let root = "/srv/linked/userdata/scratch";
+        let projects = [
+            shell_project(
+                "linked-scratch-id",
+                "Field notes",
+                root,
+                "2026-01-02T00:00:00.000Z",
+                "2026-02-01T00:00:00.000Z",
+            ),
+            shell_project(
+                "linked-folder",
+                "scratch",
+                "/srv/scratch",
+                "2026-01-01T00:00:00.000Z",
+                "2026-01-01T00:00:00.000Z",
+            ),
+        ];
+        let linked_entries = build_entries(&projects, []);
+        let renamed = linked_entries
+            .iter()
+            .find(|entry| entry.id == "linked-scratch-id")
+            .expect("linked scratch")
+            .clone();
+        let folder = linked_entries
+            .iter()
+            .find(|entry| entry.id == "linked-folder")
+            .expect("linked folder")
+            .clone();
+        assert!(!renamed.scratch && !folder.scratch);
+        let linked_scope = scope_data(
+            "env-1",
+            "Primary",
+            MachineKind::Desktop,
+            "http://127.0.0.1:13773",
+            &[],
+            &[crate::projects::EnvironmentProjects {
+                id: linked_id.to_owned(),
+                label: "Linked".to_owned(),
+                url: "http://linked.example:13774".to_owned(),
+                connected: true,
+                machine: MachineKind::Laptop,
+                projects: linked_entries.clone(),
+                thread_titles: Default::default(),
+            }],
+            &HashMap::from([
+                ("env-1".to_owned(), operate()),
+                (linked_id.to_owned(), operate()),
+            ]),
+        );
+        assert!(
+            linked_scope
+                .projects
+                .iter()
+                .any(|project| project.key == renamed.scope_key())
+        );
+        assert!(
+            linked_scope
+                .projects
+                .iter()
+                .any(|project| project.key == folder.scope_key())
+        );
+
+        let (actions, primary_calls) = async_channel::unbounded();
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked_id, Some(linked_actions));
+        cx.update(gpui_component::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| ScopeBar::new(window, cx));
+            Host(cx.new(|cx| ProjectsPanel::new(actions.clone(), scope, window, cx)))
+        });
+        let panel = cx.update(|_, cx| host.read(cx).0.clone());
+        cx.update(|_, cx| {
+            install_scope(
+                &panel,
+                cx,
+                Vec::new(),
+                Some(scratch_catalog("/home/me/.t3/userdata/scratch")),
+                Some((linked_id, linked_entries)),
+                operate(),
+            );
+            let scope = panel.read(cx).scope.clone();
+            scope.update(cx, |scope, cx| {
+                scope.set_data(linked_scope, cx);
+                scope.set_search_for_test(
+                    ScopeSearch {
+                        project: Some(renamed.scope_key().to_owned()),
+                        machine: Some(linked_id.to_owned()),
+                    },
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("project-name-reset").is_none());
+        let (token, _) = expect_any_call(&linked_calls, Call::GetConfig);
+        assert!(project_mutates(&primary_calls).is_empty());
+        answer(
+            &panel,
+            cx,
+            token,
+            json!({
+                "providers": [],
+                "settings": {},
+                "scratchWorkspaceRoot": format!("{root}/"),
+            }),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("project-name-reset").is_some());
+
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| scope.select_project(folder.scope_key(), cx));
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("project-name-reset").is_none());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.select_project(renamed.scope_key(), cx)
+            });
+        });
+        draw(cx);
+        let _ = take_calls(&linked_calls);
+        let _ = take_calls(&primary_calls);
+
+        click(cx, "project-name-reset");
+        let reset = project_mutates(&linked_calls);
+        assert_eq!(reset.len(), 1);
+        assert_eq!(reset[0].1["type"], "project.update");
+        assert_eq!(reset[0].1["projectId"], "linked-scratch-id");
+        assert_eq!(reset[0].1["title"], "No project");
+        assert!(project_mutates(&primary_calls).is_empty());
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert!(project_mutates(&linked_calls).is_empty());
+
+        fail(&panel, cx, reset[0].0);
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel.pending.is_empty()
+                && panel.name_reset_guard.is_none()
+                && panel
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.starts_with("Failed to rename project"))
+                && panel.name.read(cx).value() == "Field notes"
+        }));
+
+        click(cx, "project-name-reset");
+        let reset = project_mutates(&linked_calls);
+        assert_eq!(reset.len(), 1);
+        assert_eq!(reset[0].1["projectId"], "linked-scratch-id");
+        answer(&panel, cx, reset[0].0, json!({}));
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).name.read(cx).value().to_string()),
+            "No project"
+        );
+        let name = cx.update(|_, cx| panel.read(cx).name.clone());
+        cx.update(|window, cx| {
+            name.update(cx, |state, cx| state.set_value("Field notes", window, cx));
+            window.focus(&name.read(cx).focus_handle(cx), cx);
+        });
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert!(project_mutates(&linked_calls).is_empty());
+        assert!(project_mutates(&primary_calls).is_empty());
+        crate::environments::set_sender_for_test(linked_id, None);
     }
 }
