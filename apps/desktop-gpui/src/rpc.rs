@@ -655,6 +655,26 @@ untyped_method!(
     FilesystemBrowse,
     "filesystem.browse"
 );
+untyped_method!(
+    /// `peerLinks.list`: the environment's linked machines and their health.
+    PeerLinksList,
+    "peerLinks.list"
+);
+untyped_method!(
+    /// `peerLinks.link`: link this environment to another with a one-use pairing code.
+    PeerLinksLink,
+    "peerLinks.link"
+);
+untyped_method!(
+    /// `peerLinks.unlink`: forget one link, ending its session there when it answers.
+    PeerLinksUnlink,
+    "peerLinks.unlink"
+);
+untyped_method!(
+    /// `peerLinks.pairLink`: ask a linked environment for a code to link another one there.
+    PeerLinksPairLink,
+    "peerLinks.pairLink"
+);
 
 untyped_method!(
     /// `vcs.switchRef`: checks out a ref in `cwd`.
@@ -992,6 +1012,8 @@ pub enum Event {
     Failed {
         request_id: String,
         message: String,
+        /// The typed error, so peer-link callers can classify it without parsing its message.
+        error: Option<Value>,
     },
     /// A defect not tied to one request.
     Defect(String),
@@ -1080,10 +1102,14 @@ impl Session {
                 self.slow.finish(&request_id);
                 reaction.events.push(match exit {
                     ExitFrame::Success { value } => Event::Done { request_id, value },
-                    ExitFrame::Failure { cause } => Event::Failed {
-                        request_id,
-                        message: describe_cause(&cause),
-                    },
+                    ExitFrame::Failure { cause } => {
+                        let (message, error) = describe_cause(&cause);
+                        Event::Failed {
+                            request_id,
+                            message,
+                            error,
+                        }
+                    }
                 });
             }
             ServerFrame::Defect { defect } => {
@@ -1098,7 +1124,7 @@ impl Session {
 // Mirrors the web's `Cause.squash(cause).message`: the first failure wins, then the first defect.
 // Contract errors compute `message` from a getter that is not on the wire, so fall back to the
 // fields those getters usually return.
-fn describe_cause(cause: &[CauseFrame]) -> String {
+fn describe_cause(cause: &[CauseFrame]) -> (String, Option<Value>) {
     let squashed = cause
         .iter()
         .find_map(|entry| match entry {
@@ -1111,11 +1137,16 @@ fn describe_cause(cause: &[CauseFrame]) -> String {
                 _ => None,
             })
         });
-    match squashed {
+    let message = match squashed {
         Some(error) => error_message(error),
         None if cause.is_empty() => "request failed".to_owned(),
         None => "interrupted".to_owned(),
-    }
+    };
+    let error = cause.iter().find_map(|entry| match entry {
+        CauseFrame::Fail { error } => Some(error.clone()),
+        _ => None,
+    });
+    (message, error)
 }
 
 /// Leads the message of a pull request failure the host reported as not found, so the panel can
@@ -1476,7 +1507,8 @@ mod tests {
             failed.events,
             vec![Event::Failed {
                 request_id: "2".into(),
-                message: "Nope".into()
+                message: "Nope".into(),
+                error: Some(serde_json::json!({"_tag": "Nope"})),
             }]
         );
         let reasoned = session.react(
@@ -1486,7 +1518,11 @@ mod tests {
             reasoned.events,
             vec![Event::Failed {
                 request_id: "3".into(),
-                message: "No Expo credential".into()
+                message: "No Expo credential".into(),
+                error: Some(serde_json::json!({
+                    "_tag": "DeviceEasAccountError",
+                    "reason": "No Expo credential"
+                })),
             }]
         );
         assert!(matches!(

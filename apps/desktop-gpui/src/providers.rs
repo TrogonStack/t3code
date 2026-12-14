@@ -658,6 +658,7 @@ impl ManagedPolicy {
 pub struct Catalog {
     providers: Vec<Provider>,
     settings: Settings,
+    peer_links: bool,
     /// `settings.textGenerators`, in the server's order.
     text_generators: Vec<crate::settings_provider_extras::TextGenerator>,
     available_editors: Vec<String>,
@@ -1351,6 +1352,10 @@ pub fn instance_rows_from_snapshot(
 
 impl Catalog {
     pub fn decode(value: Value) -> Result<Self, String> {
+        let peer_links = value
+            .pointer("/environment/capabilities/peerLinks")
+            .and_then(Value::as_bool)
+            == Some(true);
         let scratch_workspace_root = value
             .get("scratchWorkspaceRoot")
             .and_then(Value::as_str)
@@ -1406,6 +1411,7 @@ impl Catalog {
             .as_ref()
             .is_some_and(|environment| environment.capabilities.environment_icon);
         Ok(Self {
+            peer_links,
             providers,
             settings,
             text_generators,
@@ -1654,6 +1660,10 @@ impl Catalog {
                 })
                 .collect(),
         }
+    }
+
+    pub fn offers_peer_links(&self) -> bool {
+        self.peer_links && self.settings.linked_environments_enabled
     }
 
     /// The attached environment's Tools settings.

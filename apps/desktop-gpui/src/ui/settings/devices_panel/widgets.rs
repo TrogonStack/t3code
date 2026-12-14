@@ -319,6 +319,8 @@ pub(in crate::ui::settings) fn dialog_of(
         .bg(theme.accent)
         .children(footer);
     div()
+        .id(ElementId::from((id, 5usize)))
+        .debug_selector(move || id.to_owned())
         .absolute()
         .inset_0()
         .child(

@@ -184,6 +184,8 @@ struct Capabilities {
     environment_name: bool,
     #[serde(rename = "environmentIcon", default)]
     environment_icon: bool,
+    #[serde(rename = "peerLinkPairingCodes", default)]
+    peer_link_pairing_codes: bool,
 }
 
 /// One attempt at the environment descriptor.
@@ -217,6 +219,7 @@ pub async fn fetch_environment(
         environment_name: descriptor.capabilities.environment_name,
         environment_icon: descriptor.capabilities.environment_icon,
         project_organization: descriptor.capabilities.project_organization,
+        peer_link_pairing_codes: descriptor.capabilities.peer_link_pairing_codes,
     })
 }
 

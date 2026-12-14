@@ -57,6 +57,7 @@ mod settings_devices;
 mod settings_diagnostics;
 mod settings_diffs;
 mod settings_labs;
+mod settings_links;
 mod settings_load_balancing;
 mod settings_maintenance;
 mod settings_models;

@@ -6,6 +6,7 @@
 //! writes; what this device remembers per environment lives in `environment_prefs`.
 
 mod add;
+mod links;
 mod rename;
 
 use super::components::{group, section, section_with_action, switch};
@@ -25,6 +26,7 @@ use crate::environment_state::{self, EnvState, Phase};
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::projects::MachineKind;
 use crate::settings_broker_sandboxes::EnvironmentSummary as BrokerEnvironmentSummary;
+use crate::settings_links::LinkList;
 use crate::settings_load_balancing::{LoadBalancing, Preference, summarize};
 use crate::ui::add_to_machine::Notice;
 use gpui::{Anchor, ClipboardItem, DragMoveEvent, ElementId};
@@ -93,6 +95,11 @@ enum Menu {
 enum Confirm {
     Local,
     Remove(String),
+    ForgetLink {
+        source: String,
+        environment: String,
+        label: String,
+    },
     RemoveRoute {
         environment: String,
         route: String,
@@ -119,6 +126,13 @@ pub struct ConnectionsPanel {
     sharing_open: bool,
     add: Option<add::AddDialog>,
     rename: Option<rename::RenameDialog>,
+    link_dialog: Option<links::LinkDialog>,
+    link_batch: Option<links::BatchDialog>,
+    links: HashMap<String, LinkList>,
+    link_generation: HashMap<String, u64>,
+    forgetting: std::collections::HashSet<String>,
+    primary_environment_id: Option<String>,
+    primary_offers_peer_links: bool,
     pending: HashMap<u64, Pending>,
     route_drag: Option<RouteDragState>,
     _sandboxes_subscription: Subscription,
@@ -138,6 +152,32 @@ pub(super) enum Pending {
     Icon {
         environment: String,
         previous: MachineKind,
+    },
+    LinkList {
+        source: String,
+        generation: u64,
+    },
+    ForgetLink {
+        source: String,
+        environment: String,
+        label: String,
+    },
+    LinkMint,
+    LinkThrough,
+    LinkCreate,
+    LinkBackMint,
+    LinkBackLink,
+    BatchMint {
+        machine: String,
+    },
+    BatchLink {
+        machine: String,
+    },
+    BatchBackMint {
+        machine: String,
+    },
+    BatchBackLink {
+        machine: String,
     },
 }
 
@@ -223,6 +263,13 @@ impl ConnectionsPanel {
             sharing_open: false,
             add: None,
             rename: None,
+            link_dialog: None,
+            link_batch: None,
+            links: HashMap::new(),
+            link_generation: HashMap::new(),
+            forgetting: std::collections::HashSet::new(),
+            primary_environment_id: None,
+            primary_offers_peer_links: false,
             pending: HashMap::new(),
             route_drag: None,
             sandboxes,
@@ -233,6 +280,29 @@ impl ConnectionsPanel {
     pub fn set_wide(&mut self, wide: bool, cx: &mut Context<Self>) {
         if self.wide != wide {
             self.wide = wide;
+            cx.notify();
+        }
+    }
+
+    /// The attached server's real environment id, so a link can name `primary`.
+    pub fn set_primary_environment_id(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.primary_environment_id.as_deref() != Some(id.as_str()) {
+            self.primary_environment_id = Some(id);
+            self.set_primary_link_host(false, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn set_primary_link_host(&mut self, offered: bool, cx: &mut Context<Self>) {
+        if self.primary_offers_peer_links != offered {
+            self.primary_offers_peer_links = offered;
+            if !offered {
+                self.links.remove("primary");
+                self.link_generation.remove("primary");
+                self.pending.retain(|_, pending| {
+                    !matches!(pending, Pending::LinkList { source, .. } if source == "primary")
+                });
+            }
             cx.notify();
         }
     }
@@ -280,6 +350,20 @@ impl ConnectionsPanel {
         if self.rename.is_some() {
             if !self.rename.as_ref().is_some_and(|rename| rename.busy) {
                 self.rename = None;
+                cx.notify();
+            }
+            return true;
+        }
+        if let Some(dialog) = &self.link_dialog {
+            if !dialog.busy {
+                self.link_dialog = None;
+                cx.notify();
+            }
+            return true;
+        }
+        if let Some(dialog) = &self.link_batch {
+            if !dialog.busy() {
+                self.link_batch = None;
                 cx.notify();
             }
             return true;
@@ -464,6 +548,7 @@ impl ConnectionsPanel {
             }
             (Pending::Icon { .. }, crate::status::CallEvent::Done(_)) => {}
             (_, crate::status::CallEvent::Progress(_)) => {}
+            _ => {}
         }
         cx.notify();
     }
@@ -678,6 +763,7 @@ impl Render for ConnectionsPanel {
         };
         let environments = section_with_action("Environments", Some(add_button), group(rows, cx));
 
+        let linked = self.linked_sections(&view, window, cx);
         let balancing = self.balancing_card(&envs, &view, window, cx);
         let sharing = self.sharing_card(&envs, &view, window, cx);
 
@@ -685,6 +771,7 @@ impl Render for ConnectionsPanel {
             .gap(px(24.))
             .child(this_app)
             .child(environments)
+            .children(linked)
             .children(balancing)
             .children(sharing)
             .child(self.t3_connect(&cloud, wide, cx))
@@ -2227,10 +2314,54 @@ impl ConnectionsPanel {
                         cx,
                     )
                 }
+                Confirm::ForgetLink {
+                    source,
+                    environment,
+                    label,
+                } => {
+                    let (accept, dismiss) = (view.clone(), view.clone());
+                    confirm_dialog(
+                        ConfirmSpec::from_message(
+                            "forget-linked-environment",
+                            &format!(
+                                "Forget {label}? Agents here stop working there, and their session on {label} ends too if it answers."
+                            ),
+                        )
+                        .destructive()
+                        .confirm_label("Forget")
+                        .busy(
+                            self.forgetting.contains(&format!("{source}\u{1f}{environment}")),
+                        ),
+                        move |_, cx| {
+                            accept.update(cx, |this, cx| {
+                                this.forget_link(
+                                    source.clone(),
+                                    environment.clone(),
+                                    label.clone(),
+                                    cx,
+                                );
+                            })
+                        },
+                        move |_, cx| {
+                            dismiss.update(cx, |this, cx| {
+                                this.confirm = None;
+                                cx.notify();
+                            })
+                        },
+                        window,
+                        cx,
+                    )
+                }
             });
         }
         if self.rename.is_some() {
             return Some(self.rename_view(&view, window, cx));
+        }
+        if self.link_batch.is_some() {
+            return Some(self.batch_view(&view, window, cx));
+        }
+        if self.link_dialog.is_some() {
+            return Some(self.link_dialog_view(&view, window, cx));
         }
         self.add.as_ref()?;
         Some(self.add_view(&view, window, cx))

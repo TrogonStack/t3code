@@ -776,8 +776,16 @@ impl SettingsDialog {
     }
 
     pub fn set_primary_environment_id(&mut self, id: String, cx: &mut Context<Self>) {
-        self.access
+        self.access.update(cx, |panel, cx| {
+            panel.set_primary_environment_id(id.clone(), cx)
+        });
+        self.connections
             .update(cx, |panel, cx| panel.set_primary_environment_id(id, cx));
+    }
+
+    pub fn set_primary_link_host(&mut self, offered: bool, cx: &mut Context<Self>) {
+        self.connections
+            .update(cx, |panel, cx| panel.set_primary_link_host(offered, cx));
     }
 
     pub fn mark_scope_ready(&mut self, cx: &mut Context<Self>) {
@@ -905,6 +913,16 @@ impl SettingsDialog {
     ) {
         self.connections
             .update(cx, |panel, cx| panel.on_call(token, event, cx));
+    }
+
+    pub fn on_connections_link_call(
+        &mut self,
+        token: u64,
+        event: crate::settings_links::LinkCallEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.connections
+            .update(cx, |panel, cx| panel.on_link_call(token, event, cx));
     }
 
     pub fn on_diagnostics_call(
@@ -1570,6 +1588,9 @@ impl SettingsDialog {
             panel.set_active(section == Section::Devices, cx);
         });
         match section {
+            Section::Connections => self
+                .connections
+                .update(cx, |panel, cx| panel.refresh_link_lists(cx)),
             Section::Diffs => self.diffs.update(cx, |p, cx| p.reload(cx)),
             Section::Appearance => {
                 self.appearance.update(cx, |p, cx| p.reload(cx));

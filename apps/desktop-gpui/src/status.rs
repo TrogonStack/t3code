@@ -5,6 +5,7 @@ use crate::permissions::PermissionState;
 use crate::projects::{EnvironmentProjects, MachineKind, ProjectEntry, ThreadTitles};
 use crate::providers::Catalog;
 use crate::settings_access::AccessMutationResult;
+use crate::settings_links::LinkCallEvent;
 use crate::settings_projects::Script;
 use crate::slow_requests::SlowRequest;
 use crate::strip::Branch;
@@ -118,6 +119,11 @@ pub enum Status {
     AccessMutation {
         token: u64,
         result: Result<AccessMutationResult, String>,
+    },
+    /// The outcome of one scoped peer-link RPC or pairing-code mint.
+    PeerLinkCall {
+        token: u64,
+        event: LinkCallEvent,
     },
 }
 
@@ -348,6 +354,7 @@ impl fmt::Display for Status {
             Self::Diff { cwd, .. } => write!(f, "Diff of {cwd}"),
             Self::Call { token, .. } => write!(f, "Call {token}"),
             Self::AccessMutation { token, .. } => write!(f, "AccessMutation {token}"),
+            Self::PeerLinkCall { token, .. } => write!(f, "PeerLinkCall {token}"),
             Self::ProjectAdded(id) => write!(f, "ProjectAdded {id}"),
             Self::ProjectFailed(message) => write!(f, "ProjectFailed {message}"),
             Self::SlowRequests { requests, .. } => write!(f, "SlowRequests {}", requests.len()),

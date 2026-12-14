@@ -1453,6 +1453,12 @@ impl MainView {
         let archive_visibility = self.archive_visibility();
         self.settings.update(cx, |settings, cx| {
             settings.set_primary_environment_id(environment_id.clone(), cx);
+            settings.set_primary_link_host(
+                self.providers
+                    .as_ref()
+                    .is_some_and(Catalog::offers_peer_links),
+                cx,
+            );
             settings.set_labs_data(data, flags, cx);
             settings.set_archive_visibility("primary".to_owned(), archive_visibility, cx);
             if let Some((config, managed_policy)) = tools {
@@ -1953,6 +1959,14 @@ impl MainView {
             }
             return;
         }
+        if let Status::PeerLinkCall { token, event } = status {
+            if settings::owns_connections_call(token) {
+                self.settings.update(cx, |settings, cx| {
+                    settings.on_connections_link_call(token, event, cx)
+                });
+            }
+            return;
+        }
         if let Status::Call { token, event } = status {
             if crate::settings_tools::owns(token) {
                 self.settings
@@ -2128,6 +2142,7 @@ impl MainView {
             }
             self.settings.update(cx, |settings, cx| {
                 settings.set_environment_connected("primary", false, cx);
+                settings.set_primary_link_host(false, cx);
                 settings.set_environment_permission("primary", PermissionState::Unknown, cx);
                 settings.archive_disconnected("primary", cx);
                 settings.set_about_policy(None, cx);
