@@ -435,6 +435,8 @@ struct Settings {
     #[serde(default)]
     prompt_suggestions_enabled: bool,
     #[serde(default)]
+    thread_groups_enabled: bool,
+    #[serde(default)]
     fast_worktree_checkout: bool,
     #[serde(default)]
     agent_feedback: AgentFeedbackSetting,
@@ -503,6 +505,8 @@ struct EnvironmentCapabilities {
     project_worktree_cleanup: bool,
     #[serde(default, rename = "threadAutoSettlementScope")]
     thread_auto_settlement_scope: bool,
+    #[serde(default, rename = "threadGroups")]
+    thread_groups: bool,
     #[serde(default, rename = "issueTrackerAccounts")]
     issue_tracker_accounts: bool,
     #[serde(default, rename = "environmentName")]
@@ -723,6 +727,8 @@ pub struct Catalog {
     project_worktree_cleanup: bool,
     /// `environment.capabilities.threadAutoSettlementScope`.
     thread_auto_settlement_scope: bool,
+    /// `environment.capabilities.threadGroups`.
+    thread_groups: bool,
     /// `environment.capabilities.agentFeedback`.
     agent_feedback: bool,
     /// `environment.capabilities.issueTrackerAccounts`.
@@ -1511,6 +1517,9 @@ impl Catalog {
             thread_auto_settlement_scope: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.thread_auto_settlement_scope),
+            thread_groups: environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.thread_groups),
             agent_feedback: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.agent_feedback),
@@ -1674,6 +1683,11 @@ impl Catalog {
         self.thread_auto_settlement_scope
     }
 
+    /// Whether this machine's Labs -> Thread groups setting is on.
+    pub fn thread_groups_enabled(&self) -> bool {
+        self.settings.thread_groups_enabled
+    }
+
     /// Whether the attached environment keeps more than one account per tracker.
     pub fn issue_tracker_accounts(&self) -> bool {
         self.issue_tracker_accounts
@@ -1714,11 +1728,13 @@ impl Catalog {
             fast_worktree_checkout_supported: self.fast_worktree_checkout_supported,
             workflow_skipped_runs_kept: self.settings.workflow_skipped_runs_kept,
             prompt_suggestions: self.settings.prompt_suggestions_enabled,
+            thread_groups: self.settings.thread_groups_enabled,
             agent_feedback_mode: crate::settings_labs::AgentFeedbackMode::parse(
                 &self.settings.agent_feedback.mode,
             )
             .unwrap_or_default(),
             agent_feedback_supported: self.agent_feedback,
+            thread_groups_supported: self.thread_groups,
             managed_organization: self
                 .managed_policy
                 .as_ref()
@@ -3366,8 +3382,12 @@ mod tests {
         use crate::settings_labs::ServerKey;
 
         let config = Catalog::decode(json!({
-            "settings": {"workflowsEnabled": true, "fastWorktreeCheckout": false},
-            "environment": {"capabilities": {"fastWorktreeCheckout": true}},
+            "settings": {
+                "workflowsEnabled": true,
+                "fastWorktreeCheckout": false,
+                "threadGroupsEnabled": true
+            },
+            "environment": {"capabilities": {"fastWorktreeCheckout": true, "threadGroups": true}},
             "managedPolicy": {"organization": "Example", "lockedSettings": ["workflowsEnabled"]}
         }))
         .unwrap();
@@ -3375,12 +3395,16 @@ mod tests {
         assert!(flags.fast_worktree_checkout_supported);
         assert!(!flags.get(ServerKey::FastWorktreeCheckout));
         assert!(flags.get(ServerKey::Workflows));
+        assert!(flags.get(ServerKey::ThreadGroups));
+        assert!(flags.thread_groups_supported);
         assert!(flags.locked.contains(&ServerKey::Workflows));
         assert!(!flags.locked.contains(&ServerKey::FastWorktreeCheckout));
 
         let legacy = catalog(vec![], json!({})).labs_flags();
         assert!(!legacy.fast_worktree_checkout_supported);
         assert!(!legacy.get(ServerKey::Workflows));
+        assert!(!legacy.get(ServerKey::ThreadGroups));
+        assert!(!legacy.thread_groups_supported);
     }
 
     #[test]

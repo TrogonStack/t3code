@@ -180,6 +180,8 @@ pub struct ThreadRow {
     pub project_id: String,
     pub project: String,
     pub title: String,
+    /// The shared goal this thread belongs to, while its machine has Thread groups on.
+    pub group: Option<ThreadGroup>,
     pub branch: Option<String>,
     pub worktree: bool,
     pub provider_instance: String,
@@ -197,6 +199,13 @@ pub struct ThreadRow {
     pub has_run: bool,
     /// `updatedAt`, which the composer's Previous worktree row sorts by; `None` if unparseable.
     pub updated_at_ms: Option<i64>,
+}
+
+/// `ThreadGroup` from the shell wire: groups join across machines by id, not by name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ThreadGroup {
+    pub id: String,
+    pub name: String,
 }
 
 /// The card's error row: `usage_limit` is a warning, any other class an error.
