@@ -38,7 +38,7 @@ impl BrowserView {
 
 impl MainView {
     pub(super) fn preview_thread(&self) -> Option<Thread> {
-        if self.pull_requests_open {
+        if self.pull_requests_open || self.issues_open {
             return None;
         }
         if let Some(linked) = &self.linked_thread {

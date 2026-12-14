@@ -256,6 +256,13 @@ struct LinkedThread {
     transcript: Option<Result<Vec<Entry>, String>>,
 }
 
+#[derive(Clone, Copy)]
+enum TranscriptSurface {
+    Attached,
+    Linked,
+    SidePanel,
+}
+
 const NO_PROJECT: &str = "No project";
 const HEADLINE_SCRATCH: &str = "What should we work on?";
 /// The web's `ComboboxPopup` cap, `max-h-[min(var(--available-height),23rem)]`.
@@ -1982,6 +1989,7 @@ impl MainView {
 
     fn side_panel_available(&self) -> bool {
         !self.pull_requests_open
+            && !self.issues_open
             && self.linked_thread.is_none()
             && self.selected_thread.is_some()
             && self.shell().is_some()
@@ -2156,6 +2164,7 @@ impl MainView {
                     if *environment == linked.environment && *thread_id == linked.thread_id
             )
         });
+        self.reconcile_html_source();
         if self
             .linked_thread
             .as_ref()
@@ -5583,6 +5592,7 @@ impl MainView {
                             this.pull_requests_open = true;
                             this.issues_open = false;
                             this.close_linked_thread(cx);
+                            this.close_panel_linked_thread();
                             this.sidebar_overlay_open = false;
                             this.pull_requests_page.update(cx, |page, cx| page.open(cx));
                             cx.notify();
@@ -5600,6 +5610,7 @@ impl MainView {
                                 this.issues_open = true;
                                 this.pull_requests_open = false;
                                 this.close_linked_thread(cx);
+                                this.close_panel_linked_thread();
                                 this.sidebar_overlay_open = false;
                                 this.open_issues(cx);
                                 cx.notify();
@@ -6532,7 +6543,7 @@ impl MainView {
             .into_any_element()
     }
 
-    fn linked_panel_transcript_item(&self, ix: usize, cx: &App) -> AnyElement {
+    fn linked_panel_transcript_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(entries) = self
             .panel_linked_thread
             .as_ref()
@@ -6544,7 +6555,12 @@ impl MainView {
         let Some(entry) = entries.get(ix) else {
             return div().into_any_element();
         };
-        self.transcript_entry_row(entry, ix + 1 == entries.len(), false, cx)
+        self.transcript_entry_row(
+            entry,
+            ix + 1 == entries.len(),
+            TranscriptSurface::SidePanel,
+            cx,
+        )
     }
 
     fn linked_transcript_view(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -6779,7 +6795,12 @@ impl MainView {
         let Some(entry) = entries.get(ix) else {
             return div().into_any_element();
         };
-        self.transcript_entry_row(entry, ix + 1 == entries.len(), true, cx)
+        self.transcript_entry_row(
+            entry,
+            ix + 1 == entries.len(),
+            TranscriptSurface::Attached,
+            cx,
+        )
     }
 
     fn linked_transcript_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -6794,14 +6815,19 @@ impl MainView {
         let Some(entry) = entries.get(ix) else {
             return div().into_any_element();
         };
-        self.transcript_entry_row(entry, ix + 1 == entries.len(), false, cx)
+        self.transcript_entry_row(
+            entry,
+            ix + 1 == entries.len(),
+            TranscriptSurface::Linked,
+            cx,
+        )
     }
 
     fn transcript_entry_row(
         &self,
         entry: &Entry,
         last: bool,
-        composer_reserve: bool,
+        surface: TranscriptSurface,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -6837,7 +6863,7 @@ impl MainView {
                     .child(text),
             ),
             Kind::HtmlRender(attachment) => {
-                h_flex().child(self.html_source_row(entry, attachment, cx))
+                h_flex().child(self.html_source_row(entry, attachment, surface, cx))
             }
         };
         h_flex()
@@ -6847,7 +6873,7 @@ impl MainView {
             .py_2()
             .when(last, |row| {
                 row.pb(px(8.
-                    + if composer_reserve {
+                    + if matches!(surface, TranscriptSurface::Attached) {
                         self.reserved_composer_height.get()
                     } else {
                         0.
