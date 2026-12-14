@@ -5,6 +5,7 @@
 use crate::settings::{SearchItem, Section};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 /// `DiffLayout` (settings.ts:59); labels from `DIFF_LAYOUT_LABELS` (SettingsPanels.tsx:136).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,8 +126,10 @@ pub struct DiffSettings {
     pub layout: DiffLayout,
     /// `diffIgnoreWhitespace`, default on (settings.ts:423).
     pub ignore_whitespace: bool,
-    /// `diffFilesCollapsed`, default on (settings.ts:422).
+    /// `diffFilesCollapsed`, default on (settings.ts:508).
     pub files_collapsed: bool,
+    /// `diffGeneratedFilesCollapsed`, default on (settings.ts:509).
+    pub generated_files_collapsed: bool,
     /// `diffColorScheme`, default `red-green` (settings.ts:358).
     pub colors: DiffColors,
     /// `proactivePanelsEnabled`, default off (settings.ts:477).
@@ -141,6 +144,7 @@ impl Default for DiffSettings {
             layout: DiffLayout::Stacked,
             ignore_whitespace: true,
             files_collapsed: true,
+            generated_files_collapsed: true,
             colors: DiffColors::RedGreen,
             proactive_panels: false,
             pr_links_in_app: true,
@@ -172,6 +176,10 @@ impl DiffSettings {
                 .unwrap_or(d.layout),
             ignore_whitespace: flag("diffIgnoreWhitespace", d.ignore_whitespace),
             files_collapsed: flag("diffFilesCollapsed", d.files_collapsed),
+            generated_files_collapsed: flag(
+                "diffGeneratedFilesCollapsed",
+                d.generated_files_collapsed,
+            ),
             colors: choice("diffColorScheme")
                 .and_then(DiffColors::from_wire)
                 .unwrap_or(d.colors),
@@ -180,11 +188,15 @@ impl DiffSettings {
         })
     }
 
-    pub fn entries(self) -> [(&'static str, Value); 6] {
+    pub fn entries(self) -> [(&'static str, Value); 7] {
         [
             ("diffLayout", json!(self.layout.wire())),
             ("diffIgnoreWhitespace", json!(self.ignore_whitespace)),
             ("diffFilesCollapsed", json!(self.files_collapsed)),
+            (
+                "diffGeneratedFilesCollapsed",
+                json!(self.generated_files_collapsed),
+            ),
             ("diffColorScheme", json!(self.colors.wire())),
             ("proactivePanelsEnabled", json!(self.proactive_panels)),
             ("pullRequestLinksOpenInApp", json!(self.pr_links_in_app)),
@@ -220,6 +232,10 @@ impl DiffSettings {
             .unwrap_or_default()
     }
 
+    pub fn modified() -> Option<SystemTime> {
+        Self::path()?.metadata().ok()?.modified().ok()
+    }
+
     /// Re-reads the file first, so keys the General tab saved in the meantime survive.
     pub fn save(self) {
         if let Some(path) = Self::path() {
@@ -238,6 +254,10 @@ impl DiffSettings {
             (
                 self.files_collapsed != d.files_collapsed,
                 "Default diff file state",
+            ),
+            (
+                self.generated_files_collapsed != d.generated_files_collapsed,
+                "Collapse generated files",
             ),
             (
                 self.ignore_whitespace != d.ignore_whitespace,
@@ -312,6 +332,11 @@ pub const DIFFS_ITEMS: &[SearchItem] = &[
         "collapsed expanded collapse expand files pull request pr code tab",
     ),
     item(
+        "collapse-generated-files",
+        "Collapse generated files",
+        "generated linguist gitattributes lockfile collapse pull request pr code tab",
+    ),
+    item(
         "diff-layout",
         "Diff layout",
         "stacked split side by side unified inline view",
@@ -337,7 +362,12 @@ mod tests {
     fn defaults_match_the_contract() {
         let d = DiffSettings::default();
         assert_eq!(d.layout, DiffLayout::Stacked);
-        assert!(d.ignore_whitespace && d.files_collapsed && d.pr_links_in_app);
+        assert!(
+            d.ignore_whitespace
+                && d.files_collapsed
+                && d.generated_files_collapsed
+                && d.pr_links_in_app
+        );
         assert!(!d.proactive_panels);
         assert_eq!(d.colors, DiffColors::RedGreen);
     }
@@ -345,19 +375,22 @@ mod tests {
     #[test]
     fn parse_reads_bare_and_wrapped_documents() {
         let text = r#"{"settings":{"diffLayout":"split","diffIgnoreWhitespace":false,
-            "diffFilesCollapsed":false,"diffColorScheme":"blue-orange",
+            "diffFilesCollapsed":false,"diffGeneratedFilesCollapsed":false,
+            "diffColorScheme":"blue-orange",
             "proactivePanelsEnabled":true,"pullRequestLinksOpenInApp":false}}"#;
         let parsed = DiffSettings::parse(text).unwrap();
         assert_eq!(parsed.layout, DiffLayout::Split);
-        assert!(!parsed.ignore_whitespace && !parsed.files_collapsed && !parsed.pr_links_in_app);
+        assert!(
+            !parsed.ignore_whitespace
+                && !parsed.files_collapsed
+                && !parsed.generated_files_collapsed
+                && !parsed.pr_links_in_app
+        );
         assert_eq!(parsed.colors, DiffColors::BlueOrange);
         assert!(parsed.proactive_panels);
-        assert_eq!(
-            DiffSettings::parse(r#"{"diffLayout":"split"}"#)
-                .unwrap()
-                .layout,
-            DiffLayout::Split
-        );
+        let partial = DiffSettings::parse(r#"{"diffLayout":"split"}"#).unwrap();
+        assert_eq!(partial.layout, DiffLayout::Split);
+        assert!(partial.generated_files_collapsed);
     }
 
     #[test]
@@ -384,6 +417,7 @@ mod tests {
             serde_json::from_str(&changed.to_json(Some(r#"{"chatWidth":"wide"}"#))).unwrap();
         assert_eq!(bare["chatWidth"], "wide");
         assert_eq!(bare["diffColorScheme"], "red-green");
+        assert_eq!(bare["diffGeneratedFilesCollapsed"], true);
         assert_eq!(DiffSettings::parse(&changed.to_json(None)), Some(changed));
     }
 
@@ -413,6 +447,7 @@ mod tests {
             layout: DiffLayout::Split,
             ignore_whitespace: false,
             files_collapsed: false,
+            generated_files_collapsed: false,
             colors: DiffColors::BlueOrange,
             proactive_panels: true,
             pr_links_in_app: false,
@@ -430,6 +465,7 @@ mod tests {
                 "Time format",
                 "Working section",
                 "Default diff file state",
+                "Collapse generated files",
                 "Diff whitespace changes",
                 "Diff layout",
                 "Open pull requests and changes panels proactively",
@@ -440,6 +476,22 @@ mod tests {
         assert_eq!(
             DiffSettings::default().merge_labels(vec!["Time format"]),
             vec!["Time format"]
+        );
+    }
+
+    #[test]
+    fn turning_off_generated_file_collapse_is_listed_for_restore() {
+        let changed = DiffSettings {
+            generated_files_collapsed: false,
+            ..DiffSettings::default()
+        };
+        assert_eq!(
+            changed.merge_labels(vec!["Time format", "Unpin confirmation"]),
+            vec![
+                "Time format",
+                "Collapse generated files",
+                "Unpin confirmation",
+            ]
         );
     }
 
@@ -459,6 +511,7 @@ mod tests {
         assert_eq!(hit("colorblind"), Some("diff-color-scheme"));
         assert_eq!(hit("side by side"), Some("diff-layout"));
         assert_eq!(hit("whitespace"), Some("hide-whitespace-changes"));
+        assert_eq!(hit("gitattributes"), Some("collapse-generated-files"));
         assert_eq!(hit("gitlab"), Some("pull-request-links-open-in-app"));
         assert!(DIFFS_ITEMS.iter().all(|i| i.section == Section::Diffs));
         assert_eq!(

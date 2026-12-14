@@ -1,7 +1,7 @@
 //! The Sandboxes tab. Each environment's `server.getConfig` capability gates a real
 //! `server.getSandboxInventory` read; the panel only displays the returned inventory.
 
-use super::broker_sandboxes_panel::BrokerSandboxesPanel;
+use super::broker_sandboxes_panel::{BrokerSandboxesEvent, BrokerSandboxesPanel};
 use super::components::{
     card, group, note_row, row, row_with_status, row_with_status_preview, section,
     section_with_action,
@@ -78,6 +78,7 @@ pub struct SandboxesPanel {
     focused_environment: Option<String>,
     scroll_anchor: ScrollAnchor,
     scroll_pending: bool,
+    _broker_events: Subscription,
     _scope_subscription: Subscription,
 }
 
@@ -96,6 +97,19 @@ impl SandboxesPanel {
     pub fn new(actions: ActionSender, scope: Entity<ScopeBar>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.observe(&scope, |this, _, cx| this.sync_environments(cx));
         let broker = cx.new(|cx| BrokerSandboxesPanel::new(actions.clone(), cx));
+        let broker_events =
+            cx.subscribe(
+                &broker,
+                |_, _, event: &BrokerSandboxesEvent, cx| match event {
+                    BrokerSandboxesEvent::OpenThread {
+                        environment,
+                        thread_id,
+                    } => cx.emit(SandboxesEvent::OpenThread {
+                        environment: environment.clone(),
+                        thread_id: thread_id.clone(),
+                    }),
+                },
+            );
         Self {
             actions,
             broker,
@@ -110,6 +124,7 @@ impl SandboxesPanel {
             focused_environment: None,
             scroll_anchor: ScrollAnchor::for_handle(ScrollHandle::new()),
             scroll_pending: false,
+            _broker_events: broker_events,
             _scope_subscription: subscription,
         }
     }

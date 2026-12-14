@@ -103,6 +103,44 @@ impl BrokerSandboxList {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokerSandboxConversation {
+    pub thread_id: String,
+    pub title: String,
+    pub active: bool,
+    pub created_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokerSandboxConversationPage {
+    pub conversations: Vec<BrokerSandboxConversation>,
+    pub next_cursor: Option<String>,
+}
+
+impl BrokerSandboxConversationPage {
+    pub fn decode(value: Value) -> Result<Self, String> {
+        serde_json::from_value(value)
+            .map_err(|error| format!("The server returned invalid sandbox conversations: {error}"))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokerSandboxStartConversation {
+    pub thread_id: String,
+    pub project_id: String,
+}
+
+impl BrokerSandboxStartConversation {
+    pub fn decode(value: Value) -> Result<Self, String> {
+        serde_json::from_value(value).map_err(|error| {
+            format!("The server returned an invalid sandbox conversation: {error}")
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BrokerSummary {
     pub count: usize,
@@ -183,6 +221,11 @@ impl Access {
 
     pub fn can_create(self) -> bool {
         matches!(self, Self::ReadWrite)
+    }
+
+    /// `sandboxes.startConversation` requires both orchestration and terminal operation.
+    pub fn can_start_conversation(self, permission: &PermissionState) -> bool {
+        self.can_create() && permission.grants(ScopeRequirement::TerminalOperate)
     }
 }
 
@@ -353,12 +396,47 @@ mod tests {
                 ScopeRequirement::OrchestrationRead.as_str().to_owned(),
                 ScopeRequirement::OrchestrationOperate.as_str().to_owned(),
             ]));
+        assert!(!Access::ReadWrite.can_start_conversation(&operate));
         assert_eq!(
             Access::from_environment(&environment(true, operate)),
             Access::ReadWrite
         );
         assert!(Access::ReadWrite.can_read());
         assert!(Access::ReadWrite.can_create());
+        let full =
+            PermissionState::Known(crate::permissions::SessionGrants::from_permissions(vec![
+                ScopeRequirement::OrchestrationRead.as_str().to_owned(),
+                ScopeRequirement::OrchestrationOperate.as_str().to_owned(),
+                ScopeRequirement::TerminalOperate.as_str().to_owned(),
+            ]));
+        let full_environment = environment(true, full.clone());
+        assert!(Access::from_environment(&full_environment).can_start_conversation(&full));
+    }
+
+    #[test]
+    fn decodes_a_conversation_page_and_start_result() {
+        let page = BrokerSandboxConversationPage::decode(json!({
+            "conversations": [{
+                "threadId": "thread-1",
+                "title": "Review changes",
+                "active": true,
+                "createdAtMs": 1_700_000_000_000u64
+            }],
+            "nextCursor": "thread-1"
+        }))
+        .expect("conversation page");
+        assert_eq!(page.conversations[0].thread_id, "thread-1");
+        assert_eq!(page.conversations[0].title, "Review changes");
+        assert!(page.conversations[0].active);
+        assert_eq!(page.next_cursor.as_deref(), Some("thread-1"));
+
+        let started = BrokerSandboxStartConversation::decode(json!({
+            "threadId": "thread-2",
+            "projectId": "project-1"
+        }))
+        .expect("start result");
+        assert_eq!(started.thread_id, "thread-2");
+        assert_eq!(started.project_id, "project-1");
     }
 
     #[test]

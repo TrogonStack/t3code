@@ -17,8 +17,9 @@ use crate::rpc::{
     OrchestrationDispatchCommand, OrchestrationLaunchThread, OrchestrationOpenProjectCoordinator,
     PING_FRAME, PreviewClearProfile, ProjectsMutate, ProviderAuthCancel, ProviderAuthComplete,
     ProviderAuthRespond, ProviderAuthStart, ProviderAuthSubscribe, ProviderConsumeResetCredit,
-    ReviewGetDiffPreview, SandboxesCreate, SandboxesList, ServerAcceptAcpRegistryUrlAuth,
-    ServerCheckOtlpEndpoint, ServerCheckSecretSource, ServerDiscoverSourceControl, ServerGetConfig,
+    ReviewGetDiffPreview, SandboxesCreate, SandboxesList, SandboxesListConversations,
+    SandboxesStartConversation, ServerAcceptAcpRegistryUrlAuth, ServerCheckOtlpEndpoint,
+    ServerCheckSecretSource, ServerDiscoverSourceControl, ServerGetConfig,
     ServerGetDatabaseStorage, ServerGetResourceTelemetryHistory, ServerGetStorageCleanupReport,
     ServerGetUsageSummary, ServerListOnePasswordAccounts, ServerListTextGeneratorModels,
     ServerPrepareAcpRegistryAgent, ServerReclaimDatabaseSpace, ServerRefreshProviders,
@@ -294,6 +295,8 @@ pub enum Call {
     SubscribeAuthAccess,
     SandboxesList,
     SandboxesCreate,
+    SandboxesListConversations,
+    SandboxesStartConversation,
     ListIgnoredFiles,
     ReadFile,
     /// `projects.searchEntries`: the web file picker's image search, on the owning environment.
@@ -323,6 +326,8 @@ pub enum Call {
     PullRequestsStack,
     PullRequestsLinkedThreads,
     PullRequestsDetail,
+    /// `POST /api/pull-requests/diff`, the scoped HTTP read behind the Code tab.
+    PullRequestsDiff,
     PullRequestsActivity,
     PullRequestsChecks,
     PullRequestsChangeBreakdown,
@@ -431,6 +436,8 @@ impl Call {
             Self::SubscribeAuthAccess => "load authorized clients",
             Self::SandboxesList => "load E2B sandboxes",
             Self::SandboxesCreate => "create an E2B sandbox",
+            Self::SandboxesListConversations => "load sandbox conversations",
+            Self::SandboxesStartConversation => "start a sandbox conversation",
             Self::ListIgnoredFiles => "list the ignored files",
             Self::ReadFile => "read the file",
             Self::SearchEntries => "search project files",
@@ -455,6 +462,7 @@ impl Call {
             Self::PullRequestsStack => "load the stack",
             Self::PullRequestsLinkedThreads => "load the linked threads",
             Self::PullRequestsDetail => "load the pull request",
+            Self::PullRequestsDiff => "load the pull request files",
             Self::PullRequestsActivity => "load the activity",
             Self::PullRequestsChecks => "load the checks",
             Self::PullRequestsChangeBreakdown => "load the changed files",
@@ -591,6 +599,12 @@ impl Call {
             }
             Self::SandboxesList => session.request::<SandboxesList>(payload),
             Self::SandboxesCreate => session.request::<SandboxesCreate>(payload),
+            Self::SandboxesListConversations => {
+                session.request::<SandboxesListConversations>(payload)
+            }
+            Self::SandboxesStartConversation => {
+                session.request::<SandboxesStartConversation>(payload)
+            }
             Self::ListIgnoredFiles => session.request::<ProjectsListIgnoredFiles>(payload),
             Self::ReadFile => session.request::<ProjectsReadFile>(payload),
             Self::SearchEntries => session.request::<ProjectsSearchEntries>(payload),
@@ -625,6 +639,7 @@ impl Call {
                 session.request::<PullRequestsLinkedThreads>(payload)
             }
             Self::PullRequestsDetail => session.request::<PullRequestsDetail>(payload),
+            Self::PullRequestsDiff => Err("the pull request diff is an HTTP request".to_owned()),
             Self::PullRequestsActivity => session.request::<PullRequestsActivity>(payload),
             Self::PullRequestsChecks => session.request::<PullRequestsChecks>(payload),
             Self::PullRequestsChangeBreakdown => {
@@ -1093,6 +1108,48 @@ async fn fetch_cloud_link_state(http: &EnvironmentHttp) -> Result<serde_json::Va
     }
 }
 
+/// `environment.pullRequests.diff`: the large patch rides the authenticated HTTP API instead
+/// of the RPC socket. The server enforces `orchestration:read` and returns its normal error
+/// bodies, which the panel shows.
+async fn fetch_pull_request_diff(
+    http: &EnvironmentHttp,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let request = async {
+        let response = http
+            .auth
+            .post_json(
+                &http.client,
+                &http.base,
+                "/api/pull-requests/diff",
+                Some(payload),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        let status = response.status();
+        if !status.is_success() {
+            let value = response
+                .json::<serde_json::Value>()
+                .await
+                .unwrap_or(serde_json::Value::Null);
+            let message = if value.is_null() {
+                "The diff request failed".to_owned()
+            } else {
+                crate::rpc::error_message(&value)
+            };
+            return Err(format!("{message} (HTTP {status})"));
+        }
+        response
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|error| format!("The diff response could not be read: {error}"))
+    };
+    match tokio::time::timeout(Duration::from_secs(60), request).await {
+        Ok(result) => result,
+        Err(_) => Err("The diff request timed out.".to_owned()),
+    }
+}
+
 /// Subscribes to the shell stream and keeps the socket alive; returns why it ended.
 async fn serve(
     socket: Socket,
@@ -1233,6 +1290,37 @@ async fn serve(
                             Some(http) => {
                                 tokio::spawn(async move {
                                     let event = match fetch_cloud_link_state(&http).await {
+                                        Ok(value) => CallEvent::Done(value),
+                                        Err(message) => CallEvent::Failed(message),
+                                    };
+                                    publish(&status, Status::Call { token, event });
+                                });
+                            }
+                            None => publish(
+                                &status,
+                                Status::Call {
+                                    token,
+                                    event: CallEvent::Failed(
+                                        "The environment is not connected.".to_owned(),
+                                    ),
+                                },
+                            ),
+                        }
+                        continue;
+                    }
+                    Action::Call {
+                        token,
+                        call: Call::PullRequestsDiff,
+                        payload,
+                    } => {
+                        let token = *token;
+                        let status = status.clone();
+                        match environment_http.clone() {
+                            Some(http) => {
+                                let payload = payload.clone();
+                                tokio::spawn(async move {
+                                    let event = match fetch_pull_request_diff(&http, &payload).await
+                                    {
                                         Ok(value) => CallEvent::Done(value),
                                         Err(message) => CallEvent::Failed(message),
                                     };
@@ -2050,6 +2138,129 @@ fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
+        let mut data = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        loop {
+            let count = socket.read(&mut buffer).await.expect("read request");
+            if count == 0 {
+                break;
+            }
+            data.extend_from_slice(&buffer[..count]);
+            let Some(header_end) = data.windows(4).position(|window| window == b"\r\n\r\n") else {
+                continue;
+            };
+            let headers = String::from_utf8_lossy(&data[..header_end]).to_ascii_lowercase();
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if data.len() >= header_end + 4 + length {
+                break;
+            }
+        }
+        String::from_utf8(data).expect("utf-8 request")
+    }
+
+    async fn write_http_response(socket: &mut tokio::net::TcpStream, status: u16, body: &str) {
+        let reason = if status == 200 { "OK" } else { "Forbidden" };
+        let response = format!(
+            "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket
+            .write_all(response.as_bytes())
+            .await
+            .expect("write response");
+    }
+
+    #[tokio::test]
+    async fn pull_request_diff_uses_the_authenticated_http_route() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let request = read_http_request(&mut socket).await;
+            write_http_response(
+                &mut socket,
+                200,
+                &json!({
+                    "patch": "",
+                    "truncated": false,
+                    "nextCursor": null,
+                    "generatedPaths": ["gen.ts"],
+                })
+                .to_string(),
+            )
+            .await;
+            request
+        });
+        let http = EnvironmentHttp {
+            client: auth::http_client(),
+            base: format!("http://{address}"),
+            auth: ConnectionAuth::Bearer("test-token".to_owned()),
+        };
+        let value = fetch_pull_request_diff(
+            &http,
+            &json!({"projectId": "project-1", "repository": "owner/repo", "number": 1}),
+        )
+        .await
+        .expect("diff");
+        assert_eq!(value["generatedPaths"][0], "gen.ts");
+        let request = server.await.expect("server");
+        assert!(request.starts_with("POST /api/pull-requests/diff HTTP/1.1"));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer test-token")
+        );
+        assert!(request.contains("\"projectId\":\"project-1\""));
+        assert!(request.contains("\"repository\":\"owner/repo\""));
+    }
+
+    #[tokio::test]
+    async fn pull_request_diff_surfaces_the_permission_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let _ = read_http_request(&mut socket).await;
+            write_http_response(
+                &mut socket,
+                403,
+                &json!({
+                    "_tag": "EnvironmentScopeRequiredError",
+                    "code": "insufficient_scope",
+                    "requiredScope": "orchestration:read",
+                    "traceId": "trace",
+                })
+                .to_string(),
+            )
+            .await;
+        });
+        let http = EnvironmentHttp {
+            client: auth::http_client(),
+            base: format!("http://{address}"),
+            auth: ConnectionAuth::Bearer("test-token".to_owned()),
+        };
+        let error = fetch_pull_request_diff(
+            &http,
+            &json!({"projectId": "project-1", "repository": "owner/repo", "number": 1}),
+        )
+        .await
+        .expect_err("permission failure");
+        server.await.expect("server");
+        assert!(error.contains("orchestration:read"));
+        assert!(error.contains("403"));
+    }
 
     #[tokio::test]
     async fn retry_now_wakes_the_backoff_wait() {
