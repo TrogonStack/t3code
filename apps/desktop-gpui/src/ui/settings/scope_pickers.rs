@@ -48,6 +48,7 @@ pub(super) struct PickerStyle {
 #[derive(IntoElement)]
 struct Trigger {
     id: ElementId,
+    selector: &'static str,
     label: String,
     icon: Option<AnyElement>,
     handle: FocusHandle,
@@ -89,8 +90,10 @@ impl RenderOnce for Trigger {
         } else {
             theme.accent.opacity(0.5)
         };
+        let selector = self.selector;
         h_flex()
             .id(self.id)
+            .debug_selector(move || selector.to_owned())
             .track_focus(&self.handle)
             .min_w_0()
             .max_w(px(288.))
@@ -177,8 +180,10 @@ fn row(
     );
     let value = choice.value.clone();
     let on_pick = on_pick.clone();
+    let selector = format!("{id}-{index}");
     h_flex()
         .id((id, index))
+        .debug_selector(move || selector)
         .flex_shrink_0()
         .min_h(px(style.height.unwrap_or(28.)))
         .items_center()
@@ -302,10 +307,12 @@ fn font_list(spec: &Picker, shown: &[&Choice], cx: &App) -> AnyElement {
 }
 
 pub(super) fn picker(spec: Picker, window: &mut Window, cx: &mut App) -> AnyElement {
-    let id = ElementId::from(spec.id);
+    let selector = spec.id;
+    let id = ElementId::from(selector);
     let handle = tab_stop(&id, window, cx);
     let trigger = Trigger {
         id: id.clone(),
+        selector,
         label: spec.label.clone(),
         icon: spec.icon.as_ref().and_then(|kind| icon(kind, cx)),
         handle,

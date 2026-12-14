@@ -5586,6 +5586,20 @@ impl MainView {
             self.sending.is_some(),
         );
         let chips = chip_infos(&self.attachments);
+        let prompt = cx
+            .try_global::<crate::settings_typography::RenderedTypography>()
+            .map(|fonts| fonts.prompt.clone());
+        // The web's `px-4 pt-4 pb-2` body. Negative margins cancel the textarea's own padding.
+        let body = div()
+            .px_4()
+            .pt_4()
+            .pb_2()
+            .children(self.attachment_strip(cx));
+        #[cfg(test)]
+        let body = body.when_some(prompt.as_ref(), |body, font| {
+            let selector = format!("composer-font-{}", f32::from(font.size));
+            body.debug_selector(move || selector.clone())
+        });
         v_flex()
             .w(px(CHAT_CONTENT_WIDTH))
             .max_w_full()
@@ -5595,22 +5609,22 @@ impl MainView {
             .border_color(composer_outline(cx.theme().is_dark()))
             .bg(composer_surface(cx.theme().is_dark()))
             .child(
-                // The web's `px-4 pt-4 pb-2` body; the negative margin cancels the textarea's own padding.
-                div()
-                    .px_4()
-                    .pt_4()
-                    .pb_2()
-                    .children(self.attachment_strip(cx))
-                    .child(
-                        Textarea::new(&self.composer)
-                            .appearance(false)
-                            .bordered(false)
-                            .mx(px(-10.))
-                            .my(px(-8.))
-                            // The web's `leading-relaxed` at 14px.
-                            .line_height(px(22.75))
-                            .token(move |token, _, cx| composer_chip(token, &chips, cx)),
-                    ),
+                body.child(
+                    Textarea::new(&self.composer)
+                        .appearance(false)
+                        .bordered(false)
+                        .mx(px(-10.))
+                        .my(px(-8.))
+                        // The web's `leading-relaxed` at 14px.
+                        .line_height(px(22.75))
+                        .when_some(prompt, |textarea, font| {
+                            textarea
+                                .font_family(font.family)
+                                .text_size(font.size)
+                                .line_height(font.size * 1.625)
+                        })
+                        .token(move |token, _, cx| composer_chip(token, &chips, cx)),
+                ),
             )
             .child(
                 h_flex()
@@ -7895,6 +7909,31 @@ mod tests {
 
     fn drain(receiver: &async_channel::Receiver<Action>) {
         while receiver.try_recv().is_ok() {}
+    }
+
+    #[gpui::test]
+    fn composer_uses_the_separate_prompt_size_in_a_new_thread(cx: &mut gpui::TestAppContext) {
+        use crate::settings_typography::{Slot, TypographySettings};
+
+        let shell = ShellView {
+            project_entries: vec![entry("project", false)],
+            rows: vec![row("project")],
+            ..ShellView::default()
+        };
+        let (view, _, cx) = view(cx, connected(shell));
+        let mut fonts = TypographySettings::default();
+        fonts.separate = true;
+        fonts.set_size(Slot::Prompt, 18);
+        cx.update(|_, cx| {
+            fonts.apply_to_theme(cx);
+            view.update(cx, |view, cx| view.new_thread(cx));
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("composer-font-18").is_some());
+        fonts.separate = false;
+        cx.update(|_, cx| fonts.apply_to_theme(cx));
+        draw(cx);
+        assert!(cx.debug_bounds("composer-font-14").is_some());
     }
 
     #[gpui::test]

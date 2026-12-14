@@ -613,6 +613,7 @@ pub struct Catalog {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PendingKind {
     Status,
+    MemoryStatus,
     Models,
     Download,
     Remove,

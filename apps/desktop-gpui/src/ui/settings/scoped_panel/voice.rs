@@ -9,6 +9,7 @@ use crate::connection::{Action, Call};
 use crate::permissions::ScopeRequirement;
 use crate::settings_voice::{self as voice, Mic, PendingKind, Word};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 const SUCCESS: u32 = 0x10b981;
 /// `runtimeModeConfig` icons, in `RUNTIME_MODES` order.
@@ -28,6 +29,7 @@ impl ScopedPanel {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         self.ensure_voice_models(cx);
+        self.sync_voice_memory_poll(cx);
         vec![
             self.voice_input(window, cx),
             self.voice_transcription(window, cx),
@@ -1019,6 +1021,72 @@ impl ScopedPanel {
         self.voice_notice = None;
         self.voice_busy = false;
         self.voice_download = None;
+        self.voice_memory_poll = None;
+        self.voice_memory_unavailable = false;
+    }
+
+    pub(in crate::ui::settings) fn set_voice_active(&mut self, active: bool) {
+        self.voice_active = active;
+        if !active {
+            self.stop_voice_memory_poll();
+        }
+    }
+
+    fn stop_voice_memory_poll(&mut self) {
+        self.voice_memory_poll = None;
+        self.voice_pending
+            .retain(|_, pending| pending.kind != PendingKind::MemoryStatus);
+    }
+
+    fn sync_voice_memory_poll(&mut self, cx: &mut Context<Self>) {
+        let has_memory_status = self
+            .voice_catalog
+            .status
+            .as_ref()
+            .is_some_and(|status| status.supported && status.load_state.is_some());
+        if !self.voice_active || !self.advanced_open || !has_memory_status {
+            self.stop_voice_memory_poll();
+        } else if self.voice_memory_poll.is_none() {
+            self.voice_memory_poll = Some(cx.spawn(async move |panel, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if panel
+                        .update(cx, |this, cx| this.poll_voice_memory(cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    fn poll_voice_memory(&mut self, cx: &mut Context<Self>) {
+        let Some(environment) = self.grants.destination.clone() else {
+            return;
+        };
+        if !self.voice_active
+            || !self.advanced_open
+            || !self.voice_connected(&environment, cx)
+            || !self.voice_grants(&environment, ScopeRequirement::OrchestrationOperate, cx)
+            || self.voice_controls_locked()
+            || self.voice_pending.values().any(|pending| {
+                matches!(
+                    pending.kind,
+                    PendingKind::Status | PendingKind::MemoryStatus
+                )
+            })
+        {
+            return;
+        }
+        if !self.send_voice(
+            &environment,
+            PendingKind::MemoryStatus,
+            json!({"kind": "status"}),
+        ) {
+            self.voice_memory_unavailable = true;
+            cx.notify();
+        }
     }
 
     fn send_voice(&mut self, environment: &str, kind: PendingKind, payload: Value) -> bool {
@@ -1062,6 +1130,8 @@ impl ScopedPanel {
         let Some(environment) = self.grants.destination.clone() else {
             return;
         };
+        self.voice_pending
+            .retain(|_, pending| pending.kind != PendingKind::MemoryStatus);
         if kind == PendingKind::Download {
             self.voice_download = payload
                 .get("modelId")
@@ -1111,6 +1181,9 @@ impl ScopedPanel {
 
     fn voice_failed(&mut self, pending: &voice::Pending, message: &str) {
         match pending.kind {
+            PendingKind::MemoryStatus => {
+                self.voice_memory_unavailable = true;
+            }
             PendingKind::Status | PendingKind::Models
                 if self.voice_catalog.environment.is_none() =>
             {
@@ -1136,10 +1209,22 @@ impl ScopedPanel {
             PendingKind::Status => match voice::decode_status(value) {
                 Some(status) => {
                     self.voice_catalog.status = Some(status);
+                    self.voice_memory_unavailable = false;
                     self.finish_voice_load(environment);
                 }
                 None => self.voice_failed(pending, "The environment's answer could not be read."),
             },
+            PendingKind::MemoryStatus => {
+                let memory = voice::decode_status(value)
+                    .filter(|status| status.supported)
+                    .and_then(|status| status.load_state);
+                self.voice_memory_unavailable = memory.is_none();
+                if let Some(load_state) = memory
+                    && let Some(status) = self.voice_catalog.status.as_mut()
+                {
+                    status.load_state = Some(load_state);
+                }
+            }
             PendingKind::Models => match voice::decode_models(value) {
                 Some(models) => {
                     self.voice_catalog.models = models;
@@ -1174,6 +1259,7 @@ impl ScopedPanel {
                 match voice::decode_status(value) {
                     Some(status) => {
                         self.voice_catalog.status = Some(status);
+                        self.voice_memory_unavailable = false;
                         self.voice_notice = None;
                     }
                     None => {
@@ -1589,6 +1675,7 @@ impl ScopedPanel {
             Rc::new(move |_, cx| {
                 view.update(cx, |this, cx| {
                     this.advanced_open = !this.advanced_open;
+                    this.sync_voice_memory_poll(cx);
                     cx.notify();
                 })
             }),
@@ -1614,8 +1701,10 @@ impl ScopedPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let enabled =
-            self.voice_can_manage(cx) && !self.voice_controls_locked() && load_state == "loaded";
+        let enabled = self.voice_can_manage(cx)
+            && !self.voice_controls_locked()
+            && !self.voice_memory_unavailable
+            && load_state == "loaded";
         let view = cx.entity();
         let mut unload = button(
             "settings-speech-model-unload",
@@ -1634,7 +1723,11 @@ impl ScopedPanel {
         let _ = window;
         row(
             "Model memory",
-            voice::memory_description(load_state),
+            if self.voice_memory_unavailable {
+                "Model memory status is unavailable."
+            } else {
+                voice::memory_description(load_state)
+            },
             None,
             unload.child("Unload now").into_any_element(),
             self.wide,
@@ -1664,6 +1757,7 @@ mod tests {
     use async_channel::Receiver;
     use gpui::{AppContext, Entity};
     use serde_json::{Value, json};
+    use std::time::Duration;
 
     const ENV_ID: &str = "voice-model-env";
 
@@ -1992,6 +2086,77 @@ mod tests {
         assert_eq!(
             sent[0].1,
             json!({"kind": "acceleration", "acceleration": "cpu"})
+        );
+    }
+
+    #[gpui::test]
+    fn voice_memory_refresh_runs_only_while_advanced_is_open(cx: &mut gpui::TestAppContext) {
+        fn advance_poll_clock(cx: &gpui::VisualTestContext) {
+            cx.run_until_parked();
+            cx.read(|app| app.background_executor().clone())
+                .advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice(cx, "primary", actions);
+        cx.update(|_, cx| panel.update(cx, |panel, _| panel.set_voice_active(true)));
+        let initial = effects(&calls);
+        reply(
+            &panel,
+            cx,
+            kind(&initial, "status").0,
+            status(true, "auto", "min_5", "loaded"),
+        );
+        reply(
+            &panel,
+            cx,
+            kind(&initial, "models").0,
+            json!({"models": []}),
+        );
+        advance_poll_clock(cx);
+        assert!(effects(&calls).is_empty());
+
+        click(cx, "settings-voice-advanced");
+        advance_poll_clock(cx);
+        let first = effects(&calls);
+        let token = kind(&first, "status").0;
+        advance_poll_clock(cx);
+        assert!(effects(&calls).is_empty());
+        reply(&panel, cx, token, status(true, "auto", "min_5", "unloaded"));
+        assert_eq!(
+            cx.read(|cx| panel
+                .read(cx)
+                .voice_catalog
+                .status
+                .as_ref()
+                .unwrap()
+                .load_state
+                .clone()),
+            Some("unloaded".to_owned())
+        );
+
+        click(cx, "settings-voice-advanced");
+        advance_poll_clock(cx);
+        assert!(effects(&calls).is_empty());
+        click(cx, "settings-voice-advanced");
+        advance_poll_clock(cx);
+        let next = effects(&calls);
+        let token = kind(&next, "status").0;
+        cx.update(|_, cx| panel.update(cx, |panel, _| panel.set_voice_active(false)));
+        reply(&panel, cx, token, status(true, "auto", "min_5", "loaded"));
+        advance_poll_clock(cx);
+        assert!(effects(&calls).is_empty());
+        assert_eq!(
+            cx.read(|cx| panel
+                .read(cx)
+                .voice_catalog
+                .status
+                .as_ref()
+                .unwrap()
+                .load_state
+                .clone()),
+            Some("unloaded".to_owned())
         );
     }
 }

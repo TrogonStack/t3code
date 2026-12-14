@@ -221,6 +221,17 @@ impl Method for DeviceList {
     type Success = Value;
 }
 
+/// `subscribeDeviceState`, the environment's device hosts and platform state. The server sends
+/// the current snapshot first, then every change.
+pub struct SubscribeDeviceState;
+
+impl Method for SubscribeDeviceState {
+    const TAG: &'static str = "subscribeDeviceState";
+    const STREAMING: bool = true;
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `server.discoverSourceControl`, the version control tools and hosting integrations on the server.
 pub struct ServerDiscoverSourceControl;
 

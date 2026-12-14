@@ -157,7 +157,7 @@ impl DiffList {
         cx.notify();
     }
 
-    /// Shows one pull request diff page. Explicit folds survive switching away and back to the
+    /// Shows the loaded pull request diff pages. Explicit folds survive switching away and back to the
     /// same pull request, matching the web's `foldsByScopeKey`.
     pub(super) fn show_pull_request(
         &mut self,

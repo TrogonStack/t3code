@@ -252,8 +252,10 @@ fn runs(spans: &[Span], font: &Font) -> Vec<TextRun> {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let family = theme.mono_font_family.clone();
-        let size = theme.mono_font_size;
+        let (family, size) = cx
+            .try_global::<crate::settings_typography::RenderedTypography>()
+            .map(|fonts| (fonts.terminal.family.clone(), fonts.terminal.size))
+            .unwrap_or_else(|| (theme.mono_font_family.clone(), theme.mono_font_size));
         let background = theme.background;
         let palette = Palette::dark(rgb_of(theme.foreground), rgb_of(background));
         let font = gpui::font(family.clone());
@@ -302,8 +304,13 @@ impl Render for TerminalView {
             .collect();
 
         let measured = self.area.clone();
-        div()
-            .id("terminal")
+        let surface = div().id("terminal");
+        #[cfg(test)]
+        let surface = {
+            let selector = format!("terminal-font-{}", f32::from(size));
+            surface.debug_selector(move || selector.clone())
+        };
+        surface
             .key_context("Terminal")
             .track_focus(&self.focus)
             .size_full()
@@ -342,5 +349,35 @@ impl Render for TerminalView {
                     )
                     .children(lines),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings_typography::{Slot, TypographySettings};
+
+    #[gpui::test]
+    fn terminal_uses_its_own_size_when_fonts_are_separate(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (actions, _calls) = async_channel::unbounded();
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            TerminalView::new("thread".to_owned(), "terminal".to_owned(), actions, cx)
+        });
+        let mut fonts = TypographySettings::default();
+        fonts.separate = true;
+        fonts.set_size(Slot::Terminal, 9);
+        cx.update(|window, cx| {
+            fonts.apply_to_theme(cx);
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("terminal-font-9").is_some());
+        fonts.separate = false;
+        cx.update(|window, cx| {
+            fonts.apply_to_theme(cx);
+            window.draw(cx).clear(cx);
+        });
+        assert!(cx.debug_bounds("terminal-font-13").is_some());
     }
 }
