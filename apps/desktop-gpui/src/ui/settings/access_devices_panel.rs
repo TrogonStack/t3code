@@ -47,6 +47,8 @@ pub(super) struct ConfigFacts {
     pub preview_tunnel: Option<bool>,
     /// `server.getConfig.directEndpoints`, from the selected environment's own config reply.
     pub direct_endpoints: Vec<settings_access::ServerDirectEndpoint>,
+    /// `environment.capabilities.mcpApprovalCodes`: the server mints `AUTO-…` app approvals.
+    pub mcp_approval_codes: bool,
     pub discovery_failed: bool,
 }
 
@@ -109,6 +111,7 @@ pub(super) struct AccessDevicesPanel {
     detected_machine: Option<MachineKind>,
     preview_tunnel: Option<bool>,
     direct_endpoints: Vec<settings_access::ServerDirectEndpoint>,
+    mcp_approval_codes: bool,
     discovery_failed: bool,
     requests: Vec<PairingLink>,
     devices: Vec<ConnectDevice>,
@@ -143,6 +146,7 @@ impl AccessDevicesPanel {
             detected_machine: None,
             preview_tunnel: None,
             direct_endpoints: Vec::new(),
+            mcp_approval_codes: false,
             discovery_failed: false,
             requests: Vec::new(),
             devices: Vec::new(),
@@ -182,6 +186,7 @@ impl AccessDevicesPanel {
         self.detected_machine = None;
         self.preview_tunnel = None;
         self.direct_endpoints.clear();
+        self.mcp_approval_codes = false;
         self.discovery_failed = false;
         self.requests.clear();
         self.devices.clear();
@@ -230,6 +235,7 @@ impl AccessDevicesPanel {
             self.detected_machine = None;
             self.preview_tunnel = None;
             self.direct_endpoints.clear();
+            self.mcp_approval_codes = false;
             self.discovery_failed = false;
         }
         if !self.can_read {
@@ -342,6 +348,7 @@ impl AccessDevicesPanel {
             detected_machine: self.detected_machine,
             preview_tunnel: self.preview_tunnel,
             direct_endpoints: self.direct_endpoints.clone(),
+            mcp_approval_codes: self.mcp_approval_codes,
             discovery_failed: self.discovery_failed,
         }
     }
@@ -512,6 +519,10 @@ impl AccessDevicesPanel {
                             .collect()
                     })
                     .unwrap_or_default();
+                self.mcp_approval_codes = config
+                    .pointer("/environment/capabilities/mcpApprovalCodes")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
             } else {
                 self.discovery_failed = true;
             }

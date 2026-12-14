@@ -23,11 +23,14 @@ use crate::settings_access::{
     PairingCredential, PairingLink,
 };
 use crate::settings_labs::{self, Environment};
+use crate::settings_links::PeerLinkAccess;
+use crate::settings_mcp::{self, McpChoice, McpPrimaryAction};
 use crate::ui::add_to_machine::Notice;
 use gpui::{Anchor, ClipboardItem, FontWeight, Subscription};
 use gpui_component::popover::Popover;
 use serde_json::json;
 use std::collections::HashMap;
+use std::time::Duration;
 
 #[derive(Clone)]
 enum EnvironmentAction {
@@ -166,6 +169,7 @@ struct PendingCloudEnvironmentLink {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum MutationTarget {
     Create,
+    McpApproval,
     Pairing(String),
     Client(String),
     Device(String),
@@ -176,6 +180,7 @@ impl From<&AccessMutation> for MutationTarget {
     fn from(mutation: &AccessMutation) -> Self {
         match mutation {
             AccessMutation::CreatePairing { .. } => Self::Create,
+            AccessMutation::CreateMcpApproval { .. } => Self::McpApproval,
             AccessMutation::RevokePairingLink { id } => Self::Pairing(id.clone()),
             AccessMutation::RevokeClient { session_id } => Self::Client(session_id.clone()),
             AccessMutation::RevokeOtherClients => Self::Others,
@@ -200,6 +205,69 @@ struct CreatePairingDialog {
     label: Entity<InputState>,
     scopes: Vec<String>,
     focus_label: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum McpStep {
+    App,
+    Access,
+    Connect,
+}
+
+impl McpStep {
+    fn index(self) -> usize {
+        match self {
+            Self::App => 0,
+            Self::Access => 1,
+            Self::Connect => 2,
+        }
+    }
+
+    fn from_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::App),
+            1 => Some(Self::Access),
+            2 => Some(Self::Connect),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct McpApproval {
+    credential: String,
+    expires_at: String,
+}
+
+#[derive(Clone)]
+struct McpWizard {
+    environment: String,
+    step: McpStep,
+    choice: Option<McpChoice>,
+    access: Option<PeerLinkAccess>,
+    route_id: Option<String>,
+    another_way: bool,
+    minting: bool,
+    approval: Option<McpApproval>,
+    error: Option<String>,
+}
+
+/// Clipboard and browser effects for the MCP handoff, injectable so tests never open a browser.
+trait McpWizardEffects: 'static {
+    fn copy(&mut self, value: &str, cx: &mut App);
+    fn open(&mut self, url: &str, cx: &mut App);
+}
+
+struct GpuiMcpWizardEffects;
+
+impl McpWizardEffects for GpuiMcpWizardEffects {
+    fn copy(&mut self, value: &str, cx: &mut App) {
+        cx.write_to_clipboard(ClipboardItem::new_string(value.to_owned()));
+    }
+
+    fn open(&mut self, url: &str, cx: &mut App) {
+        cx.open_url(url);
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -244,6 +312,9 @@ pub(super) struct AccessPanel {
     pending_mutations: Vec<PendingAccessMutation>,
     created: HashMap<String, CreatedPairing>,
     create_dialog: Option<CreatePairingDialog>,
+    mcp_wizard: Option<McpWizard>,
+    mcp_effects: Box<dyn McpWizardEffects>,
+    mcp_clock: u64,
     reveal: Option<RevealDialog>,
     confirm: Option<AccessConfirm>,
     last_permission: Option<crate::permissions::PermissionState>,
@@ -331,6 +402,9 @@ impl AccessPanel {
             pending_mutations: Vec::new(),
             created: HashMap::new(),
             create_dialog: None,
+            mcp_wizard: None,
+            mcp_effects: Box::new(GpuiMcpWizardEffects),
+            mcp_clock: 0,
             reveal: None,
             confirm: None,
             last_permission: None,
@@ -379,6 +453,7 @@ impl AccessPanel {
             self.icon_menu = false;
             self.rename = None;
             self.endpoints_expanded = false;
+            self.mcp_wizard = None;
             self.sync_devices(cx);
         }
         cx.notify();
@@ -401,6 +476,10 @@ impl AccessPanel {
         if self.menu_open || self.icon_menu {
             self.menu_open = false;
             self.icon_menu = false;
+            cx.notify();
+            return true;
+        }
+        if self.mcp_wizard.take().is_some() {
             cx.notify();
             return true;
         }
@@ -754,6 +833,7 @@ impl AccessPanel {
         self.cloud_environment_link_pending = None;
         self.created.clear();
         self.create_dialog = None;
+        self.mcp_wizard = None;
         self.reveal = None;
         self.confirm = None;
         self.mutation_error = None;
@@ -790,6 +870,12 @@ impl AccessPanel {
                 self.pending_mutations.clear();
                 self.mutation_error = None;
                 self.mutation_notice = None;
+                if let Some(wizard) = self.mcp_wizard.as_mut() {
+                    wizard.minting = false;
+                    wizard.approval = None;
+                    wizard.error = None;
+                }
+                self.mcp_clock = self.mcp_clock.wrapping_add(1);
                 if !settings_access::can_write(&permission, environment.connected) {
                     self.create_dialog = None;
                     self.confirm = None;
@@ -866,6 +952,9 @@ impl AccessPanel {
                     && scopes
                         .iter()
                         .all(|scope| environment.permission.grants_named(scope))
+            }
+            AccessMutation::CreateMcpApproval { access } => {
+                crate::settings_links::may_pair_through(&environment.permission, *access)
             }
             _ => true,
         }
@@ -945,6 +1034,12 @@ impl AccessPanel {
                 .selected_environment(cx)
                 .is_some_and(|environment| Self::mutation_allowed(&environment, &pending.mutation));
         if !allowed {
+            if let AccessMutation::CreateMcpApproval { .. } = pending.mutation
+                && let Some(wizard) = self.mcp_wizard.as_mut()
+                && wizard.environment == pending.environment
+            {
+                wizard.minting = false;
+            }
             return;
         }
         match result {
@@ -964,6 +1059,28 @@ impl AccessPanel {
                 self.mutation_error = None;
                 self.mutation_notice = Some("Pairing link created.".to_owned());
                 self.open_reveal(id, true, cx);
+            }
+            Ok(AccessMutationResult::McpApprovalCreated(credential)) => {
+                let AccessMutation::CreateMcpApproval { access } = &pending.mutation else {
+                    return;
+                };
+                let mut show_code = false;
+                if let Some(wizard) = self.mcp_wizard.as_mut()
+                    && wizard.environment == pending.environment
+                {
+                    wizard.minting = false;
+                    if wizard.access == Some(*access) {
+                        wizard.approval = Some(McpApproval {
+                            credential: credential.credential,
+                            expires_at: credential.expires_at,
+                        });
+                        wizard.error = None;
+                        show_code = true;
+                    }
+                }
+                if show_code {
+                    self.start_mcp_clock(cx);
+                }
             }
             Ok(AccessMutationResult::DeviceApproved(_)) => {}
             Ok(AccessMutationResult::Revoked(revoked)) => {
@@ -992,8 +1109,19 @@ impl AccessPanel {
                 });
             }
             Err(message) => {
-                self.mutation_error = Some(message);
-                self.mutation_notice = None;
+                if let AccessMutation::CreateMcpApproval { access } = &pending.mutation {
+                    if let Some(wizard) = self.mcp_wizard.as_mut()
+                        && wizard.environment == pending.environment
+                    {
+                        wizard.minting = false;
+                        if wizard.access == Some(*access) {
+                            wizard.error = Some(message);
+                        }
+                    }
+                } else {
+                    self.mutation_error = Some(message);
+                    self.mutation_notice = None;
+                }
             }
         }
         cx.notify();
@@ -1021,6 +1149,204 @@ impl AccessPanel {
         self.mutation_error = None;
         self.mutation_notice = None;
         cx.notify();
+    }
+
+    fn open_mcp_wizard(&mut self, cx: &mut Context<Self>) {
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        self.create_dialog = None;
+        self.reveal = None;
+        self.confirm = None;
+        self.menu_open = false;
+        self.icon_menu = false;
+        self.mcp_wizard = Some(McpWizard {
+            environment: environment.id,
+            step: McpStep::App,
+            choice: None,
+            access: None,
+            route_id: None,
+            another_way: false,
+            minting: false,
+            approval: None,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn mcp_access(
+        &self,
+        environment: &Environment,
+        wizard: &McpWizard,
+        cx: &App,
+    ) -> Option<PeerLinkAccess> {
+        let facts = self.devices.read(cx).config_facts();
+        let label = self.effective_label(environment);
+        wizard.access.or_else(|| {
+            settings_mcp::default_access(
+                &environment.permission,
+                environment.connected,
+                facts.managed_policy.as_ref(),
+                &label,
+            )
+        })
+    }
+
+    fn set_mcp_choice(&mut self, choice: McpChoice, cx: &mut Context<Self>) {
+        let Some(wizard) = self.mcp_wizard.as_mut() else {
+            return;
+        };
+        wizard.choice = Some(choice);
+        wizard.another_way = false;
+        cx.notify();
+    }
+
+    fn set_mcp_access(&mut self, access: PeerLinkAccess, cx: &mut Context<Self>) {
+        let Some(wizard) = self.mcp_wizard.as_mut() else {
+            return;
+        };
+        if wizard.access != Some(access) {
+            wizard.access = Some(access);
+            wizard.approval = None;
+            wizard.error = None;
+            wizard.minting = false;
+            cx.notify();
+        }
+    }
+
+    fn set_mcp_step(&mut self, step: McpStep, cx: &mut Context<Self>) {
+        let Some(wizard) = self.mcp_wizard.as_mut() else {
+            return;
+        };
+        if wizard.step != step {
+            wizard.step = step;
+            cx.notify();
+        }
+    }
+
+    fn set_mcp_route(&mut self, endpoint_id: String, cx: &mut Context<Self>) {
+        let Some(wizard) = self.mcp_wizard.as_mut() else {
+            return;
+        };
+        if wizard.route_id.as_deref() != Some(endpoint_id.as_str()) {
+            wizard.route_id = Some(endpoint_id);
+            cx.notify();
+        }
+    }
+
+    fn set_mcp_another_way(&mut self, another_way: bool, cx: &mut Context<Self>) {
+        let Some(wizard) = self.mcp_wizard.as_mut() else {
+            return;
+        };
+        wizard.another_way = another_way;
+        cx.notify();
+    }
+
+    fn mint_mcp_approval(&mut self, cx: &mut Context<Self>) {
+        let Some(wizard) = self.mcp_wizard.clone() else {
+            return;
+        };
+        if wizard.minting {
+            return;
+        }
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        if environment.id != wizard.environment {
+            return;
+        }
+        let facts = self.devices.read(cx).config_facts();
+        let label = self.effective_label(&environment);
+        let access = self.mcp_access(&environment, &wizard, cx);
+        let Some(access) = access else {
+            if let Some(wizard) = self.mcp_wizard.as_mut() {
+                wizard.error = Some("This session cannot grant an MCP access level.".to_owned());
+            }
+            cx.notify();
+            return;
+        };
+        if let Some(reason) = settings_mcp::access_denial(
+            &environment.permission,
+            environment.connected,
+            facts.managed_policy.as_ref(),
+            access,
+            &label,
+        ) {
+            if let Some(wizard) = self.mcp_wizard.as_mut() {
+                wizard.error = Some(reason);
+            }
+            cx.notify();
+            return;
+        }
+        if !facts.loaded || !facts.mcp_approval_codes {
+            if let Some(wizard) = self.mcp_wizard.as_mut() {
+                wizard.error = Some(format!(
+                    "Update T3 Code on {label} to approve another app's sign-in."
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        let started = self.start_mutation(AccessMutation::CreateMcpApproval { access }, cx);
+        if let Some(wizard) = self.mcp_wizard.as_mut() {
+            if started {
+                wizard.access = Some(access);
+                wizard.minting = true;
+                wizard.error = None;
+            } else {
+                wizard.error = Some("An approval code is already being requested.".to_owned());
+            }
+        }
+        cx.notify();
+    }
+
+    /// Redraws the approval countdown once a second while it is on screen, then stops at expiry.
+    fn start_mcp_clock(&mut self, cx: &mut Context<Self>) {
+        let Some(wizard) = self.mcp_wizard.as_ref() else {
+            return;
+        };
+        let environment = wizard.environment.clone();
+        self.mcp_clock = self.mcp_clock.wrapping_add(1);
+        let clock = self.mcp_clock;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let live = this
+                    .update(cx, |this, cx| {
+                        if this.mcp_clock != clock {
+                            return false;
+                        }
+                        let Some(wizard) = &this.mcp_wizard else {
+                            return false;
+                        };
+                        if wizard.environment != environment {
+                            return false;
+                        }
+                        let Some(approval) = &wizard.approval else {
+                            return false;
+                        };
+                        let expired = crate::usage::parse_timestamp(&approval.expires_at)
+                            .is_none_or(|expires| expires <= crate::auth::now_ms() as i64);
+                        cx.notify();
+                        !expired
+                    })
+                    .unwrap_or(false);
+                if !live {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn copy_mcp_text(&mut self, value: String, title: &str, cx: &mut Context<Self>) {
+        self.mcp_effects.copy(&value, cx);
+        self.notice(title.to_owned(), None, false, cx);
+        cx.notify();
+    }
+
+    fn open_mcp_url(&mut self, url: String, cx: &mut Context<Self>) {
+        self.mcp_effects.open(&url, cx);
     }
 
     fn set_dialog_preset(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -3387,7 +3713,7 @@ impl AccessPanel {
     ) -> Option<AnyElement> {
         let can_read = settings_access::can_read(&environment.permission, environment.connected);
         let can_write = settings_access::can_write(&environment.permission, environment.connected);
-        if !can_read && !can_write {
+        if !can_read && !can_write && environment.connected {
             return None;
         }
         let theme = Tokens::of(cx);
@@ -3425,7 +3751,16 @@ impl AccessPanel {
                 });
             }
         }
-        if !can_read {
+        if !can_read && !can_write {
+            rows.push(
+                note_row(
+                    "Connect to this environment to use it in another app and manage access.",
+                    true,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        } else if !can_read {
             rows.push(
                 note_row(
                     "This connection can create access links but cannot view authorized clients.",
@@ -3492,6 +3827,15 @@ impl AccessPanel {
             .items_center()
             .justify_end()
             .children(summary);
+        let view = cx.entity();
+        actions = actions.child(
+            xs_button("settings-access-use-mcp", Variant::Outline, true, cx)
+                .debug_selector(|| "settings-access-use-mcp".to_owned())
+                .child("Use in another app (MCP)")
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.open_mcp_wizard(cx));
+                }),
+        );
         if can_write {
             let creating = self.mutation_pending(MutationTarget::Create);
             actions = actions.child(
@@ -3708,6 +4052,7 @@ mod tests {
             credential: "FIXTURE-CODE".to_owned(),
             label: Some("Fixture".to_owned()),
             expires_at: "2099-01-01T00:00:00.000Z".to_owned(),
+            access: None,
         };
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -4121,6 +4466,7 @@ mod tests {
             credential: "FIXTURE-CODE".to_owned(),
             label: Some("Fixture iPad".to_owned()),
             expires_at: "2099-01-01T00:00:00.000Z".to_owned(),
+            access: None,
         };
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -4281,6 +4627,7 @@ mod tests {
             credential: "FIXTURE-CODE".to_owned(),
             label: None,
             expires_at: "2099-01-01T00:00:00.000Z".to_owned(),
+            access: None,
         };
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -6099,5 +6446,262 @@ mod tests {
         );
         draw(cx);
         assert!(cx.debug_bounds("settings-access-version").is_none());
+    }
+    fn mcp_config(managed: bool) -> serde_json::Value {
+        let mut config = config_payload(false, true, true, false);
+        config["environment"]["capabilities"]["mcpApprovalCodes"] = json!(true);
+        if managed {
+            config["managedPolicy"] = json!({
+                "organization": "Example Org",
+                "lockedSettings": [],
+                "limits": {"clients": ["desktop", "local-browser"]}
+            });
+        }
+        config
+    }
+
+    fn open_mcp(panel: &Entity<AccessPanel>, cx: &mut gpui::VisualTestContext) {
+        draw(cx);
+        click(cx, "settings-access-use-mcp");
+        draw(cx);
+        assert!(cx.update(|_, cx| panel.read(cx).mcp_wizard.is_some()));
+    }
+
+    #[gpui::test]
+    fn mcp_wizard_uses_the_selected_environment_route_and_scoped_approval(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-mcp";
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let mut primary = environment("primary", true, full_permission());
+        primary.display_url = "https://primary.example".to_owned();
+        let mut linked_environment = environment(linked, true, full_permission());
+        linked_environment.display_url = "https://linked.example".to_owned();
+        let (panel, _scope, primary_calls, cx) =
+            open_panel(cx, scope_data(vec![primary, linked_environment]));
+        let _ = next_action(&primary_calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment(linked.to_owned(), cx)
+            })
+        });
+        let (stream, _, _) = next_action(&linked_calls);
+        prime_config(&panel, &linked_calls, cx, stream, mcp_config(false));
+        open_mcp(&panel, cx);
+
+        click(cx, "settings-mcp-target-claude");
+        click(cx, "settings-mcp-next");
+        draw(cx);
+        assert!(cx.debug_bounds("settings-mcp-access-auto").is_some());
+        click(cx, "settings-mcp-next");
+        draw(cx);
+        assert!(cx.debug_bounds("settings-mcp-url").is_some());
+        click(cx, "settings-mcp-copy-url");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("https://linked.example/mcp"));
+
+        click(cx, "settings-mcp-get-code");
+        let (token, mutation) = next_mutation(&linked_calls);
+        assert_eq!(
+            mutation,
+            AccessMutation::CreateMcpApproval {
+                access: PeerLinkAccess::Auto
+            }
+        );
+        let credential = PairingCredential {
+            id: "mcp-fixture".to_owned(),
+            credential: "AUTO-FIXTURE-CODE".to_owned(),
+            label: Some("App sign-in".to_owned()),
+            expires_at: "2099-01-01T00:00:00.000Z".to_owned(),
+            access: Some(PeerLinkAccess::Auto),
+        };
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_access_mutation(
+                    token,
+                    Ok(AccessMutationResult::McpApprovalCreated(credential)),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        click(cx, "settings-mcp-copy-code");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("AUTO-FIXTURE-CODE"));
+        assert!(!has_mutation(&primary_calls));
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn mcp_wizard_uses_the_selected_environment_tunnel_route(cx: &mut gpui::TestAppContext) {
+        let mut primary = environment("primary", true, full_permission());
+        primary.display_url = "http://127.0.0.1:3773".to_owned();
+        let (panel, _scope, calls, cx) = open_panel(cx, scope_data(vec![primary]));
+        let (cloud_token, call, _) = next_rpc(&calls);
+        assert_eq!(call, Call::CloudLinkState);
+        let (stream, _, _) = next_action(&calls);
+        prime_config(&panel, &calls, cx, stream, mcp_config(false));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    cloud_token,
+                    crate::status::CallEvent::Done(json!({
+                        "linked": true,
+                        "managedTunnelActive": true,
+                        "tunnelHostname": "tunnel.example.test",
+                        "reachability": {"status": "reachable"}
+                    })),
+                    cx,
+                );
+            });
+        });
+        open_mcp(&panel, cx);
+        click(cx, "settings-mcp-target-claude");
+        click(cx, "settings-mcp-next");
+        click(cx, "settings-mcp-next");
+        draw(cx);
+        click(cx, "settings-mcp-copy-url");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("https://tunnel.example.test/mcp"));
+    }
+
+    #[gpui::test]
+    fn mcp_wizard_shows_missing_route_for_plain_http_lan(cx: &mut gpui::TestAppContext) {
+        let mut plain_http = environment("primary", true, full_permission());
+        plain_http.display_url = "http://192.168.1.42:3773".to_owned();
+        let (panel, _scope, calls, cx) = open_panel(cx, scope_data(vec![plain_http]));
+        let (stream, _, _) = next_action(&calls);
+        prime_config(&panel, &calls, cx, stream, mcp_config(false));
+        open_mcp(&panel, cx);
+        assert!(cx.debug_bounds("settings-mcp-missing-route").is_some());
+    }
+
+    #[gpui::test]
+    fn mcp_wizard_read_only_cannot_grant_access(cx: &mut gpui::TestAppContext) {
+        let mut read_only = environment("primary", true, read_only_permission());
+        read_only.display_url = "https://linked.example".to_owned();
+        let (panel, _scope, calls, cx) = open_panel(cx, scope_data(vec![read_only]));
+        let (stream, _, _) = next_action(&calls);
+        prime_config(&panel, &calls, cx, stream, mcp_config(false));
+        open_mcp(&panel, cx);
+        click(cx, "settings-mcp-target-claude");
+        click(cx, "settings-mcp-next");
+        draw(cx);
+        assert!(cx.debug_bounds("settings-mcp-access-read-only").is_some());
+        click(cx, "settings-mcp-next");
+        assert!(cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .mcp_wizard
+                .as_ref()
+                .is_some_and(|wizard| wizard.step == McpStep::Access)
+        }));
+    }
+
+    #[gpui::test]
+    fn mcp_wizard_preserves_managed_policy_denial(cx: &mut gpui::TestAppContext) {
+        let mut managed = environment("primary", true, full_permission());
+        managed.display_url = "https://linked.example".to_owned();
+        let (panel, _scope, calls, cx) = open_panel(cx, scope_data(vec![managed]));
+        let (stream, _, _) = next_action(&calls);
+        prime_config(&panel, &calls, cx, stream, mcp_config(true));
+        open_mcp(&panel, cx);
+        assert!(cx.debug_bounds("settings-mcp-managed").is_some());
+    }
+
+    #[gpui::test]
+    fn mcp_wizard_opens_for_a_disconnected_environment(cx: &mut gpui::TestAppContext) {
+        let (panel, _scope, _calls, cx) = open_panel(
+            cx,
+            scope_data(vec![
+                environment("primary", true, full_permission()),
+                environment("offline", false, PermissionState::Unknown),
+            ]),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment("offline".to_owned(), cx)
+            })
+        });
+        open_mcp(&panel, cx);
+        assert!(cx.debug_bounds("settings-mcp-disconnected").is_some());
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum McpSeen {
+        Copy(String),
+        Open(String),
+    }
+
+    #[derive(Clone)]
+    struct RecordingMcpEffects {
+        seen: std::rc::Rc<std::cell::RefCell<Vec<McpSeen>>>,
+    }
+
+    impl McpWizardEffects for RecordingMcpEffects {
+        fn copy(&mut self, value: &str, _: &mut App) {
+            self.seen.borrow_mut().push(McpSeen::Copy(value.to_owned()));
+        }
+
+        fn open(&mut self, url: &str, _: &mut App) {
+            self.seen.borrow_mut().push(McpSeen::Open(url.to_owned()));
+        }
+    }
+
+    #[gpui::test]
+    fn mcp_commands_copy_and_open_handoffs_use_only_the_selected_route(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        environment_prefs::set_default_advertised_endpoint("primary", None);
+        let mut primary = environment("primary", true, full_permission());
+        primary.display_url = "http://127.0.0.1:3773".to_owned();
+        let (panel, scope, calls, cx) = open_panel(cx, scope_data(vec![primary]));
+        let (stream, _, _) = next_action(&calls);
+        prime_config(&panel, &calls, cx, stream, mcp_config(false));
+        open_mcp(&panel, cx);
+        click(cx, "settings-mcp-target-openclaw");
+        click(cx, "settings-mcp-next");
+        click(cx, "settings-mcp-next");
+        draw(cx);
+        assert!(cx.debug_bounds("settings-mcp-copy-command-1").is_some());
+        click(cx, "settings-mcp-copy-command-1");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(
+            copied.as_deref(),
+            Some(
+                "openclaw mcp add t3code --url http://127.0.0.1:3773/mcp --transport streamable-http --auth oauth"
+            )
+        );
+        cx.update(|_, cx| panel.update(cx, |panel, _| panel.mcp_wizard = None));
+
+        let mut https = environment("primary", true, full_permission());
+        https.display_url = "https://primary.example".to_owned();
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| scope.set_data(scope_data(vec![https]), cx))
+        });
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.mcp_effects = Box::new(RecordingMcpEffects { seen: seen.clone() });
+                panel.mcp_wizard = Some(McpWizard {
+                    environment: "primary".to_owned(),
+                    step: McpStep::Connect,
+                    choice: Some(McpChoice::App("claude")),
+                    access: Some(PeerLinkAccess::Auto),
+                    route_id: None,
+                    another_way: false,
+                    minting: false,
+                    approval: None,
+                    error: None,
+                });
+            });
+        });
+        draw(cx);
+        click(cx, "settings-mcp-open-target");
+        assert!(matches!(
+            seen.borrow().as_slice(),
+            [McpSeen::Open(url)] if url.starts_with("https://claude.ai/")
+        ));
     }
 }
