@@ -313,6 +313,31 @@ impl Method for IssueTrackersList {
     type Success = wire::generated::IssueTrackersListSuccess;
 }
 
+/// Starts the GitHub App device flow on the selected server.
+pub struct SourceControlSignInStart;
+
+impl Method for SourceControlSignInStart {
+    const TAG: &'static str = "sourceControl.signInStart";
+    type Payload = wire::generated::SourceControlSignInCancelPayload;
+    type Success = wire::generated::SourceControlSignInStartSuccess;
+}
+
+pub struct SourceControlSignInWait;
+
+impl Method for SourceControlSignInWait {
+    const TAG: &'static str = "sourceControl.signInWait";
+    type Payload = wire::generated::SourceControlSignInCancelPayload;
+    type Success = wire::generated::SourceControlSignInWaitSuccess;
+}
+
+pub struct SourceControlSignInCancel;
+
+impl Method for SourceControlSignInCancel {
+    const TAG: &'static str = "sourceControl.signInCancel";
+    type Payload = wire::generated::SourceControlSignInCancelPayload;
+    type Success = wire::generated::AgentFeedbackAnswerRequestSuccess;
+}
+
 /// `issueTrackers.connect`: verifies and stores one tracker account credential.
 pub struct IssueTrackersConnect;
 
@@ -1302,6 +1327,11 @@ pub(crate) fn error_message(error: &Value) -> String {
     if let Some(text) = pull_request_message(error) {
         return text;
     }
+    if error["_tag"] == "SourceControlSignInError"
+        && let Some(detail) = error["detail"].as_str().filter(|detail| !detail.is_empty())
+    {
+        return detail.to_owned();
+    }
     ["message", "reason", "detail", "_tag"]
         .iter()
         .find_map(|key| error.get(key).and_then(Value::as_str))
@@ -1312,6 +1342,18 @@ pub(crate) fn error_message(error: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_control_sign_in_failure_uses_the_server_detail() {
+        assert_eq!(
+            error_message(&json!({
+                "_tag": "SourceControlSignInError",
+                "reason": "expired",
+                "detail": "The device code expired. Start again."
+            })),
+            "The device code expired. Start again."
+        );
+    }
 
     #[test]
     fn pull_request_failures_read_as_the_web_message() {

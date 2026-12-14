@@ -2575,8 +2575,10 @@ impl SettingsDialog {
                 .update(cx, |panel, cx| panel.set_wide(wide, cx));
             vec![self.devices.clone().into_any_element()]
         } else if self.section == Section::SourceControl {
-            self.source_control
-                .update(cx, |panel, cx| panel.set_wide(wide, cx));
+            self.source_control.update(cx, |panel, cx| {
+                panel.set_wide(wide, cx);
+                panel.set_time_format(self.settings.time_format, cx);
+            });
             vec![self.source_control.clone().into_any_element()]
         } else if self.section == Section::Threads {
             self.threads

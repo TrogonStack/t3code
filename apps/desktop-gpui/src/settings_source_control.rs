@@ -1290,6 +1290,7 @@ pub struct Item {
     pub install_hint: String,
     /// A version control system the server does not drive yet (`implemented: false`).
     pub implemented: bool,
+    pub app_sign_in: bool,
     /// Present for a provider.
     pub auth: Option<Auth>,
 }
@@ -1342,6 +1343,7 @@ fn item_of(value: &Value) -> Option<Item> {
         version: text(&value["version"]),
         install_hint: value["installHint"].as_str().unwrap_or_default().to_owned(),
         implemented: value["implemented"].as_bool().unwrap_or(true),
+        app_sign_in: value["appSignIn"].as_bool().unwrap_or(false),
         auth,
     })
 }
@@ -1791,6 +1793,7 @@ mod tests {
             version: None,
             install_hint: "Install Git".into(),
             implemented: true,
+            app_sign_in: false,
             auth: None,
         };
         assert_eq!(item.dot(), Dot::Warning);

@@ -283,6 +283,9 @@ pub enum Call {
     DeviceEasAccount,
     DeviceSimlockIdentity,
     DiscoverSourceControl,
+    SourceControlSignInStart,
+    SourceControlSignInWait,
+    SourceControlSignInCancel,
     PublishRepository,
     IssueTrackersBindProject,
     IssueTrackersConnect,
@@ -452,6 +455,9 @@ impl Call {
             Self::DeviceEasAccount => "check the Expo account",
             Self::DeviceSimlockIdentity => "check the Simlock token",
             Self::DiscoverSourceControl => "scan the server environment",
+            Self::SourceControlSignInStart => "start the GitHub App sign-in",
+            Self::SourceControlSignInWait => "wait for the GitHub App sign-in",
+            Self::SourceControlSignInCancel => "cancel the GitHub App sign-in",
             Self::PublishRepository => "publish the repository",
             Self::IssueTrackersList => "load the issue trackers",
             Self::IssueTrackersConnect => "save the issue tracker account",
@@ -600,6 +606,21 @@ impl Call {
             Self::DeviceEasAccount => session.request::<DeviceEasAccount>(payload),
             Self::DeviceSimlockIdentity => session.request::<DeviceSimlockIdentity>(payload),
             Self::DiscoverSourceControl => session.request::<ServerDiscoverSourceControl>(payload),
+            Self::SourceControlSignInStart => {
+                let payload =
+                    serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
+                session.request::<crate::rpc::SourceControlSignInStart>(&payload)
+            }
+            Self::SourceControlSignInWait => {
+                let payload =
+                    serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
+                session.request::<crate::rpc::SourceControlSignInWait>(&payload)
+            }
+            Self::SourceControlSignInCancel => {
+                let payload =
+                    serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
+                session.request::<crate::rpc::SourceControlSignInCancel>(&payload)
+            }
             Self::PublishRepository => session.request::<SourceControlPublishRepository>(payload),
             Self::IssueTrackersList => {
                 let payload =

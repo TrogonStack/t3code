@@ -24,6 +24,9 @@ const METHODS: &[&str] = &[
     "server.getStorageCleanupReport",
     "server.reclaimDatabaseSpace",
     "server.runStorageCleanup",
+    "sourceControl.signInCancel",
+    "sourceControl.signInStart",
+    "sourceControl.signInWait",
     "workspace.approveLayoutCommands",
     "workspace.layoutCommands",
     "workspace.listFolders",
@@ -42,6 +45,8 @@ const UNTYPED_SUCCESS: &[&str] = &[
     // `bytes` and `files` allow the non-finite numbers JSON cannot encode, which typify rejects.
     "server.getStorageCleanupReport",
     "server.runStorageCleanup",
+    // Device prompts reject non-finite expiry values at the client boundary.
+    "sourceControl.signInStart",
 ];
 
 /// Definitions typify cannot represent faithfully. These stay opaque JSON.

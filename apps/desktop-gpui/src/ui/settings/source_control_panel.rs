@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+mod github_app;
 mod hosts;
 mod trackers;
 
@@ -88,6 +89,7 @@ pub struct SourceControlPanel {
     actions: ActionSender,
     scope: Entity<ScopeBar>,
     wide: bool,
+    time_format: TimeFormat,
     config: SourceControlConfig,
     projects: crate::settings_devices::ProjectIds,
     /// Each linked environment's settings, read through its own connection.
@@ -138,6 +140,7 @@ pub struct SourceControlPanel {
     /// Providers whose details are open.
     expanded: HashSet<String>,
     hosts: hosts::HostForms,
+    github_app: github_app::SignIns,
     /// Host writes in flight (also keyed in `pending`).
     host_writes: HashMap<u64, bool>,
     /// Secret checks in flight, with the field that asked.
@@ -246,6 +249,7 @@ impl SourceControlPanel {
             actions,
             scope,
             wide: true,
+            time_format: TimeFormat::Locale,
             config: SourceControlConfig::default(),
             projects: crate::settings_devices::ProjectIds::new(),
             configs: HashMap::new(),
@@ -282,6 +286,7 @@ impl SourceControlPanel {
             chip_shows_traits: true,
             expanded: HashSet::new(),
             hosts,
+            github_app: github_app::SignIns::default(),
             host_writes: HashMap::new(),
             checks: HashMap::new(),
             reveal_accounts: HashSet::new(),
@@ -294,6 +299,13 @@ impl SourceControlPanel {
     pub fn set_wide(&mut self, wide: bool, cx: &mut Context<Self>) {
         if self.wide != wide {
             self.wide = wide;
+            cx.notify();
+        }
+    }
+
+    pub fn set_time_format(&mut self, format: TimeFormat, cx: &mut Context<Self>) {
+        if self.time_format != format {
+            self.time_format = format;
             cx.notify();
         }
     }
@@ -489,6 +501,12 @@ impl SourceControlPanel {
                         .grants(ScopeRequirement::OrchestrationRead)
             })
         };
+        self.github_app.retain(|id| {
+            can_read(id)
+                && data.environments.iter().any(|entry| {
+                    entry.id == id && entry.permission.grants(ScopeRequirement::SettingsWrite)
+                })
+        });
         self.configs.retain(|id, _| can_read(id));
         self.catalogs
             .retain(|id, _| id == "primary" || can_read(id));
@@ -1193,6 +1211,9 @@ impl SourceControlPanel {
             return;
         }
         if matches!(event, CallEvent::Progress(_)) {
+            return;
+        }
+        if self.on_github_sign_in_call(token, &event, cx) {
             return;
         }
         if let Some((environment, id, config)) = self.text_model_requests.remove(&token) {
@@ -3192,6 +3213,10 @@ mod tests {
             "customInstructions": "Keep this.",
             "followChangeRequestTemplates": false
         })
+    }
+
+    mod github_app_tests {
+        include!("source_control_panel/github_app_tests.rs");
     }
 
     #[gpui::test]
