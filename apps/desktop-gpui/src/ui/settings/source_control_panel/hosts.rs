@@ -512,7 +512,15 @@ impl SourceControlPanel {
     }
 
     fn github_panel(&self, item: &Item, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut panel = v_flex().gap_6().child(self.token_form(window, cx));
+        let mut panel = v_flex().gap_6();
+        if item.app_sign_in
+            && let Some(row) = self.github_app_row(item, cx)
+        {
+            panel = panel
+                .child(row)
+                .child(note("Or use your own credentials", cx));
+        }
+        panel = panel.child(self.token_form(window, cx));
         if item.available {
             panel = panel.child(self.accounts(item, window, cx));
         }
@@ -549,6 +557,7 @@ impl SourceControlPanel {
         let view = cx.entity();
         let link = div()
             .id("settings-source-control-create-token")
+            .debug_selector(|| "settings-source-control-create-token".to_owned())
             .flex()
             .items_center()
             .gap(px(2.))
@@ -628,6 +637,7 @@ impl SourceControlPanel {
                 "Remove",
                 cx,
             )
+            .debug_selector(|| "settings-source-control-github-remove".to_owned())
             .when(!saving, |button| {
                 button.on_click(move |_, _, cx| {
                     let host = host.clone();

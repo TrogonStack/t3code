@@ -7506,6 +7506,191 @@ impl ::std::convert::TryFrom<::std::string::String> for SnapshotState {
         value.parse()
     }
 }
+///`SourceControlSignInCancelError`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum SourceControlSignInCancelError {
+    SourceControlSignInErrorEncoded(SourceControlSignInErrorEncoded),
+    EnvironmentAuthorizationErrorEncoded(EnvironmentAuthorizationErrorEncoded),
+}
+impl ::std::convert::From<SourceControlSignInErrorEncoded>
+for SourceControlSignInCancelError {
+    fn from(value: SourceControlSignInErrorEncoded) -> Self {
+        Self::SourceControlSignInErrorEncoded(value)
+    }
+}
+impl ::std::convert::From<EnvironmentAuthorizationErrorEncoded>
+for SourceControlSignInCancelError {
+    fn from(value: EnvironmentAuthorizationErrorEncoded) -> Self {
+        Self::EnvironmentAuthorizationErrorEncoded(value)
+    }
+}
+///`SourceControlSignInCancelPayload`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct SourceControlSignInCancelPayload {
+    pub host: ::std::string::String,
+    pub provider: ::std::string::String,
+}
+///`SourceControlSignInErrorEncoded`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct SourceControlSignInErrorEncoded {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cause: ::std::option::Option<::serde_json::Value>,
+    pub detail: ::std::string::String,
+    pub host: ::std::string::String,
+    pub provider: ::std::string::String,
+    pub reason: SourceControlSignInErrorEncodedReason,
+    #[serde(rename = "_tag")]
+    pub tag: SourceControlSignInErrorEncodedTag,
+}
+///`SourceControlSignInErrorEncodedReason`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum SourceControlSignInErrorEncodedReason {
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "not-started")]
+    NotStarted,
+    #[serde(rename = "cancelled")]
+    Cancelled,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "expired")]
+    Expired,
+    #[serde(rename = "failed")]
+    Failed,
+}
+impl ::std::fmt::Display for SourceControlSignInErrorEncodedReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Unsupported => f.write_str("unsupported"),
+            Self::NotStarted => f.write_str("not-started"),
+            Self::Cancelled => f.write_str("cancelled"),
+            Self::Denied => f.write_str("denied"),
+            Self::Expired => f.write_str("expired"),
+            Self::Failed => f.write_str("failed"),
+        }
+    }
+}
+impl ::std::str::FromStr for SourceControlSignInErrorEncodedReason {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "unsupported" => Ok(Self::Unsupported),
+            "not-started" => Ok(Self::NotStarted),
+            "cancelled" => Ok(Self::Cancelled),
+            "denied" => Ok(Self::Denied),
+            "expired" => Ok(Self::Expired),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SourceControlSignInErrorEncodedReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for SourceControlSignInErrorEncodedReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`SourceControlSignInErrorEncodedTag`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum SourceControlSignInErrorEncodedTag {
+    SourceControlSignInError,
+}
+impl ::std::fmt::Display for SourceControlSignInErrorEncodedTag {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::SourceControlSignInError => f.write_str("SourceControlSignInError"),
+        }
+    }
+}
+impl ::std::str::FromStr for SourceControlSignInErrorEncodedTag {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "SourceControlSignInError" => Ok(Self::SourceControlSignInError),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SourceControlSignInErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for SourceControlSignInErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`SourceControlSignInStartSuccess`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(transparent)]
+pub struct SourceControlSignInStartSuccess(pub ::serde_json::Value);
+impl ::std::ops::Deref for SourceControlSignInStartSuccess {
+    type Target = ::serde_json::Value;
+    fn deref(&self) -> &::serde_json::Value {
+        &self.0
+    }
+}
+impl ::std::convert::From<SourceControlSignInStartSuccess> for ::serde_json::Value {
+    fn from(value: SourceControlSignInStartSuccess) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<::serde_json::Value> for SourceControlSignInStartSuccess {
+    fn from(value: ::serde_json::Value) -> Self {
+        Self(value)
+    }
+}
+///`SourceControlSignInWaitSuccess`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct SourceControlSignInWaitSuccess {
+    pub account: ::std::string::String,
+}
 ///`Stack`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct Stack {

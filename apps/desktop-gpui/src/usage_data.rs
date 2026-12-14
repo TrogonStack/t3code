@@ -1102,6 +1102,35 @@ pub fn format_hour_short(hour_start: &str, zone: &Zone) -> String {
     }
 }
 
+pub fn format_clock_time(at: i64, zone: &Zone, hour12: bool) -> String {
+    let time = zone.civil(at);
+    if hour12 {
+        let hour = (time.hour + 11) % 12 + 1;
+        let period = if time.hour < 12 { "AM" } else { "PM" };
+        format!("{hour}:{:02}\u{202f}{period}", time.minute)
+    } else {
+        format!("{:02}:{:02}", time.hour, time.minute)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn clock_time_uses_the_selected_hour_cycle() {
+    let minutes = 60_000;
+    assert_eq!(
+        format_clock_time(13 * HOUR_MS + 5 * minutes, &Zone::Utc, false),
+        "13:05"
+    );
+    assert_eq!(
+        format_clock_time(13 * HOUR_MS + 5 * minutes, &Zone::Utc, true),
+        "1:05\u{202f}PM"
+    );
+    assert_eq!(
+        format_clock_time(5 * minutes, &Zone::Utc, true),
+        "12:05\u{202f}AM"
+    );
+}
+
 /// `Intl` `dateStyle: "medium"` with `timeStyle: "short"` for `en-US`: `Nov 10, 2026, 5:13 AM`.
 pub fn format_date_time_medium(at: i64, zone: &Zone) -> String {
     let c = zone.civil(at);
