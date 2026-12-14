@@ -119,6 +119,7 @@ enum Pick {
     Time,
     SendShortcut,
     FollowUp,
+    SideThreadOpenTarget,
     ToolCalls,
     ScreenReaderAnnouncements,
 }
@@ -134,6 +135,7 @@ impl Pick {
             Self::Time => "settings-time-format",
             Self::SendShortcut => "settings-send-shortcut",
             Self::FollowUp => "settings-follow-up-behavior",
+            Self::SideThreadOpenTarget => "settings-side-thread-open-target",
             Self::ToolCalls => "settings-tool-call-visibility",
             Self::ScreenReaderAnnouncements => "settings-screen-reader-announcements",
         }
@@ -147,13 +149,16 @@ impl Pick {
             Self::ProjectOrder => 176.,
             Self::Quit | Self::Language | Self::Time | Self::ToolCalls => 160.,
             Self::ScreenReaderAnnouncements => 192.,
-            Self::SendShortcut | Self::FollowUp => 0.,
+            Self::SendShortcut | Self::FollowUp | Self::SideThreadOpenTarget => 0.,
         }
     }
 
     /// `w-auto min-w-0` (SettingsPanels.tsx Chat tab): sized by the label.
     fn auto_width(self) -> bool {
-        matches!(self, Self::SendShortcut | Self::FollowUp)
+        matches!(
+            self,
+            Self::SendShortcut | Self::FollowUp | Self::SideThreadOpenTarget
+        )
     }
 
     fn labels(self) -> Vec<&'static str> {
@@ -172,6 +177,10 @@ impl Pick {
                 .map(|m| m.menu_label(MAC))
                 .collect(),
             Self::FollowUp => FollowUp::ALL.iter().map(|m| m.label()).collect(),
+            Self::SideThreadOpenTarget => model::SideThreadOpenTarget::ALL
+                .iter()
+                .map(|m| m.label())
+                .collect(),
             Self::ToolCalls => model::ToolCalls::ALL.iter().map(|m| m.label()).collect(),
             Self::ScreenReaderAnnouncements => model::ScreenReaderAnnouncements::ALL
                 .iter()
@@ -200,6 +209,9 @@ impl Pick {
                 .iter()
                 .position(|m| *m == settings.send_shortcut),
             Self::FollowUp => FollowUp::ALL.iter().position(|m| *m == settings.follow_up),
+            Self::SideThreadOpenTarget => model::SideThreadOpenTarget::ALL
+                .iter()
+                .position(|m| *m == settings.side_thread_open_target),
             Self::ToolCalls => model::ToolCalls::ALL
                 .iter()
                 .position(|m| *m == settings.tool_calls),
@@ -222,6 +234,9 @@ impl Pick {
             Self::Time => settings.time_format = TimeFormat::ALL[index],
             Self::SendShortcut => settings.send_shortcut = SendShortcut::ALL[index],
             Self::FollowUp => settings.follow_up = FollowUp::ALL[index],
+            Self::SideThreadOpenTarget => {
+                settings.side_thread_open_target = model::SideThreadOpenTarget::ALL[index]
+            }
             Self::ToolCalls => settings.tool_calls = model::ToolCalls::ALL[index],
             Self::ScreenReaderAnnouncements => {
                 settings.screen_reader_announcements = model::ScreenReaderAnnouncements::ALL[index]
@@ -229,7 +244,7 @@ impl Pick {
         }
     }
 
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Notifications,
         Self::Navigation,
         Self::ProjectOrder,
@@ -238,6 +253,7 @@ impl Pick {
         Self::Time,
         Self::SendShortcut,
         Self::FollowUp,
+        Self::SideThreadOpenTarget,
         Self::ToolCalls,
         Self::ScreenReaderAnnouncements,
     ];
@@ -323,6 +339,18 @@ pub(super) enum SettingsEvent {
 impl gpui::EventEmitter<SettingsEvent> for SettingsDialog {}
 
 impl SettingsDialog {
+    pub(super) fn side_thread_open_target(&self) -> model::SideThreadOpenTarget {
+        self.settings.side_thread_open_target
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_side_thread_open_target_for_test(
+        &mut self,
+        target: model::SideThreadOpenTarget,
+    ) {
+        self.settings.side_thread_open_target = target;
+    }
+
     #[cfg(test)]
     pub fn new(
         actions: crate::connection::ActionSender,
@@ -2757,7 +2785,8 @@ impl SettingsDialog {
             pick.width(),
             self.triggers[slot].clone(),
             on_key,
-        );
+        )
+        .debug_id(pick.id());
         let trigger = if pick.auto_width() {
             trigger.auto_width()
         } else {
@@ -3023,6 +3052,26 @@ impl SettingsDialog {
             ],
             cx,
         );
+        let side_threads = group(
+            vec![
+                row(
+                    "Open subagents and side chats in",
+                    "Where a click opens a subagent, a side chat, or a thread on a linked environment.",
+                    self.reset(
+                        "settings-reset-side-thread-open-target",
+                        s.side_thread_open_target != d.side_thread_open_target,
+                        |s, d| s.side_thread_open_target = d.side_thread_open_target,
+                        window,
+                        cx,
+                    ),
+                    self.select(Pick::SideThreadOpenTarget, cx),
+                    wide,
+                    cx,
+                )
+                .into_any_element(),
+            ],
+            cx,
+        );
         let activity = group(
             vec![
                 row(
@@ -3087,6 +3136,7 @@ impl SettingsDialog {
         vec![
             section("Composer", composer).into_any_element(),
             section("Follow-ups", follow_ups).into_any_element(),
+            section("Subagents and side chats", side_threads).into_any_element(),
             section("Activity", activity).into_any_element(),
             section("Screen reader", screen_reader).into_any_element(),
         ]
@@ -3567,6 +3617,44 @@ mod tests {
         super::test_support::click(cx, "settings-reset-navigation-entries");
         let navigation = cx.update(|_, cx| dialog.read(cx).settings.navigation_entries);
         assert_eq!(navigation, model::NavigationEntries::default());
+    }
+
+    #[gpui::test]
+    fn side_thread_open_target_selects_and_resets_in_chat(cx: &mut gpui::TestAppContext) {
+        let (dialog, _calls, cx) = dialog(cx, scope(vec![environment("primary", "Primary")]));
+        cx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.enter_section(Section::Chat, window, cx);
+            });
+        });
+        super::test_support::draw(cx);
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, _| {
+                dialog.scroll.set_offset(gpui::point(px(0.), px(-2000.)));
+            });
+        });
+        super::test_support::draw(cx);
+        assert!(
+            cx.debug_bounds("settings-side-thread-open-target")
+                .is_some()
+        );
+
+        super::test_support::click(cx, "settings-side-thread-open-target");
+        super::test_support::click(cx, "settings-side-thread-open-target-1");
+        assert_eq!(
+            cx.update(|_, cx| dialog.read(cx).settings.side_thread_open_target),
+            model::SideThreadOpenTarget::Main
+        );
+        assert!(
+            cx.debug_bounds("settings-reset-side-thread-open-target")
+                .is_some()
+        );
+
+        super::test_support::click(cx, "settings-reset-side-thread-open-target");
+        assert_eq!(
+            cx.update(|_, cx| dialog.read(cx).settings.side_thread_open_target),
+            model::SideThreadOpenTarget::Panel
+        );
     }
 
     #[gpui::test]

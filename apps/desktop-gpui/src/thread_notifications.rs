@@ -379,6 +379,7 @@ impl ObservedNotification {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn plan_delivery(
     event: &ObservedNotification,
@@ -389,12 +390,39 @@ pub fn plan_delivery(
     permission: NotificationPermission,
     sound_supported: bool,
 ) -> Vec<NotificationDelivery> {
+    plan_delivery_for_environment(
+        event,
+        settings,
+        app_active,
+        Some(event.environment_id.as_str()),
+        active_thread,
+        platform_supported,
+        permission,
+        sound_supported,
+    )
+}
+
+/// `plan_delivery` with the active thread's environment, so a linked environment's thread with
+/// the same id as the selected primary thread is still announced.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_delivery_for_environment(
+    event: &ObservedNotification,
+    settings: NotificationSettingsSnapshot,
+    app_active: bool,
+    active_environment: Option<&str>,
+    active_thread: Option<&str>,
+    platform_supported: bool,
+    permission: NotificationPermission,
+    sound_supported: bool,
+) -> Vec<NotificationDelivery> {
     let mut deliveries = Vec::new();
     if settings.mode.has_notification_sound() && sound_supported {
         deliveries.push(NotificationDelivery::Sound(event.kind));
     }
+    let active = active_environment == Some(event.environment_id.as_str())
+        && active_thread == Some(event.activity.thread_id.as_str());
     if app_active {
-        if settings.in_app && active_thread != Some(event.activity.thread_id.as_str()) {
+        if settings.in_app && !active {
             deliveries.push(NotificationDelivery::Toast(ToastNotification {
                 environment_id: event.environment_id.clone(),
                 thread_id: event.activity.thread_id.clone(),
@@ -564,6 +592,14 @@ impl ThreadNotificationGate {
         }
     }
 
+    pub fn pause_environment(&mut self, environment_id: &str) {
+        for (key, release) in &mut self.releases {
+            if key.0 == environment_id {
+                release.paused = true;
+            }
+        }
+    }
+
     pub fn retain(&mut self, keys: &HashSet<(String, String)>) {
         self.handled.retain(|key, _| keys.contains(key));
         self.releases.retain(|key, _| keys.contains(key));
@@ -574,6 +610,12 @@ impl ThreadNotificationGate {
         self.handled.clear();
         self.attended.clear();
         self.releases.clear();
+    }
+
+    pub fn clear_environment(&mut self, environment_id: &str) {
+        self.handled.retain(|key, _| key.0 != environment_id);
+        self.attended.retain(|key, _| key.0 != environment_id);
+        self.releases.retain(|key, _| key.0 != environment_id);
     }
 
     fn skip(&mut self, key: &(String, String), at: Option<i64>) {
@@ -626,15 +668,14 @@ pub struct CoordinatorOutput {
     pub wake_at_ms: Option<i64>,
 }
 
-/// Watches one environment's shell snapshots. The first snapshot after start, settings
-/// re-enable, or reconnect is a silent baseline.
+/// Watches each environment's shell snapshots. The first snapshot of an environment after
+/// start, settings re-enable, or reconnect is a silent baseline.
 pub struct ThreadNotificationCoordinator {
     settings: NotificationSettingsSnapshot,
     previous: HashMap<(String, String), ThreadNotificationActivity>,
     gate: ThreadNotificationGate,
-    initialized: bool,
-    needs_baseline: bool,
-    environment_id: Option<String>,
+    initialized: HashSet<String>,
+    needs_baseline: HashSet<String>,
 }
 
 impl ThreadNotificationCoordinator {
@@ -643,9 +684,8 @@ impl ThreadNotificationCoordinator {
             settings,
             previous: HashMap::new(),
             gate: ThreadNotificationGate::default(),
-            initialized: false,
-            needs_baseline: false,
-            environment_id: None,
+            initialized: HashSet::new(),
+            needs_baseline: HashSet::new(),
         }
     }
 
@@ -656,19 +696,26 @@ impl ThreadNotificationCoordinator {
         let was_enabled = self.settings.enabled();
         self.settings = settings;
         if was_enabled != settings.enabled() {
-            self.needs_baseline = true;
+            self.needs_baseline.extend(self.initialized.iter().cloned());
             self.gate.clear();
         }
         if !settings.enabled() {
-            self.initialized = false;
+            self.initialized.clear();
+            self.needs_baseline.clear();
             self.previous.clear();
             self.gate.clear();
         }
     }
 
     pub fn disconnect(&mut self) {
-        self.needs_baseline = true;
+        self.needs_baseline.extend(self.initialized.iter().cloned());
         self.gate.pause();
+    }
+
+    /// Silences one environment after its connection drops or its read permission is lost.
+    pub fn disconnect_environment(&mut self, environment_id: &str) {
+        self.needs_baseline.insert(environment_id.to_owned());
+        self.gate.pause_environment(environment_id);
     }
 
     pub fn observe(
@@ -678,7 +725,8 @@ impl ThreadNotificationCoordinator {
         now_ms: i64,
     ) -> CoordinatorOutput {
         if !self.settings.enabled() {
-            self.initialized = false;
+            self.initialized.clear();
+            self.needs_baseline.clear();
             self.previous.clear();
             self.gate.clear();
             return CoordinatorOutput {
@@ -686,13 +734,10 @@ impl ThreadNotificationCoordinator {
                 wake_at_ms: None,
             };
         }
-        if self.environment_id.as_deref() != Some(environment_id) {
-            self.environment_id = Some(environment_id.to_owned());
-            self.needs_baseline = true;
-        }
-        let baseline = !self.initialized || self.needs_baseline;
+        let baseline = !self.initialized.contains(environment_id)
+            || self.needs_baseline.contains(environment_id);
         if baseline {
-            self.gate.clear();
+            self.gate.clear_environment(environment_id);
         }
         let mut next = HashMap::new();
         let mut output = CoordinatorOutput {
@@ -725,7 +770,9 @@ impl ThreadNotificationCoordinator {
             output.wake_at_ms = output.wake_at_ms.max(gate.wake_at_ms);
             next.insert(key, activity.clone());
         }
-        self.previous = next;
+        self.previous
+            .retain(|(environment, _), _| environment != environment_id);
+        self.previous.extend(next);
         self.gate.retain(
             &self
                 .previous
@@ -737,8 +784,8 @@ impl ThreadNotificationCoordinator {
             output.wake_at_ms = self.gate.next_wake_at();
         }
         if baseline {
-            self.initialized = true;
-            self.needs_baseline = false;
+            self.initialized.insert(environment_id.to_owned());
+            self.needs_baseline.remove(environment_id);
             output.events.clear();
             output.wake_at_ms = None;
         }
@@ -1855,6 +1902,88 @@ mod tests {
             vec![NotificationDelivery::Sound(
                 ThreadNotificationKind::Completion
             )]
+        );
+    }
+
+    #[test]
+    fn coordinator_baselines_and_dedupes_each_environment_independently() {
+        let mut coordinator = coordinator(NotificationMode::Notifications);
+        let baseline = |coordinator: &mut ThreadNotificationCoordinator, environment: &str| {
+            coordinator.observe(environment, &[working("same")], NOW)
+        };
+        assert!(baseline(&mut coordinator, "primary").events.is_empty());
+        assert!(
+            baseline(&mut coordinator, "linked").events.is_empty(),
+            "a second environment's baseline must not reset the first"
+        );
+
+        let primary = coordinator.observe("primary", &[completed("same", 100)], NOW);
+        assert_eq!(primary.events.len(), 1);
+        assert_eq!(primary.events[0].environment_id, "primary");
+        assert_eq!(primary.events[0].activity.thread_id, "same");
+
+        let linked = coordinator.observe("linked", &[completed("same", 100)], NOW);
+        assert_eq!(linked.events.len(), 1);
+        assert_eq!(linked.events[0].environment_id, "linked");
+        assert_eq!(linked.events[0].activity.thread_id, "same");
+
+        assert!(
+            coordinator
+                .observe("linked", &[completed("same", 100)], NOW)
+                .events
+                .is_empty(),
+            "an unchanged snapshot is not announced twice"
+        );
+
+        coordinator.disconnect_environment("primary");
+        assert!(
+            coordinator
+                .observe("primary", &[working("same")], NOW)
+                .events
+                .is_empty(),
+            "the reconnected environment starts from a fresh baseline"
+        );
+        let linked = coordinator.observe("linked", &[completed("same", 200)], NOW);
+        assert_eq!(
+            linked.events.len(),
+            1,
+            "the other environment keeps notifying"
+        );
+    }
+
+    #[test]
+    fn an_active_primary_thread_does_not_silence_the_same_linked_thread_id() {
+        let event = ObservedNotification {
+            environment_id: "linked".to_owned(),
+            activity: completed("same", 100),
+            kind: ThreadNotificationKind::Completion,
+        };
+        let settings = settings(NotificationMode::Off, true);
+        let deliveries = plan_delivery_for_environment(
+            &event,
+            settings,
+            true,
+            Some("primary"),
+            Some("same"),
+            false,
+            NotificationPermission::NotDetermined,
+            false,
+        );
+        assert!(
+            matches!(deliveries.as_slice(), [NotificationDelivery::Toast(toast)] if toast.environment_id == "linked")
+        );
+        assert!(
+            plan_delivery_for_environment(
+                &event,
+                settings,
+                true,
+                Some("linked"),
+                Some("same"),
+                false,
+                NotificationPermission::NotDetermined,
+                false,
+            )
+            .is_empty()
         );
     }
 

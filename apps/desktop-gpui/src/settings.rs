@@ -304,6 +304,45 @@ choice! {
 }
 
 choice! {
+    /// `SideThreadOpenTarget` (settings.ts:340); labels from `SettingsPanels.tsx`.
+    SideThreadOpenTarget {
+        Panel => ("panel", "Side panel"),
+        Main => ("main", "Main view"),
+    }
+}
+
+/// How a click, key, or menu named where a subagent, side chat, or linked thread opens.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideThreadOpenIntent {
+    Primary,
+    Alternate,
+    Panel,
+    Main,
+}
+
+/// `resolveSideThreadOpenTarget` (client-runtime/src/sideThread.ts): the preference names the
+/// plain click's place, the modifier takes the other, and without a panel everything is main.
+pub fn resolve_side_thread_open_target(
+    preference: SideThreadOpenTarget,
+    intent: SideThreadOpenIntent,
+    panel_available: bool,
+) -> SideThreadOpenTarget {
+    if !panel_available {
+        return SideThreadOpenTarget::Main;
+    }
+    match intent {
+        SideThreadOpenIntent::Primary => preference,
+        SideThreadOpenIntent::Alternate => match preference {
+            SideThreadOpenTarget::Panel => SideThreadOpenTarget::Main,
+            SideThreadOpenTarget::Main => SideThreadOpenTarget::Panel,
+        },
+        SideThreadOpenIntent::Panel => SideThreadOpenTarget::Panel,
+        SideThreadOpenIntent::Main => SideThreadOpenTarget::Main,
+    }
+}
+
+choice! {
     /// `ToolCallVisibility` (settings.ts:352); labels from `TOOL_CALL_VISIBILITY_LABELS`.
     ToolCalls {
         ShowAll => ("showAll", "Show all"),
@@ -390,6 +429,7 @@ pub struct DeviceSettings {
     pub composer_rich_text: bool,
     pub send_shortcut: SendShortcut,
     pub follow_up: FollowUp,
+    pub side_thread_open_target: SideThreadOpenTarget,
     pub skills_in_slash_menu: bool,
     pub tool_calls: ToolCalls,
     pub screen_reader_announcements: ScreenReaderAnnouncements,
@@ -415,6 +455,7 @@ impl Default for DeviceSettings {
             composer_rich_text: true,
             send_shortcut: SendShortcut::Enter,
             follow_up: FollowUp::Steer,
+            side_thread_open_target: SideThreadOpenTarget::Panel,
             skills_in_slash_menu: true,
             tool_calls: ToolCalls::ShowAll,
             screen_reader_announcements: ScreenReaderAnnouncements::Status,
@@ -504,6 +545,9 @@ impl DeviceSettings {
             follow_up: choice("followUpBehavior")
                 .and_then(FollowUp::from_wire)
                 .unwrap_or(defaults.follow_up),
+            side_thread_open_target: choice("sideThreadOpenTarget")
+                .and_then(SideThreadOpenTarget::from_wire)
+                .unwrap_or(defaults.side_thread_open_target),
             skills_in_slash_menu: flag("showSkillsInSlashMenu", defaults.skills_in_slash_menu),
             tool_calls: choice("toolCallVisibility")
                 .and_then(ToolCalls::from_wire)
@@ -544,6 +588,10 @@ impl DeviceSettings {
             ("composerRichTextEnabled", json!(self.composer_rich_text)),
             ("sendShortcut", json!(self.send_shortcut.wire())),
             ("followUpBehavior", json!(self.follow_up.wire())),
+            (
+                "sideThreadOpenTarget",
+                json!(self.side_thread_open_target.wire()),
+            ),
             ("showSkillsInSlashMenu", json!(self.skills_in_slash_menu)),
             ("toolCallVisibility", json!(self.tool_calls.wire())),
             (
@@ -709,6 +757,10 @@ impl DeviceSettings {
             ),
             (self.send_shortcut != d.send_shortcut, "Send shortcut"),
             (self.follow_up != d.follow_up, "Follow-up behavior"),
+            (
+                self.side_thread_open_target != d.side_thread_open_target,
+                "Open subagents and side chats in",
+            ),
             (self.tool_calls != d.tool_calls, "Tool calls in chat"),
             (
                 self.screen_reader_announcements != d.screen_reader_announcements,
@@ -926,6 +978,11 @@ pub const CHAT_ITEMS: &[SearchItem] = &[
         "follow-up-behavior",
         "Follow-up behavior",
         "queue steer running turn send default behavior composer",
+    ),
+    chat_item(
+        "side-thread-open-target",
+        "Open subagents and side chats in",
+        "subagent side chat linked thread click right panel side panel main view command ctrl middle click",
     ),
     chat_item(
         "tool-call-visibility",
@@ -1162,6 +1219,7 @@ mod tests {
         assert_eq!(d.confirm_quit, QuitMode::Hold);
         assert_eq!(d.time_format, TimeFormat::Locale);
         assert_eq!(d.language, Language::Locale(0));
+        assert_eq!(d.side_thread_open_target, SideThreadOpenTarget::Panel);
         assert_eq!(d.tool_calls, ToolCalls::ShowAll);
         assert_eq!(
             d.screen_reader_announcements,
@@ -1190,6 +1248,7 @@ mod tests {
             composer_rich_text: false,
             send_shortcut: SendShortcut::ModEnter,
             follow_up: FollowUp::Queue,
+            side_thread_open_target: SideThreadOpenTarget::Main,
             skills_in_slash_menu: false,
             tool_calls: ToolCalls::Zen,
             screen_reader_announcements: ScreenReaderAnnouncements::Everything,
@@ -1379,11 +1438,12 @@ mod tests {
     #[test]
     fn chat_keys_parse_and_fall_back() {
         let parsed = DeviceSettings::parse(
-            r#"{"sendShortcut":"mod-enter-multiline","followUpBehavior":"nope","composerRichTextEnabled":false}"#,
+            r#"{"sendShortcut":"mod-enter-multiline","followUpBehavior":"nope","sideThreadOpenTarget":"main","composerRichTextEnabled":false}"#,
         )
         .unwrap();
         assert_eq!(parsed.send_shortcut, SendShortcut::ModEnterMultiline);
         assert_eq!(parsed.follow_up, FollowUp::Steer);
+        assert_eq!(parsed.side_thread_open_target, SideThreadOpenTarget::Main);
         assert!(!parsed.composer_rich_text);
         assert!(parsed.skills_in_slash_menu);
         let parsed = DeviceSettings::parse(
@@ -1396,6 +1456,7 @@ mod tests {
             ScreenReaderAnnouncements::Status
         );
         assert!(!parsed.screen_reader_window_title);
+        assert_eq!(parsed.side_thread_open_target, SideThreadOpenTarget::Panel);
         let labels: Vec<_> = ToolCalls::ALL.iter().map(|v| v.label()).collect();
         assert_eq!(labels, ["Show all", "Hide successful", "Hide all", "Zen"]);
         let labels: Vec<_> = ScreenReaderAnnouncements::ALL
@@ -1403,6 +1464,43 @@ mod tests {
             .map(|v| v.label())
             .collect();
         assert_eq!(labels, ["Status only", "Status and messages", "Everything"]);
+    }
+
+    #[test]
+    fn side_thread_open_target_follows_preference_intent_and_panel_availability() {
+        use SideThreadOpenIntent as Intent;
+        use SideThreadOpenTarget as Target;
+
+        for preference in Target::ALL {
+            assert_eq!(
+                resolve_side_thread_open_target(*preference, Intent::Primary, true),
+                *preference
+            );
+            assert_eq!(
+                resolve_side_thread_open_target(*preference, Intent::Primary, false),
+                Target::Main
+            );
+            assert_eq!(
+                resolve_side_thread_open_target(*preference, Intent::Panel, true),
+                Target::Panel
+            );
+            assert_eq!(
+                resolve_side_thread_open_target(*preference, Intent::Main, true),
+                Target::Main
+            );
+        }
+        assert_eq!(
+            resolve_side_thread_open_target(Target::Panel, Intent::Alternate, true),
+            Target::Main
+        );
+        assert_eq!(
+            resolve_side_thread_open_target(Target::Main, Intent::Alternate, true),
+            Target::Panel
+        );
+        assert_eq!(
+            resolve_side_thread_open_target(Target::Main, Intent::Alternate, false),
+            Target::Main
+        );
     }
 
     #[test]
@@ -1439,6 +1537,11 @@ mod tests {
             ["composer-rich-text", "send-shortcut", "follow-up-behavior"]
         );
         assert_eq!(search("$", CHAT_ITEMS)[0].section, Section::Chat);
+        let ids: Vec<&str> = search("subagent", CHAT_ITEMS)
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(ids, ["side-thread-open-target"]);
     }
 
     #[test]

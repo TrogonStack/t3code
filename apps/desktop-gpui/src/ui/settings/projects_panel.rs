@@ -5623,6 +5623,7 @@ mod tests {
                 machine: MachineKind::Laptop,
                 projects: linked_entries.clone(),
                 thread_titles: Default::default(),
+                notification_activities: Vec::new(),
             }],
             &HashMap::from([
                 ("env-1".to_owned(), operate()),

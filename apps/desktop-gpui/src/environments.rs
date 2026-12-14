@@ -591,7 +591,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 publish(&status, update);
                 continue;
             }
-            let (projects, thread_titles, connected) = match update {
+            let (projects, thread_titles, notification_activities, connected) = match update {
                 Status::Providers(catalog) => {
                     let label = catalog
                         .environment_label()
@@ -680,6 +680,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     shell: Some(shell), ..
                 } => {
                     crate::server_maintenance::set_connected(&id, true);
+                    let notification_activities = shell.notification_activities.clone();
                     if shell.archive_threads != archive_live {
                         archive_live = shell.archive_threads.clone();
                         publish_archive_visibility(&status, &id, &archive_hidden, &archive_live);
@@ -690,7 +691,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                             favicon.environment = Some(id.clone());
                         }
                     }
-                    (projects, shell.thread_titles, true)
+                    (projects, shell.thread_titles, notification_activities, true)
                 }
                 Status::Connected { .. } => continue,
                 Status::Failed(message) => {
@@ -713,7 +714,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         state.attempt += 1;
                         state.phase = Phase::Reconnecting;
                     });
-                    (Vec::new(), Default::default(), false)
+                    (Vec::new(), Default::default(), Vec::new(), false)
                 }
                 Status::NotConnected | Status::Starting | Status::Connecting => {
                     crate::server_maintenance::set_connected(&id, false);
@@ -721,7 +722,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         archive_live = Arc::default();
                         publish_archive_visibility(&status, &id, &archive_hidden, &archive_live);
                     }
-                    (Vec::new(), Default::default(), false)
+                    (Vec::new(), Default::default(), Vec::new(), false)
                 }
                 // The linked shell is a full connection, so its selected thread can be shown
                 // without borrowing the attached environment's identity.
@@ -768,6 +769,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     .unwrap_or(MachineKind::Server),
                 projects,
                 thread_titles,
+                notification_activities,
             };
             if last.as_ref() != Some(&next) {
                 publish(&status, Status::Environment(next.clone()));
@@ -806,6 +808,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                             .unwrap_or(MachineKind::Server),
                         projects: Vec::new(),
                         thread_titles: Default::default(),
+                        notification_activities: Vec::new(),
                     }),
                 );
                 if !resumed(&id).await {
