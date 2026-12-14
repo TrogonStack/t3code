@@ -3532,20 +3532,32 @@ mod tests {
             cx.debug_bounds("settings-navigation-entry-pullRequests")
                 .is_some()
         );
+        assert!(
+            cx.debug_bounds("settings-navigation-entry-issues")
+                .is_some()
+        );
         assert!(cx.debug_bounds("settings-navigation-entry-usage").is_some());
 
         super::test_support::click(cx, "settings-navigation-entry-pullRequests");
         let navigation = cx.update(|_, cx| dialog.read(cx).settings.navigation_entries);
         assert!(navigation.is_hidden(NavigationEntry::PullRequests));
         assert!(navigation.is_visible(NavigationEntry::Usage));
+        assert!(navigation.is_visible(NavigationEntry::Issues));
         assert!(
             cx.debug_bounds("settings-navigation-entry-usage").is_some(),
             "the checkbox menu stays open for another toggle"
         );
 
+        super::test_support::click(cx, "settings-navigation-entry-issues");
+        let navigation = cx.update(|_, cx| dialog.read(cx).settings.navigation_entries);
+        assert!(navigation.is_hidden(NavigationEntry::PullRequests));
+        assert!(navigation.is_hidden(NavigationEntry::Issues));
+        assert!(navigation.is_visible(NavigationEntry::Usage));
+
         super::test_support::click(cx, "settings-navigation-entry-usage");
         let navigation = cx.update(|_, cx| dialog.read(cx).settings.navigation_entries);
         assert!(navigation.is_hidden(NavigationEntry::PullRequests));
+        assert!(navigation.is_hidden(NavigationEntry::Issues));
         assert!(navigation.is_hidden(NavigationEntry::Usage));
         assert!(
             cx.debug_bounds("settings-reset-navigation-entries")

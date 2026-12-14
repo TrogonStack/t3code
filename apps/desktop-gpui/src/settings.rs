@@ -74,8 +74,8 @@ pub enum NavigationEntry {
 
 impl NavigationEntry {
     pub const ALL: [Self; 3] = [Self::PullRequests, Self::Issues, Self::Usage];
-    /// The optional links the native sidebar renders. GPUI has no Issues page yet.
-    pub const NATIVE: [Self; 2] = [Self::PullRequests, Self::Usage];
+    /// The optional links the native sidebar renders.
+    pub const NATIVE: [Self; 3] = Self::ALL;
 
     pub fn wire(self) -> &'static str {
         match self {
@@ -1240,6 +1240,13 @@ mod tests {
             NavigationEntries::default(),
             "an existing file without the key must show every entry"
         );
+    }
+
+    #[test]
+    fn the_native_navigation_offers_every_destination_the_web_has() {
+        assert_eq!(NavigationEntry::NATIVE, NavigationEntry::ALL);
+        assert_eq!(NavigationEntry::Issues.wire(), "issues");
+        assert_eq!(NavigationEntry::Issues.label(), "Issues");
     }
 
     #[test]

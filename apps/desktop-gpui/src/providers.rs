@@ -511,6 +511,8 @@ struct EnvironmentCapabilities {
     thread_groups: bool,
     #[serde(default, rename = "issueTrackerAccounts")]
     issue_tracker_accounts: bool,
+    #[serde(default)]
+    issues: bool,
     #[serde(default, rename = "environmentName")]
     environment_name: bool,
     #[serde(default, rename = "environmentIcon")]
@@ -749,6 +751,8 @@ pub struct Catalog {
     agent_feedback: bool,
     /// `environment.capabilities.issueTrackerAccounts`.
     issue_tracker_accounts: bool,
+    /// `environment.capabilities.issues`: the environment can list issues.
+    issues: bool,
     /// `managedPolicy.lockedSettings` names a tracker-account setting.
     managed_issue_trackers: bool,
     /// The server-reported environment name, when the config carries a descriptor.
@@ -1542,6 +1546,9 @@ impl Catalog {
             issue_tracker_accounts: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.issue_tracker_accounts),
+            issues: environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.issues),
             managed_issue_trackers,
             environment_label,
             environment_icon,
@@ -1707,6 +1714,11 @@ impl Catalog {
     /// Whether the attached environment keeps more than one account per tracker.
     pub fn issue_tracker_accounts(&self) -> bool {
         self.issue_tracker_accounts
+    }
+
+    /// Whether the attached environment can list issues (`capabilities.issues`).
+    pub fn issues_supported(&self) -> bool {
+        self.issues
     }
 
     /// Whether managed policy names an issue-tracker setting.
@@ -3391,6 +3403,17 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(blank.logs_directory_path(), None);
+    }
+
+    #[test]
+    fn issue_browsing_follows_the_environment_capability() {
+        let supported = Catalog::decode(json!({
+            "providers": [], "settings": {},
+            "environment": {"capabilities": {"issues": true}},
+        }))
+        .unwrap();
+        assert!(supported.issues_supported());
+        assert!(!catalog(vec![], json!({})).issues_supported());
     }
 
     #[test]
