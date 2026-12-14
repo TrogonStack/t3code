@@ -590,6 +590,43 @@ pub fn grouping_key(environment_id: &str, root: &str) -> String {
     format!("{environment_id}:{path}")
 }
 
+/// `MAX_PROJECT_INSTRUCTIONS_LENGTH`. The server counts UTF-16 code units, as JavaScript does.
+pub const MAX_PROJECT_INSTRUCTIONS_LENGTH: usize = 16_000;
+
+/// The editor's `maxLength`: keep the longest prefix the server will store.
+pub fn clamp_project_instructions(text: &str) -> String {
+    let mut units = 0;
+    for (index, ch) in text.char_indices() {
+        let next = units + ch.len_utf16();
+        if next > MAX_PROJECT_INSTRUCTIONS_LENGTH {
+            return text[..index].to_owned();
+        }
+        units = next;
+    }
+    text.to_owned()
+}
+
+/// What `setProjectInstructions` stores. Empty after trim clears. Over the server limit is refused.
+pub fn project_instructions_to_store(edited: &str) -> Result<Option<String>, &'static str> {
+    let trimmed = edited.trim();
+    if trimmed.encode_utf16().count() > MAX_PROJECT_INSTRUCTIONS_LENGTH {
+        return Err("Project instructions are too long");
+    }
+    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+}
+
+/// `updateSettings` with `setProjectInstructions` for one checkout. `None` clears.
+pub fn project_instructions_patch(project_id: &str, instructions: Option<&str>) -> Value {
+    json!({
+        "patch": {
+            "setProjectInstructions": {
+                "projectId": project_id,
+                "instructions": instructions,
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
