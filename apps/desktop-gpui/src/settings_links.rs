@@ -333,6 +333,9 @@ pub struct LinkableMachine {
     pub machine: MachineKind,
     pub connected: bool,
     pub connect_only: bool,
+    /// A live session here can mint a pairing code. Web reads this separately from the
+    /// candidate's batch eligibility (`usePreparedConnection` + `AuthAccessWriteScope`).
+    pub mint_ready: bool,
     pub linked: bool,
     pub urls: Vec<String>,
     /// This app's session there may create pairing codes (`access:write`).
@@ -348,6 +351,9 @@ pub enum LinkBatchBlock {
     NoAccess,
     NoAddress,
 }
+
+/// `LINK_BATCH_CONCURRENCY`: pairings a batch opens at once.
+pub const LINK_BATCH_CONCURRENCY: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkBatchCandidate {
@@ -544,21 +550,15 @@ pub fn link_batch_failure_label(failure: LinkBatchFailure) -> &'static str {
     }
 }
 
-/// `linkFailure`: only the linking environment's own PeerLinkError passes its message through;
-/// anything else may carry the request, and with it the pairing code.
-pub fn link_failure(error: Option<&Value>) -> (LinkBatchFailure, Option<String>) {
+fn link_failure(error: Option<&Value>) -> LinkBatchFailure {
     let Some(error) = error else {
-        return (LinkBatchFailure::Other, None);
+        return LinkBatchFailure::Other;
     };
     if error.get("_tag").and_then(Value::as_str) != Some("PeerLinkError") {
-        return (LinkBatchFailure::Other, None);
+        return LinkBatchFailure::Other;
     }
     let reason = error.get("reason").and_then(Value::as_str).unwrap_or("");
-    let message = error
-        .get("message")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let failure = if error.get("answeredAs").and_then(Value::as_str).is_some() {
+    if error.get("answeredAs").and_then(Value::as_str).is_some() {
         LinkBatchFailure::WrongEnvironment
     } else {
         match reason {
@@ -566,8 +566,13 @@ pub fn link_failure(error: Option<&Value>) -> (LinkBatchFailure, Option<String>)
             "pairing_rejected" => LinkBatchFailure::CodeRefused,
             _ => LinkBatchFailure::Other,
         }
-    };
-    (failure, message)
+    }
+}
+
+/// Use structured reasons. Even a typed error can carry remote text from the pairing response.
+pub fn link_failure_display(error: Option<&Value>) -> (LinkBatchFailure, String) {
+    let failure = link_failure(error);
+    (failure, link_batch_failure_label(failure).to_owned())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -642,6 +647,7 @@ mod tests {
             machine: MachineKind::Server,
             connected: true,
             connect_only: false,
+            mint_ready: true,
             linked: false,
             urls: vec![format!("https://{id}.example")],
             access_write: true,
@@ -732,6 +738,14 @@ mod tests {
         assert_eq!(
             link_batch_candidates(&[no_address], LinkListState::Loaded)[0].blocked,
             Some(LinkBatchBlock::NoAddress)
+        );
+        let mut connect_only = machine("connect");
+        connect_only.connected = false;
+        connect_only.connect_only = true;
+        connect_only.mint_ready = true;
+        assert_eq!(
+            link_batch_candidates(&[connect_only], LinkListState::Loaded)[0].blocked,
+            Some(LinkBatchBlock::NotConnected)
         );
     }
 
@@ -867,17 +881,14 @@ mod tests {
     }
 
     #[test]
-    fn link_failures_pass_only_peer_errors_and_classify_them() {
+    fn link_failures_classify_structured_peer_errors() {
         assert_eq!(
             link_failure(Some(&json!({
                 "_tag": "PeerLinkError",
                 "reason": "pairing_rejected",
                 "message": "That code was already used."
             }))),
-            (
-                LinkBatchFailure::CodeRefused,
-                Some("That code was already used.".to_owned())
-            )
+            LinkBatchFailure::CodeRefused
         );
         assert_eq!(
             link_failure(Some(&json!({
@@ -886,16 +897,35 @@ mod tests {
                 "message": "no answer",
                 "answeredAs": "Other"
             }))),
-            (
-                LinkBatchFailure::WrongEnvironment,
-                Some("no answer".to_owned())
-            )
+            LinkBatchFailure::WrongEnvironment
         );
         assert_eq!(
             link_failure(Some(&json!({"_tag": "Defect", "message": "SECRET-CODE"}))),
-            (LinkBatchFailure::Other, None)
+            LinkBatchFailure::Other
         );
-        assert_eq!(link_failure(None), (LinkBatchFailure::Other, None));
+        assert_eq!(link_failure(None), LinkBatchFailure::Other);
+    }
+
+    #[test]
+    fn failure_messages_never_echo_the_request_or_its_pairing_code() {
+        let (failure, text) = link_failure_display(Some(&json!({
+            "_tag": "TransportError",
+            "message": "request failed: {\"pairingCode\":\"SECRET-CODE\"}",
+        })));
+        assert_eq!(failure, LinkBatchFailure::Other);
+        assert_eq!(text, "Could not link");
+        assert!(!text.contains("SECRET-CODE"));
+
+        let (failure, text) = link_failure_display(Some(&json!({
+            "_tag": "PeerLinkError",
+            "reason": "pairing_rejected",
+            "message": "The peer echoed SECRET-CODE.",
+        })));
+        assert_eq!(failure, LinkBatchFailure::CodeRefused);
+        assert_eq!(text, "Pairing code refused");
+
+        let event = LinkCallEvent::Done(json!({"credential": "SECRET-CODE"}));
+        assert!(!format!("{event:?}").contains("SECRET-CODE"));
     }
 
     #[test]

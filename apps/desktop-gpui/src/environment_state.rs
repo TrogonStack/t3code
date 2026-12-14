@@ -29,6 +29,8 @@ pub struct EnvState {
     pub url: String,
     /// The saved direct pairing's address, independent of the route that is live.
     pub direct_url: Option<String>,
+    /// `server.getConfig.directEndpoints`, in the server's advertised order.
+    pub direct_endpoints: Vec<String>,
     /// The resolved icon: the server's `environmentIcon` setting, else the detected machine.
     pub machine: MachineKind,
     /// `platform.machine` from the environment descriptor, when it reports one.
@@ -66,6 +68,7 @@ impl EnvState {
             label,
             url: String::new(),
             direct_url: None,
+            direct_endpoints: Vec::new(),
             machine: MachineKind::Server,
             detected_machine: None,
             environment_name: false,

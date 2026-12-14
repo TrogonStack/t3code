@@ -135,6 +135,7 @@ pub struct ConnectionsPanel {
     forgetting: std::collections::HashSet<String>,
     primary_environment_id: Option<String>,
     primary_offers_peer_links: bool,
+    primary_direct_endpoints: Vec<String>,
     pending: HashMap<u64, Pending>,
     route_drag: Option<RouteDragState>,
     _sandboxes_subscription: Subscription,
@@ -224,10 +225,19 @@ impl ConnectionsPanel {
         }
         let mut envs = environment_state::subscribe();
         if !cfg!(test) {
+            let mut discovery = crate::environments::subscribe_connect_discovery();
             let mut maintenance = server_maintenance::subscribe();
             cx.spawn(async move |this, cx| {
                 while maintenance.changed().await.is_ok() {
                     if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            cx.spawn(async move |this, cx| {
+                while discovery.changed().await.is_ok() {
+                    if this.update(cx, |panel, cx| panel.refresh(cx)).is_err() {
                         break;
                     }
                 }
@@ -281,6 +291,7 @@ impl ConnectionsPanel {
             forgetting: std::collections::HashSet::new(),
             primary_environment_id: None,
             primary_offers_peer_links: false,
+            primary_direct_endpoints: Vec::new(),
             pending: HashMap::new(),
             route_drag: None,
             sandboxes,
@@ -314,6 +325,14 @@ impl ConnectionsPanel {
                     !matches!(pending, Pending::LinkList { source, .. } if source == "primary")
                 });
             }
+            cx.notify();
+        }
+    }
+
+    /// The attached environment's advertised direct endpoints, for link-back and peer links.
+    pub fn set_primary_link_endpoints(&mut self, endpoints: Vec<String>, cx: &mut Context<Self>) {
+        if self.primary_direct_endpoints != endpoints {
+            self.primary_direct_endpoints = endpoints;
             cx.notify();
         }
     }

@@ -463,6 +463,8 @@ struct Config {
     environment: Option<EnvironmentConfig>,
     #[serde(default, rename = "managedPolicy", deserialize_with = "lenient_option")]
     managed_policy: Option<ManagedPolicy>,
+    #[serde(default, rename = "directEndpoints", deserialize_with = "lenient")]
+    direct_endpoints: Vec<crate::settings_access::ServerDirectEndpoint>,
 }
 
 #[derive(Default, Deserialize)]
@@ -747,6 +749,8 @@ pub struct Catalog {
     tools: crate::settings_tools::ToolsConfig,
     /// `environment` and `managedPolicy` fields the server update controls read.
     server_maintenance: crate::server_maintenance::Descriptor,
+    /// `server.getConfig.directEndpoints`, advertised for links from other machines.
+    direct_endpoints: Vec<crate::settings_access::ServerDirectEndpoint>,
 }
 
 /// One row of the Providers tab's list.
@@ -1444,6 +1448,7 @@ impl Catalog {
             available_editors,
             environment,
             managed_policy,
+            direct_endpoints,
         } = serde_json::from_value(value).map_err(|error| error.to_string())?;
         maintenance_descriptor.managed =
             crate::server_maintenance::ManagedUpdates::from_policy(managed_policy.as_ref());
@@ -1521,7 +1526,13 @@ impl Catalog {
                 .and_then(|environment| environment.capabilities.file_attachments)
                 .map(|files| files.max_upload_bytes),
             scratch_workspace_root,
+            direct_endpoints,
         })
+    }
+
+    /// The addresses this environment advertises for links from other machines.
+    pub fn direct_endpoints(&self) -> &[crate::settings_access::ServerDirectEndpoint] {
+        &self.direct_endpoints
     }
 
     /// The server's version, update capabilities and policy for update controls.
@@ -3305,6 +3316,30 @@ mod tests {
         .unwrap();
         assert_eq!(with.available_editors(), ["zed", "file-manager"]);
         assert!(catalog(vec![], json!({})).available_editors().is_empty());
+    }
+
+    #[test]
+    fn direct_endpoints_are_read_from_the_server_config() {
+        let value = json!({
+            "providers": [],
+            "settings": {},
+            "directEndpoints": [
+                {"kind": "lan", "httpBaseUrl": "http://192.168.1.42:3773/"},
+                {"kind": "tailnet", "httpBaseUrl": "http://100.84.12.7:3773/"}
+            ]
+        });
+        let config: Config = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(config.direct_endpoints.len(), 2);
+        let decoded = Catalog::decode(value).unwrap();
+        assert_eq!(
+            decoded
+                .direct_endpoints()
+                .iter()
+                .map(|endpoint| endpoint.http_base_url.as_str())
+                .collect::<Vec<_>>(),
+            ["http://192.168.1.42:3773/", "http://100.84.12.7:3773/"]
+        );
+        assert!(catalog(vec![], json!({})).direct_endpoints().is_empty());
     }
 
     #[test]
