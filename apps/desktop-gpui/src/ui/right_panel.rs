@@ -1,9 +1,9 @@
 //! The web's right panel (`ChatRightPanel.tsx`, `RightPanelTabs.tsx`, `rightPanelStore.ts`) with
-//! its Diff (`DiffPanel.tsx`) and pull request surfaces. Files, browser, device and side chats
-//! have no counterpart yet, so the tab strip lists Diff and the opened pull requests.
+//! Diff, pull request, and preview session tabs.
 
 use super::*;
 use crate::diff::{self, Change, Fold, Kind, Preview, PullRequestDiff};
+use crate::preview::Source;
 use crate::pull_request::Reference;
 use gpui::{ScrollStrategy, UniformListScrollHandle, uniform_list};
 use std::{collections::HashMap, ops::Range, rc::Rc};
@@ -38,6 +38,7 @@ pub const TOGGLE_SHORTCUT: &str = "\u{2325}\u{2318}B";
 pub(super) enum Active {
     Diff,
     PullRequest(String),
+    Preview(Source),
 }
 
 /// A `pull-request` tab, the web's `RightPanelSurface` with its reference.
@@ -56,7 +57,7 @@ fn clamp_width(width: f32, window_width: f32, container_width: f32) -> f32 {
     width.clamp(MIN_WIDTH, cap.max(MIN_WIDTH))
 }
 
-fn is_sheet(window_width: f32) -> bool {
+pub(super) fn is_sheet(window_width: f32) -> bool {
     window_width <= INLINE_BREAKPOINT
 }
 
@@ -490,41 +491,71 @@ pub struct Layout {
 }
 
 impl MainView {
-    /// The web's `rightPanelAvailable`: a thread with a workspace to diff.
+    pub(super) fn panel_diff_available(&self) -> bool {
+        self.linked_thread.is_none() && self.details_cwd().is_some()
+    }
+
     pub(super) fn right_panel_available(&self) -> bool {
-        !self.pull_requests_open && self.selected_thread.is_some() && self.details_cwd().is_some()
+        self.preview_thread().is_some()
+            && (self.panel_diff_available()
+                || self
+                    .current_previews()
+                    .is_some_and(|previews| previews.tabs().next().is_some()))
     }
 
     fn right_panel_is_open(&self) -> bool {
         self.right_panel_available()
             && self
-                .details_key()
-                .is_some_and(|key| self.right_panel_open.contains(&key))
+                .preview_thread()
+                .is_some_and(|thread| self.right_panel_open.contains(&thread))
     }
 
     pub(super) fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.details_key().filter(|_| self.right_panel_available()) else {
+        let Some(thread) = self
+            .preview_thread()
+            .filter(|_| self.right_panel_available())
+        else {
             return;
         };
-        if !self.right_panel_open.remove(&key) {
-            self.right_panel_open.insert(key);
+        let active = self.active_surface();
+        if self.right_panel_open.remove(&thread) {
+            self.float_preview_on_panel_close(&thread, active, cx);
+        } else {
+            if let Some(Active::Preview(source)) = active
+                && let Some(previews) = self.previews.thread_mut(&thread)
+            {
+                previews.dock(&source);
+            }
+            self.right_panel_open.insert(thread);
+            self.sync_diff();
         }
-        self.sync_diff();
         cx.notify();
     }
 
-    /// The details card's Changes row: opens the panel on the Diff surface.
+    /// The details card's Changes row opens the panel on Diff.
     pub(super) fn open_diff(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.details_key().filter(|_| self.right_panel_available()) else {
+        if self.panel_diff_available()
+            && let Some(thread) = self.preview_thread()
+        {
+            self.right_panel_open.insert(thread);
+            self.select_surface(Active::Diff, cx);
+        }
+    }
+
+    pub(super) fn open_preview_surface(&mut self, source: Source, cx: &mut Context<Self>) {
+        let Some(thread) = self.preview_thread() else {
             return;
         };
-        self.right_panel_open.insert(key);
-        self.sync_diff();
-        cx.notify();
+        if self
+            .current_previews()
+            .is_some_and(|previews| previews.metadata(&source).is_some())
+        {
+            self.right_panel_open.insert(thread);
+            self.select_surface(Active::Preview(source), cx);
+        }
     }
 
-    /// The pull request badge's items: selects the thread, opens its panel on a `pull-request`
-    /// tab for `reference` and reads it.
+    /// The pull request badge opens the thread's panel on the selected pull request.
     pub(super) fn open_pull_request(
         &mut self,
         thread: String,
@@ -533,60 +564,73 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         if self.selected_thread.as_deref() != Some(thread.as_str()) {
-            self.open_thread(Some(thread.clone()), cx);
+            self.open_thread(Some(thread), cx);
         }
-        if !self.right_panel_available() {
+        let Some(thread) = self
+            .preview_thread()
+            .filter(|_| self.panel_diff_available())
+        else {
             return;
-        }
+        };
         let key = reference.key();
         let tabs = self.pull_request_tabs.entry(thread.clone()).or_default();
         match tabs.iter_mut().find(|tab| tab.reference.key() == key) {
             Some(tab) => tab.url = url.or_else(|| tab.url.take()),
             None => tabs.push(PullRequestTab { reference, url }),
         }
-        self.right_panel_active
-            .insert(thread.clone(), Active::PullRequest(key));
         self.right_panel_open.insert(thread);
-        self.sync_diff();
-        cx.notify();
+        self.select_surface(Active::PullRequest(key), cx);
     }
 
-    fn active_surface(&self) -> Active {
-        let Some(key) = self.details_key() else {
-            return Active::Diff;
-        };
-        match self.right_panel_active.get(&key) {
+    fn active_surface(&self) -> Option<Active> {
+        let thread = self.preview_thread()?;
+        let previews = self.previews.thread(&thread);
+        match self.right_panel_active.get(&thread) {
             Some(Active::PullRequest(reference))
-                if self.pull_request_tabs.get(&key).is_some_and(|tabs| {
+                if self.pull_request_tabs.get(&thread).is_some_and(|tabs| {
                     tabs.iter().any(|tab| tab.reference.key() == *reference)
                 }) =>
             {
-                Active::PullRequest(reference.clone())
+                Some(Active::PullRequest(reference.clone()))
             }
-            _ => Active::Diff,
+            Some(Active::Preview(source))
+                if previews.is_some_and(|previews| previews.metadata(source).is_some()) =>
+            {
+                Some(Active::Preview(source.clone()))
+            }
+            _ if self.panel_diff_available() => Some(Active::Diff),
+            _ => previews?
+                .tabs()
+                .next()
+                .map(|(source, _)| Active::Preview(source.clone())),
         }
     }
 
     fn select_surface(&mut self, active: Active, cx: &mut Context<Self>) {
-        if let Some(key) = self.details_key() {
-            self.right_panel_active.insert(key, active);
+        if let Some(thread) = self.preview_thread() {
+            if let Active::Preview(source) = &active
+                && let Some(previews) = self.previews.thread_mut(&thread)
+            {
+                previews.dock(source);
+            }
+            self.right_panel_active.insert(thread, active);
+            self.sync_diff();
             cx.notify();
         }
     }
 
     fn close_pull_request(&mut self, reference: &str, cx: &mut Context<Self>) {
-        let Some(key) = self.details_key() else {
-            return;
-        };
-        if let Some(tabs) = self.pull_request_tabs.get_mut(&key) {
+        if let Some(thread) = self.preview_thread()
+            && let Some(tabs) = self.pull_request_tabs.get_mut(&thread)
+        {
             tabs.retain(|tab| tab.reference.key() != reference);
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// Asks for the diff of the open panel's directory once per connection.
     pub(super) fn sync_diff(&mut self) {
-        if !self.right_panel_is_open() {
+        if !self.right_panel_is_open() || self.active_surface() != Some(Active::Diff) {
             return;
         }
         let Some(cwd) = self.details_cwd() else {
@@ -631,6 +675,7 @@ impl MainView {
             true,
             cx,
         )
+        .debug_selector(|| "toggle-right-panel".to_owned())
         .when(pressed, move |button| {
             button.bg(foreground.opacity(0.06)).text_color(foreground)
         })
@@ -658,9 +703,9 @@ impl MainView {
             .and_then(|cwd| self.diffs.get(&cwd).cloned());
         self.diff_list
             .update(cx, |list, cx| list.show(load.as_ref(), cx));
-        if let Active::PullRequest(key) = self.active_surface()
+        if let Some(Active::PullRequest(key)) = self.active_surface()
             && let Some(tab) = self
-                .details_key()
+                .preview_thread()
                 .and_then(|thread| self.pull_request_tabs.get(&thread))
                 .and_then(|tabs| tabs.iter().find(|tab| tab.reference.key() == key))
                 .cloned()
@@ -685,12 +730,17 @@ impl MainView {
     }
 
     /// The tab strip over the active surface.
-    fn right_panel_body(&self, width: f32, sheet: bool, cx: &mut Context<Self>) -> gpui::Div {
+    fn right_panel_body(
+        &self,
+        width: f32,
+        sheet: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme();
         let (border, foreground) = (theme.border, theme.foreground);
         let active = self.active_surface();
         let tabs = self
-            .details_key()
+            .preview_thread()
             .and_then(|key| self.pull_request_tabs.get(&key))
             .cloned()
             .unwrap_or_default();
@@ -717,18 +767,18 @@ impl MainView {
                         .size(px(12.))
                         .text_color(theme.muted_foreground),
                 )
-                .child(label)
+                .child(div().max_w(px(160.)).truncate().child(label))
         };
         let diff_tab = tab(
             "right-panel-tab-diff".into(),
             Icons::FileDiff,
             "Diff".to_owned(),
-            active == Active::Diff,
+            active == Some(Active::Diff),
         )
         .on_click(cx.listener(|this, _, _, cx| this.select_surface(Active::Diff, cx)));
         let pull_request_tabs = tabs.iter().enumerate().map(|(index, opened)| {
             let key = opened.reference.key();
-            let selected = active == Active::PullRequest(key.clone());
+            let selected = active == Some(Active::PullRequest(key.clone()));
             let (select, close) = (key.clone(), key);
             tab(
                 ("right-panel-tab-pr", index).into(),
@@ -750,6 +800,28 @@ impl MainView {
                     })),
             )
         });
+        let preview_tabs = self
+            .current_previews()
+            .into_iter()
+            .flat_map(|previews| previews.tabs())
+            .enumerate()
+            .map(|(index, (source, label))| {
+                let icon = match source {
+                    Source::Browser(_) => Icons::Globe,
+                    Source::Device { .. } => Icons::Smartphone,
+                };
+                let surface = Active::Preview(source.clone());
+                tab(
+                    ("right-panel-tab-preview", index).into(),
+                    icon,
+                    label.to_owned(),
+                    active.as_ref() == Some(&surface),
+                )
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.select_surface(surface.clone(), cx)),
+                )
+            })
+            .collect::<Vec<_>>();
         let strip = h_flex()
             .h(px(STRIP_HEIGHT))
             .flex_shrink_0()
@@ -757,10 +829,18 @@ impl MainView {
             .gap_1()
             .border_b_1()
             .border_color(border)
-            .child(diff_tab)
-            .children(pull_request_tabs)
+            .child(
+                h_flex()
+                    .id("right-panel-tabs")
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .gap_1()
+                    .when(self.panel_diff_available(), |strip| strip.child(diff_tab))
+                    .children(pull_request_tabs)
+                    .children(preview_tabs),
+            )
             .child(div().flex_1())
-            .when(active == Active::Diff, |strip| {
+            .when(active == Some(Active::Diff), |strip| {
                 strip.child(
                     header_icon_button(
                         "refresh-diff",
@@ -781,14 +861,21 @@ impl MainView {
                         true,
                         cx,
                     )
+                    .debug_selector(|| "close-right-panel".to_owned())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_right_panel(cx))),
                 )
             });
         let content: AnyElement = match active {
-            Active::Diff => self.diff_list.clone().into_any_element(),
-            Active::PullRequest(_) => self.pull_request_panel.clone().into_any_element(),
+            Some(Active::Diff) => self.diff_list.clone().into_any_element(),
+            Some(Active::PullRequest(_)) => self.pull_request_panel.clone().into_any_element(),
+            Some(Active::Preview(source)) => {
+                self.preview_info(&source, cx).p_4().into_any_element()
+            }
+            None => div().into_any_element(),
         };
         v_flex()
+            .id("right-panel")
+            .debug_selector(|| "right-panel".to_owned())
             .w(px(width))
             .h_full()
             .flex_shrink_0()

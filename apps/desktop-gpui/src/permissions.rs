@@ -178,7 +178,6 @@ impl PermissionState {
         matches!(self, Self::Known(grants) if grants.grants_named(scope))
     }
 
-    #[cfg(test)]
     pub fn denied_scope(&self, scope: ScopeRequirement) -> bool {
         matches!(self, Self::Known(grants) if !grants.grants(scope))
     }

@@ -1,7 +1,7 @@
 //! The Appearance tab, minus typography: the color scheme tiles and theme cards of
 //! `ThemeLibrary` (ThemeSettings.tsx:640-860) and the Interface section of
-//! `AppearanceSettingsPanel` (AppearanceSettingsPanel.tsx:164-486). Theme, contrast, glass and
-//! animation choices are saved but not yet applied to the running app.
+//! `AppearanceSettingsPanel` (AppearanceSettingsPanel.tsx:164-486). Contrast, glass and
+//! animation choices are saved for their future runtime consumers.
 
 use super::appearance_themes::{orb_palette, wireframe_with};
 use super::components::{
@@ -171,6 +171,7 @@ enum ThemeDialog {
 pub struct AppearancePanel {
     settings: AppearanceSettings,
     theme: ThemeChoice,
+    system_mode: gpui_component::ThemeMode,
     custom_themes: ThemeLibrary,
     environment_themes: Vec<ThemeDefinition>,
     theme_dialog: Option<ThemeDialog>,
@@ -192,6 +193,7 @@ impl AppearancePanel {
         Self {
             settings: AppearanceSettings::load(),
             theme: ThemeChoice::load(),
+            system_mode: cx.window_appearance().into(),
             custom_themes: ThemeLibrary::load(),
             environment_themes: Vec::new(),
             theme_dialog: None,
@@ -209,11 +211,32 @@ impl AppearancePanel {
         }
     }
 
+    pub fn new_in_window(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut panel = Self::new(cx);
+        panel.system_mode = window.appearance().into();
+        panel.apply_theme(cx);
+        cx.observe_window_appearance(window, |panel, window, cx| {
+            panel.system_mode = window.appearance().into();
+            panel.apply_theme(cx);
+            cx.notify();
+        })
+        .detach();
+        panel
+    }
+
+    pub fn set_environment_themes(&mut self, themes: Vec<ThemeDefinition>, cx: &mut Context<Self>) {
+        if self.environment_themes != themes {
+            self.environment_themes = themes;
+            self.apply_theme(cx);
+            cx.notify();
+        }
+    }
+
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.settings = AppearanceSettings::load();
         self.theme = ThemeChoice::load();
         self.custom_themes = ThemeLibrary::load();
-        self.environment_themes.clear();
+        self.apply_theme(cx);
         self.theme_dialog = None;
         self.remove_theme = None;
         self.export_notice = None;
@@ -237,6 +260,7 @@ impl AppearancePanel {
 
     pub fn restore_defaults(&mut self, cx: &mut Context<Self>) {
         self.update(|settings| *settings = AppearanceSettings::default(), cx);
+        self.update_theme(|theme| *theme = ThemeChoice::default(), cx);
     }
 
     pub fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -332,7 +356,32 @@ impl AppearancePanel {
         if self.persist_changes {
             self.theme.save();
         }
+        self.apply_theme(cx);
         cx.notify();
+    }
+
+    fn apply_theme(&self, cx: &mut Context<Self>) {
+        use gpui_component::ThemeMode;
+        let mode = match self.theme.mode {
+            ColorMode::System => self.system_mode,
+            ColorMode::Light => ThemeMode::Light,
+            ColorMode::Dark => ThemeMode::Dark,
+        };
+        let (appearance, id) = if mode.is_dark() {
+            (ThemeAppearance::Dark, self.theme.dark_id())
+        } else {
+            (ThemeAppearance::Light, self.theme.light_id())
+        };
+        let theme = (id != ThemeId::Default.wire())
+            .then(|| self.resolve_theme(id))
+            .flatten();
+        crate::theme_runtime::Palette::apply(
+            mode,
+            theme
+                .as_ref()
+                .and_then(|theme| theme.colors_for(appearance)),
+            cx,
+        );
     }
 
     fn close_theme_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -350,25 +399,6 @@ impl AppearancePanel {
                 .find(|theme| theme.id == id)
                 .cloned()
         })
-    }
-
-    fn theme_definitions(&self) -> Vec<ThemeDefinition> {
-        let mut themes: Vec<ThemeDefinition> = ThemeId::ALL
-            .iter()
-            .copied()
-            .map(ThemeDefinition::builtin)
-            .collect();
-        for theme in &self.environment_themes {
-            if !themes.iter().any(|existing| existing.id == theme.id) {
-                themes.push(theme.clone());
-            }
-        }
-        for theme in &self.custom_themes.themes {
-            if !themes.iter().any(|existing| existing.id == theme.id) {
-                themes.push(theme.clone());
-            }
-        }
-        themes
     }
 
     fn open_theme_editor(
@@ -458,7 +488,17 @@ impl AppearancePanel {
     }
 
     fn open_import_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let themes = self.theme_definitions();
+        let installed_collections = self
+            .custom_themes
+            .themes
+            .iter()
+            .filter_map(|theme| {
+                theme
+                    .collection
+                    .as_ref()
+                    .map(|collection| collection.id.clone())
+            })
+            .collect();
         let installed_ids = self
             .custom_themes
             .themes
@@ -466,7 +506,6 @@ impl AppearancePanel {
             .map(|theme| theme.id.clone())
             .collect();
         let import = cx.entity();
-        let duplicate = cx.entity();
         let cancel = cx.entity();
         let on_import = Rc::new(
             move |themes: Vec<ThemeDefinition>,
@@ -479,21 +518,14 @@ impl AppearancePanel {
                 })
             },
         );
-        let on_duplicate = Rc::new(move |theme, window: &mut Window, cx: &mut App| {
-            duplicate.update(cx, |this, cx| {
-                this.theme_dialog = None;
-                this.open_duplicate_theme(theme, window, cx);
-            })
-        });
         let on_cancel = Rc::new(move |window: &mut Window, cx: &mut App| {
             cancel.update(cx, |this, cx| this.close_theme_dialog(window, cx))
         });
         let dialog = cx.new(|cx| {
             ThemeImportDialog::new(
-                themes,
+                installed_collections,
                 installed_ids,
                 on_import,
-                on_duplicate,
                 on_cancel,
                 window,
                 cx,
@@ -537,23 +569,55 @@ impl AppearancePanel {
             return Ok(());
         }
         let mut library = self.custom_themes.clone();
+        let mut removed = Vec::new();
+        if let ThemeImportAction::ReplaceCollection(id) = &action {
+            removed = library
+                .themes
+                .iter()
+                .filter(|theme| {
+                    theme
+                        .collection
+                        .as_ref()
+                        .is_some_and(|collection| &collection.id == id)
+                })
+                .map(|theme| theme.id.clone())
+                .collect::<Vec<_>>();
+            library.remove(&removed);
+        }
+        let updating = matches!(&action, ThemeImportAction::Update) || !removed.is_empty();
         let mut saved = Vec::with_capacity(themes.len());
         for theme in themes {
             saved.push(match action {
-                ThemeImportAction::Install => library.install(theme)?,
+                ThemeImportAction::Install | ThemeImportAction::ReplaceCollection(_) => {
+                    library.install(theme)?
+                }
                 ThemeImportAction::Update => library.update(theme)?,
             });
         }
+        removed.retain(|id| !library.contains(id));
         self.custom_themes = library;
         if self.persist_changes {
             self.custom_themes.save();
         }
+        let verb = if updating { "updated" } else { "added" };
         let notice = if saved.len() == 1 {
-            format!("{} added.", saved[0].label)
+            format!("{} {verb}.", saved[0].label)
         } else {
-            format!("{} themes added.", saved.len())
+            format!("{} themes {verb}.", saved.len())
         };
-        if let Some(theme) = saved.last() {
+        if matches!(&action, ThemeImportAction::ReplaceCollection(_)) {
+            self.update_theme(
+                |choice| {
+                    if removed.iter().any(|id| id == choice.light_id()) {
+                        choice.pick_half(ThemeId::Default, false);
+                    }
+                    if removed.iter().any(|id| id == choice.dark_id()) {
+                        choice.pick_half(ThemeId::Default, true);
+                    }
+                },
+                cx,
+            );
+        } else if let Some(theme) = saved.last() {
             self.select_custom_theme(theme, cx);
         }
         self.export_notice = Some(notice);
@@ -1368,6 +1432,7 @@ impl AppearancePanel {
                 let view = cx.entity();
                 let tile = v_flex()
                     .id(("settings-color-mode", index))
+                    .debug_selector(move || format!("settings-color-mode-{}", mode.wire()))
                     .flex_1()
                     .min_w_0()
                     .gap(px(6.))
@@ -1762,6 +1827,7 @@ impl AppearancePanel {
         let environment = self
             .environment_themes
             .iter()
+            .filter(|theme| !self.custom_themes.contains(&theme.id))
             .cloned()
             .map(|theme| (theme, false))
             .collect();
@@ -2237,25 +2303,32 @@ mod tests {
     #[gpui::test]
     fn import_dialog_installs_valid_json_and_reports_invalid_input(cx: &mut gpui::TestAppContext) {
         let (panel, cx) = host(cx);
-        click(cx, "settings-add-theme");
-        let dialog = cx.update(|_, cx| import_dialog(&panel, cx));
-        cx.update(|window, cx| {
-            dialog.update(cx, |dialog, cx| {
-                dialog.json.update(cx, |json, cx| {
-                    json.set_value(
-                        r##"{"version":1,"name":"Imported","appearance":"light","colors":{"canvas":"#fafafa"}}"##,
-                        window,
-                        cx,
-                    )
+        for (id, contents) in [
+            (
+                "imported",
+                r##"{"version":1,"name":"Imported","appearance":"light","colors":{"canvas":"#fafafa"}}"##,
+            ),
+            (
+                "cedar-night",
+                r##"{"name":"cedar-night","type":"dark","colors":{"editor.background":"#172838",},}"##,
+            ),
+        ] {
+            click(cx, "settings-add-theme");
+            let dialog = cx.update(|_, cx| import_dialog(&panel, cx));
+            cx.update(|window, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    dialog
+                        .json
+                        .update(cx, |json, cx| json.set_value(contents, window, cx));
                 });
             });
-        });
-        click(cx, "settings-theme-import-add");
-        cx.update(|_, cx| {
-            let panel = panel.read(cx);
-            assert!(panel.custom_themes.contains("imported"));
-            assert!(panel.theme_dialog.is_none());
-        });
+            click(cx, "settings-theme-import-add");
+            cx.update(|_, cx| {
+                let panel = panel.read(cx);
+                assert!(panel.custom_themes.contains(id));
+                assert!(panel.theme_dialog.is_none());
+            });
+        }
 
         click(cx, "settings-add-theme");
         let dialog = cx.update(|_, cx| import_dialog(&panel, cx));
@@ -2271,27 +2344,6 @@ mod tests {
             let dialog = import_dialog(&panel, cx);
             assert!(dialog.read(cx).error.is_some());
         });
-    }
-
-    #[gpui::test]
-    fn import_search_duplicates_a_matching_theme(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = host(cx);
-        cx.update(|_, cx| panel.update(cx, |panel, _| panel.custom_themes = synthetic_library()));
-        click(cx, "settings-add-theme");
-        let dialog = cx.update(|_, cx| import_dialog(&panel, cx));
-        cx.update(|window, cx| {
-            dialog.update(cx, |dialog, cx| {
-                dialog
-                    .search
-                    .update(cx, |search, cx| search.set_value("rose", window, cx));
-            });
-        });
-        click(cx, "settings-theme-search-result-0");
-        let editor = cx.update(|_, cx| editor_entity(&panel, cx));
-        assert_eq!(
-            cx.update(|_, cx| editor.read(cx).name.read(cx).value().to_string()),
-            "Rosewood copy"
-        );
     }
 
     struct ThemeFiles {
@@ -2383,6 +2435,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn import_dialog_installs_a_vscode_package_via_file_picker(cx: &mut gpui::TestAppContext) {
+        let files = ThemeFiles::new("vsix");
+        let path = files.write(
+            "cedar.vsix",
+            &crate::open_vsx_themes::tests::synthetic_package(),
+        );
+        let (panel, cx) = host(cx);
+        click(cx, "settings-add-theme");
+        choose_theme_files(cx, vec![path]);
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let [theme] = panel.custom_themes.themes.as_slice() else {
+                panic!("expected one paired theme from the local VSIX");
+            };
+            assert_eq!(theme.label, "Cedar");
+            assert_eq!(theme.modes(), ThemeAppearance::ALL);
+            assert_eq!(
+                (panel.theme.light_id(), panel.theme.dark_id()),
+                (theme.id.as_str(), theme.id.as_str())
+            );
+            assert!(panel.theme_dialog.is_none());
+        });
+    }
+
+    #[gpui::test]
     fn import_dialog_installs_every_chosen_theme_file(cx: &mut gpui::TestAppContext) {
         let files = ThemeFiles::new("batch");
         let cedar = files.write("cedar.json", theme_json("Cedar").as_bytes());
@@ -2446,14 +2523,18 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (panel, cx) = host(cx);
+        let published = crate::settings_themes::parse_environment_theme(&serde_json::json!({
+            "id": "environment-synth",
+            "name": "Environment Synth",
+            "appearance": "light",
+            "colors": {"canvas": "#24364a", "surfaceOverlay": "#374d64", "focus": "#f4a334"},
+            "variants": {"dark": {"canvas": "#182532", "terminalForeground": "#b5eeeb"}}
+        }))
+        .unwrap();
         cx.update(|_, cx| {
-            panel.update(cx, |panel, _| {
+            panel.update(cx, |panel, cx| {
                 panel.custom_themes = synthetic_library();
-                panel.environment_themes = vec![ThemeDefinition {
-                    id: "environment-synth".into(),
-                    label: "Environment Synth".into(),
-                    ..synthetic_theme("environment-synth", "Environment Synth")
-                }];
+                panel.set_environment_themes(vec![published.clone()], cx);
             })
         });
         draw(cx);
@@ -2465,6 +2546,65 @@ mod tests {
         ] {
             assert!(cx.debug_bounds(selector).is_some(), "{selector} is painted");
         }
+
+        click(cx, "settings-theme-card-environment-synth");
+        click(cx, "settings-color-mode-light");
+        let color = |cx: &mut gpui::VisualTestContext, role| {
+            cx.update(|_, cx| {
+                crate::theme_runtime::Palette::current(cx)
+                    .unwrap()
+                    .color(role)
+            })
+        };
+        let near = |actual: gpui::Hsla, expected: u32| {
+            let actual = actual.to_rgb();
+            let expected = gpui::rgb(expected);
+            assert!(
+                (actual.r - expected.r).abs() < 0.005,
+                "{actual:?} != {expected:?}"
+            );
+            assert!(
+                (actual.g - expected.g).abs() < 0.005,
+                "{actual:?} != {expected:?}"
+            );
+            assert!(
+                (actual.b - expected.b).abs() < 0.005,
+                "{actual:?} != {expected:?}"
+            );
+        };
+        near(color(cx, "canvas"), 0x24364a);
+        near(color(cx, "surfaceOverlay"), 0x374d64);
+        click(cx, "settings-color-mode-dark");
+        near(color(cx, "terminalForeground"), 0xb5eeeb);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_themes(Vec::new(), cx);
+            })
+        });
+        let stock = color(cx, "canvas");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_themes(vec![published], cx);
+            })
+        });
+        assert_ne!(stock, color(cx, "canvas"));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.restore_defaults(cx);
+                assert_eq!(panel.theme, ThemeChoice::default());
+            })
+        });
+        draw(cx);
+        let stock_appearance = cx.update(|_, cx| {
+            if Tokens::of(cx).dark {
+                ThemeAppearance::Dark
+            } else {
+                ThemeAppearance::Light
+            }
+        });
+        let stock_canvas = crate::settings_themes::default_colors(stock_appearance);
+        let [r, g, b] = crate::settings_themes::parse_css_color(&stock_canvas["canvas"]).unwrap();
+        assert_eq!(color(cx, "canvas"), gpui::Rgba { r, g, b, a: 1. }.into());
     }
 
     #[gpui::test]

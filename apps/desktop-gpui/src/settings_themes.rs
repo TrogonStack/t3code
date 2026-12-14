@@ -10,6 +10,7 @@ use crate::settings_appearance::{
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 pub const FILE: &str = "custom-themes.json";
 pub const THEME_FILE_VERSION: u64 = 1;
@@ -196,41 +197,41 @@ impl ThemeDefinition {
         Value::Object(map)
     }
 
-    /// A built-in card as a theme definition. The app has the preview roles for these themes
-    /// already, so a duplicate starts from the same canvas, accent and surfaces.
     pub fn builtin(id: ThemeId) -> Self {
-        let mut theme = Self {
-            id: id.wire().to_owned(),
-            label: id.label().to_owned(),
-            appearance: ThemeAppearance::Light,
-            colors: default_colors(ThemeAppearance::Light),
-            variants: BTreeMap::from([(
-                ThemeAppearance::Dark,
-                default_colors(ThemeAppearance::Dark),
-            )]),
-            syntax: None,
-            collection: None,
-            managed: false,
-            css: None,
-        };
-        for appearance in ThemeAppearance::ALL {
-            let roles = id.roles(appearance == ThemeAppearance::Dark);
-            let orb = id.orb(appearance == ThemeAppearance::Dark);
-            let colors = if appearance == ThemeAppearance::Light {
-                &mut theme.colors
-            } else {
-                theme.variants.get_mut(&appearance).expect("dark variant")
-            };
-            colors.insert("canvas".into(), paint_hex(orb.canvas));
-            colors.insert("accent".into(), paint_hex(orb.accent));
-            colors.insert("messageAction".into(), paint_hex(orb.action));
-            colors.insert("sidebar".into(), paint_hex(roles.sidebar));
-            colors.insert("surface".into(), paint_hex(roles.surface));
-            colors.insert("accentSurface".into(), paint_hex(roles.accent_surface));
-            colors.insert("messageSurface".into(), paint_hex(roles.message_surface));
-        }
-        canonicalize_theme(&mut theme);
-        theme
+        static THEMES: OnceLock<Vec<(ThemeId, ThemeDefinition)>> = OnceLock::new();
+        let themes = THEMES.get_or_init(|| {
+            ThemeId::ALL
+                .iter()
+                .map(|&id| {
+                    let theme = if id == ThemeId::Default {
+                        Self {
+                            id: id.wire().to_owned(),
+                            label: id.label().to_owned(),
+                            appearance: ThemeAppearance::Light,
+                            colors: default_colors(ThemeAppearance::Light),
+                            variants: BTreeMap::from([(
+                                ThemeAppearance::Dark,
+                                default_colors(ThemeAppearance::Dark),
+                            )]),
+                            syntax: None,
+                            collection: None,
+                            managed: false,
+                            css: None,
+                        }
+                    } else {
+                        parse_theme_definition(&builtin_palettes()[id.wire()])
+                            .expect("shared built-in theme")
+                    };
+                    (id, theme)
+                })
+                .collect()
+        });
+        themes
+            .iter()
+            .find(|(theme_id, _)| *theme_id == id)
+            .expect("built-in theme")
+            .1
+            .clone()
     }
 
     pub fn orb(&self, appearance: ThemeAppearance) -> OrbPalette {
@@ -289,12 +290,6 @@ impl ThemeDefinition {
             message_surface: color("messageSurface", message_surface),
         }
     }
-}
-
-fn paint_hex(paint: Paint) -> String {
-    let [r, g, b] = paint.rgb();
-    let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
-    format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
 }
 
 fn colors_json(colors: &BTreeMap<String, String>) -> Value {
@@ -594,7 +589,6 @@ pub fn parse_environment_theme_file(value: &Value) -> Result<ThemeDefinition, St
 }
 
 /// The streamed `EnvironmentTheme` adds the id the file itself does not carry.
-#[cfg(test)]
 pub fn parse_environment_theme(value: &Value) -> Result<ThemeDefinition, String> {
     let object = value
         .as_object()
@@ -602,10 +596,14 @@ pub fn parse_environment_theme(value: &Value) -> Result<ThemeDefinition, String>
     let id = object
         .get("id")
         .and_then(Value::as_str)
-        .filter(|id| is_valid_theme_id(id) && !matches!(*id, "system" | "light" | "dark"))
+        .filter(|id| is_valid_theme_id(id) && !is_reserved_theme_id(id))
         .ok_or_else(|| "Environment themes need a valid id.".to_owned())?;
     let mut theme = parse_environment_theme_file(value)?;
     theme.id = id.to_owned();
+    theme.managed = object.contains_key("canvas")
+        && object.contains_key("accent")
+        && !object.contains_key("colors")
+        && !object.contains_key("variants");
     Ok(theme)
 }
 
@@ -728,9 +726,17 @@ fn parse_theme_syntax(value: &Value) -> Option<Value> {
 /// The storage reader is deliberately lenient like the web one: an invalid entry is dropped
 /// rather than taking the whole library with it.
 fn parse_stored_theme(value: &Value) -> Option<ThemeDefinition> {
+    let id = value.get("id")?.as_str()?;
+    if is_reserved_theme_id(id) {
+        return None;
+    }
+    parse_theme_definition(value)
+}
+
+fn parse_theme_definition(value: &Value) -> Option<ThemeDefinition> {
     let object = value.as_object()?;
     let id = object.get("id")?.as_str()?;
-    if !is_valid_theme_id(id) || is_reserved_theme_id(id) {
+    if !is_valid_theme_id(id) {
         return None;
     }
     let label = object.get("label")?.as_str()?;
@@ -1038,152 +1044,27 @@ pub fn serialize_theme_file(theme: &ThemeDefinition) -> String {
     )
 }
 
-pub fn default_colors(appearance: ThemeAppearance) -> BTreeMap<String, String> {
-    let source = match appearance {
-        ThemeAppearance::Light => LIGHT_PALETTE,
-        ThemeAppearance::Dark => DARK_PALETTE,
-    };
-    source
-        .iter()
-        .map(|(role, color)| ((*role).to_owned(), (*color).to_owned()))
-        .collect()
+fn builtin_palettes() -> &'static Value {
+    static PALETTES: OnceLock<Value> = OnceLock::new();
+    PALETTES.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../../packages/shared/src/themePalettes.json"
+        ))
+        .expect("shared built-in palettes")
+    })
 }
 
-/// `getStandardThemeColors`: the T3 Code palette with the dark canvas the editor uses.
-const LIGHT_PALETTE: &[(&str, &str)] = &[
-    ("searchMatchBackground", "#ffde8b"),
-    ("searchMatchForeground", "#21180a"),
-    ("searchMatchActiveBackground", "#eea52b"),
-    ("searchMatchActiveForeground", "#21180a"),
-    ("canvas", "#fcfcfc"),
-    ("chrome", "#fcfcfc"),
-    ("toolbar", "#fcfcfc"),
-    ("toolbarForeground", "#27272a"),
-    ("toolbarBorder", "#e4e4e7"),
-    ("toolbarControl", "#ffffff"),
-    ("toolbarControlForeground", "#27272a"),
-    ("toolbarControlHover", "#f4f4f5"),
-    ("surface", "#ffffff"),
-    ("surfaceRaised", "#fcfcfc"),
-    ("surfaceOverlay", "#ffffff"),
-    ("text", "#27272a"),
-    ("textMuted", "#71717b"),
-    ("border", "#e4e4e7"),
-    ("input", "#d4d4d8"),
-    ("focus", "#1b4ed8"),
-    ("accent", "#1b4ed8"),
-    ("accentForeground", "#ffffff"),
-    ("secondary", "#fafafa"),
-    ("secondaryForeground", "#27272a"),
-    ("muted", "#fafafa"),
-    ("mutedForeground", "#71717b"),
-    ("placeholder", "#71717b"),
-    ("secondaryLabel", "#71717b"),
-    ("iconMuted", "#71717b"),
-    ("error", "#fb2c36"),
-    ("errorForeground", "#c10007"),
-    ("errorSurface", "#fcebec"),
-    ("warning", "#fe9a00"),
-    ("warningForeground", "#bb4d00"),
-    ("warningSurface", "#fcf4e8"),
-    ("update", "#1b4ed8"),
-    ("updateForeground", "#1b4ed8"),
-    ("updateSurface", "#e0e6f7"),
-    ("accentSurface", "#f4f4f5"),
-    ("accentSurfaceForeground", "#18181b"),
-    ("messageSurface", "#f4f4f5"),
-    ("messageForeground", "#27272a"),
-    ("messageAction", "#1b4ed8"),
-    ("messageActionForeground", "#ffffff"),
-    ("messageActionHover", "#3160db"),
-    ("codeBackground", "#ffffff"),
-    ("codeForeground", "#27272a"),
-    ("sidebar", "#fafafa"),
-    ("sidebarForeground", "#27272a"),
-    ("sidebarMutedForeground", "#71717b"),
-    ("sidebarControlSurface", "#f4f4f5"),
-    ("sidebarRowHover", "#fcfcfc"),
-    ("sidebarRowActive", "#ffffff"),
-    ("sidebarRowSelected", "#ffffff"),
-    ("sidebarBorder", "#e4e4e7"),
-    ("terminalBackground", "#fcfcfc"),
-    ("terminalForeground", "#27272a"),
-    ("terminalCursor", "#26384e"),
-    ("terminalSelection", "#d0d6dd"),
-    ("terminalScrollbar", "#d6d6d6"),
-    ("terminalScrollbarHover", "#bdbdbd"),
-];
-
-const DARK_PALETTE: &[(&str, &str)] = &[
-    ("searchMatchBackground", "#8c6c1f"),
-    ("searchMatchForeground", "#f5f5f5"),
-    ("searchMatchActiveBackground", "#eea52b"),
-    ("searchMatchActiveForeground", "#21180a"),
-    ("canvas", "#000000"),
-    ("chrome", "#0a0a0a"),
-    ("toolbar", "#0a0a0a"),
-    ("toolbarForeground", "#f5f5f5"),
-    ("toolbarBorder", "#191919"),
-    ("toolbarControl", "#111111"),
-    ("toolbarControlForeground", "#f5f5f5"),
-    ("toolbarControlHover", "#141414"),
-    ("surface", "#111111"),
-    ("surfaceRaised", "#111111"),
-    ("surfaceOverlay", "#111111"),
-    ("text", "#f5f5f5"),
-    ("textMuted", "#818181"),
-    ("border", "#191919"),
-    ("input", "#1e1e1e"),
-    ("focus", "#346bf1"),
-    ("accent", "#346bf1"),
-    ("accentForeground", "#ffffff"),
-    ("secondary", "#111111"),
-    ("secondaryForeground", "#f5f5f5"),
-    ("muted", "#111111"),
-    ("mutedForeground", "#818181"),
-    ("placeholder", "#818181"),
-    ("secondaryLabel", "#818181"),
-    ("iconMuted", "#818181"),
-    ("error", "#fb414a"),
-    ("errorForeground", "#ff6467"),
-    ("errorSurface", "#301214"),
-    ("warning", "#fe9a00"),
-    ("warningForeground", "#ffb900"),
-    ("warningSurface", "#312108"),
-    ("update", "#346bf1"),
-    ("updateForeground", "#51a2ff"),
-    ("updateSurface", "#121b34"),
-    ("accentSurface", "#141414"),
-    ("accentSurfaceForeground", "#f5f5f5"),
-    ("messageSurface", "#141414"),
-    ("messageForeground", "#f5f5f5"),
-    ("messageAction", "#346bf1"),
-    ("messageActionForeground", "#ffffff"),
-    ("messageActionHover", "#3061d9"),
-    ("codeBackground", "#111111"),
-    ("codeForeground", "#f5f5f5"),
-    ("sidebar", "#000000"),
-    ("sidebarForeground", "#f1f3f7"),
-    ("sidebarMutedForeground", "#a3a3a3"),
-    ("sidebarControlSurface", "#0a0a0a"),
-    ("sidebarRowHover", "#131313"),
-    ("sidebarRowActive", "#1a1b1b"),
-    ("sidebarRowSelected", "#111111"),
-    ("sidebarBorder", "#141414"),
-    ("terminalBackground", "#0a0a0a"),
-    ("terminalForeground", "#f5f5f5"),
-    ("terminalCursor", "#b4cbff"),
-    ("terminalSelection", "#343a47"),
-    ("terminalScrollbar", "#222222"),
-    ("terminalScrollbarHover", "#363636"),
-];
+pub fn default_colors(appearance: ThemeAppearance) -> BTreeMap<String, String> {
+    serde_json::from_value(builtin_palettes()[appearance.wire()].clone())
+        .expect("shared standard palette")
+}
 
 /// A CSS color accepted in theme files, converted to gamma-encoded sRGB for previews.
 pub fn parse_css_color(value: &str) -> Option<[f32; 3]> {
     parse_css_color_alpha(value).map(|(rgb, _)| rgb)
 }
 
-fn parse_css_color_alpha(value: &str) -> Option<([f32; 3], f32)> {
+pub(crate) fn parse_css_color_alpha(value: &str) -> Option<([f32; 3], f32)> {
     let input = value.trim();
     if input.is_empty() {
         return None;
@@ -1469,7 +1350,7 @@ fn named_color(value: &str) -> Option<[f32; 3]> {
     })
 }
 
-fn rgb_hex(rgb: [f32; 3]) -> String {
+pub(crate) fn rgb_hex(rgb: [f32; 3]) -> String {
     let byte = |value: f32| (value.clamp(0., 1.) * 255.).round() as u32;
     format!(
         "#{:02x}{:02x}{:02x}",
@@ -1498,65 +1379,120 @@ pub fn derive_palette(
     };
     let canvas = parse_css_color(canvas).unwrap_or(fallback_canvas);
     let accent = parse_css_color(accent).unwrap_or([0.31, 0.36, 0.95]);
-    let mixed = |weight: f32| rgb_hex(mix_oklab(accent, canvas, weight));
-    let dark = matches!(appearance, ThemeAppearance::Dark);
-    colors.insert("canvas".into(), rgb_hex(canvas));
-    colors.insert("chrome".into(), rgb_hex(canvas));
-    colors.insert("toolbar".into(), rgb_hex(canvas));
-    colors.insert("surface".into(), mixed(if dark { 0.05 } else { 0.025 }));
-    colors.insert(
-        "surfaceRaised".into(),
-        mixed(if dark { 0.09 } else { 0.05 }),
-    );
-    colors.insert(
-        "surfaceOverlay".into(),
-        mixed(if dark { 0.12 } else { 0.075 }),
-    );
-    colors.insert("sidebar".into(), mixed(if dark { 0.07 } else { 0.04 }));
-    colors.insert(
-        "sidebarControlSurface".into(),
-        mixed(if dark { 0.12 } else { 0.07 }),
-    );
-    colors.insert(
-        "sidebarRowHover".into(),
-        mixed(if dark { 0.11 } else { 0.055 }),
-    );
-    colors.insert(
-        "sidebarRowActive".into(),
-        mixed(if dark { 0.16 } else { 0.09 }),
-    );
-    colors.insert(
-        "sidebarRowSelected".into(),
-        mixed(if dark { 0.16 } else { 0.09 }),
-    );
-    colors.insert("border".into(), mixed(if dark { 0.2 } else { 0.14 }));
-    colors.insert("input".into(), mixed(if dark { 0.25 } else { 0.18 }));
-    colors.insert("secondary".into(), mixed(if dark { 0.14 } else { 0.08 }));
-    colors.insert("muted".into(), mixed(if dark { 0.1 } else { 0.06 }));
-    colors.insert(
-        "accentSurface".into(),
-        mixed(if dark { 0.22 } else { 0.13 }),
-    );
-    colors.insert(
-        "messageSurface".into(),
-        mixed(if dark { 0.25 } else { 0.16 }),
-    );
-    colors.insert("accent".into(), rgb_hex(accent));
-    colors.insert("focus".into(), rgb_hex(accent));
-    colors.insert("update".into(), rgb_hex(accent));
-    colors.insert("messageAction".into(), rgb_hex(accent));
-    let foreground = if relative_luminance(accent) > 0.45 {
-        "#18181b"
-    } else {
-        "#ffffff"
+    let dark = relative_luminance(canvas) < 0.179;
+    let accent_mix = |weight| mix_oklab(accent, canvas, weight);
+    let text = foreground_on(canvas);
+    let muted = |background| {
+        (0..=20)
+            .map(|step| mix_oklab(background, foreground_on(background), step as f32 / 20.))
+            .take_while(|color| contrast_ratio(*color, background) >= 4.6)
+            .last()
+            .unwrap_or_else(|| foreground_on(background))
     };
-    colors.insert("accentForeground".into(), foreground.into());
-    colors.insert("messageActionForeground".into(), foreground.into());
+    for role in ["canvas", "chrome", "toolbar", "terminalBackground"] {
+        colors.insert(role.into(), rgb_hex(canvas));
+    }
+    for role in [
+        "accent",
+        "focus",
+        "update",
+        "messageAction",
+        "terminalCursor",
+    ] {
+        colors.insert(role.into(), rgb_hex(accent));
+    }
+    for role in [
+        "text",
+        "toolbarForeground",
+        "toolbarControlForeground",
+        "codeForeground",
+        "terminalForeground",
+    ] {
+        colors.insert(role.into(), rgb_hex(text));
+    }
+    for role in ["textMuted", "secondaryLabel", "iconMuted"] {
+        colors.insert(role.into(), rgb_hex(muted(canvas)));
+    }
+    for (role, dark_mix, light_mix, foreground) in [
+        ("surface", 0.05, 0.025, None),
+        ("surfaceRaised", 0.09, 0.05, None),
+        ("surfaceOverlay", 0.12, 0.075, None),
+        ("toolbarBorder", 0.18, 0.11, None),
+        ("toolbarControl", 0.1, 0.06, None),
+        ("toolbarControlHover", 0.17, 0.1, None),
+        ("sidebar", 0.07, 0.04, Some("sidebarForeground")),
+        ("sidebarControlSurface", 0.12, 0.07, None),
+        ("sidebarRowHover", 0.11, 0.055, None),
+        ("sidebarRowActive", 0.16, 0.09, None),
+        ("sidebarRowSelected", 0.16, 0.09, None),
+        ("sidebarBorder", 0.2, 0.14, None),
+        ("border", 0.2, 0.14, None),
+        ("input", 0.25, 0.18, None),
+        ("secondary", 0.14, 0.08, Some("secondaryForeground")),
+        ("muted", 0.1, 0.06, None),
+        ("accentSurface", 0.22, 0.13, Some("accentSurfaceForeground")),
+        ("updateSurface", 0.23, 0.14, Some("updateForeground")),
+        ("messageSurface", 0.25, 0.16, Some("messageForeground")),
+        ("codeBackground", 0.07, 0.04, None),
+        (
+            "searchMatchBackground",
+            0.35,
+            0.24,
+            Some("searchMatchForeground"),
+        ),
+        (
+            "searchMatchActiveBackground",
+            0.65,
+            0.55,
+            Some("searchMatchActiveForeground"),
+        ),
+        ("terminalSelection", 0.22, 0.16, None),
+        ("terminalScrollbar", 0.24, 0.18, None),
+        ("terminalScrollbarHover", 0.36, 0.27, None),
+    ] {
+        let surface = accent_mix(if dark { dark_mix } else { light_mix });
+        colors.insert(role.into(), rgb_hex(surface));
+        if let Some(role) = foreground {
+            colors.insert(role.into(), rgb_hex(foreground_on(surface)));
+        }
+    }
+    for (role, weight) in [
+        ("mutedForeground", 0.1),
+        ("placeholder", 0.09),
+        ("sidebarMutedForeground", 0.07),
+    ] {
+        colors.insert(role.into(), rgb_hex(muted(accent_mix(weight))));
+    }
+    for role in ["accentForeground", "messageActionForeground"] {
+        colors.insert(role.into(), rgb_hex(foreground_on(accent)));
+    }
+    colors.insert(
+        "messageActionHover".into(),
+        rgb_hex(mix_oklab(text, accent, 0.08)),
+    );
     canonicalize_colors(&mut colors);
     colors
 }
 
-fn relative_luminance(rgb: [f32; 3]) -> f32 {
+fn foreground_on(background: [f32; 3]) -> [f32; 3] {
+    let dark = [24. / 255., 24. / 255., 27. / 255.];
+    if contrast_ratio([1.; 3], background) >= 4.5
+        && contrast_ratio([1.; 3], background) >= contrast_ratio(dark, background)
+    {
+        [1.; 3]
+    } else if contrast_ratio(dark, background) >= 4.5 {
+        dark
+    } else {
+        [0.; 3]
+    }
+}
+
+pub(crate) fn contrast_ratio(first: [f32; 3], second: [f32; 3]) -> f32 {
+    let (first, second) = (relative_luminance(first), relative_luminance(second));
+    (first.max(second) + 0.05) / (first.min(second) + 0.05)
+}
+
+pub(crate) fn relative_luminance(rgb: [f32; 3]) -> f32 {
     let linear = |value: f32| {
         if value <= 0.040_45 {
             value / 12.92

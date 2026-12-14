@@ -46,6 +46,10 @@ pub enum Status {
         environment: String,
         config: Box<crate::settings_source_control::SourceControlConfig>,
     },
+    EnvironmentThemes {
+        environment: String,
+        themes: Vec<crate::settings_themes::ThemeDefinition>,
+    },
     EnvironmentTools {
         environment: String,
         config: Box<crate::settings_tools::EnvironmentToolsConfig>,
@@ -94,6 +98,10 @@ pub enum Status {
         thread_id: String,
         terminal_id: String,
         event: terminal::Event,
+    },
+    Preview {
+        environment: String,
+        update: Box<crate::preview::Update>,
     },
     /// The working-tree diff of a directory, or why it could not be loaded.
     Diff {
@@ -333,6 +341,7 @@ impl fmt::Display for Status {
             Self::Failed(message) => f.write_str(message),
             Self::Environment(other) => write!(f, "Environment {}", other.label),
             Self::EnvironmentProjectSettings { .. } => f.write_str("Environment project settings"),
+            Self::EnvironmentThemes { .. } => f.write_str("Environment themes"),
             Self::EnvironmentTools { .. } => f.write_str("Environment Tools settings"),
             Self::EnvironmentProviders { .. } => f.write_str("Environment provider settings"),
             Self::ArchiveVisibility { .. } => f.write_str("Archive visibility"),
@@ -351,6 +360,7 @@ impl fmt::Display for Status {
                 terminal_id,
                 ..
             } => write!(f, "Terminal {terminal_id} of {thread_id}"),
+            Self::Preview { .. } => f.write_str("Preview"),
             Self::Diff { cwd, .. } => write!(f, "Diff of {cwd}"),
             Self::Call { token, .. } => write!(f, "Call {token}"),
             Self::AccessMutation { token, .. } => write!(f, "AccessMutation {token}"),

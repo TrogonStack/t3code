@@ -75,6 +75,15 @@ impl State {
 }
 
 impl ScopedPanel {
+    pub fn browser_auto_show(&self) -> bool {
+        self.browser.settings.auto_show
+    }
+
+    #[cfg(test)]
+    pub fn set_browser_settings_for_test(&mut self, settings: BrowserSettings) {
+        self.browser.settings = settings;
+    }
+
     /// The attached environment can run browser tabs: it can clear a profile's data.
     pub fn set_browser_data(&mut self, server_browser: bool, cx: &mut Context<Self>) {
         if self.browser.server_browser != server_browser {
@@ -584,7 +593,7 @@ impl ScopedPanel {
         rows.push(
             row(
                 "Auto-show floating preview",
-                "Show the floating preview when an agent opens a browser or device unless the agent says otherwise.",
+                "Show floating session status when an agent opens a browser or device unless the agent says otherwise.",
                 self.device_reset(
                     "settings-browser-auto-show-reset",
                     !settings.auto_show,

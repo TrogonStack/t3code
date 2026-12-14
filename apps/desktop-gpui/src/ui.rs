@@ -80,6 +80,7 @@ const TERMINAL_HANDLE_HEIGHT: f32 = 8.;
 mod add_to_machine;
 pub(crate) mod blurred_text;
 mod composer_menu;
+mod floating_preview;
 mod keymap;
 mod model_popover;
 mod project_icon;
@@ -377,7 +378,9 @@ pub struct MainView {
     /// The directory the connection was last asked to watch.
     vcs_watching: Option<String>,
     /// Threads whose right panel is open, in memory like the web's `rightPanelStore` state.
-    right_panel_open: HashSet<String>,
+    right_panel_open: HashSet<crate::preview::Thread>,
+    previews: crate::preview::State,
+    preview_sheet: bool,
     /// The docked panel's width as dragged, before fitting the window.
     right_panel_width: f32,
     /// The working-tree diff per directory the panel loaded.
@@ -386,8 +389,8 @@ pub struct MainView {
     diffs_requested: HashSet<String>,
     diff_list: Entity<right_panel::DiffList>,
     /// The pull request tabs opened per thread, and the surface each panel shows.
-    pull_request_tabs: HashMap<String, Vec<right_panel::PullRequestTab>>,
-    right_panel_active: HashMap<String, right_panel::Active>,
+    pull_request_tabs: HashMap<crate::preview::Thread, Vec<right_panel::PullRequestTab>>,
+    right_panel_active: HashMap<crate::preview::Thread, right_panel::Active>,
     pull_request_panel: Entity<pull_request_panel::PullRequestPanel>,
     /// The pull requests page, in place of the thread area while open.
     pull_requests_open: bool,
@@ -783,6 +786,8 @@ impl MainView {
             vcs: HashMap::new(),
             vcs_watching: None,
             right_panel_open: HashSet::new(),
+            previews: crate::preview::State::default(),
+            preview_sheet: right_panel::is_sheet(f32::from(window.viewport_size().width)),
             right_panel_width: right_panel::DEFAULT_WIDTH,
             diffs: HashMap::new(),
             diffs_requested: HashSet::new(),
@@ -1765,6 +1770,22 @@ impl MainView {
     }
 
     pub fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
+        if let Status::Preview {
+            environment,
+            update,
+        } = status
+        {
+            if !self
+                .session_permissions
+                .get(&environment)
+                .is_some_and(|permission| {
+                    permission.denied_scope(ScopeRequirement::OrchestrationRead)
+                })
+            {
+                self.update_previews(&environment, *update, cx);
+            }
+            return;
+        }
         if let Status::ProjectFailed(message) = status {
             self.adding_project = None;
             self.error_toast("Failed to add project", message, cx);
@@ -1813,6 +1834,10 @@ impl MainView {
             if !accepted {
                 return;
             }
+            if state.denied_scope(ScopeRequirement::OrchestrationRead) {
+                self.update_previews(&environment_id, crate::preview::Update::BrowserReset, cx);
+                self.update_previews(&environment_id, crate::preview::Update::DeviceReset, cx);
+            }
             if !state.grants(ScopeRequirement::OrchestrationRead)
                 && self
                     .linked_thread
@@ -1838,6 +1863,18 @@ impl MainView {
             self.refresh_welcome_access(cx);
             self.refresh_project_sources(cx);
             cx.notify();
+            return;
+        }
+        if let Status::EnvironmentThemes {
+            environment,
+            themes,
+        } = status
+        {
+            if self.primary_environment_id.as_deref() == Some(&environment) {
+                self.settings.update(cx, |settings, cx| {
+                    settings.set_environment_themes(themes, cx)
+                });
+            }
             return;
         }
         if let Status::EnvironmentProjectSettings {
@@ -2294,6 +2331,9 @@ impl MainView {
         if let Status::Connected { environment_id, .. } = &status {
             if self.primary_environment_id.as_deref() != Some(environment_id.as_str()) {
                 self.pending_project_actions.clear();
+                self.settings.update(cx, |settings, cx| {
+                    settings.set_environment_themes(Vec::new(), cx)
+                });
                 self.invalidate_notification_delivery();
                 self.welcome
                     .update(cx, |welcome, cx| welcome.invalidate_primary(cx));
@@ -3974,7 +4014,7 @@ impl MainView {
                             .when_some(self.project_action_control(cx), |row, control| {
                                 row.child(control)
                             })
-                            .when(linked.is_none() && self.right_panel_available(), |row| {
+                            .when(self.right_panel_available(), |row| {
                                 row.child(self.right_panel_toggle(cx))
                             })
                     }),
@@ -4843,7 +4883,8 @@ impl MainView {
                         area.pl(px(left)).pr(px(right))
                     })
                     .child(content)
-                    .children(card),
+                    .children(card)
+                    .children(self.floating_preview(cx)),
             )
             .children(drawer)
             .into_any_element()
@@ -5378,6 +5419,7 @@ impl MainView {
             .child(
                 div()
                     .id("linked-thread-close")
+                    .debug_selector(|| "linked-thread-close".to_owned())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -5667,7 +5709,16 @@ impl MainView {
                     .px_3()
                     .py_2()
                     .rounded(px(16.))
-                    .bg(theme.secondary)
+                    .bg(crate::theme_runtime::color(
+                        cx,
+                        "messageSurface",
+                        theme.secondary,
+                    ))
+                    .text_color(crate::theme_runtime::color(
+                        cx,
+                        "messageForeground",
+                        theme.foreground,
+                    ))
                     .text_sm()
                     .child(text),
             ),
@@ -7706,7 +7757,11 @@ fn send_button(primary: Primary, hovered: bool, cx: &App) -> gpui::Stateful<gpui
             gpui::white(),
         )
     } else if enabled {
-        (theme.primary, theme.primary_hover, theme.primary_foreground)
+        (
+            crate::theme_runtime::color(cx, "messageAction", theme.primary),
+            crate::theme_runtime::color(cx, "messageActionHover", theme.primary_hover),
+            crate::theme_runtime::color(cx, "messageActionForeground", theme.primary_foreground),
+        )
     } else {
         (
             theme.foreground.opacity(0.12),
@@ -8846,6 +8901,7 @@ impl Render for MainView {
         let sidebar_width = clamp_sidebar_width(self.sidebar_width, self.brand_width.get(), width);
         let overlay = narrow && self.sidebar_overlay_open;
         let container = width - if docked { sidebar_width } else { 0. };
+        self.preview_sheet = right_panel::is_sheet(width);
         let panel = self.right_panel(width, container, cx);
         let close_confirm = self.close_confirm_dialog(window, cx);
         self.main_width.set(container - panel.docked_width);
@@ -9031,6 +9087,268 @@ mod tests {
             environment_id: "primary-real".to_owned(),
             shell: Some(shell),
         }
+    }
+
+    fn preview_view(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<MainView>,
+        async_channel::Receiver<Action>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let mut first = row("first");
+        first.worktree_path = Some("/synthetic/first".into());
+        let mut second = row("second");
+        second.worktree_path = Some("/synthetic/second".into());
+        let (view, calls, cx) = view(
+            cx,
+            connected(ShellView {
+                projects: 2,
+                threads: 2,
+                rows: vec![first, second],
+                project_entries: vec![entry("first", false), entry("second", false)],
+                ..ShellView::default()
+            }),
+        );
+        cx.update(|_, cx| view.update(cx, |this, cx| this.open_thread(Some("first".into()), cx)));
+        set_preview_preference(&view, cx, true);
+        (view, calls, cx)
+    }
+
+    fn set_preview_preference(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        enabled: bool,
+    ) {
+        let settings = crate::settings_browser::BrowserSettings::parse(
+            &serde_json::json!({"browserAutoShowFloatingPreview": enabled}).to_string(),
+        )
+        .unwrap();
+        cx.update(|_, cx| {
+            view.read(cx)
+                .settings
+                .clone()
+                .update(cx, |settings_view, cx| {
+                    settings_view.set_browser_settings_for_test(settings, cx);
+                })
+        });
+    }
+
+    fn preview_status(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        environment: &str,
+        update: crate::preview::Update,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Preview {
+                        environment: environment.into(),
+                        update: Box::new(update),
+                    },
+                    cx,
+                );
+            })
+        });
+        draw(cx);
+    }
+
+    fn browser_event(
+        revision: u64,
+        reveal: &str,
+        force: bool,
+        idle: bool,
+    ) -> crate::preview::Update {
+        let nav = if idle {
+            serde_json::json!({"_tag": "Idle"})
+        } else {
+            serde_json::json!({"_tag": "Success", "title": "Synthetic page", "url": "https://example.invalid"})
+        };
+        crate::preview::Update::BrowserEvent(serde_json::from_value(serde_json::json!({
+            "type": "opened", "threadId": "first", "tabId": "tab-1",
+            "revision": revision, "serverEpoch": "epoch-1",
+            "snapshot": {
+                "threadId": "first", "tabId": "tab-1", "runtime": "server",
+                "reveal": true, "revealRequest": {"id": reveal, "force": force}, "navStatus": nav,
+            }
+        })).unwrap())
+    }
+
+    #[gpui::test]
+    fn preview_browser_reveal_dismiss_dock_and_panel_close_use_the_native_controls(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, _calls, cx) = preview_view(cx);
+        let event = |view: &_, cx: &mut _, revision, reveal| {
+            preview_status(
+                view,
+                cx,
+                "primary-real",
+                browser_event(revision, reveal, false, false),
+            )
+        };
+        event(&view, cx, 1, "reveal-1");
+        assert!(cx.debug_bounds("floating-preview").is_some());
+        click(cx, "close-floating-preview");
+        event(&view, cx, 2, "reveal-1");
+        assert!(cx.debug_bounds("floating-preview").is_none());
+        event(&view, cx, 3, "reveal-2");
+        click(cx, "dock-floating-preview");
+        assert!(cx.debug_bounds("floating-preview").is_none());
+        assert!(cx.debug_bounds("right-panel").is_some());
+        click(cx, "toggle-right-panel");
+        assert!(cx.debug_bounds("right-panel").is_none());
+        click(cx, "dock-floating-preview");
+        set_preview_preference(&view, cx, false);
+        click(cx, "toggle-right-panel");
+        assert!(cx.debug_bounds("floating-preview").is_none());
+        assert!(cx.debug_bounds("right-panel").is_none());
+        preview_status(
+            &view,
+            cx,
+            "primary-real",
+            browser_event(4, "forced", true, false),
+        );
+        assert!(cx.debug_bounds("right-panel").is_some());
+    }
+
+    #[gpui::test]
+    fn preview_browser_idle_close_and_thread_environment_changes_do_not_leak_the_float(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, _calls, cx) = preview_view(cx);
+        preview_status(
+            &view,
+            cx,
+            "another",
+            browser_event(1, "other", false, false),
+        );
+        assert!(cx.debug_bounds("floating-preview").is_none());
+        preview_status(
+            &view,
+            cx,
+            "primary-real",
+            browser_event(1, "idle", false, true),
+        );
+        click(cx, "dock-floating-preview");
+        click(cx, "toggle-right-panel");
+        assert!(cx.debug_bounds("floating-preview").is_none());
+
+        preview_status(
+            &view,
+            cx,
+            "primary-real",
+            browser_event(2, "loaded", false, false),
+        );
+        assert!(cx.debug_bounds("floating-preview").is_some());
+        cx.update(|_, cx| view.update(cx, |this, cx| this.open_thread(Some("second".into()), cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("floating-preview").is_none());
+        cx.update(|_, cx| view.update(cx, |this, cx| this.open_thread(Some("first".into()), cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("floating-preview").is_some());
+
+        preview_status(
+            &view,
+            cx,
+            "primary-real",
+            crate::preview::Update::BrowserEvent(
+                serde_json::from_value(serde_json::json!({
+                    "type": "closed", "threadId": "first", "tabId": "tab-1",
+                    "revision": 3, "serverEpoch": "epoch-1",
+                }))
+                .unwrap(),
+            ),
+        );
+        assert!(cx.debug_bounds("floating-preview").is_none());
+    }
+
+    fn device_state(opened_at: Option<&str>) -> crate::preview::Update {
+        let sessions: Vec<_> = opened_at.into_iter().map(|opened_at| serde_json::json!({
+            "hostId": "host", "deviceId": "device", "threadId": "first", "openedAt": opened_at,
+        })).collect();
+        crate::preview::Update::Devices(
+            serde_json::from_value(serde_json::json!({
+                "devices": [{"hostId": "host", "id": "device", "name": "Synthetic device"}],
+                "sessions": sessions,
+            }))
+            .unwrap(),
+        )
+    }
+
+    #[gpui::test]
+    fn preview_device_open_and_end_follow_snapshots_and_the_current_preference(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, _calls, cx) = preview_view(cx);
+        preview_status(&view, cx, "primary-real", device_state(Some("baseline")));
+        assert!(cx.debug_bounds("floating-preview").is_none());
+        assert!(cx.debug_bounds("right-panel").is_none());
+
+        preview_status(&view, cx, "primary-real", device_state(Some("first-open")));
+        click(cx, "close-floating-preview");
+        preview_status(&view, cx, "primary-real", device_state(Some("first-open")));
+        assert!(cx.debug_bounds("floating-preview").is_none());
+
+        preview_status(&view, cx, "primary-real", device_state(Some("reopen")));
+        click(cx, "dock-floating-preview");
+        click(cx, "toggle-right-panel");
+        assert!(cx.debug_bounds("floating-preview").is_some());
+        preview_status(&view, cx, "primary-real", device_state(None));
+        assert!(cx.debug_bounds("floating-preview").is_none());
+
+        set_preview_preference(&view, cx, false);
+        preview_status(&view, cx, "primary-real", device_state(Some("panel")));
+        assert!(cx.debug_bounds("right-panel").is_some());
+        click(cx, "toggle-right-panel");
+        assert!(cx.debug_bounds("floating-preview").is_none());
+        assert!(cx.debug_bounds("right-panel").is_none());
+    }
+
+    #[gpui::test]
+    fn preview_linked_thread_and_primary_thread_with_the_same_id_keep_their_own_float(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, _calls, cx) = preview_view(cx);
+        preview_status(
+            &view,
+            cx,
+            "primary-real",
+            browser_event(1, "primary", false, false),
+        );
+        assert!(cx.debug_bounds("floating-preview").is_some());
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-preview", Some(linked_sender));
+        synthetic_linked(
+            &view,
+            cx,
+            "linked-preview",
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        drain(&linked);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-preview", "first", window, cx);
+            })
+        });
+        assert_eq!(
+            linked.try_recv().unwrap(),
+            Action::SelectThread(Some("first".into()))
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("floating-preview").is_none());
+        preview_status(
+            &view,
+            cx,
+            "linked-preview",
+            browser_event(1, "linked", false, false),
+        );
+        click(cx, "close-floating-preview");
+        click(cx, "linked-thread-close");
+        assert!(cx.debug_bounds("floating-preview").is_some());
+        crate::environments::set_sender_for_test("linked-preview", None);
     }
 
     fn synthetic_linked(
