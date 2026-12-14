@@ -380,11 +380,10 @@ impl ConnectionsPanel {
         ) else {
             return;
         };
-        if !machine.descriptor.can_self_update()
+        if !machine.descriptor.supports_client_update()
             || machine
                 .descriptor
-                .managed
-                .denial(Some(&mismatch.client_version))
+                .client_update_denial(&mismatch.client_version)
                 .is_some()
             || server_maintenance::crosses_release_track(
                 &mismatch.server_version,
@@ -421,11 +420,10 @@ impl ConnectionsPanel {
             server_maintenance::client_server_version(),
         )?;
         if machine.update.is_running()
-            || !machine.descriptor.can_self_update()
+            || !machine.descriptor.supports_client_update()
             || machine
                 .descriptor
-                .managed
-                .denial(Some(&mismatch.client_version))
+                .client_update_denial(&mismatch.client_version)
                 .is_some()
             || server_maintenance::crosses_release_track(
                 &mismatch.server_version,
@@ -3451,5 +3449,67 @@ mod tests {
 
         crate::environments::set_sender_for_test("maint-env", None);
         environment_state::remove("maint-env");
+    }
+
+    #[gpui::test]
+    fn desktop_managed_update_uses_the_desktop_handoff(cx: &mut gpui::TestAppContext) {
+        let id = "maint-desktop";
+        let mut env = remote(id, "Desktop Env");
+        env.permission = PermissionState::granted(ScopeRequirement::EnvironmentMaintain);
+        let (sender, calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(id, Some(sender));
+        server_maintenance::upsert_descriptor(
+            id,
+            "Desktop Env",
+            true,
+            server_maintenance::Descriptor {
+                server_version: Some("0.0.1".into()),
+                self_update: Some(server_maintenance::SelfUpdateCapability::DesktopManaged),
+                self_update_progress: true,
+                desktop_app_update: true,
+                ..Default::default()
+            },
+        );
+        server_maintenance::set_maintain(id, true);
+        let (panel, cx) = open(cx, vec![env]);
+        click(cx, "env-update-maint-desktop");
+        let (token, payload) = expect_call(&calls, Call::UpdateServerWithProgress);
+        assert_eq!(
+            payload["targetVersion"],
+            server_maintenance::client_server_version()
+        );
+
+        let target = server_maintenance::client_server_version();
+        let commit = server_maintenance::on_call(
+            token,
+            crate::status::CallEvent::Progress(serde_json::json!({
+                "type": "complete",
+                "result": {
+                    "method": "desktop-app",
+                    "targetVersion": target,
+                    "desktopUpdateToken": "prepared-desktop"
+                }
+            })),
+        );
+        assert_eq!(commit.as_deref(), Some("prepared-desktop"));
+        panel.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        assert!(cx.debug_bounds("env-update-maint-desktop").is_none());
+        assert!(cx.debug_bounds("env-update-progress").is_some());
+
+        server_maintenance::on_transport_loss(id, "socket closed");
+        server_maintenance::on_lifecycle_event(
+            id,
+            &serde_json::json!({"type": "ready", "payload": {
+                "at": "after",
+                "environment": {"serverVersion": target}
+            }}),
+        );
+        assert_eq!(
+            server_maintenance::get(id).unwrap().update,
+            UpdateState::Idle
+        );
+        crate::environments::set_sender_for_test(id, None);
+        environment_state::remove(id);
     }
 }

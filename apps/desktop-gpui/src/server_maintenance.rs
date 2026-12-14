@@ -251,6 +251,26 @@ impl Descriptor {
             _ => false,
         }
     }
+
+    /// Whether a client can start this environment's update. Launcher-managed servers update
+    /// themselves; a desktop-managed server needs the desktop app's advertised update control.
+    pub fn supports_client_update(&self) -> bool {
+        match self.self_update {
+            Some(SelfUpdateCapability::DesktopManaged) => self.desktop_app_update,
+            _ => self.can_self_update(),
+        }
+    }
+
+    /// Managed-policy check for a regular client-started update. A desktop-managed host installs
+    /// its own app's release, so only `updates.mode = "off"` applies; the desktop app gates its
+    /// own channel. Launchers install the requested version and keep the nightly limit.
+    pub fn client_update_denial(&self, target_version: &str) -> Option<String> {
+        if self.self_update == Some(SelfUpdateCapability::DesktopManaged) {
+            self.managed.denial(None)
+        } else {
+            self.managed.denial(Some(target_version))
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -534,11 +554,12 @@ fn start_update_with_version(
     } else if !descriptor.can_self_update() {
         return Err("This environment cannot update itself.".to_owned());
     }
-    if let Some(denial) = machine
-        .descriptor
-        .managed
-        .denial(Some(&request.target_version))
-    {
+    let managed_denial = if request.channel.is_some() {
+        descriptor.managed.denial(Some(&request.target_version))
+    } else {
+        descriptor.client_update_denial(&request.target_version)
+    };
+    if let Some(denial) = managed_denial {
         return Err(denial);
     }
     if !request.allow_track_crossing
@@ -902,8 +923,10 @@ fn finish_desktop_preparation(
     }
     let denial = if !entry.connected || !entry.maintain {
         Some("Your session on this environment cannot install the update.".to_owned())
-    } else {
+    } else if pending.channel.is_some() {
         entry.descriptor.managed.denial(Some(target))
+    } else {
+        entry.descriptor.client_update_denial(target)
     };
     if let Some(denial) = denial {
         drop(entries);
@@ -1482,15 +1505,15 @@ pub fn plan_updates(machines: &[Machine], target_version: &str) -> UpdatePlan {
             plan.push(machine, None, "already updating".to_owned());
             continue;
         }
-        if let Some(denial) = machine.descriptor.managed.denial(Some(target_version)) {
+        if let Some(denial) = machine.descriptor.client_update_denial(target_version) {
             plan.push(machine, None, denial);
             continue;
         }
-        let Some(self_update) = machine.descriptor.self_update else {
+        if machine.descriptor.self_update.is_none() {
             plan.push(machine, None, "needs a manual update".to_owned());
             continue;
-        };
-        if self_update == SelfUpdateCapability::DesktopManaged {
+        }
+        if !machine.descriptor.supports_client_update() {
             plan.push(machine, None, "update T3 Code on that machine".to_owned());
             continue;
         }
@@ -1764,6 +1787,69 @@ mod tests {
                 .any(|row| row.environment_id == "nightly" && row.note.contains("Nightly"))
         );
         assert!(!plan.rows.iter().any(|row| row.environment_id == "current"));
+    }
+
+    #[test]
+    fn desktop_managed_client_updates_require_the_advertised_desktop_control() {
+        let mut descriptor = Descriptor {
+            self_update: Some(SelfUpdateCapability::DesktopManaged),
+            ..Default::default()
+        };
+        assert!(!descriptor.supports_client_update());
+        assert!(!descriptor.can_self_update());
+
+        descriptor.desktop_app_update = true;
+        assert!(descriptor.supports_client_update());
+        assert!(!descriptor.can_self_update());
+
+        descriptor.managed = ManagedUpdates {
+            organization: Some("Acme".into()),
+            off: true,
+            nightly_denied: false,
+        };
+        assert_eq!(
+            descriptor.client_update_denial("1.1.0").as_deref(),
+            Some("Acme manages T3 Code updates.")
+        );
+
+        // The desktop app chooses its own release, so the client target's track is not policy.
+        descriptor.managed = ManagedUpdates {
+            organization: Some("Acme".into()),
+            off: false,
+            nightly_denied: true,
+        };
+        assert!(
+            descriptor
+                .client_update_denial("1.1.0-nightly.20261201.1")
+                .is_none()
+        );
+        let mut boot = descriptor.clone();
+        boot.self_update = Some(SelfUpdateCapability::BootService);
+        assert!(
+            boot.client_update_denial("1.1.0-nightly.20261201.1")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn update_plan_includes_desktop_managed_hosts_with_the_desktop_control() {
+        let mut desktop = machine("desktop", "1.0.0");
+        desktop.descriptor.self_update = Some(SelfUpdateCapability::DesktopManaged);
+        desktop.descriptor.desktop_app_update = true;
+        let mut old_desktop = machine("old-desktop", "1.0.0");
+        old_desktop.descriptor.self_update = Some(SelfUpdateCapability::DesktopManaged);
+        let eligible = machine("eligible", "1.0.0");
+        let plan = plan_updates(&[desktop, old_desktop, eligible], "1.1.0");
+        assert_eq!(
+            plan.updates
+                .iter()
+                .map(|update| update.environment_id.as_str())
+                .collect::<Vec<_>>(),
+            ["desktop", "eligible"]
+        );
+        assert!(plan.rows.iter().any(|row| {
+            row.environment_id == "old-desktop" && row.note == "update T3 Code on that machine"
+        }));
     }
 
     #[test]
