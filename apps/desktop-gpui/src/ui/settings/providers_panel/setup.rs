@@ -126,7 +126,17 @@ impl Session {
 }
 
 impl ProvidersPanel {
-    pub(super) fn reset_setup(&mut self) {
+    pub(in crate::ui::settings) fn reset_setup(&mut self) {
+        for session in self.setup_sessions.values() {
+            if let Some(sender) = self.sender_for(&session.environment) {
+                for token in [session.auth_stream, session.install_stream]
+                    .into_iter()
+                    .flatten()
+                {
+                    let _ = sender.try_send(Action::EndCall { token });
+                }
+            }
+        }
         self.setup_sessions.clear();
         self.setup_tokens.clear();
     }
@@ -846,12 +856,16 @@ impl ProvidersPanel {
 
     fn retry_setup(&mut self, environment: &str, instance_id: &str, cx: &mut Context<Self>) {
         let key = setup_key(environment, instance_id);
+        let sender = self.sender_for(environment);
         if let Some(session) = self.setup_sessions.get_mut(&key) {
             for token in [session.auth_stream.take(), session.install_stream.take()]
                 .into_iter()
                 .flatten()
             {
                 self.setup_tokens.remove(&token);
+                if let Some(sender) = &sender {
+                    let _ = sender.try_send(Action::EndCall { token });
+                }
             }
             session.auth_started = false;
             session.install_started = false;

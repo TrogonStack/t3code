@@ -79,6 +79,35 @@ mod tests {
                     linked_target.environment.clone(),
                     PermissionState::granted(ScopeRequirement::OrchestrationRead),
                 );
+                assert!(this.open_linked_thread_in_panel(
+                    linked,
+                    &linked_target.thread,
+                    window,
+                    cx
+                ));
+                this.set_linked_transcript(linked, &linked_target.thread, Ok(vec![entry.clone()]));
+                let (environment, thread, ..) = this
+                    .html_source_thread(TranscriptSurface::SidePanel)
+                    .unwrap();
+                assert_eq!(
+                    (environment, thread),
+                    (linked, linked_target.thread.as_str())
+                );
+                this.toggle_html_source(linked_target.clone(), cx);
+            })
+        });
+        let (environment, thread, attachment, panel_reply) = take_source(&linked_calls);
+        assert_eq!(environment, linked);
+        assert_eq!(thread, linked_target.thread);
+        assert_eq!(attachment, linked_target.attachment);
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| this.close_panel_linked_thread());
+        });
+        cx.run_until_parked();
+        assert!(panel_reply.is_closed());
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
                 assert!(this.open_linked_thread(linked, &linked_target.thread, window, cx));
                 this.set_linked_transcript(linked, &linked_target.thread, Ok(vec![entry.clone()]));
                 this.toggle_html_source(primary_target.clone(), cx);
@@ -155,37 +184,54 @@ pub(super) struct Preview {
 }
 
 impl MainView {
-    fn html_source_thread(&self) -> Option<(&str, &str, &[Entry], &ListState)> {
-        if let Some(linked) = &self.linked_thread {
-            return Some((
-                &linked.environment,
-                &linked.thread_id,
-                linked.transcript.as_ref()?.as_ref().ok()?,
-                &self.linked_transcript_list,
-            ));
-        }
-        let Status::Connected { environment_id, .. } = &self.status else {
-            return None;
+    fn html_source_thread(
+        &self,
+        surface: TranscriptSurface,
+    ) -> Option<(&str, &str, &[Entry], &ListState)> {
+        let (linked, list) = match surface {
+            TranscriptSurface::Linked => {
+                (self.linked_thread.as_ref()?, &self.linked_transcript_list)
+            }
+            TranscriptSurface::SidePanel => (
+                self.panel_linked_thread.as_ref()?,
+                &self.panel_linked_transcript_list,
+            ),
+            TranscriptSurface::Attached => {
+                if self.linked_thread.is_some() || self.pull_requests_open || self.issues_open {
+                    return None;
+                }
+                let Status::Connected { environment_id, .. } = &self.status else {
+                    return None;
+                };
+                let transcript = self.transcript.as_ref()?;
+                return (self.selected_thread.as_ref() == Some(&transcript.id)).then_some((
+                    environment_id,
+                    &transcript.id,
+                    transcript.result.as_ref().ok()?,
+                    &self.transcript_list,
+                ));
+            }
         };
-        let transcript = self.transcript.as_ref()?;
-        (self.selected_thread.as_ref() == Some(&transcript.id)).then_some((
-            environment_id,
-            &transcript.id,
-            transcript.result.as_ref().ok()?,
-            &self.transcript_list,
+        Some((
+            &linked.environment,
+            &linked.thread_id,
+            linked.transcript.as_ref()?.as_ref().ok()?,
+            list,
         ))
     }
 
     fn html_source_row_index(&self, target: &Target) -> Option<(&ListState, usize)> {
-        let (environment, thread, entries, list) = self.html_source_thread()?;
-        if environment != target.environment || thread != target.thread {
-            return None;
-        }
-        let index = entries.iter().position(|entry| {
-            entry.id == target.item
-                && matches!(&entry.kind, Kind::HtmlRender(attachment) if attachment == &target.attachment)
-        })?;
-        Some((list, index))
+        [TranscriptSurface::Attached, TranscriptSurface::Linked, TranscriptSurface::SidePanel]
+            .into_iter()
+            .filter_map(|surface| self.html_source_thread(surface))
+            .filter(|(environment, thread, _, _)| *environment == target.environment && *thread == target.thread)
+            .find_map(|(_, _, entries, list)| {
+                let index = entries.iter().position(|entry| {
+                    entry.id == target.item
+                        && matches!(&entry.kind, Kind::HtmlRender(attachment) if attachment == &target.attachment)
+                })?;
+                Some((list, index))
+            })
     }
 
     pub(super) fn reconcile_html_source(&mut self) {
@@ -235,10 +281,11 @@ impl MainView {
             return;
         }
         self.clear_html_source();
-        let sender = if self.linked_thread.is_some() {
-            crate::environments::sender(&target.environment)
-        } else {
+        let sender = if matches!(&self.status, Status::Connected { environment_id, .. } if environment_id == &target.environment)
+        {
             Some(self.actions.clone())
+        } else {
+            crate::environments::sender(&target.environment)
         };
         let (reply, receiver) = Reply::channel();
         let sent = sender.is_some_and(|sender| {
@@ -296,11 +343,12 @@ impl MainView {
         &self,
         entry: &Entry,
         attachment: &Arc<str>,
+        surface: TranscriptSurface,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let title = entry.text.to_string();
         let target = self
-            .html_source_thread()
+            .html_source_thread(surface)
             .map(|(environment, thread, _, _)| Target {
                 environment: environment.to_owned(),
                 thread: thread.to_owned(),

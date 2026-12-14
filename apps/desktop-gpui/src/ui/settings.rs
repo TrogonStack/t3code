@@ -776,6 +776,7 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.set_active(false, cx));
         self.voice
             .update(cx, |panel, _| panel.set_voice_active(false));
+        self.providers.update(cx, |panel, _| panel.reset_setup());
         self.clear_search(window, cx);
         if let Some(previous) = self.previous_focus.take() {
             window.focus(&previous, cx);

@@ -7217,7 +7217,8 @@ mod tests {
         });
         draw(cx);
         assert_eq!(expect_call(&linked_calls).1, Call::ProviderAuthSubscribe);
-        assert_eq!(expect_call(&linked_calls).1, Call::ProviderInstallSubscribe);
+        let (install_token, install_call, _) = expect_call(&linked_calls);
+        assert_eq!(install_call, Call::ProviderInstallSubscribe);
         assert!(primary_calls.try_recv().is_err());
         let key = setup::setup_key(linked, "antigravity");
         let auth_token = cx.update(|_, cx| {
@@ -7251,6 +7252,16 @@ mod tests {
         );
         assert!(cx.opened_url().is_none());
         select_environment(&panel, cx, "primary");
+        assert_eq!(
+            linked_calls.try_recv().unwrap(),
+            Action::EndCall { token: auth_token }
+        );
+        assert_eq!(
+            linked_calls.try_recv().unwrap(),
+            Action::EndCall {
+                token: install_token
+            }
+        );
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.on_call(
