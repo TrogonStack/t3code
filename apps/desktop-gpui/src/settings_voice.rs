@@ -576,15 +576,32 @@ pub const UNLOAD_TIMEOUTS: &[(&str, &str)] = &[
     ("hour_1", "After 1 hour"),
 ];
 
-/// One catalog row (`EnvironmentSpeechModel`), limited to what the model actions need.
+/// Handy reference times and error rates (`EnvironmentSpeechModel.benchmark`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Benchmark {
+    pub accuracy: Vec<(String, f64)>,
+    /// Seconds per 30 s on the accelerated tier. Absent when the catalog did not measure it.
+    pub accelerated: Option<f64>,
+    /// Seconds per 30 s on CPU. Absent when the catalog did not measure it.
+    pub cpu: Option<f64>,
+}
+
+/// One catalog row (`EnvironmentSpeechModel`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
     pub id: String,
     pub name: String,
+    pub description: String,
     pub state: String,
     pub active: bool,
     pub size: f64,
     pub supports_streaming: bool,
+    pub languages: Vec<String>,
+    /// Bytes received for a download still in progress.
+    pub downloaded: Option<f64>,
+    /// A file outside T3 Code's model folder, as the environment reported it.
+    pub linked_from: Option<String>,
+    pub benchmark: Option<Benchmark>,
 }
 
 /// `EnvironmentSpeechStatus` fields the Voice rows read.
@@ -598,6 +615,10 @@ pub struct SpeechStatus {
     pub unload_timeout: String,
     /// Absent on a server that does not report whether a model is loaded.
     pub load_state: Option<String>,
+    /// `cpu` or `accelerated`. Empty when this environment cannot transcribe.
+    pub benchmark_tier: String,
+    /// Older environments omit this and cannot link a model file.
+    pub supports_model_linking: bool,
 }
 
 /// The catalog last read for one environment.
@@ -615,10 +636,13 @@ pub enum PendingKind {
     Status,
     MemoryStatus,
     Models,
+    /// Catalog refresh while a download is in progress. Benchmarks stay from the last full read.
+    ModelsProgress,
     Download,
     Remove,
     Select,
     Cancel,
+    Link,
     Acceleration,
     Unload,
     UnloadTimeout,
@@ -669,6 +693,7 @@ pub fn voice_http(payload: &Value) -> Result<VoiceHttp, String> {
     match kind {
         "status" => get("/api/voice/status"),
         "models" => get("/api/voice/models?benchmarks=1"),
+        "models-progress" => get("/api/voice/models"),
         "download" | "remove" | "select" | "cancel" => {
             let id = model_id(payload)?;
             let path = MODEL_EFFECTS
@@ -678,6 +703,15 @@ pub fn voice_http(payload: &Value) -> Result<VoiceHttp, String> {
                 .ok_or_else(|| refused())?;
             let timeout = if kind == "download" { 30 * 60 } else { 30 };
             post(path, Some(json!({ "modelId": id })), timeout)
+        }
+        "link" => {
+            let path =
+                environment_link_path(payload.get("path").and_then(Value::as_str).unwrap_or(""))?;
+            post(
+                "/api/voice/models/link",
+                Some(json!({ "path": path })),
+                30 * 60,
+            )
         }
         "acceleration" => post(
             "/api/voice/acceleration",
@@ -766,10 +800,82 @@ fn decode_model(value: &Value) -> Option<Model> {
     Some(Model {
         id: id.to_owned(),
         name: value.get("name")?.as_str()?.to_owned(),
+        description: value
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
         state: state.to_owned(),
         active: value.get("active")?.as_bool()?,
         size,
         supports_streaming: value.get("supportsStreaming")?.as_bool()?,
+        languages: value
+            .get("languages")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|entry| entry.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        downloaded: value.get("downloaded").and_then(finite),
+        linked_from: value
+            .get("linkedFrom")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned),
+        benchmark: decode_benchmark(value),
+    })
+}
+
+fn finite(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|number| number.is_finite())
+}
+
+/// The reference tier the web derives when an older status omits `benchmarkTier`.
+fn benchmark_tier(value: &Value, acceleration: &str, gpu_count: usize) -> String {
+    if let Some(tier) = value.get("benchmarkTier").and_then(Value::as_str)
+        && (tier == "cpu" || tier == "accelerated")
+    {
+        return tier.to_owned();
+    }
+    if acceleration == "cpu" || (acceleration == "auto" && gpu_count == 0) {
+        "cpu".to_owned()
+    } else {
+        "accelerated".to_owned()
+    }
+}
+
+fn decode_benchmark(value: &Value) -> Option<Benchmark> {
+    let raw = value.get("benchmark")?;
+    let accuracy = raw
+        .get("accuracy")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(language, score)| {
+                    Some((
+                        language.clone(),
+                        score.get("errorPercent").and_then(finite)?,
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let seconds = raw.get("secondsPer30s");
+    let accelerated = match seconds {
+        Some(Value::Number(_)) => seconds.and_then(finite),
+        Some(Value::Object(map)) => map.get("accelerated").and_then(finite),
+        _ => None,
+    };
+    let cpu = match seconds {
+        Some(Value::Object(map)) => map.get("cpu").and_then(finite),
+        _ => raw.get("cpuSecondsPer30s").and_then(finite),
+    };
+    Some(Benchmark {
+        accuracy,
+        accelerated,
+        cpu,
     })
 }
 
@@ -787,6 +893,8 @@ pub fn decode_status(value: &Value) -> Option<SpeechStatus> {
             gpu_devices: Vec::new(),
             unload_timeout: String::new(),
             load_state: None,
+            benchmark_tier: String::new(),
+            supports_model_linking: false,
         }),
         true => {
             let acceleration = value.get("acceleration")?.as_str()?.to_owned();
@@ -797,7 +905,7 @@ pub fn decode_status(value: &Value) -> Option<SpeechStatus> {
             {
                 return None;
             }
-            let gpu_devices = value
+            let gpu_devices: Vec<_> = value
                 .get("gpuDevices")?
                 .as_array()?
                 .iter()
@@ -817,7 +925,12 @@ pub fn decode_status(value: &Value) -> Option<SpeechStatus> {
                 supported: true,
                 reason: String::new(),
                 supports_streaming: value.get("supportsStreaming")?.as_bool()?,
-                acceleration,
+                acceleration: acceleration.clone(),
+                benchmark_tier: benchmark_tier(value, &acceleration, gpu_devices.len()),
+                supports_model_linking: value
+                    .get("supportsModelLinking")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 gpu_devices,
                 unload_timeout,
                 load_state,
@@ -841,6 +954,407 @@ pub fn acceleration_options(status: &SpeechStatus) -> Vec<(String, String)> {
         options.push((format!("gpu:{id}"), label));
     }
     options
+}
+
+/// `SpeechModelSort` in the web menu's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelSort {
+    Recommended,
+    Size,
+    Accuracy,
+    Speed,
+}
+
+pub const MODEL_SORTS: &[(&str, &str)] = &[
+    ("recommended", "Recommended"),
+    ("size", "Smallest"),
+    ("accuracy", "Most accurate"),
+    ("speed", "Fastest"),
+];
+
+impl ModelSort {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Recommended => 0,
+            Self::Size => 1,
+            Self::Accuracy => 2,
+            Self::Speed => 3,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Size,
+            2 => Self::Accuracy,
+            3 => Self::Speed,
+            _ => Self::Recommended,
+        }
+    }
+}
+
+/// The catalog toolbar's choices (`filterSpeechModels`).
+#[derive(Clone, Copy)]
+pub struct ModelFilter<'a> {
+    pub search: &'a str,
+    pub languages: &'a [String],
+    pub downloaded_only: bool,
+    pub sort: ModelSort,
+    pub accuracy_language: &'a str,
+    pub benchmark_tier: Option<&'a str>,
+}
+
+const FREE_WAIT_SECONDS: f64 = 3.0;
+const WAIT_WEIGHT: f64 = 0.5;
+const OVERALL_MAX_WAIT_SECONDS: f64 = 5.0;
+const MAX_LANGUAGE_ERROR_PERCENT: f64 = 20.0;
+const ACCURATE_MAX_WAIT_SECONDS: f64 = 10.0;
+const FAST_MAX_WAIT_SECONDS: f64 = 4.0;
+/// `EnvironmentSpeechModelLinkRequest` rejects a longer path before the environment opens it.
+pub const LINK_PATH_MAX: usize = 4096;
+
+const COMMON_LANGUAGES: &[&str] = &[
+    "en", "zh", "hi", "es", "fr", "bn", "pt", "id", "ur", "ru", "de", "ja", "mr", "vi", "te", "sw",
+    "ha", "tr", "tl", "ta", "jw", "ko", "am", "th", "it", "gu", "kn", "yo",
+];
+
+/// English names for the languages the catalog menu shows first. Anything else keeps its code.
+pub fn language_label(code: &str) -> String {
+    match code {
+        "en" => "English",
+        "zh" => "Chinese",
+        "hi" => "Hindi",
+        "es" => "Spanish",
+        "fr" => "French",
+        "bn" => "Bengali",
+        "pt" => "Portuguese",
+        "id" => "Indonesian",
+        "ur" => "Urdu",
+        "ru" => "Russian",
+        "de" => "German",
+        "ja" => "Japanese",
+        "mr" => "Marathi",
+        "vi" => "Vietnamese",
+        "te" => "Telugu",
+        "sw" => "Swahili",
+        "ha" => "Hausa",
+        "tr" => "Turkish",
+        "tl" => "Tagalog",
+        "ta" => "Tamil",
+        "jw" => "Javanese",
+        "ko" => "Korean",
+        "am" => "Amharic",
+        "th" => "Thai",
+        "it" => "Italian",
+        "gu" => "Gujarati",
+        "kn" => "Kannada",
+        "yo" => "Yoruba",
+        _ => return code.to_owned(),
+    }
+    .to_owned()
+}
+
+/// Preferred codes first, then the common list, then the rest by code (`orderSpeechLanguages`).
+pub fn order_languages(languages: &[String], preferred: &[String]) -> Vec<String> {
+    let mut order = Vec::new();
+    for code in preferred
+        .iter()
+        .map(String::as_str)
+        .chain(COMMON_LANGUAGES.iter().copied())
+    {
+        if !order.iter().any(|existing: &String| existing == code) {
+            order.push(code.to_owned());
+        }
+    }
+    let mut languages = languages.to_vec();
+    languages.sort_by(|left, right| {
+        let rank = |code: &str| {
+            order
+                .iter()
+                .position(|item| item == code)
+                .unwrap_or(order.len())
+        };
+        rank(left).cmp(&rank(right)).then(left.cmp(right))
+    });
+    languages
+}
+
+fn model_rank(model: &Model) -> i32 {
+    if model.active {
+        0
+    } else if model.state == "installed" {
+        1
+    } else if model.state == "downloading" || model.state == "verifying" {
+        2
+    } else {
+        3
+    }
+}
+
+#[derive(Clone)]
+struct Scored {
+    id: String,
+    error: f64,
+    worst: f64,
+    wait: f64,
+    cost: f64,
+}
+
+fn measured_wait(model: &Model, tier: &str) -> Option<f64> {
+    let benchmark = model.benchmark.as_ref()?;
+    let wait = match tier {
+        "cpu" => benchmark.cpu,
+        "accelerated" => benchmark.accelerated,
+        _ => None,
+    }?;
+    (wait.is_finite() && wait >= 0.0).then_some(wait)
+}
+
+fn measured_errors(model: &Model, languages: &[String]) -> Option<Vec<f64>> {
+    let benchmark = model.benchmark.as_ref()?;
+    let mut errors = Vec::with_capacity(languages.len());
+    for language in languages {
+        let error = benchmark
+            .accuracy
+            .iter()
+            .find(|(code, _)| code == language)
+            .map(|(_, error)| *error)?;
+        if !error.is_finite() || error < 0.0 {
+            return None;
+        }
+        errors.push(error);
+    }
+    Some(errors)
+}
+
+fn lowest<'a>(items: &'a [Scored], score: impl Fn(&Scored) -> f64) -> Option<&'a Scored> {
+    let mut best: Option<&Scored> = None;
+    for item in items {
+        if best.is_none_or(|current| score(item) < score(current)) {
+            best = Some(item);
+        }
+    }
+    best
+}
+
+/// `recommendSpeechModels`. The vec is insertion order: recommended, then faster, then accurate.
+fn recommendation_ranks(models: &[Model], languages: &[String], tier: Option<&str>) -> Vec<String> {
+    let Some(tier) = tier else {
+        return Vec::new();
+    };
+    if tier != "cpu" && tier != "accelerated" {
+        return Vec::new();
+    }
+    let mut wanted = Vec::new();
+    for language in languages {
+        if !wanted.iter().any(|existing: &String| existing == language) {
+            wanted.push(language.clone());
+        }
+    }
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let scored: Vec<Scored> = models
+        .iter()
+        .filter(|model| {
+            wanted
+                .iter()
+                .all(|language| model.languages.contains(language))
+        })
+        .filter_map(|model| {
+            let errors = measured_errors(model, &wanted)?;
+            let wait = measured_wait(model, tier)?;
+            let error =
+                (errors.iter().map(|value| value.ln()).sum::<f64>() / errors.len() as f64).exp();
+            let worst = errors.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            Some(Scored {
+                id: model.id.clone(),
+                error,
+                worst,
+                wait,
+                cost: error + WAIT_WEIGHT * (wait - FREE_WAIT_SECONDS).max(0.0),
+            })
+        })
+        .collect();
+    if scored.is_empty() {
+        return Vec::new();
+    }
+    let useful: Vec<Scored> = scored
+        .iter()
+        .filter(|model| model.worst < MAX_LANGUAGE_ERROR_PERCENT)
+        .cloned()
+        .collect();
+    let pool = if useful.is_empty() { &scored } else { &useful };
+    let within: Vec<Scored> = pool
+        .iter()
+        .filter(|model| model.wait <= OVERALL_MAX_WAIT_SECONDS)
+        .cloned()
+        .collect();
+    let Some(best) = (if useful.is_empty() {
+        lowest(pool, |model| model.worst + model.error / 1000.0)
+    } else {
+        lowest(if within.is_empty() { pool } else { &within }, |model| {
+            model.cost
+        })
+    }) else {
+        return Vec::new();
+    };
+    let quicker: Vec<Scored> = pool
+        .iter()
+        .filter(|model| model.wait < best.wait)
+        .cloned()
+        .collect();
+    let fast_id = if useful.is_empty() {
+        None
+    } else {
+        let quick_enough: Vec<Scored> = quicker
+            .iter()
+            .filter(|model| model.wait <= FAST_MAX_WAIT_SECONDS)
+            .cloned()
+            .collect();
+        let chosen = if quick_enough.is_empty() {
+            lowest(&quicker, |model| model.wait + model.error / 1000.0)
+        } else {
+            lowest(&quick_enough, |model| model.error)
+        };
+        chosen.map(|model| model.id.clone())
+    };
+    let accurate_id = if useful.is_empty() {
+        None
+    } else {
+        let better: Vec<Scored> = pool
+            .iter()
+            .filter(|model| model.error < best.error && model.wait <= ACCURATE_MAX_WAIT_SECONDS)
+            .cloned()
+            .collect();
+        lowest(&better, |model| model.error).map(|model| model.id.clone())
+    };
+    let mut ranks = Vec::new();
+    for id in [Some(best.id.clone()), fast_id, accurate_id]
+        .into_iter()
+        .flatten()
+    {
+        if !ranks.contains(&id) {
+            ranks.push(id);
+        }
+    }
+    ranks
+}
+
+/// Search, language, and download filters, then the selected sort (`filterSpeechModels`).
+pub fn filter_models(models: &[Model], filter: &ModelFilter<'_>) -> Vec<Model> {
+    let query = filter.search.trim().to_lowercase();
+    let ranks = recommendation_ranks(models, filter.languages, filter.benchmark_tier);
+    let score = |model: &Model| -> f64 {
+        match filter.sort {
+            ModelSort::Size => model.size,
+            ModelSort::Accuracy => model
+                .benchmark
+                .as_ref()
+                .and_then(|benchmark| {
+                    benchmark
+                        .accuracy
+                        .iter()
+                        .find(|(language, _)| language == filter.accuracy_language)
+                        .map(|(_, error)| *error)
+                })
+                .unwrap_or(f64::INFINITY),
+            ModelSort::Speed => filter
+                .benchmark_tier
+                .and_then(|tier| measured_wait(model, tier))
+                .unwrap_or(f64::INFINITY),
+            ModelSort::Recommended => {
+                let rank = ranks
+                    .iter()
+                    .position(|id| id == &model.id)
+                    .map(|index| index as f64)
+                    .unwrap_or(3.0);
+                model_rank(model) as f64 * 4.0 + rank
+            }
+        }
+    };
+    let mut matched: Vec<Model> = models
+        .iter()
+        .filter(|model| {
+            filter
+                .languages
+                .iter()
+                .all(|language| model.languages.contains(language))
+                && (!filter.downloaded_only || model.state == "installed")
+                && (query.is_empty()
+                    || format!("{} {}", model.name, model.description)
+                        .to_lowercase()
+                        .contains(&query))
+        })
+        .cloned()
+        .collect();
+    matched.sort_by(|left, right| {
+        score(left)
+            .partial_cmp(&score(right))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(model_rank(left).cmp(&model_rank(right)))
+    });
+    matched
+}
+
+/// A progress refresh omits benchmarks. Keep the ones the full catalog already stored.
+pub fn merge_catalog_benchmarks(previous: &[Model], mut next: Vec<Model>) -> Vec<Model> {
+    for model in &mut next {
+        if model.benchmark.is_none() {
+            model.benchmark = previous
+                .iter()
+                .find(|prior| prior.id == model.id)
+                .and_then(|prior| prior.benchmark.clone());
+        }
+    }
+    next
+}
+
+/// Caps at 99: the last byte can arrive before the file is ready (`speechModelDownloadPercent`).
+pub fn download_percent(downloaded: f64, size: f64) -> u64 {
+    if !downloaded.is_finite() || !size.is_finite() || size <= 0.0 || downloaded < 0.0 {
+        return 0;
+    }
+    let percent = (downloaded * 100.0 / size).floor();
+    if !percent.is_finite() || percent < 0.0 {
+        0
+    } else {
+        percent.min(99.0) as u64
+    }
+}
+
+pub fn progress_label(state: &str, downloaded: Option<f64>, size: f64) -> Option<String> {
+    match state {
+        "verifying" => Some("Verifying download…".to_owned()),
+        "downloading" => Some(format!(
+            "{}% downloaded",
+            download_percent(downloaded.unwrap_or(0.0), size)
+        )),
+        _ => None,
+    }
+}
+
+/// The path the selected environment should open. It is returned unchanged: this desktop and a
+/// linked machine do not share a filesystem, so the string is never resolved here.
+pub fn environment_link_path(value: &str) -> Result<String, String> {
+    if value.trim().is_empty() || value.chars().count() > LINK_PATH_MAX {
+        Err(refused())
+    } else {
+        Ok(value.to_owned())
+    }
+}
+
+/// Linking reads a path on the environment and changes which model it uses.
+pub fn can_link_existing_model(
+    can_mutate: bool,
+    can_read_files: bool,
+    supports_linking: bool,
+) -> bool {
+    can_mutate && can_read_files && supports_linking
+}
+
+/// The path field is shown when the environment can link and this connection may read files.
+pub fn show_link_field(can_read_files: bool, supports_linking: bool) -> bool {
+    can_read_files && supports_linking
 }
 
 #[cfg(test)]
@@ -1095,5 +1609,212 @@ mod tests {
         assert!(!unsupported.supported);
         assert_eq!(unsupported.reason, "no engine");
         assert!(decode_status(&json!({"supported": true})).is_none());
+        let linking = decode_status(&json!({
+            "supported": true,
+            "supportsStreaming": false,
+            "supportsModelLinking": true,
+            "acceleration": "cpu",
+            "modelUnloadTimeout": "never",
+            "gpuDevices": []
+        }))
+        .unwrap();
+        assert!(linking.supports_model_linking);
+        assert_eq!(linking.benchmark_tier, "cpu");
+    }
+
+    fn catalog_model(id: &str, state: &str, active: bool, size: f64, languages: &[&str]) -> Model {
+        Model {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            description: "Local transcription".to_owned(),
+            state: state.to_owned(),
+            active,
+            size,
+            supports_streaming: false,
+            languages: languages.iter().map(|code| (*code).to_owned()).collect(),
+            downloaded: None,
+            linked_from: None,
+            benchmark: None,
+        }
+    }
+
+    fn with_benchmark(mut model: Model, en: f64, fr: f64, accelerated: f64, cpu: f64) -> Model {
+        model.benchmark = Some(Benchmark {
+            accuracy: vec![("en".to_owned(), en), ("fr".to_owned(), fr)],
+            accelerated: Some(accelerated),
+            cpu: Some(cpu),
+        });
+        model
+    }
+
+    fn browser_models() -> Vec<Model> {
+        vec![
+            catalog_model("Active", "installed", true, 300.0, &["en", "fr"]),
+            with_benchmark(
+                catalog_model("Small", "downloadable", false, 100.0, &["en", "fr"]),
+                3.8,
+                7.0,
+                2.0,
+                1.0,
+            ),
+            with_benchmark(
+                catalog_model("Fast", "installed", false, 200.0, &["en", "fr"]),
+                3.2,
+                9.0,
+                1.0,
+                3.0,
+            ),
+            catalog_model("Pending", "verifying", false, 400.0, &["en"]),
+        ]
+    }
+
+    fn names(models: &[Model]) -> Vec<&str> {
+        models.iter().map(|model| model.name.as_str()).collect()
+    }
+
+    #[test]
+    fn the_model_browser_searches_filters_and_sorts_without_keeping_a_hidden_active_model() {
+        let models = browser_models();
+        let languages = ["en".to_owned(), "fr".to_owned()];
+        let filter = ModelFilter {
+            search: "  LOCAL  ",
+            languages: &languages,
+            downloaded_only: true,
+            sort: ModelSort::Size,
+            accuracy_language: "en",
+            benchmark_tier: Some("accelerated"),
+        };
+        assert_eq!(names(&filter_models(&models, &filter)), ["Fast", "Active"]);
+        assert_eq!(
+            names(&filter_models(
+                &models,
+                &ModelFilter {
+                    search: "fast",
+                    ..filter
+                }
+            )),
+            ["Fast"]
+        );
+        assert!(
+            filter_models(
+                &models,
+                &ModelFilter {
+                    search: "small",
+                    ..filter
+                }
+            )
+            .is_empty()
+        );
+        let recommended = ModelFilter {
+            search: "",
+            downloaded_only: false,
+            sort: ModelSort::Recommended,
+            ..filter
+        };
+        assert_eq!(
+            names(&filter_models(&models, &recommended)),
+            ["Active", "Fast", "Small"]
+        );
+        assert_eq!(
+            names(&filter_models(
+                &models,
+                &ModelFilter {
+                    sort: ModelSort::Speed,
+                    ..recommended
+                }
+            )),
+            ["Fast", "Small", "Active"]
+        );
+    }
+
+    #[test]
+    fn download_progress_settles_from_the_catalog_and_keeps_benchmarks() {
+        assert_eq!(download_percent(40_000_000.0, 80_000_000.0), 50);
+        assert_eq!(download_percent(80_000_000.0, 80_000_000.0), 99);
+        assert_eq!(download_percent(0.0, 80_000_000.0), 0);
+        assert_eq!(
+            progress_label("downloading", Some(40_000_000.0), 80_000_000.0).as_deref(),
+            Some("50% downloaded")
+        );
+        assert_eq!(
+            progress_label("verifying", Some(80_000_000.0), 80_000_000.0).as_deref(),
+            Some("Verifying download…")
+        );
+        let previous = decode_models(&json!({"models": [{
+            "id": "tiny",
+            "name": "Tiny",
+            "description": "Local",
+            "size": 80000000,
+            "state": "downloading",
+            "active": false,
+            "supportsStreaming": true,
+            "languages": ["en"],
+            "downloaded": 1000,
+            "benchmark": {
+                "accuracy": {"en": {"grade": "A", "errorPercent": 3.2}},
+                "secondsPer30s": 4,
+                "cpuSecondsPer30s": 9
+            }
+        }]}))
+        .unwrap();
+        assert_eq!(
+            previous[0].benchmark.as_ref().unwrap().accelerated,
+            Some(4.0)
+        );
+        assert_eq!(previous[0].benchmark.as_ref().unwrap().cpu, Some(9.0));
+        let progress = decode_models(&json!({"models": [{
+            "id": "tiny",
+            "name": "Tiny",
+            "size": 80000000,
+            "state": "downloading",
+            "active": false,
+            "supportsStreaming": true,
+            "downloaded": 40000000
+        }]}))
+        .unwrap();
+        let merged = merge_catalog_benchmarks(&previous, progress);
+        assert_eq!(merged[0].downloaded, Some(40_000_000.0));
+        assert_eq!(merged[0].benchmark.as_ref().unwrap().accelerated, Some(4.0));
+        assert_eq!(
+            download_percent(merged[0].downloaded.unwrap(), merged[0].size),
+            50
+        );
+    }
+
+    #[test]
+    fn linking_sends_the_environment_path_unchanged_and_only_when_it_is_allowed() {
+        let home = "~/models/whisper.bin";
+        let windows = r"C:\models\whisper.bin";
+        let relative = "models/whisper.bin";
+        assert_eq!(environment_link_path(home).unwrap(), home);
+        assert_eq!(environment_link_path(windows).unwrap(), windows);
+        assert_eq!(environment_link_path(relative).unwrap(), relative);
+        assert_eq!(
+            environment_link_path("  ~/models/whisper.bin").unwrap(),
+            "  ~/models/whisper.bin"
+        );
+        assert!(environment_link_path("   ").is_err());
+        assert!(environment_link_path("").is_err());
+        assert!(environment_link_path(&"a".repeat(LINK_PATH_MAX + 1)).is_err());
+        let call = voice_http(&json!({
+            "kind": "link",
+            "path": home,
+            "localPath": "/fixtures/client/models/whisper.bin"
+        }))
+        .unwrap();
+        assert_eq!(call.method, "POST");
+        assert_eq!(call.path, "/api/voice/models/link");
+        assert_eq!(call.timeout_secs, 1800);
+        assert_eq!(call.body.unwrap(), json!({"path": home}));
+        let progress = voice_http(&json!({"kind": "models-progress"})).unwrap();
+        assert_eq!(progress.method, "GET");
+        assert_eq!(progress.path, "/api/voice/models");
+        assert!(can_link_existing_model(true, true, true));
+        assert!(!can_link_existing_model(false, true, true));
+        assert!(!can_link_existing_model(true, false, true));
+        assert!(!can_link_existing_model(true, true, false));
+        assert!(show_link_field(true, true));
+        assert!(!show_link_field(false, true));
+        assert!(!show_link_field(true, false));
     }
 }
