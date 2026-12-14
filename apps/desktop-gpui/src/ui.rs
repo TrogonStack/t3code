@@ -89,12 +89,14 @@ mod right_panel;
 mod run_on_menu;
 mod settings;
 mod usage_dialog;
+mod welcome_view;
 mod workspace_menu;
 
 pub use add_to_machine::bindings as add_to_machine_bindings;
 pub use keymap::apply_defaults as apply_default_keybindings;
 pub use settings::bindings as settings_bindings;
 pub use usage_dialog::bindings as usage_bindings;
+pub use welcome_view::bindings as welcome_bindings;
 
 /// The web's `THREAD_SIDEBAR_DEFAULT_WIDTH`.
 const SIDEBAR_DEFAULT_WIDTH: f32 = 256.;
@@ -408,6 +410,7 @@ pub struct MainView {
     usage: Entity<usage_dialog::UsageDialog>,
     add_to_machine: Entity<add_to_machine::AddToMachine>,
     settings: Entity<settings::SettingsDialog>,
+    welcome: Entity<welcome_view::WelcomeView>,
     /// Optional sidebar links hidden by this device's General settings.
     navigation_entries: NavigationEntries,
     /// The slow requests toast; kept after the user dismisses it, like the web coordinator.
@@ -600,6 +603,7 @@ impl MainView {
             this.toast_notice(notice, cx)
         })
         .detach();
+        let welcome = cx.new(|cx| welcome_view::WelcomeView::new(actions.clone(), cx));
         cx.subscribe_in(
             &settings,
             window,
@@ -616,6 +620,9 @@ impl MainView {
                 }
                 settings::SettingsEvent::NavigationEntriesChanged(entries) => {
                     this.set_navigation_entries(*entries, cx)
+                }
+                settings::SettingsEvent::OpenWelcome { environment, label } => {
+                    this.open_welcome(environment, label, window, cx)
                 }
             },
         )
@@ -756,6 +763,7 @@ impl MainView {
             usage: cx.new(|cx| usage_dialog::UsageDialog::new(actions.clone(), cx)),
             add_to_machine,
             settings,
+            welcome,
             navigation_entries: device_settings.navigation_entries,
             slow_toast: None,
             notification_mode: notification_settings.mode,
@@ -841,6 +849,9 @@ impl MainView {
                 }
                 settings::SettingsEvent::NavigationEntriesChanged(entries) => {
                     this.set_navigation_entries(*entries, cx)
+                }
+                settings::SettingsEvent::OpenWelcome { environment, label } => {
+                    this.open_welcome(environment, label, window, cx)
                 }
             },
         )
@@ -1524,6 +1535,65 @@ impl MainView {
         });
     }
 
+    fn open_welcome(
+        &mut self,
+        environment: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = if label.is_empty() {
+            match &self.status {
+                Status::Connected { label, .. } => label.clone(),
+                _ => "Primary".to_owned(),
+            }
+        } else {
+            label.to_owned()
+        };
+        let access = self.welcome_access(environment);
+        self.welcome.update(cx, |welcome, cx| {
+            welcome.open(environment, &label, access, window, cx)
+        });
+        cx.notify();
+    }
+
+    fn welcome_access(&self, environment: &str) -> welcome_view::Access {
+        use welcome_view::Access;
+        let server_id = if environment == "primary" {
+            match &self.status {
+                Status::Connected { environment_id, .. } => environment_id.as_str(),
+                _ => return Access::Unavailable,
+            }
+        } else if self
+            .environments
+            .iter()
+            .any(|other| other.id == environment && other.connected)
+        {
+            environment
+        } else {
+            return Access::Unavailable;
+        };
+        match self.session_permissions.get(server_id) {
+            Some(state) if state.grants(ScopeRequirement::OrchestrationRead) => {
+                if state.grants(ScopeRequirement::OrchestrationOperate) {
+                    Access::ReadWrite
+                } else {
+                    Access::ReadOnly
+                }
+            }
+            _ => Access::NoRead,
+        }
+    }
+
+    fn refresh_welcome_access(&mut self, cx: &mut Context<Self>) {
+        let Some(environment) = self.welcome.read(cx).target().map(str::to_owned) else {
+            return;
+        };
+        let access = self.welcome_access(&environment);
+        self.welcome
+            .update(cx, |welcome, cx| welcome.set_access(access, cx));
+    }
+
     /// Opens a thread on the environment that owns it. The attached environment uses its
     /// in-window route; a linked environment uses the connection this app already follows.
     fn open_thread_target(
@@ -1710,6 +1780,7 @@ impl MainView {
             self.settings.update(cx, |settings, cx| {
                 settings.set_environment_permission(&scope_id, state, cx)
             });
+            self.refresh_welcome_access(cx);
             return;
         }
         if let Status::EnvironmentProjectSettings {
@@ -1782,6 +1853,7 @@ impl MainView {
                 Some(known) => *known = other,
                 None => self.environments.push(other),
             }
+            self.refresh_welcome_access(cx);
             self.sync_labs(cx);
             return cx.notify();
         }
@@ -1988,6 +2060,11 @@ impl MainView {
                     .update(cx, |settings, cx| settings.on_labs_call(token, event, cx));
                 return;
             }
+            if crate::settings_welcome::owns(token) {
+                self.welcome
+                    .update(cx, |welcome, cx| welcome.on_call(token, event, cx));
+                return;
+            }
             if token >= usage_dialog::TOKEN_BASE {
                 self.usage
                     .update(cx, |usage, cx| usage.on_call(token, event, cx));
@@ -2104,12 +2181,15 @@ impl MainView {
             if self.primary_environment_id.as_deref() != Some(environment_id.as_str()) {
                 self.pending_project_actions.clear();
                 self.invalidate_notification_delivery();
+                self.welcome
+                    .update(cx, |welcome, cx| welcome.invalidate_primary(cx));
             }
             self.primary_environment_id = Some(environment_id.clone());
         } else {
             self.pending_project_actions.clear();
         }
         self.status = status;
+        self.refresh_welcome_access(cx);
         self.sync_notifications_from_status(cx);
         if connected {
             self.sync_archive_visibility(cx);
@@ -8670,6 +8750,7 @@ impl Render for MainView {
             .child(self.usage.clone())
             .child(self.add_to_machine.clone())
             .child(self.settings.clone())
+            .child(self.welcome.clone())
             .children(close_confirm)
             .child(self.toasts.clone())
     }
