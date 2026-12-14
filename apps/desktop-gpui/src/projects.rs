@@ -34,7 +34,7 @@ pub(crate) const COLORS: [(&str, u32, u32); 18] = [
 ];
 
 /// The server's title for the managed no-project workspace (ManagedProjectFolders.ts).
-const SCRATCH_TITLE: &str = "No project";
+pub(crate) const SCRATCH_TITLE: &str = "No project";
 const SCRATCH_FOLDER: &str = "scratch";
 
 /// `EnvironmentMachineKind` (packages/contracts/src/environment.ts); unknown values read as a server.
@@ -361,15 +361,38 @@ fn logical_key(project: &Project) -> Option<String> {
     (!key.is_empty() && !key.contains('\0')).then(|| key.clone())
 }
 
-/// The server creates the scratch project at `<base dir>/scratch` titled "No project", and the
-/// shell does not carry the server config's `scratchWorkspaceRoot`, so match on both.
+/// The shell snapshot has no `scratchWorkspaceRoot`. Until that config is loaded, only the
+/// default title on a folder named `scratch` is the managed workspace. A renamed checkout is
+/// identified by `is_scratch_project` once the owning server's root is known.
 fn is_scratch(project: &Project) -> bool {
-    let root = project.workspace_root.trim_end_matches(['/', '\\']);
-    project.title == SCRATCH_TITLE
-        && root
-            .rsplit(['/', '\\'])
-            .next()
-            .is_some_and(|folder| folder == SCRATCH_FOLDER)
+    is_scratch_project(&project.title, &project.workspace_root, None)
+}
+
+/// `isScratchProject`: the configured scratch root is authoritative, compared the way
+/// `normalizeProjectPathForComparison` compares paths. Without one, keep the older server's
+/// title-and-folder match. A folder that is merely named `scratch` is not managed.
+pub(crate) fn is_scratch_project(
+    title: &str,
+    workspace_root: &str,
+    scratch_workspace_root: Option<&str>,
+) -> bool {
+    match scratch_workspace_root
+        .map(str::trim)
+        .filter(|root| !root.is_empty())
+    {
+        Some(root) => {
+            let workspace = normalize_path(workspace_root);
+            !workspace.is_empty() && workspace == normalize_path(root)
+        }
+        None => title == SCRATCH_TITLE && scratch_folder(workspace_root),
+    }
+}
+
+fn scratch_folder(workspace_root: &str) -> bool {
+    let root = workspace_root.trim_end_matches(['/', '\\']);
+    root.rsplit(['/', '\\'])
+        .next()
+        .is_some_and(|folder| folder == SCRATCH_FOLDER)
 }
 
 /// ISO timestamps from the server are fixed-width UTC, so text order is time order.
@@ -1142,6 +1165,26 @@ mod tests {
             2,
             "scratch is left out"
         );
+    }
+
+    #[test]
+    fn scratch_identity_follows_the_server_root_when_the_title_changes() {
+        let root = "/home/me/.t3/userdata/scratch";
+        assert!(is_scratch_project("Notes", &format!("{root}/"), Some(root)));
+        assert!(is_scratch_project(
+            "Notes",
+            "C:\\Users\\me\\AppData\\scratch\\",
+            Some("c:/users/me/appdata/scratch")
+        ));
+        assert!(!is_scratch_project(
+            "No project",
+            "/work/scratch",
+            Some(root)
+        ));
+        assert!(!is_scratch_project("Notes", root, Some("  ")));
+        assert!(is_scratch_project("No project", "/work/scratch/", None));
+        assert!(!is_scratch_project("scratch", "/work/scratch", None));
+        assert!(!is_scratch_project("No project", "/work/app", None));
     }
 
     #[test]
