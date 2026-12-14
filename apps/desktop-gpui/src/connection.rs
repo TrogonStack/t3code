@@ -1914,10 +1914,11 @@ async fn serve(
     let (mut sink, mut stream) = socket.split();
     let mut session = Session::new();
     let mut shell = ShellState::default();
-    let request = match session.request::<SubscribeShell>(&SubscribeShellPayload::default()) {
-        Ok((_, frame)) => frame,
-        Err(error) => return error,
-    };
+    let (shell_request_id, request) =
+        match session.request::<SubscribeShell>(&SubscribeShellPayload::default()) {
+            Ok(request) => request,
+            Err(error) => return error,
+        };
     if let Err(error) = sink.send(Message::text(request)).await {
         return error.to_string();
     }
@@ -2650,7 +2651,7 @@ async fn serve(
                         }
                     }
                     for event in reaction.events {
-                        if html_source.as_ref().is_some_and(|(id, _, _)| owns(&event, id)) {
+                        if html_source.as_ref().is_some_and(|(id, _, _)| request_id(&event) == Some(id)) {
                             let Some((_, reply, _)) = html_source.take() else { unreachable!() };
                             if let Event::Done { value, .. } = event
                                 && let Some(url) = value.get("relativeUrl").and_then(serde_json::Value::as_str)
@@ -2739,7 +2740,7 @@ async fn serve(
                                 _ => {}
                             }
                         }
-                        if config_request.as_ref().is_some_and(|id| owns(&event, id)) {
+                        if config_request.as_ref().is_some_and(|id| request_id(&event) == Some(id)) {
                             config_request = None;
                             match event {
                                 Event::Done { value, .. } if streamed_config.is_none() => {
@@ -2791,7 +2792,7 @@ async fn serve(
                         if settle(&mut pending, &event) {
                             continue;
                         }
-                        if let Some(reason) = handle(event, &mut shell, environment, status) {
+                        if let Some(reason) = handle(event, &shell_request_id, &mut shell, environment, status) {
                             return reason;
                         }
                     }
@@ -3337,7 +3338,10 @@ fn request_id(event: &Event) -> Option<&str> {
 }
 
 fn owns(event: &Event, id: &str) -> bool {
-    request_id(event) == Some(id)
+    match event {
+        Event::Item { request_id, .. } => request_id == id,
+        _ => request_id(event) == Some(id),
+    }
 }
 
 enum RoutedCall {
@@ -3571,10 +3575,14 @@ fn settle(pending: &mut HashMap<String, &'static str>, event: &Event) -> bool {
 /// Applies one event; `Some(reason)` means the subscription is over and the socket should reopen.
 fn handle(
     event: Event,
+    shell_request_id: &str,
     shell: &mut ShellState,
     environment: &Environment,
     status: &StatusSender,
 ) -> Option<String> {
+    if !owns(&event, shell_request_id) && !matches!(&event, Event::Defect(_)) {
+        return None;
+    }
     match event {
         Event::Item { value, .. } => match serde_json::from_value::<ShellItem>(value) {
             Ok(item) => {
@@ -3616,6 +3624,58 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn lifecycle_events_do_not_end_the_shell_subscription() {
+        let mut session = Session::new();
+        let (shell_id, _) = session
+            .request::<SubscribeShell>(&SubscribeShellPayload::default())
+            .unwrap();
+        let (lifecycle_id, _) = session
+            .request::<crate::rpc::SubscribeServerLifecycle>(&json!({}))
+            .unwrap();
+        let lifecycle_chunk = json!({
+            "_tag": "Chunk", "requestId": lifecycle_id,
+            "values": [{"version": 1, "sequence": 1, "type": "hello", "payload": {}}],
+        });
+        let lifecycle = session
+            .react(&lifecycle_chunk.to_string())
+            .events
+            .pop()
+            .unwrap();
+        assert!(owns(&lifecycle, &lifecycle_id));
+        let mut shell = ShellState::default();
+        let (status, updates) = async_channel::unbounded();
+        let environment = Environment {
+            id: "environment".into(),
+            label: "Local".into(),
+            machine: MachineKind::Desktop,
+            detected_machine: None,
+            environment_name: false,
+            environment_icon: false,
+            project_organization: false,
+            peer_link_pairing_codes: false,
+        };
+        assert!(handle(lifecycle, &shell_id, &mut shell, &environment, &status).is_none());
+        assert!(updates.is_empty());
+        let shell_chunk = json!({
+            "_tag": "Chunk", "requestId": shell_id,
+            "values": [{"kind": "snapshot", "snapshot": {
+                "schemaVersion": 2, "snapshotSequence": 0,
+                "projects": [], "threads": [], "archivedThreads": []
+            }}],
+        });
+        let snapshot = session
+            .react(&shell_chunk.to_string())
+            .events
+            .pop()
+            .unwrap();
+        assert!(handle(snapshot, &shell_id, &mut shell, &environment, &status).is_none());
+        assert!(matches!(
+            updates.try_recv(),
+            Ok(Status::Connected { shell: Some(_), .. })
+        ));
+    }
 
     #[test]
     fn preview_watches_route_rpc_frames_and_reconcile_the_first_browser_list() {
