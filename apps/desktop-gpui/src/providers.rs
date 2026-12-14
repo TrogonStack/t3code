@@ -652,6 +652,8 @@ impl ManagedPolicy {
 pub struct Catalog {
     providers: Vec<Provider>,
     settings: Settings,
+    /// `settings.textGenerators`, in the server's order.
+    text_generators: Vec<crate::settings_provider_extras::TextGenerator>,
     available_editors: Vec<String>,
     /// `observability.logsDirectoryPath`. Only the server that reported it can open it.
     logs_directory_path: Option<String>,
@@ -1222,6 +1224,8 @@ pub struct PickerInstance {
     pub unavailable: Option<String>,
     pub models: Vec<PickerModel>,
     pub driver: String,
+    /// A configured text-only generator, not a provider instance.
+    pub text_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1356,6 +1360,7 @@ impl Catalog {
         let devices = crate::settings_devices::DeviceConfig::from_settings(&value["settings"]);
         let source_control =
             crate::settings_source_control::SourceControlConfig::from_config(&value);
+        let text_generators = crate::settings_provider_extras::text_generators(&value["settings"]);
         let mut secrets = crate::settings_secrets::Config {
             settings: value["settings"].clone(),
             manageable: value["secretProviderSettings"].as_bool() == Some(true),
@@ -1397,6 +1402,7 @@ impl Catalog {
         Ok(Self {
             providers,
             settings,
+            text_generators,
             available_editors,
             logs_directory_path,
             devices,
@@ -1537,6 +1543,16 @@ impl Catalog {
     /// The attached environment's Source control settings.
     pub fn source_control(&self) -> &crate::settings_source_control::SourceControlConfig {
         &self.source_control
+    }
+
+    /// The attached environment's configured text-only generators.
+    pub fn text_generators(&self) -> &[crate::settings_provider_extras::TextGenerator] {
+        &self.text_generators
+    }
+
+    /// Whether managed policy allows text generators. An agent-driver allow-list turns them off.
+    pub fn allows_text_generators(&self) -> bool {
+        !self.secrets.providers_restricted
     }
 
     /// Whether the attached environment runs server browsers (`capabilities.serverBrowser`).
@@ -1755,6 +1771,7 @@ impl Catalog {
                         .then(|| unavailable_note(&mark.display_name, provider)),
                     models: self.picker_models(provider),
                     driver: provider.driver.clone(),
+                    text_only: false,
                     mark,
                 }
             })

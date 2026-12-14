@@ -176,9 +176,17 @@ struct CreatePairingDialog {
     focus_label: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RevealMode {
+    Share,
+    Code,
+}
+
 #[derive(Clone)]
 struct RevealDialog {
     link_id: String,
+    mode: RevealMode,
+    endpoint_id: Option<String>,
     value: String,
     is_url: bool,
 }
@@ -219,6 +227,8 @@ pub(super) struct AccessPanel {
     environment_pending: HashMap<u64, PendingEnvironmentAction>,
     icon_overrides: HashMap<String, MachineKind>,
     label_overrides: HashMap<String, String>,
+    endpoints_expanded: bool,
+    share_endpoints: HashMap<String, String>,
     active: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -271,6 +281,8 @@ impl AccessPanel {
             environment_pending: HashMap::new(),
             icon_overrides: HashMap::new(),
             label_overrides: HashMap::new(),
+            endpoints_expanded: false,
+            share_endpoints: HashMap::new(),
             active: false,
             _subscriptions: vec![observed_scope, observed_devices, search_changes],
         }
@@ -304,6 +316,7 @@ impl AccessPanel {
             self.menu_open = false;
             self.icon_menu = false;
             self.rename = None;
+            self.endpoints_expanded = false;
             self.sync_devices(cx);
         }
         cx.notify();
@@ -627,6 +640,7 @@ impl AccessPanel {
         self.menu_open = false;
         self.icon_menu = false;
         self.rename = None;
+        self.endpoints_expanded = false;
         self.snapshot = None;
         self.error = None;
         self.clear_mutations();
@@ -644,6 +658,7 @@ impl AccessPanel {
         self.confirm = None;
         self.mutation_error = None;
         self.mutation_notice = None;
+        self.share_endpoints.clear();
     }
 
     fn sender_for(&self, environment: &str) -> Option<ActionSender> {
@@ -973,26 +988,132 @@ impl AccessPanel {
         );
     }
 
-    fn open_reveal(&mut self, link_id: String, prefer_url: bool, cx: &mut Context<Self>) {
-        let Some(environment) = self.selected_environment(cx) else {
+    fn endpoint_inventory(
+        &self,
+        environment: &Environment,
+        cx: &App,
+    ) -> settings_access::EndpointInventory {
+        let facts = self.devices.read(cx).config_facts();
+        settings_access::inventory(environment, &facts.direct_endpoints)
+    }
+
+    fn endpoint_preference_id(&self, environment: &Environment) -> String {
+        self.action_id(environment)
+    }
+
+    fn saved_endpoint_key(&self, environment: &Environment) -> Option<String> {
+        crate::environment_prefs::load()
+            .default_advertised_endpoint(&self.endpoint_preference_id(environment))
+            .map(str::to_owned)
+    }
+
+    fn default_network_endpoint(
+        &self,
+        environment: &Environment,
+        inventory: &settings_access::EndpointInventory,
+    ) -> Option<settings_access::AdvertisedEndpoint> {
+        let saved = self.saved_endpoint_key(environment);
+        settings_access::select_pairing_endpoint(&inventory.network, saved.as_deref()).cloned()
+    }
+
+    fn default_share_endpoint_key(
+        &self,
+        environment: &Environment,
+        inventory: &settings_access::EndpointInventory,
+    ) -> Option<String> {
+        self.default_network_endpoint(environment, inventory)
+            .map(|endpoint| endpoint.preference_key())
+    }
+
+    fn sync_reveal(&mut self, cx: &App) {
+        let Some(reveal) = self.reveal.as_ref() else {
             return;
         };
+        let link_id = reveal.link_id.clone();
+        let mode = reveal.mode;
+        let endpoint_id = reveal.endpoint_id.clone();
+        let Some(created) = self.live_pairing(&link_id) else {
+            self.reveal = None;
+            return;
+        };
+        let credential = created.credential.credential.clone();
+        if mode == RevealMode::Code {
+            if let Some(reveal) = self.reveal.as_mut() {
+                reveal.endpoint_id = None;
+                reveal.value = credential;
+                reveal.is_url = false;
+            }
+            return;
+        }
+        let Some(environment) = self.selected_environment(cx) else {
+            self.reveal = None;
+            return;
+        };
+        let inventory = self.endpoint_inventory(&environment, cx);
+        let default_key = self.default_share_endpoint_key(&environment, &inventory);
+        let selected = settings_access::select_share_endpoint(
+            &inventory.all,
+            endpoint_id.as_deref(),
+            default_key.as_deref(),
+        );
+        let endpoint_id = selected.map(|endpoint| endpoint.id.clone());
+        let (value, is_url) = match selected {
+            Some(endpoint) => {
+                match settings_access::shareable_pairing_url(&endpoint.http_base_url, &credential) {
+                    Some(url) => (url, true),
+                    None => (credential.clone(), false),
+                }
+            }
+            None => (credential.clone(), false),
+        };
+        if let Some(reveal) = self.reveal.as_mut() {
+            reveal.endpoint_id = endpoint_id;
+            reveal.value = value;
+            reveal.is_url = is_url;
+        }
+    }
+
+    fn open_reveal(&mut self, link_id: String, prefer_url: bool, cx: &mut Context<Self>) {
         let Some(created) = self.live_pairing(&link_id) else {
             return;
         };
-        let url = settings_access::shareable_pairing_url(
-            &environment.display_url,
-            &created.credential.credential,
-        );
-        let (value, is_url) = match (prefer_url, url) {
-            (true, Some(url)) => (url, true),
-            _ => (created.credential.credential.clone(), false),
-        };
+        let endpoint_id = prefer_url
+            .then(|| self.share_endpoints.get(&link_id).cloned())
+            .flatten();
         self.reveal = Some(RevealDialog {
             link_id,
-            value,
-            is_url,
+            mode: if prefer_url {
+                RevealMode::Share
+            } else {
+                RevealMode::Code
+            },
+            endpoint_id,
+            value: created.credential.credential.clone(),
+            is_url: false,
         });
+        self.sync_reveal(cx);
+        cx.notify();
+    }
+
+    fn select_reveal_endpoint(
+        &mut self,
+        link_id: &str,
+        endpoint_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .reveal
+            .as_ref()
+            .is_some_and(|reveal| reveal.link_id == link_id && reveal.mode == RevealMode::Share)
+        {
+            return;
+        }
+        self.share_endpoints
+            .insert(link_id.to_owned(), endpoint_id.clone());
+        if let Some(reveal) = self.reveal.as_mut() {
+            reveal.endpoint_id = Some(endpoint_id);
+        }
+        self.sync_reveal(cx);
         cx.notify();
     }
 
@@ -1458,6 +1579,7 @@ impl AccessPanel {
         if let Some(notice) = self.managed_notice(&facts, cx) {
             rows.push(notice);
         }
+        rows.extend(self.advertised_endpoint_rows(environment, cx));
         if let Some(approval) = self.approval_row(window, cx) {
             rows.push(approval);
         }
@@ -1477,6 +1599,225 @@ impl AccessPanel {
             group(rows, cx),
         )
         .into_any_element()
+    }
+
+    fn advertised_endpoint_rows(
+        &self,
+        environment: &Environment,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = Tokens::of(cx);
+        let facts = self.devices.read(cx).config_facts();
+        let inventory = settings_access::inventory(environment, &facts.direct_endpoints);
+        let can_read = settings_access::can_read(&environment.permission, environment.connected);
+        let can_write = settings_access::can_write(&environment.permission, environment.connected);
+        let can_discover = environment.connected
+            && environment
+                .permission
+                .grants(crate::permissions::ScopeRequirement::OrchestrationRead);
+        let default = self.default_network_endpoint(environment, &inventory);
+        let (description, expandable) = if !environment.connected {
+            (
+                "Offline. Connect to this environment to discover and use advertised endpoints."
+                    .to_owned(),
+                false,
+            )
+        } else if can_discover && !facts.loaded {
+            (
+                if facts.discovery_failed {
+                    "Endpoint discovery failed. Showing only this connection's route.".to_owned()
+                } else {
+                    "Discovering reachable endpoints…".to_owned()
+                },
+                false,
+            )
+        } else if let Some(endpoint) = default.as_ref() {
+            (
+                if endpoint.reachability == settings_access::EndpointReachability::Loopback {
+                    format!("This machine (code only): {}", endpoint.http_base_url)
+                } else {
+                    format!("Reachable at {}", endpoint.http_base_url)
+                },
+                inventory.network.len() > 1,
+            )
+        } else if !can_discover {
+            (
+                "Endpoint discovery is unavailable for this session.".to_owned(),
+                false,
+            )
+        } else {
+            (
+                "Limited to this machine. Loopback pairing is code-only.".to_owned(),
+                false,
+            )
+        };
+        let control = if expandable {
+            let view = cx.entity();
+            xs_button(
+                "settings-access-endpoints-toggle",
+                Variant::Outline,
+                true,
+                cx,
+            )
+            .debug_selector(|| "settings-access-endpoints-toggle".to_owned())
+            .child(if self.endpoints_expanded {
+                "Hide".to_owned()
+            } else {
+                format!("+{}", inventory.network.len().saturating_sub(1))
+            })
+            .on_click(move |_, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.endpoints_expanded = !this.endpoints_expanded;
+                    cx.notify();
+                });
+            })
+            .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let mut rows = vec![
+            row("Advertised endpoints", description, None, control, true, cx)
+                .id("settings-access-endpoints")
+                .debug_selector(|| "settings-access-endpoints".to_owned())
+                .into_any_element(),
+        ];
+        if environment.connected && self.endpoints_expanded {
+            for (index, endpoint) in inventory.network.iter().enumerate() {
+                let is_default = default
+                    .as_ref()
+                    .is_some_and(|selected| selected.id == endpoint.id);
+                let mut action = h_flex().flex_shrink_0().items_center().gap_2();
+                if endpoint.reachability == settings_access::EndpointReachability::Loopback {
+                    action = action.child(
+                        div()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.muted)
+                            .px_2()
+                            .py_0p5()
+                            .text_size(px(10.))
+                            .text_color(theme.muted_foreground)
+                            .child("Code only"),
+                    );
+                }
+                action = action.child(if is_default {
+                    div()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(theme.primary.opacity(0.3))
+                        .bg(theme.primary.opacity(0.1))
+                        .px_2()
+                        .py_0p5()
+                        .text_size(px(10.))
+                        .text_color(theme.primary)
+                        .child("Default")
+                        .into_any_element()
+                } else {
+                    let environment_id = self.endpoint_preference_id(environment);
+                    let endpoint_key = endpoint.preference_key();
+                    let view = cx.entity();
+                    xs_button(
+                        SharedString::from(format!("settings-access-endpoint-default-{index}")),
+                        Variant::Outline,
+                        true,
+                        cx,
+                    )
+                    .debug_selector({
+                        let id = format!("settings-access-endpoint-default-{index}");
+                        move || id.clone()
+                    })
+                    .child("Set as default")
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |_, cx| {
+                            environment_prefs::set_default_advertised_endpoint(
+                                &environment_id,
+                                Some(endpoint_key.clone()),
+                            );
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element()
+                });
+                rows.push(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_4()
+                        .py_3()
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(endpoint.label.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(endpoint.http_base_url.clone()),
+                                ),
+                        )
+                        .child(action)
+                        .into_any_element(),
+                );
+            }
+        }
+        if !environment.connected {
+            rows.push(
+                div()
+                    .id("settings-access-endpoints-offline")
+                    .debug_selector(|| "settings-access-endpoints-offline".to_owned())
+                    .child(note_row(
+                        "Reconnect to view the selected environment's endpoints and pairing controls.",
+                        true,
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
+        } else {
+            if can_read && !can_write {
+                rows.push(
+                    div()
+                        .id("settings-access-endpoints-readonly")
+                        .debug_selector(|| "settings-access-endpoints-readonly".to_owned())
+                        .child(note_row(
+                            "Read-only access. You can view endpoints and pairing links; creating and revoking links requires access:write.",
+                            true,
+                            cx,
+                        ))
+                        .into_any_element(),
+                );
+            }
+            if !can_discover {
+                rows.push(
+                    note_row(
+                        "Showing only this connection's route. Endpoint discovery needs permission to read the environment's configuration.",
+                        true,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            } else if facts.loaded && inventory.network.is_empty() {
+                rows.push(
+                    note_row(
+                        "Loopback endpoints are code-only. Use Copy code to pair from this machine.",
+                        true,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+        rows
     }
 
     fn managed_notice(&self, facts: &ConfigFacts, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2015,14 +2356,13 @@ impl AccessPanel {
         let view = cx.entity();
         let created = self.live_pairing(&link.id);
         let mut actions = h_flex().gap_2().flex_wrap().items_center();
-        if let Some(created) = created {
+        if created.is_some() {
             let environment = self.selected_environment(cx);
             let shareable = environment.as_ref().is_some_and(|environment| {
-                settings_access::shareable_pairing_url(
-                    &environment.display_url,
-                    &created.credential.credential,
-                )
-                .is_some()
+                self.endpoint_inventory(environment, cx)
+                    .all
+                    .iter()
+                    .any(|endpoint| endpoint.qr_shareable())
             });
             let share_id = format!("settings-access-share-link-{}", link.id);
             let link_id = link.id.clone();
@@ -2038,7 +2378,9 @@ impl AccessPanel {
                 .on_click({
                     let view = view.clone();
                     move |_, _, cx| {
-                        view.update(cx, |this, cx| this.open_reveal(link_id.clone(), true, cx));
+                        view.update(cx, |this, cx| {
+                            this.open_reveal(link_id.clone(), shareable, cx)
+                        });
                     }
                 }),
             );
@@ -2484,6 +2826,17 @@ mod tests {
         ))
     }
 
+    fn read_only_permission() -> PermissionState {
+        PermissionState::Known(SessionGrants::from_permissions(
+            settings_access::SCOPE_OPTIONS
+                .iter()
+                .map(|(scope, _)| *scope)
+                .filter(|scope| *scope != "access:write")
+                .map(str::to_owned)
+                .collect(),
+        ))
+    }
+
     struct AccessHost {
         panel: Entity<AccessPanel>,
     }
@@ -2545,6 +2898,27 @@ mod tests {
             found |= matches!(action, Action::AccessMutation { .. });
         }
         found
+    }
+
+    fn inject_pairing(panel: &Entity<AccessPanel>, id: &str, cx: &mut gpui::VisualTestContext) {
+        let credential = PairingCredential {
+            id: id.to_owned(),
+            credential: "FIXTURE-CODE".to_owned(),
+            label: Some("Fixture".to_owned()),
+            expires_at: "2099-01-01T00:00:00.000Z".to_owned(),
+        };
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.created.insert(
+                    id.to_owned(),
+                    CreatedPairing {
+                        credential,
+                        scopes: Vec::new(),
+                    },
+                );
+                cx.notify();
+            });
+        });
     }
 
     fn draw(cx: &mut gpui::VisualTestContext) {
@@ -3766,5 +4140,226 @@ mod tests {
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(copied.as_deref(), Some("http://127.0.0.1:3773/mcp"));
         assert!(cx.debug_bounds("settings-access-approval").is_none());
+    }
+
+    #[gpui::test]
+    fn advertised_endpoints_expand_and_share_stay_on_the_selected_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-endpoints";
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        environment_prefs::set_default_advertised_endpoint(linked, None);
+        environment_prefs::set_default_advertised_endpoint("primary-endpoints-real", None);
+        let mut primary = environment("primary", true, full_permission());
+        primary.display_url = "http://127.0.0.1:3773".to_owned();
+        let mut linked_environment = environment(linked, true, full_permission());
+        linked_environment.display_url = "https://linked.example".to_owned();
+        let (panel, _scope, primary_calls, cx) =
+            open_panel(cx, scope_data(vec![primary, linked_environment]));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_primary_environment_id("primary-endpoints-real".to_owned(), cx)
+            });
+        });
+        let (primary_stream, call, _) = next_action(&primary_calls);
+        assert_eq!(call, Call::SubscribeAuthAccess);
+        let mut primary_config = config_payload(false, true, true, false);
+        primary_config["directEndpoints"] = json!([
+            {"kind": "lan", "httpBaseUrl": "http://10.0.0.2:3773/"}
+        ]);
+        prime_config(
+            &panel,
+            &primary_calls,
+            cx,
+            primary_stream,
+            primary_config.clone(),
+        );
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment(linked.to_owned(), cx)
+            });
+        });
+        let (linked_stream, call, _) = next_action(&linked_calls);
+        assert_eq!(call, Call::SubscribeAuthAccess);
+        let mut linked_config = config_payload(false, true, true, false);
+        linked_config["directEndpoints"] = json!([
+            {"kind": "lan", "httpBaseUrl": "http://192.168.1.42:3773/"},
+            {"kind": "tailnet", "httpBaseUrl": "http://100.84.12.7:3773/"}
+        ]);
+        prime_config(&panel, &linked_calls, cx, linked_stream, linked_config);
+        assert_eq!(
+            cx.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .devices
+                    .read(cx)
+                    .config_facts()
+                    .direct_endpoints
+                    .len()
+            }),
+            2
+        );
+        assert!(cx.debug_bounds("settings-access-endpoints").is_some());
+        assert!(
+            cx.debug_bounds("settings-access-endpoints-toggle")
+                .is_some()
+        );
+        click(cx, "settings-access-endpoints-toggle");
+        assert!(
+            cx.debug_bounds("settings-access-endpoint-default-0")
+                .is_some()
+        );
+        click(cx, "settings-access-endpoint-default-2");
+        assert_eq!(
+            environment_prefs::load().default_advertised_endpoint(linked),
+            Some("tailscale:ip:http")
+        );
+        assert_eq!(
+            environment_prefs::load().default_advertised_endpoint("primary-endpoints-real"),
+            None
+        );
+
+        inject_pairing(&panel, "linked-fixture", cx);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_reveal("linked-fixture".to_owned(), true, cx)
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            panel.read(cx).reveal.as_ref().is_some_and(|reveal| {
+                reveal.is_url && reveal.value == "http://100.84.12.7:3773/pair#token=FIXTURE-CODE"
+            })
+        }));
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment("primary".to_owned(), cx)
+            });
+        });
+        let (primary_stream, call, _) = next_action(&primary_calls);
+        assert_eq!(call, Call::SubscribeAuthAccess);
+        prime_config(&panel, &primary_calls, cx, primary_stream, primary_config);
+        inject_pairing(&panel, "primary-fixture", cx);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_reveal("primary-fixture".to_owned(), true, cx)
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            panel.read(cx).reveal.as_ref().is_some_and(|reveal| {
+                reveal.is_url && reveal.value == "http://10.0.0.2:3773/pair#token=FIXTURE-CODE"
+            })
+        }));
+        environment_prefs::set_default_advertised_endpoint(linked, None);
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn share_selector_keeps_ipv4_and_ipv6_loopback_code_only(cx: &mut gpui::TestAppContext) {
+        for base in ["http://127.0.0.1:3773", "http://[::1]:3773"] {
+            let mut primary = environment("primary", true, full_permission());
+            primary.display_url = base.to_owned();
+            let (panel, _scope, calls, visual) = open_panel(cx, scope_data(vec![primary]));
+            let (stream, call, _) = next_action(&calls);
+            assert_eq!(call, Call::SubscribeAuthAccess);
+            let mut config = config_payload(false, true, true, false);
+            config["directEndpoints"] = json!([
+                {"kind": "lan", "httpBaseUrl": "http://192.168.1.42:3773/"}
+            ]);
+            prime_config(&panel, &calls, visual, stream, config);
+            inject_pairing(&panel, "fixture", visual);
+            visual.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.open_reveal("fixture".to_owned(), true, cx)
+                });
+            });
+            draw(visual);
+            assert!(visual.update(|_, cx| {
+                panel.read(cx).reveal.as_ref().is_some_and(|reveal| {
+                    reveal.is_url
+                        && reveal.value == "http://192.168.1.42:3773/pair#token=FIXTURE-CODE"
+                })
+            }));
+
+            visual.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.select_reveal_endpoint("fixture", "desktop-loopback:3773".to_owned(), cx)
+                });
+            });
+            draw(visual);
+            assert!(visual.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .reveal
+                    .as_ref()
+                    .is_some_and(|reveal| !reveal.is_url && reveal.value == "FIXTURE-CODE")
+            }));
+            assert!(visual.debug_bounds("settings-access-copy-link").is_none());
+            assert!(visual.debug_bounds("settings-access-copy-code").is_some());
+
+            visual.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.select_reveal_endpoint(
+                        "fixture",
+                        "server-direct-lan:http://192.168.1.42:3773/".to_owned(),
+                        cx,
+                    )
+                });
+            });
+            draw(visual);
+            assert!(visual.update(|_, cx| {
+                panel.read(cx).reveal.as_ref().is_some_and(|reveal| {
+                    reveal.is_url
+                        && reveal.value == "http://192.168.1.42:3773/pair#token=FIXTURE-CODE"
+                })
+            }));
+        }
+    }
+
+    #[gpui::test]
+    fn advertised_endpoints_show_offline_and_read_only_states(cx: &mut gpui::TestAppContext) {
+        let (panel, scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![
+                environment("primary", true, full_permission()),
+                environment("offline", false, PermissionState::Unknown),
+            ]),
+        );
+        let _ = next_action(&calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment("offline".to_owned(), cx)
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-access-endpoints-offline")
+                .is_some()
+        );
+
+        let mut primary = environment("primary", true, read_only_permission());
+        primary.display_url = "http://127.0.0.1:3773".to_owned();
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_data(scope_data(vec![primary]), cx)
+            });
+        });
+        let (stream, _, _) = next_action(&calls);
+        prime_config(
+            &panel,
+            &calls,
+            cx,
+            stream,
+            config_payload(false, true, true, false),
+        );
+        assert!(
+            cx.debug_bounds("settings-access-endpoints-readonly")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("settings-access-create-link").is_none());
     }
 }

@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::model_picker::{self, Focus, Origin, State, Tab};
-use crate::providers::{Controls, Mark, PickerInstance, PickerModel, Trigger};
+use crate::providers::{Controls, Mark, PickerInstance, Trigger};
 use crate::ui::model_popover::{Act, Host, Panel};
 use gpui::Keystroke;
 
@@ -65,59 +65,17 @@ impl ProvidersPanel {
     /// A generator replaces a provider instance with its id, as the server does.
     pub(super) fn task_instances(&self) -> Vec<PickerInstance> {
         let all = ext::text_generators(&self.settings);
-        let mut instances: Vec<PickerInstance> = self
-            .extras
-            .agents
+        let selections: Vec<(String, String)> = TASKS
             .iter()
-            .filter(|agent| all.iter().all(|g| g.id != agent.instance_id))
-            .cloned()
+            .filter_map(|(key, _)| ext::task_selection(&self.settings, key))
             .collect();
-        for generator in all.iter().filter(|g| g.enabled()) {
-            let (loaded, unavailable) = match self.extras.models.get(&generator.id) {
-                Some(Models::Loaded(models)) => (models.as_slice(), None),
-                Some(Models::Failed(message)) => (&[][..], Some(message.clone())),
-                _ => (&[][..], None),
-            };
-            let mut models: Vec<PickerModel> = loaded
-                .iter()
-                .map(|model| generator_model(&model.id, &model.name))
-                .collect();
-            // A selection keeps its model while the list loads.
-            for (key, _) in TASKS {
-                if let Some((instance, slug)) = ext::task_selection(&self.settings, key)
-                    && instance == generator.id
-                    && !slug.is_empty()
-                    && models.iter().all(|m| m.slug != slug)
-                {
-                    models.push(generator_model(&slug, &slug));
-                }
-            }
-            let driver = driver_key(ext::brand(&generator.config)).unwrap_or("openaiCompatible");
-            let name = generator.name();
-            let shared = instances.iter().any(|i| i.mark.driver == driver);
-            instances.push(PickerInstance {
-                instance_id: generator.id.clone(),
-                mark: Mark {
-                    driver: driver.to_owned(),
-                    badge: shared.then(|| crate::providers::accent_badge(&name, None)),
-                    display_name: name.clone(),
-                },
-                name,
-                unavailable,
-                models,
-                driver: driver.to_owned(),
-            });
-        }
-        for instance in &mut instances {
-            for model in &mut instance.models {
-                model.favorite = self
-                    .extras
-                    .favorites
-                    .iter()
-                    .any(|(i, m)| *i == instance.instance_id && *m == model.slug);
-            }
-        }
-        instances
+        ext::picker_instances(
+            &all,
+            &self.extras.agents,
+            |id| self.extras.models.get(id),
+            &selections,
+            &self.extras.favorites,
+        )
     }
 
     /// The task picker's instances, for the Threads tab's text generation row.
@@ -404,20 +362,6 @@ impl ProvidersPanel {
     }
 }
 
-fn generator_model(slug: &str, name: &str) -> PickerModel {
-    PickerModel {
-        slug: slug.to_owned(),
-        label: name.to_owned(),
-        title: name.to_owned(),
-        name: name.to_owned(),
-        short_name: None,
-        sub_provider: None,
-        favorite: false,
-        legacy: false,
-        new: false,
-    }
-}
-
 /// `SETTINGS_PICKER_TRIGGER_CLASSNAME`: the provider mark, the model, and a chevron, outlined.
 #[derive(IntoElement)]
 struct TaskTrigger {
@@ -505,9 +449,10 @@ mod tests {
             unavailable: None,
             models: slugs
                 .iter()
-                .map(|slug| generator_model(slug, slug))
+                .map(|slug| ext::generator_model(slug, slug))
                 .collect(),
             driver: "codex".to_owned(),
+            text_only: false,
         }
     }
 

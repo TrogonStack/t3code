@@ -1,8 +1,7 @@
 //! The Projects tab: `ProjectsSettings.tsx` (the list under "All projects") and
 //! `ProjectSettingsPanel.tsx` (Name, Location, Project icon, Pin, Archive, New threads, Actions,
-//! Checkouts, Open project conversation, project instructions and Danger). The icon picker dialogs
-//! are not here: the buttons show and stay off. Writes go out as `project.update` and
-//! `project.delete` per member, and as
+//! Checkouts, Open project conversation, project instructions and Danger). Writes go out as
+//! `project.update` and `project.delete` per member, and as
 //! settings patches for the New threads and Actions overrides and for each checkout's
 //! `setProjectInstructions`; the streams bring the result back.
 
@@ -38,8 +37,12 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 
+mod file_picker;
+mod icon_picker;
 mod sections;
 mod workspace_sections;
+
+const PROJECT_ICON_FAILURE: &str = "Failed to update project icon";
 
 use workspace_sections::{CheckoutKey, FolderDialog, RepositoryState, WorktreeLayoutState};
 
@@ -244,6 +247,13 @@ pub struct ProjectsPanel {
     conversation_opens: HashMap<u64, ConversationOpen>,
     folder_dialog: Option<FolderDialog>,
     folder_input: Entity<InputState>,
+    /// The open project-icon dialog. `None` leaves Choose icon on the row.
+    icon_picker: Option<model::IconDraft>,
+    icon_search: Entity<InputState>,
+    icon_letters: Entity<InputState>,
+    icon_custom_emoji: Entity<InputState>,
+    file_picker: Option<file_picker::FilePicker>,
+    file_query: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -277,33 +287,76 @@ impl ProjectsPanel {
         });
         let folder_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/repository"));
-        let subscriptions = vec![
-            cx.observe(&scope, |this, _, cx| {
-                this.sync_scope(cx);
-                cx.notify();
-            }),
-            cx.subscribe_in(
-                &name,
-                window,
-                |this, _, event: &InputEvent, _, cx| match event {
-                    InputEvent::Blur | InputEvent::PressEnter { .. } => this.commit_name(cx),
-                    InputEvent::Change => this.release_name_reset_on_edit(cx),
-                    _ => {}
-                },
-            ),
-            cx.subscribe_in(
-                &folder_input,
-                window,
-                |this, _, event: &InputEvent, _, cx| match event {
-                    InputEvent::Change => {
-                        let query = this.folder_input.read(cx).value().to_string();
-                        this.folder_query_changed(query, cx);
+        let file_query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search image files…"));
+        let icon_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search all Lucide icons"));
+        let icon_letters = cx.new(|cx| InputState::new(window, cx));
+        let icon_custom_emoji =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Paste an emoji"));
+        let subscriptions =
+            vec![
+                cx.observe(&scope, |this, _, cx| {
+                    this.sync_scope(cx);
+                    cx.notify();
+                }),
+                cx.subscribe_in(
+                    &name,
+                    window,
+                    |this, _, event: &InputEvent, _, cx| match event {
+                        InputEvent::Blur | InputEvent::PressEnter { .. } => this.commit_name(cx),
+                        InputEvent::Change => this.release_name_reset_on_edit(cx),
+                        _ => {}
+                    },
+                ),
+                cx.subscribe_in(
+                    &folder_input,
+                    window,
+                    |this, _, event: &InputEvent, _, cx| match event {
+                        InputEvent::Change => {
+                            let query = this.folder_input.read(cx).value().to_string();
+                            this.folder_query_changed(query, cx);
+                        }
+                        InputEvent::PressEnter { .. } => this.submit_folder_dialog(cx),
+                        _ => {}
+                    },
+                ),
+                cx.subscribe_in(&icon_search, window, |_, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => this.submit_folder_dialog(cx),
-                    _ => {}
-                },
-            ),
-        ];
+                }),
+                cx.subscribe_in(&icon_letters, window, |_, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                }),
+                cx.subscribe_in(
+                    &icon_custom_emoji,
+                    window,
+                    |this, _, event: &InputEvent, _, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            let value = this.icon_custom_emoji.read(cx).value().to_string();
+                            if let Some(emoji) = model::first_emoji(&value)
+                                && let Some(draft) = this.icon_picker.as_mut()
+                            {
+                                draft.emoji = emoji;
+                            }
+                            cx.notify();
+                        }
+                    },
+                ),
+                cx.subscribe_in(&file_query, window, |this, _, event: &InputEvent, _, cx| {
+                    match event {
+                        InputEvent::Change => {
+                            let query = this.file_query.read(cx).value().to_string();
+                            this.file_query_changed(query, cx);
+                        }
+                        InputEvent::PressEnter { .. } => this.select_highlighted_file(cx),
+                        _ => {}
+                    }
+                }),
+            ];
         Self {
             actions,
             scope,
@@ -357,6 +410,12 @@ impl ProjectsPanel {
             conversation_opens: HashMap::new(),
             folder_dialog: None,
             folder_input,
+            icon_picker: None,
+            icon_search,
+            icon_letters,
+            icon_custom_emoji,
+            file_picker: None,
+            file_query,
             _subscriptions: subscriptions,
         }
     }
@@ -429,6 +488,8 @@ impl ProjectsPanel {
         self.error = None;
         self.project_file = None;
         self.folder_dialog = None;
+        self.icon_picker = None;
+        self.file_picker = None;
         self.repositories.clear();
         self.worktree_layouts.clear();
         self.seeded = None;
@@ -448,7 +509,9 @@ impl ProjectsPanel {
             || self.confirm.take().is_some()
             || self.delete_script.take().is_some()
             || self.editor.take().is_some()
-            || self.folder_dialog.take().is_some();
+            || self.folder_dialog.take().is_some()
+            || self.icon_picker.take().is_some()
+            || self.file_picker.take().is_some();
         if closed {
             cx.notify();
         }
@@ -692,6 +755,8 @@ impl ProjectsPanel {
             self.rename_scope.clear();
             self.conversation_opens.clear();
             self.seeded = None;
+            self.icon_picker = None;
+            self.file_picker = None;
         }
         let data = scope.data();
         let can_read = |id: &str| {
@@ -935,6 +1000,9 @@ impl ProjectsPanel {
     }
 
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        if self.file_picker_settled(token, &event, cx) {
+            return;
+        }
         if self.workspace_tokens.contains(&token) {
             self.on_workspace_call(token, event, cx);
             return;
@@ -2042,36 +2110,47 @@ impl ProjectsPanel {
             );
         }
 
-        let icon_reset =
-            (editable && members.iter().any(|m| !model::has_default_icon(m))).then(|| {
-                let (view, members) = (view.clone(), members.clone());
-                reset_button_labeled(
-                    "project-icon-reset",
-                    "Reset to automatic",
-                    move |_, _, cx| {
-                        let members = members.clone();
-                        view.update(cx, |this, cx| {
-                            this.update(
-                                &members,
-                                json!({ "faviconPath": null, "projectIcon": null }),
-                                "Failed to update project icon",
-                                cx,
-                            )
-                        })
-                    },
-                    window,
-                    cx,
-                )
-            });
+        let icon_editable = self.can_edit_group(cx) && !self.icon_saving();
+        let icon_custom = self
+            .checkouts(cx)
+            .iter()
+            .any(|checkout| !model::has_default_icon(&checkout.member));
+        let icon_reset = (icon_editable && icon_custom).then(|| {
+            let view = view.clone();
+            reset_button_labeled(
+                "project-icon-reset",
+                "Reset project icon to default",
+                move |_, _, cx| {
+                    view.update(cx, |this, cx| this.reset_project_icon(cx));
+                },
+                window,
+                cx,
+            )
+        });
         let icon_description = members
             .first()
             .map_or_else(|| "Automatic".to_owned(), model::icon_description);
+        let choose = button("project-icon-choose", Variant::Outline, icon_editable, cx)
+            .debug_selector(|| "project-icon-choose".to_owned())
+            .occlude()
+            .child("Choose icon")
+            .when(icon_editable, |button| {
+                button
+                    .on_click(cx.listener(|this, _, window, cx| this.open_icon_picker(window, cx)))
+            });
+        let choose_file = button("project-file-choose", Variant::Outline, icon_editable, cx)
+            .debug_selector(|| "project-file-choose".to_owned())
+            .child("Choose file")
+            .when(icon_editable, |button| {
+                button
+                    .on_click(cx.listener(|this, _, window, cx| this.open_file_picker(window, cx)))
+            });
         let icon_controls = h_flex()
             .gap_2()
             .items_center()
             .child(project_icon(&entry.icon, 24., cx))
-            .child(button("project-icon-choose", Variant::Outline, false, cx).child("Choose icon"))
-            .child(button("project-file-choose", Variant::Outline, false, cx).child("Choose file"));
+            .child(choose)
+            .child(choose_file);
         rows.push(
             row(
                 "Project icon",
@@ -2270,6 +2349,12 @@ impl ProjectsPanel {
     }
 
     pub fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(view) = self.icon_picker_view(window, cx) {
+            return Some(view);
+        }
+        if let Some(view) = self.file_picker_view(window, cx) {
+            return Some(view);
+        }
         if let Some(view) = self.folder_dialog_view(window, cx) {
             return Some(view);
         }
@@ -5370,5 +5455,416 @@ mod tests {
         assert!(received.try_recv().is_err());
         assert!(conversation_payloads(&primary_calls).is_empty());
         crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    fn grant_primary_operate(panel: &Entity<ProjectsPanel>, cx: &mut gpui::VisualTestContext) {
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission("primary", grants(&["orchestration:operate"]), cx);
+            });
+        });
+    }
+
+    fn assert_icon_update(payload: &Value, project_id: &str, icon: Value) {
+        assert_eq!(payload["type"], "project.update");
+        assert_eq!(payload["projectId"], project_id);
+        assert!(
+            payload["commandId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+        );
+        assert!(payload["faviconPath"].is_null());
+        assert_eq!(payload["projectIcon"], icon);
+        assert_eq!(payload.as_object().expect("object").len(), 5, "{payload}");
+    }
+
+    #[gpui::test]
+    fn choosing_an_icon_updates_every_scoped_checkout_and_a_failure_settles(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = panel(cx);
+        grant_primary_operate(&panel, cx);
+        draw(cx);
+        let _ = take_calls(&calls);
+
+        click(cx, "project-icon-choose");
+        assert!(cx.debug_bounds("project-icon-save").is_some());
+        click(cx, "project-icon-cancel");
+        assert!(cx.debug_bounds("project-icon-save").is_none());
+        assert!(project_mutates(&calls).is_empty());
+
+        click(cx, "project-icon-choose");
+        click(cx, "project-icon-option-terminal");
+        click(cx, "project-icon-color-red");
+        click(cx, "project-icon-save");
+        assert!(cx.debug_bounds("project-icon-save").is_none());
+        assert_eq!(cx.update(|_, cx| panel.read(cx).pending.len()), 2);
+
+        let updates = project_mutates(&calls);
+        assert_eq!(updates.len(), 2);
+        let icon = json!({"kind": "lucide", "name": "terminal", "color": "red"});
+        let mut ids = Vec::new();
+        for (_, payload) in &updates {
+            let id = payload["projectId"].as_str().expect("project id");
+            ids.push(id);
+            assert_icon_update(payload, id, icon.clone());
+        }
+        ids.sort_unstable();
+        assert_eq!(ids, vec![OTHER_ID, TARGET_ID]);
+
+        fail(&panel, cx, updates[0].0);
+        fail(&panel, cx, updates[1].0);
+        draw(cx);
+        assert!(cx.debug_bounds("project-settings-error").is_some());
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel.pending.is_empty()
+                && panel
+                    .error
+                    .as_ref()
+                    .is_some_and(|error| error.starts_with("Failed to update project icon:"))
+        }));
+        click(cx, "project-icon-choose");
+        assert!(cx.debug_bounds("project-icon-save").is_some());
+    }
+
+    #[gpui::test]
+    fn resetting_an_icon_clears_every_scoped_checkout(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = panel(cx);
+        grant_primary_operate(&panel, cx);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                let mut entry = panel.environment_projects["primary"][0].clone();
+                entry.members[0].icon = Some("rocket \u{b7} sky".to_owned());
+                entry.members[0].favicon_path = Some("icon.svg".to_owned());
+                panel
+                    .environment_projects
+                    .insert("primary".to_owned(), vec![entry]);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let _ = take_calls(&calls);
+        click(cx, "project-icon-reset");
+        let updates = project_mutates(&calls);
+        assert_eq!(updates.len(), 2);
+        for (_, payload) in &updates {
+            let id = payload["projectId"].as_str().expect("project id");
+            assert!(id == TARGET_ID || id == OTHER_ID);
+            assert_icon_update(payload, id, Value::Null);
+        }
+    }
+
+    #[gpui::test]
+    fn a_linked_icon_choice_updates_only_that_connection(cx: &mut gpui::TestAppContext) {
+        let environment_id = "linked-icon";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:operate"]),
+            true,
+        );
+        resize(cx);
+        draw(cx);
+        let _ = take_calls(&primary_calls);
+        let _ = take_calls(&linked_calls);
+        assert!(
+            cx.update(|_, cx| panel.read(cx).can_edit_group(cx)),
+            "linked operate permission did not enable the icon row"
+        );
+
+        click(cx, "project-icon-choose");
+        assert!(
+            cx.update(|_, cx| panel.read(cx).icon_picker.is_some()),
+            "choose icon did not open the picker"
+        );
+        click(cx, "project-icon-mode-emoji");
+        click(cx, "project-icon-emoji-2");
+        click(cx, "project-icon-save");
+
+        let updates = project_mutates(&linked_calls);
+        assert_eq!(updates.len(), 2);
+        let icon = json!({"kind": "emoji", "emoji": "\u{1f680}"});
+        let mut ids = Vec::new();
+        for (_, payload) in &updates {
+            let id = payload["projectId"].as_str().expect("project id");
+            ids.push(id);
+            assert_icon_update(payload, id, icon.clone());
+        }
+        ids.sort_unstable();
+        assert_eq!(ids, vec![LINKED_OTHER_ID, LINKED_TARGET_ID]);
+        assert!(project_mutates(&primary_calls).is_empty());
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn a_read_only_linked_project_cannot_choose_an_icon(cx: &mut gpui::TestAppContext) {
+        let environment_id = "linked-icon-readonly";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "linked-only",
+            grants(&["orchestration:read", "settings:write"]),
+            true,
+        );
+        draw(cx);
+        let _ = take_calls(&primary_calls);
+        let _ = take_calls(&linked_calls);
+
+        assert!(cx.debug_bounds("project-icon-choose").is_some());
+        assert!(!cx.update(|_, cx| { panel.read(cx).can_edit_group(cx) }));
+        click(cx, "project-icon-choose");
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.open_icon_picker(window, cx));
+        });
+        assert!(cx.update(|_, cx| panel.read(cx).icon_picker.is_none()));
+        assert!(cx.debug_bounds("project-icon-save").is_none());
+        assert!(project_mutates(&linked_calls).is_empty());
+        assert!(project_mutates(&primary_calls).is_empty());
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn choose_file_reads_the_image_then_updates_every_checkout(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = panel(cx);
+        resize(cx);
+        cx.update(|_, cx| {
+            let scope = panel.read(cx).scope.clone();
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission(
+                    "primary",
+                    grants(&["orchestration:operate", "filesystem:read"]),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        let _ = take_calls(&calls);
+
+        click(cx, "project-file-choose");
+        let (search, payload) = expect_any_call(&calls, Call::SearchEntries);
+        assert_eq!(
+            payload,
+            json!({
+                "cwd": "/work/target",
+                "query": "",
+                "limit": 200,
+                "kind": "file",
+                "imageOnly": true,
+            })
+        );
+        answer(
+            &panel,
+            cx,
+            search,
+            json!({
+                "entries": [
+                    { "path": "notes.txt", "kind": "file" },
+                    { "path": "public/icon.png", "kind": "file" },
+                    { "path": "src", "kind": "directory" }
+                ],
+                "truncated": false
+            }),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("project-file-entry-0").is_some());
+        assert!(cx.debug_bounds("project-file-entry-1").is_none());
+
+        click(cx, "project-file-entry-0");
+        let (read, payload) = expect_any_call(&calls, Call::GetMetadata);
+        assert_eq!(
+            payload,
+            json!({ "paths": ["/work/target/public/icon.png"] })
+        );
+        assert!(project_mutates(&calls).is_empty());
+        answer(
+            &panel,
+            cx,
+            read,
+            json!({ "entries": [{ "kind": "file", "byteLength": 32, "mimeType": "image/png" }] }),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("project-file-picker").is_none());
+
+        let updates = project_mutates(&calls);
+        assert_eq!(updates.len(), 2);
+        for (index, project_id) in [TARGET_ID, OTHER_ID].into_iter().enumerate() {
+            assert_eq!(updates[index].1["type"], "project.update");
+            assert_eq!(updates[index].1["projectId"], project_id);
+            assert_eq!(updates[index].1["faviconPath"], "public/icon.png");
+            assert!(updates[index].1["projectIcon"].is_null());
+            assert!(updates[index].1.get("title").is_none());
+        }
+        answer(&panel, cx, updates[0].0, json!({}));
+        fail(&panel, cx, updates[1].0);
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).error.clone()).as_deref(),
+            Some("Failed to update project icon: offline")
+        );
+    }
+
+    #[gpui::test]
+    fn choose_file_reports_type_and_size_without_saving(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
+        resize(cx);
+        draw(cx);
+        let _ = take_calls(&calls);
+        click(cx, "project-file-choose");
+        let (search, _) = expect_any_call(&calls, Call::SearchEntries);
+        answer(
+            &panel,
+            cx,
+            search,
+            json!({ "entries": [{ "path": "icon.png", "kind": "file" }], "truncated": false }),
+        );
+        draw(cx);
+        click(cx, "project-file-select");
+        let (read, _) = expect_any_call(&calls, Call::GetMetadata);
+        answer(
+            &panel,
+            cx,
+            read,
+            json!({ "entries": [{ "kind": "file", "byteLength": 4 * 1024 * 1024 + 1, "mimeType": "image/png" }] }),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("project-file-picker").is_some());
+        assert!(project_mutates(&calls).is_empty());
+        assert_eq!(cx.update(|_, cx| panel.read(cx).error.clone()), None);
+    }
+
+    #[gpui::test]
+    fn choose_file_needs_file_access_and_project_permission(cx: &mut gpui::TestAppContext) {
+        let (_panel, calls, cx) = workspace_panel(cx, &["orchestration:operate"]);
+        resize(cx);
+        draw(cx);
+        let _ = take_calls(&calls);
+        click(cx, "project-file-choose");
+        draw(cx);
+        assert!(cx.debug_bounds("project-file-picker-status").is_some());
+        assert!(!has_call(&calls, Call::SearchEntries));
+
+        click(cx, "project-file-close");
+        draw(cx);
+        assert!(cx.debug_bounds("project-file-picker").is_none());
+
+        let (_panel, calls, cx) = workspace_panel(cx, &["filesystem:read"]);
+        resize(cx);
+        draw(cx);
+        let _ = take_calls(&calls);
+        click(cx, "project-file-choose");
+        assert!(!has_call(&calls, Call::SearchEntries));
+        assert!(cx.debug_bounds("project-file-picker").is_none());
+    }
+
+    #[gpui::test]
+    fn choose_file_on_a_remote_checkout_uses_that_environment(cx: &mut gpui::TestAppContext) {
+        let environment_id = "linked-files";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:operate", "filesystem:read"]),
+            true,
+        );
+        resize(cx);
+        draw(cx);
+        let _ = take_calls(&linked_calls);
+        let _ = take_calls(&primary_calls);
+
+        click(cx, "project-file-choose");
+        let (search, payload) = expect_any_call(&linked_calls, Call::SearchEntries);
+        assert_eq!(payload["cwd"], "/srv/repo");
+        assert_eq!(payload["imageOnly"], true);
+        assert!(!has_call(&primary_calls, Call::SearchEntries));
+        answer(
+            &panel,
+            cx,
+            search,
+            json!({ "entries": [{ "path": "brand/icon.svg", "kind": "file" }], "truncated": false }),
+        );
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).file_picker_paths_for_test()),
+            Some(vec!["brand/icon.svg".to_owned()])
+        );
+        click(cx, "project-file-select");
+        let (read, payload) = expect_any_call(&linked_calls, Call::GetMetadata);
+        assert_eq!(payload, json!({ "paths": ["/srv/repo/brand/icon.svg"] }));
+        assert!(!has_call(&primary_calls, Call::GetMetadata));
+        answer(
+            &panel,
+            cx,
+            read,
+            json!({ "entries": [{ "kind": "file", "byteLength": 8, "mimeType": "image/svg+xml" }] }),
+        );
+        let updates = project_mutates(&linked_calls);
+        assert_eq!(updates.len(), 2);
+        assert!(updates.iter().all(|(_, payload)| {
+            payload["faviconPath"] == "brand/icon.svg" && payload["projectIcon"].is_null()
+        }));
+        assert!(project_mutates(&primary_calls).is_empty());
+        for (token, _) in &updates {
+            answer(&panel, cx, *token, json!({}));
+        }
+        draw(cx);
+
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.inject_file_panel(vec!["/tmp/local.png".to_owned()], window, cx);
+            });
+        });
+        draw(cx);
+        click(cx, "project-file-select");
+        draw(cx);
+        assert!(cx.debug_bounds("project-file-picker-status").is_some());
+        assert!(!has_call(&linked_calls, Call::GetMetadata));
+        assert!(project_mutates(&linked_calls).is_empty());
+
+        click(cx, "project-file-close");
+        click(cx, "project-file-choose");
+        let (search, _) = expect_any_call(&linked_calls, Call::SearchEntries);
+        answer(
+            &panel,
+            cx,
+            search,
+            json!({ "entries": [{ "path": "/srv/repo/brand/icon.svg", "kind": "file" }] }),
+        );
+        draw(cx);
+        click(cx, "project-file-select");
+        let (read, payload) = expect_any_call(&linked_calls, Call::GetMetadata);
+        assert_eq!(payload, json!({ "paths": ["/srv/repo/brand/icon.svg"] }));
+        cx.update(|_, cx| {
+            let scope = panel.read(cx).scope.clone();
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission(environment_id, grants(&["filesystem:read"]), cx);
+            });
+        });
+        answer(
+            &panel,
+            cx,
+            read,
+            json!({ "entries": [{ "kind": "file", "byteLength": 8, "mimeType": "image/svg+xml" }] }),
+        );
+        assert!(project_mutates(&linked_calls).is_empty());
+        assert!(project_mutates(&primary_calls).is_empty());
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn choose_file_shows_a_search_failure(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
+        resize(cx);
+        draw(cx);
+        let _ = take_calls(&calls);
+        click(cx, "project-file-choose");
+        let (search, _) = expect_any_call(&calls, Call::SearchEntries);
+        fail(&panel, cx, search);
+        draw(cx);
+        assert!(cx.debug_bounds("project-file-picker-status").is_some());
+        assert!(cx.debug_bounds("project-file-entry-0").is_none());
+        assert!(project_mutates(&calls).is_empty());
     }
 }

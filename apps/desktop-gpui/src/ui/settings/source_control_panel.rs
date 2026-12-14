@@ -18,6 +18,7 @@ use crate::connection::{Action, ActionSender, Call};
 use crate::permissions::ScopeRequirement;
 use crate::providers::{Catalog, Pick as ModelChoice, PickerInstance};
 use crate::settings_labs::{Scope, ScopeSearch, resolve};
+use crate::settings_provider_extras::{self as ext, ModelList};
 use crate::settings_source_control::{
     self as sc, Badge, Discovery, Dot, Field, Item, MERGE_METHODS, STYLE_MODES,
     SourceControlConfig, Span,
@@ -47,6 +48,12 @@ struct PendingWrite {
     generation: u64,
     /// A settings snapshot that arrived while the write was in flight.
     confirmed: Option<SourceControlConfig>,
+}
+
+#[derive(Clone, Debug)]
+struct CachedModelList {
+    config: String,
+    models: ModelList,
 }
 
 /// `emerald-500` and `amber-500`, the `--success` and `--warning` tokens (index.css:1162-1165).
@@ -91,6 +98,10 @@ pub struct SourceControlPanel {
     catalogs: HashMap<String, Catalog>,
     /// The primary environment's text targets, including configured text generators.
     text_targets: Vec<PickerInstance>,
+    /// Linked text generators' models, fetched through the environment that owns them.
+    text_models: HashMap<(String, String), CachedModelList>,
+    /// Model-list requests in flight, with the config each one asked about.
+    text_model_requests: HashMap<u64, (String, String, String)>,
     /// `GetConfig` requests in flight, by token and environment.
     config_requests: HashMap<u64, String>,
     /// Linked environments whose config this panel already asked for.
@@ -236,6 +247,8 @@ impl SourceControlPanel {
             environment_projects: Default::default(),
             catalogs: HashMap::new(),
             text_targets: Vec::new(),
+            text_models: HashMap::new(),
+            text_model_requests: HashMap::new(),
             config_requests: HashMap::new(),
             config_attempted: HashSet::new(),
             generations: HashMap::new(),
@@ -364,6 +377,7 @@ impl SourceControlPanel {
         if changed {
             cx.notify();
         }
+        self.ensure_text_models(&environment, cx);
     }
 
     pub fn set_linked_config(
@@ -375,6 +389,7 @@ impl SourceControlPanel {
         if self.accept_config(&environment, config, cx) {
             cx.notify();
         }
+        self.ensure_text_models(&environment, cx);
     }
 
     fn config_for(&self, environment: &str) -> Option<&SourceControlConfig> {
@@ -470,6 +485,10 @@ impl SourceControlPanel {
         self.configs.retain(|id, _| can_read(id));
         self.catalogs
             .retain(|id, _| id == "primary" || can_read(id));
+        self.text_models
+            .retain(|(id, _), _| id == "primary" || can_read(id));
+        self.text_model_requests
+            .retain(|_, (id, _, _)| id == "primary" || can_read(id));
         self.config_attempted.retain(|id| can_read(id));
         self.config_requests.retain(|_, id| can_read(id));
         self.pending.retain(|_, pending| {
@@ -498,6 +517,9 @@ impl SourceControlPanel {
                 self.config_attempted.insert(environment.clone());
                 self.config_requests.insert(token, environment);
             }
+        }
+        for environment in self.selected_environment_ids(cx) {
+            self.ensure_text_models(&environment, cx);
         }
     }
 
@@ -976,6 +998,8 @@ impl SourceControlPanel {
         self.trackers.close_menu();
         self.requested = false;
         self.config_attempted.clear();
+        self.text_models.clear();
+        self.text_model_requests.clear();
         self.sync_scope(cx);
         self.ensure_scan(cx);
         self.ensure_issue_trackers(cx);
@@ -1045,6 +1069,20 @@ impl SourceControlPanel {
             return;
         }
         if matches!(event, CallEvent::Progress(_)) {
+            return;
+        }
+        if let Some((environment, id, config)) = self.text_model_requests.remove(&token) {
+            let models = match event {
+                CallEvent::Done(value) => ModelList::Loaded(ext::parse_models(&value)),
+                CallEvent::Failed(message) => ModelList::Failed(message),
+                CallEvent::Progress(_) => return,
+            };
+            if let Some(cached) = self.text_models.get_mut(&(environment, id))
+                && cached.config == config
+            {
+                cached.models = models;
+            }
+            cx.notify();
             return;
         }
         if self
@@ -1959,6 +1997,66 @@ impl SourceControlPanel {
         self.catalogs.get(environment)
     }
 
+    /// Fetches a linked environment's text generator models through its own connection. The RPC
+    /// needs settings write, so read-only scopes keep only the models saved in their selections.
+    fn ensure_text_models(&mut self, environment: &str, cx: &mut Context<Self>) {
+        if environment == "primary" || !self.can_read_config(environment, cx) {
+            return;
+        }
+        let can_list = self.scope.read(cx).data().environments.iter().any(|entry| {
+            entry.id == environment
+                && entry.connected
+                && entry.permission.grants(ScopeRequirement::SettingsWrite)
+        });
+        if !can_list {
+            return;
+        }
+        let Some(catalog) = self.catalog_for(environment) else {
+            return;
+        };
+        if !catalog.allows_text_generators() {
+            return;
+        }
+        let generators: Vec<_> = catalog
+            .text_generators()
+            .iter()
+            .filter(|generator| generator.enabled())
+            .cloned()
+            .collect();
+        for generator in generators {
+            let key = (environment.to_owned(), generator.id.clone());
+            let config = serde_json::to_string(&generator.config).unwrap_or_default();
+            if self
+                .text_models
+                .get(&key)
+                .is_some_and(|cached| cached.config == config)
+            {
+                continue;
+            }
+            let Some(sender) = self.sender_for(environment) else {
+                continue;
+            };
+            let token = self.next_token;
+            self.next_token += 1;
+            let action = Action::Call {
+                token,
+                call: Call::ListTextGeneratorModels,
+                payload: ext::list_models_input(&generator.id, Some(&generator.config)),
+            };
+            let models = if sender.try_send(action).is_ok() {
+                self.text_model_requests.insert(
+                    token,
+                    (environment.to_owned(), generator.id.clone(), config.clone()),
+                );
+                ModelList::Loading
+            } else {
+                ModelList::Failed("The request could not be sent.".to_owned())
+            };
+            self.text_models
+                .insert(key, CachedModelList { config, models });
+        }
+    }
+
     fn writer_instances_for(
         &self,
         environment: &str,
@@ -1983,9 +2081,33 @@ impl SourceControlPanel {
             }
             return targets;
         }
-        self.catalog_for(environment)
-            .map(|catalog| catalog.text_picker_for(project))
-            .unwrap_or_default()
+        let Some(catalog) = self.catalog_for(environment) else {
+            return Vec::new();
+        };
+        let agents = catalog.text_picker_for(project);
+        if environment == "primary" {
+            return agents;
+        }
+        let generators = if catalog.allows_text_generators() {
+            catalog.text_generators()
+        } else {
+            &[]
+        };
+        let selections = self
+            .config_for(environment)
+            .map(|config| config.text_task_selections(members, in_project))
+            .unwrap_or_default();
+        ext::picker_instances(
+            generators,
+            &agents,
+            |id| {
+                self.text_models
+                    .get(&(environment.to_owned(), id.to_owned()))
+                    .map(|cached| &cached.models)
+            },
+            &selections,
+            &[],
+        )
     }
 
     fn agent_instances_for(
@@ -2602,6 +2724,14 @@ impl ChipHost for SourceControlPanel {
     fn chip_text_targets(&self, ctx: &ChipCtx) -> Vec<PickerInstance> {
         let environment = ctx.environment.as_deref().unwrap_or("primary");
         self.writer_instances_for(environment, ctx.in_project, &ctx.members)
+    }
+
+    fn chip_prepare(&mut self, slot: Slot, ctx: &ChipCtx, cx: &mut Context<Self>) {
+        if slot == Slot::Writer
+            && let Some(environment) = ctx.environment.as_deref()
+        {
+            self.ensure_text_models(environment, cx);
+        }
     }
 
     fn filter_chip_instances(&self, slot: Slot, instances: &mut Vec<PickerInstance>, cx: &App) {
@@ -3286,6 +3416,296 @@ mod tests {
             payload,
             json!({"patch": {"sourceControlWriterModelSelection": null}})
         );
+    }
+
+    #[gpui::test]
+    fn linked_writer_picker_discovers_and_writes_a_text_only_generator(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-text-discovery";
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        let (panel, primary_calls, cx) = open(
+            cx,
+            scope(
+                vec![
+                    environment(PRIMARY, "Primary", read_write()),
+                    environment(linked, "Linked", read_write()),
+                ],
+                Vec::new(),
+            ),
+            config(json!({})),
+            HashMap::new(),
+        );
+        let primary_settings = json!({
+            "textGenerators": {
+                "primary-gen": {
+                    "kind": "openaiCompatible",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "apiKey": "x",
+                    "enabled": true
+                }
+            },
+            "textGenerationModelSelection": {"instanceId": "primary-gen", "model": "primary-a"}
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_catalog(Some(catalog(primary_settings)), cx);
+                panel.set_text_targets(
+                    vec![PickerInstance {
+                        instance_id: "primary-gen".to_owned(),
+                        mark: crate::providers::Mark {
+                            driver: "openai".to_owned(),
+                            display_name: "Primary Gen".to_owned(),
+                            badge: None,
+                        },
+                        name: "Primary Gen".to_owned(),
+                        unavailable: None,
+                        models: Vec::new(),
+                        driver: "openai".to_owned(),
+                        text_only: true,
+                    }],
+                    cx,
+                );
+            })
+        });
+        let linked_catalog = Catalog::decode(json!({
+            "providers": [{
+                "instanceId": "codex",
+                "driver": "codex",
+                "status": "ready",
+                "enabled": true,
+                "installed": true,
+                "models": [{"slug": "agent-a", "name": "Agent A", "isCustom": false}]
+            }],
+            "settings": {
+                "textGenerators": {
+                    "linked-gen": {
+                        "kind": "openaiCompatible",
+                        "baseUrl": "https://api.openai.com/v1",
+                        "apiKey": "x",
+                        "enabled": true
+                    }
+                },
+                "textGenerationModelSelection": {"instanceId": "linked-gen", "model": "gen-a"},
+                "sourceControlWriterModelSelection": {"instanceId": "linked-gen", "model": "gen-a"}
+            }
+        }))
+        .unwrap();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_catalog(linked.to_owned(), linked_catalog, cx)
+            })
+        });
+        let (model_token, payload) = expect_call(&linked_calls, Call::ListTextGeneratorModels);
+        assert_eq!(payload["id"], "linked-gen");
+        assert_eq!(payload["config"]["baseUrl"], "https://api.openai.com/v1");
+        answer(
+            &panel,
+            cx,
+            model_token,
+            CallEvent::Done(json!({"models": [
+                {"id": "gen-a", "name": "Gen A"},
+                {"id": "gen-b", "name": "Gen B"}
+            ]})),
+        );
+        set_scope(&panel, cx, None, Some(linked));
+        let instances = cx.update(|_, cx| panel.read(cx).writer_instances_for(linked, false, &[]));
+        assert_eq!(
+            instances
+                .iter()
+                .map(|instance| instance.instance_id.as_str())
+                .collect::<Vec<_>>(),
+            ["codex", "linked-gen"]
+        );
+        draw(cx);
+        while primary_calls.try_recv().is_ok() {}
+        while linked_calls.try_recv().is_ok() {}
+        click(cx, "settings-source-control-advanced");
+        click(cx, "settings-model-pill-4");
+        assert!(cx.debug_bounds("model-row-1").is_some());
+        click(cx, "model-row-1");
+        let (_, payload) = expect_call(&linked_calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"sourceControlWriterModelSelection": {
+                "instanceId": "linked-gen",
+                "model": "gen-b"
+            }}})
+        );
+        assert!(primary_calls.try_recv().is_err());
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn writer_picker_keeps_a_primary_text_generator_selection(cx: &mut gpui::TestAppContext) {
+        let settings = json!({
+            "textGenerators": {
+                "primary-gen": {
+                    "kind": "openaiCompatible",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "apiKey": "x",
+                    "enabled": true
+                }
+            },
+            "textGenerationModelSelection": {"instanceId": "primary-gen", "model": "gen-a"},
+            "sourceControlWriterModelSelection": {"instanceId": "primary-gen", "model": "gen-a"}
+        });
+        let (panel, calls, cx) = open(
+            cx,
+            scope(
+                vec![environment(PRIMARY, "Primary", read_write())],
+                Vec::new(),
+            ),
+            config(settings.clone()),
+            HashMap::new(),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_catalog(Some(catalog(settings)), cx);
+                panel.set_text_targets(
+                    vec![PickerInstance {
+                        instance_id: "primary-gen".to_owned(),
+                        mark: crate::providers::Mark {
+                            driver: "openai".to_owned(),
+                            display_name: "Primary Gen".to_owned(),
+                            badge: None,
+                        },
+                        name: "Primary Gen".to_owned(),
+                        unavailable: None,
+                        models: vec![
+                            ext::generator_model("gen-a", "Gen A"),
+                            ext::generator_model("gen-b", "Gen B"),
+                        ],
+                        driver: "openai".to_owned(),
+                        text_only: true,
+                    }],
+                    cx,
+                );
+            })
+        });
+        draw(cx);
+        while calls.try_recv().is_ok() {}
+        click(cx, "settings-source-control-advanced");
+        click(cx, "settings-model-pill-4");
+        click(cx, "model-row-1");
+        let (_, payload) = expect_call(&calls, Call::UpdateSettings);
+        assert_eq!(
+            payload,
+            json!({"patch": {"sourceControlWriterModelSelection": {
+                "instanceId": "primary-gen",
+                "model": "gen-b"
+            }}})
+        );
+    }
+
+    #[gpui::test]
+    fn linked_writer_generators_follow_managed_policy_and_read_only_scope(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let managed = "linked-managed-generators";
+        let (managed_actions, managed_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(managed, Some(managed_actions));
+        let (panel, _calls, cx) = open(
+            cx,
+            scope(
+                vec![
+                    environment(PRIMARY, "Primary", read_write()),
+                    environment(managed, "Managed", read_write()),
+                ],
+                Vec::new(),
+            ),
+            config(json!({})),
+            HashMap::new(),
+        );
+        let managed_catalog = Catalog::decode(json!({
+            "providers": [{
+                "instanceId": "codex",
+                "driver": "codex",
+                "status": "ready",
+                "enabled": true,
+                "installed": true,
+                "models": [{"slug": "agent-a", "name": "Agent A", "isCustom": false}]
+            }],
+            "managedPolicy": {"limits": {"providers": {"allowedDrivers": ["codex"]}}},
+            "settings": {
+                "textGenerators": {
+                    "managed-gen": {
+                        "kind": "openaiCompatible",
+                        "baseUrl": "https://api.openai.com/v1",
+                        "apiKey": "x",
+                        "enabled": true
+                    }
+                },
+                "textGenerationModelSelection": {"instanceId": "managed-gen", "model": "gen-a"}
+            }
+        }))
+        .unwrap();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_catalog(managed.to_owned(), managed_catalog, cx)
+            })
+        });
+        assert!(managed_calls.try_recv().is_err());
+        let instances = cx.update(|_, cx| panel.read(cx).writer_instances_for(managed, false, &[]));
+        assert_eq!(
+            instances
+                .iter()
+                .map(|instance| instance.instance_id.as_str())
+                .collect::<Vec<_>>(),
+            ["codex"]
+        );
+        crate::environments::set_sender_for_test(managed, None);
+
+        let read_only = "linked-read-only-generators";
+        let (read_actions, read_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(read_only, Some(read_actions));
+        let (panel, _calls, cx) = open(
+            cx,
+            scope(
+                vec![
+                    environment(PRIMARY, "Primary", read_write()),
+                    environment(read_only, "Read only", grants(&["orchestration:read"])),
+                ],
+                Vec::new(),
+            ),
+            config(json!({})),
+            HashMap::new(),
+        );
+        let read_catalog = Catalog::decode(json!({
+            "providers": [],
+            "settings": {
+                "textGenerators": {
+                    "linked-gen": {
+                        "kind": "openaiCompatible",
+                        "baseUrl": "https://api.openai.com/v1",
+                        "apiKey": "x",
+                        "enabled": true
+                    }
+                },
+                "sourceControlWriterModelSelection": {"instanceId": "linked-gen", "model": "gen-a"}
+            }
+        }))
+        .unwrap();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_catalog(read_only.to_owned(), read_catalog, cx)
+            })
+        });
+        assert!(read_calls.try_recv().is_err());
+        let instances =
+            cx.update(|_, cx| panel.read(cx).writer_instances_for(read_only, false, &[]));
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].instance_id, "linked-gen");
+        assert_eq!(
+            instances[0]
+                .models
+                .iter()
+                .map(|model| model.slug.as_str())
+                .collect::<Vec<_>>(),
+            ["gen-a"]
+        );
+        crate::environments::set_sender_for_test(read_only, None);
     }
 
     #[gpui::test]

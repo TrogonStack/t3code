@@ -2,7 +2,7 @@
 //! `planProjectRemoval`): the `projects.mutate` payloads a row sends and the copy the Danger
 //! section and its confirmation show.
 
-use crate::projects::Member;
+use crate::projects::{IconKind, Member};
 use serde_json::{Value, json};
 
 /// Call tokens, above every other range.
@@ -150,9 +150,329 @@ pub fn icon_description(member: &Member) -> String {
         .unwrap_or_else(|| "Automatic".to_owned())
 }
 
-/// `hasDefaultProjectIcon` for a project that is not the scratch one.
+/// `hasDefaultProjectIcon`. A scratch project defaults to its dashed message icon, not Automatic.
 pub fn has_default_icon(member: &Member) -> bool {
-    member.favicon_path.is_none() && member.icon.is_none()
+    if member.favicon_path.is_some() {
+        return false;
+    }
+    if !member.is_scratch {
+        return member.icon.is_none();
+    }
+    member.icon.as_deref() == Some(SCRATCH_ICON_SUMMARY)
+}
+
+const SCRATCH_ICON_NAME: &str = "message-square-dashed";
+const SCRATCH_ICON_COLOR: &str = "gray";
+const SCRATCH_ICON_SUMMARY: &str = "message-square-dashed \u{b7} gray";
+
+/// `defaultProjectIcon`: clear the favicon, and restore the scratch mark on a scratch project.
+pub fn default_icon_fields(is_scratch: bool) -> Value {
+    json!({
+        "faviconPath": null,
+        "projectIcon": is_scratch.then(|| json!({
+            "kind": "lucide",
+            "name": SCRATCH_ICON_NAME,
+            "color": SCRATCH_ICON_COLOR,
+        })),
+    })
+}
+
+/// The icon kinds `ProjectIconPickerDialog` offers, in its toggle order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconMode {
+    Lucide,
+    Emoji,
+    Monogram,
+}
+
+/// The draft the picker holds. `letters` is the monogram field, before it is normalized.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconDraft {
+    pub mode: IconMode,
+    pub name: String,
+    pub color: usize,
+    pub letters: String,
+    pub emoji: String,
+    /// `deriveProjectIdentity`'s monogram, shown while the typed letters are not valid.
+    pub fallback_letters: String,
+}
+
+const DEFAULT_LUCIDE: &str = "folder-code";
+
+/// `POPULAR_PROJECT_ICONS`, in the dialog's order.
+pub const POPULAR_ICONS: [&str; 24] = [
+    "folder-code",
+    "code-2",
+    "terminal",
+    "globe-2",
+    "server",
+    "database",
+    "bot",
+    "sparkles",
+    "smartphone",
+    "monitor",
+    "cloud-cog",
+    "package",
+    "book-open",
+    "flask-conical",
+    "shield-check",
+    "rocket",
+    "gamepad-2",
+    "music",
+    "image",
+    "shopping-bag",
+    "git-branch",
+    "workflow",
+    "wrench",
+    "layers-3",
+];
+
+/// `PROJECT_EMOJIS`: the glyph and its accessible name.
+pub const PROJECT_EMOJIS: [(&str, &str); 30] = [
+    ("\u{1f4bb}", "Computer"),
+    ("\u{1f6e0}\u{fe0f}", "Tools"),
+    ("\u{1f680}", "Rocket"),
+    ("\u{1f916}", "Robot"),
+    ("\u{2728}", "Sparkles"),
+    ("\u{26a1}", "Lightning"),
+    ("\u{1f310}", "Web"),
+    ("\u{1f4f1}", "Mobile"),
+    ("\u{1f5a5}\u{fe0f}", "Desktop"),
+    ("\u{2328}\u{fe0f}", "Keyboard"),
+    ("\u{2699}\u{fe0f}", "Gear"),
+    ("\u{1f5c4}\u{fe0f}", "Database"),
+    ("\u{2601}\u{fe0f}", "Cloud"),
+    ("\u{1f4e6}", "Package"),
+    ("\u{1f4da}", "Books"),
+    ("\u{1f9ea}", "Test tube"),
+    ("\u{1f512}", "Lock"),
+    ("\u{1f3ae}", "Game"),
+    ("\u{1f3b5}", "Music"),
+    ("\u{1f3ac}", "Movie"),
+    ("\u{1f5bc}\u{fe0f}", "Picture"),
+    ("\u{1f6cd}\u{fe0f}", "Shopping"),
+    ("\u{1f525}", "Fire"),
+    ("\u{1f4a1}", "Idea"),
+    ("\u{1f9e9}", "Puzzle"),
+    ("\u{1f4ca}", "Chart"),
+    ("\u{1f9e0}", "Brain"),
+    ("\u{1f984}", "Unicorn"),
+    ("\u{1f419}", "Octopus"),
+    ("\u{1f331}", "Seedling"),
+];
+
+impl IconDraft {
+    /// A picker opened on `current`, else Icons with `folder-code` and the automatic identity.
+    pub fn opened(current: Option<&IconKind>, fallback_text: &str, fallback_color: usize) -> Self {
+        let fallback_letters = {
+            let text = monogram_text(fallback_text);
+            if monogram_ok(&text) {
+                text
+            } else {
+                "PR".to_owned()
+            }
+        };
+        let mut draft = Self {
+            mode: IconMode::Lucide,
+            name: DEFAULT_LUCIDE.to_owned(),
+            color: fallback_color % crate::projects::COLORS.len(),
+            letters: fallback_letters.clone(),
+            emoji: "\u{1f4bb}".to_owned(),
+            fallback_letters,
+        };
+        match current {
+            Some(IconKind::Lucide { name, color }) => {
+                draft.mode = IconMode::Lucide;
+                if lucide_name_ok(name) {
+                    draft.name = name.clone();
+                }
+                draft.color = *color % crate::projects::COLORS.len();
+            }
+            Some(IconKind::Monogram { text, color }) => {
+                draft.mode = IconMode::Monogram;
+                let text = monogram_text(text);
+                if monogram_ok(&text) {
+                    draft.letters = text;
+                }
+                draft.color = *color % crate::projects::COLORS.len();
+            }
+            Some(IconKind::Emoji(emoji)) => {
+                draft.mode = IconMode::Emoji;
+                if emoji_ok(emoji) {
+                    draft.emoji = emoji.clone();
+                }
+            }
+            Some(IconKind::Auto) | None => {}
+        }
+        draft
+    }
+
+    /// `{ faviconPath: null, projectIcon }` for the draft, when the active kind is valid.
+    pub fn fields(&self) -> Option<Value> {
+        let project_icon = match self.mode {
+            IconMode::Lucide => {
+                if !lucide_name_ok(&self.name) {
+                    return None;
+                }
+                json!({
+                    "kind": "lucide",
+                    "name": self.name,
+                    "color": color_name(self.color),
+                })
+            }
+            IconMode::Emoji => {
+                if !emoji_ok(&self.emoji) {
+                    return None;
+                }
+                json!({ "kind": "emoji", "emoji": self.emoji })
+            }
+            IconMode::Monogram => {
+                let text = monogram_text(&self.letters);
+                if !monogram_ok(&text) {
+                    return None;
+                }
+                json!({
+                    "kind": "monogram",
+                    "text": text,
+                    "color": color_name(self.color),
+                })
+            }
+        };
+        Some(json!({ "faviconPath": null, "projectIcon": project_icon }))
+    }
+}
+
+pub fn color_name(index: usize) -> &'static str {
+    crate::projects::COLORS[index % crate::projects::COLORS.len()].0
+}
+
+fn color_index(name: &str) -> Option<usize> {
+    crate::projects::COLORS
+        .iter()
+        .position(|(known, ..)| *known == name)
+}
+
+/// `ProjectLucideIconName`.
+pub fn lucide_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|glyph| glyph.is_ascii_lowercase() || glyph.is_ascii_digit())
+        })
+}
+
+/// `ProjectEmoji`: a trimmed value of at most 32 characters.
+pub fn emoji_ok(emoji: &str) -> bool {
+    let emoji = emoji.trim();
+    !emoji.is_empty() && emoji.chars().count() <= 32
+}
+
+/// The monogram field after the dialog's trim and uppercase.
+pub fn monogram_text(raw: &str) -> String {
+    raw.trim().to_uppercase()
+}
+
+/// `isValidProjectMonogram` for text that is already trimmed and uppercased.
+pub fn monogram_ok(text: &str) -> bool {
+    if text.is_empty() || text.chars().count() > 32 || !monogram_pattern().is_match(text) {
+        return false;
+    }
+    // Conjuncts can be one grapheme and several letters; the server rejects more than two
+    // graphemes. Counting base letters keeps ordinary one- and two-letter marks, and refuses
+    // a third letter before the request goes out.
+    let bases = text.chars().filter(|glyph| glyph.is_alphanumeric()).count();
+    (1..=2).contains(&bases)
+}
+
+fn monogram_pattern() -> &'static regex::Regex {
+    use std::sync::LazyLock;
+    static PATTERN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^[\p{L}\p{N}][\p{L}\p{N}\p{M}\u{200C}\u{200D}]*$")
+            .expect("monogram pattern")
+    });
+    &PATTERN
+}
+
+/// `firstEmoji` for a value whose first grapheme is the emoji. A later emoji is ignored.
+pub fn first_emoji(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    use std::sync::LazyLock;
+    static PATTERN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?:\p{Regional_Indicator}{2}|[#*0-9]\u{FE0F}?\u{20E3}|\p{Extended_Pictographic}(?:\u{FE0F}|\p{Emoji_Modifier})?(?:\u{200D}\p{Extended_Pictographic}(?:\u{FE0F}|\p{Emoji_Modifier})?)*)",
+        )
+        .expect("emoji pattern")
+    });
+    let found = PATTERN.find(trimmed)?;
+    if found.start() != 0 {
+        return None;
+    }
+    let emoji = found.as_str();
+    emoji_ok(emoji).then(|| emoji.to_owned())
+}
+
+/// The override a member summary describes, when this app can tell the kind apart.
+pub fn kind_from_summary(summary: &str) -> Option<IconKind> {
+    if let Some((left, color)) = summary.rsplit_once(" \u{b7} ") {
+        let color = color_index(color)?;
+        if lucide_name_ok(left) {
+            return Some(IconKind::Lucide {
+                name: left.to_owned(),
+                color,
+            });
+        }
+        let text = monogram_text(left);
+        return monogram_ok(&text).then(|| IconKind::Monogram { text, color });
+    }
+    emoji_ok(summary).then(|| IconKind::Emoji(summary.to_owned()))
+}
+
+/// `filterProjectIconNames`: the popular set, or the first 60 catalog names the query contains.
+pub fn matching_icons(query: &str, catalog: &[String]) -> Vec<String> {
+    let normalized = query
+        .trim()
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-");
+    if normalized.is_empty() {
+        return POPULAR_ICONS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+    }
+    catalog
+        .iter()
+        .filter(|name| name.contains(&normalized))
+        .take(60)
+        .cloned()
+        .collect()
+}
+
+/// Lucide names this build can draw, cached from the icon catalog.
+pub fn lucide_catalog() -> &'static [String] {
+    use gpui::AssetSource;
+    use std::sync::LazyLock;
+    static CATALOG: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let mut names = gpui_kit_assets::AllAssets
+            .list("icons/")
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|path| {
+                let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
+                lucide_name_ok(name).then(|| name.to_owned())
+            })
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    });
+    &CATALOG
 }
 
 /// `MAX_SCRIPT_ID_LENGTH`.
@@ -745,6 +1065,81 @@ mod tests {
         project.icon = Some("rocket \u{b7} sky".to_owned());
         assert_eq!(icon_description(&project), "rocket \u{b7} sky");
         assert!(!has_default_icon(&project));
+        let mut scratch = member("scratch");
+        scratch.is_scratch = true;
+        assert!(!has_default_icon(&scratch));
+        scratch.icon = Some("message-square-dashed \u{b7} gray".to_owned());
+        assert!(has_default_icon(&scratch));
+        assert!(default_icon_fields(false)["projectIcon"].is_null());
+        assert_eq!(
+            default_icon_fields(true)["projectIcon"],
+            json!({"kind": "lucide", "name": "message-square-dashed", "color": "gray"})
+        );
+    }
+
+    #[test]
+    fn an_icon_draft_saves_the_web_shape_and_refuses_a_long_monogram() {
+        let draft = IconDraft::opened(None, "atlas", 0);
+        assert_eq!(draft.mode, IconMode::Lucide);
+        assert_eq!(draft.name, "folder-code");
+        let lucide = IconDraft {
+            name: "rocket".to_owned(),
+            color: color_index_of("sky"),
+            ..draft.clone()
+        };
+        assert_eq!(
+            lucide.fields(),
+            Some(json!({
+                "faviconPath": null,
+                "projectIcon": { "kind": "lucide", "name": "rocket", "color": "sky" }
+            }))
+        );
+        let emoji = IconDraft {
+            mode: IconMode::Emoji,
+            emoji: "\u{1f680}".to_owned(),
+            ..draft.clone()
+        };
+        assert_eq!(
+            emoji.fields().unwrap()["projectIcon"],
+            json!({ "kind": "emoji", "emoji": "\u{1f680}" })
+        );
+        let mut monogram = IconDraft {
+            mode: IconMode::Monogram,
+            letters: " ab ".to_owned(),
+            color: color_index_of("rose"),
+            ..draft
+        };
+        assert_eq!(
+            monogram.fields().unwrap()["projectIcon"],
+            json!({ "kind": "monogram", "text": "AB", "color": "rose" })
+        );
+        monogram.letters = "ABC".to_owned();
+        assert!(monogram.fields().is_none());
+        assert_eq!(first_emoji(" \u{1f680} go"), Some("\u{1f680}".to_owned()));
+        assert_eq!(first_emoji("go \u{1f680}"), None);
+        assert_eq!(
+            kind_from_summary("rocket \u{b7} sky"),
+            Some(crate::projects::IconKind::Lucide {
+                name: "rocket".to_owned(),
+                color: color_index_of("sky"),
+            })
+        );
+        assert_eq!(
+            matching_icons(
+                "folder code",
+                &["folder-code".to_owned(), "rocket".to_owned()]
+            ),
+            vec!["folder-code".to_owned()]
+        );
+        assert_eq!(matching_icons("", &[])[0], "folder-code");
+        assert!(lucide_catalog().iter().any(|name| name == "terminal"));
+    }
+
+    fn color_index_of(name: &str) -> usize {
+        crate::projects::COLORS
+            .iter()
+            .position(|(known, ..)| *known == name)
+            .unwrap()
     }
 
     #[test]

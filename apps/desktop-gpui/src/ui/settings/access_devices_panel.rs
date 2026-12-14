@@ -45,6 +45,9 @@ pub(super) struct ConfigFacts {
     pub environment_icon: bool,
     pub detected_machine: Option<MachineKind>,
     pub preview_tunnel: Option<bool>,
+    /// `server.getConfig.directEndpoints`, from the selected environment's own config reply.
+    pub direct_endpoints: Vec<settings_access::ServerDirectEndpoint>,
+    pub discovery_failed: bool,
 }
 
 /// The `Require approval for new devices` row.
@@ -105,6 +108,8 @@ pub(super) struct AccessDevicesPanel {
     environment_icon: bool,
     detected_machine: Option<MachineKind>,
     preview_tunnel: Option<bool>,
+    direct_endpoints: Vec<settings_access::ServerDirectEndpoint>,
+    discovery_failed: bool,
     requests: Vec<PairingLink>,
     devices: Vec<ConnectDevice>,
     pending: HashMap<u64, PendingMutation>,
@@ -137,6 +142,8 @@ impl AccessDevicesPanel {
             environment_icon: false,
             detected_machine: None,
             preview_tunnel: None,
+            direct_endpoints: Vec::new(),
+            discovery_failed: false,
             requests: Vec::new(),
             devices: Vec::new(),
             pending: HashMap::new(),
@@ -174,6 +181,8 @@ impl AccessDevicesPanel {
         self.environment_icon = false;
         self.detected_machine = None;
         self.preview_tunnel = None;
+        self.direct_endpoints.clear();
+        self.discovery_failed = false;
         self.requests.clear();
         self.devices.clear();
         self.pending.clear();
@@ -220,6 +229,8 @@ impl AccessDevicesPanel {
             self.environment_icon = false;
             self.detected_machine = None;
             self.preview_tunnel = None;
+            self.direct_endpoints.clear();
+            self.discovery_failed = false;
         }
         if !self.can_read {
             self.supported = false;
@@ -315,8 +326,10 @@ impl AccessDevicesPanel {
                 environment,
                 generation: self.generation,
             });
+            self.discovery_failed = false;
         } else {
             self.config_loaded = true;
+            self.discovery_failed = true;
         }
     }
 
@@ -328,6 +341,8 @@ impl AccessDevicesPanel {
             environment_icon: self.environment_icon,
             detected_machine: self.detected_machine,
             preview_tunnel: self.preview_tunnel,
+            direct_endpoints: self.direct_endpoints.clone(),
+            discovery_failed: self.discovery_failed,
         }
     }
 
@@ -453,6 +468,7 @@ impl AccessDevicesPanel {
                 return;
             }
             self.config_loaded = true;
+            self.discovery_failed = false;
             if let CallEvent::Done(config) = &event {
                 self.details_loaded = true;
                 if !self.approval_from_catalog {
@@ -486,6 +502,18 @@ impl AccessDevicesPanel {
                             .and_then(Value::as_bool)
                             .unwrap_or(true)
                     });
+                self.direct_endpoints = config
+                    .get("directEndpoints")
+                    .and_then(Value::as_array)
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            } else {
+                self.discovery_failed = true;
             }
             cx.notify();
             return;

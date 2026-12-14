@@ -2,9 +2,10 @@
 //! Settings > Environments can show it. `environments::follow` writes it; the panel reads
 //! `snapshot()` and wakes on `subscribe()`.
 
-use crate::connection_diagnosis::{Failure, Via};
+use crate::connection_diagnosis::{Failure, Reason, Via};
 use crate::permissions::PermissionState;
 use crate::projects::MachineKind;
+use std::collections::BTreeSet;
 use std::sync::{Mutex, OnceLock};
 use tokio::sync::watch;
 
@@ -26,6 +27,8 @@ pub struct EnvState {
     pub label: String,
     /// The http base this app reaches it at (`displayUrl`).
     pub url: String,
+    /// The saved direct pairing's address, independent of the route that is live.
+    pub direct_url: Option<String>,
     /// The resolved icon: the server's `environmentIcon` setting, else the detected machine.
     pub machine: MachineKind,
     /// `platform.machine` from the environment descriptor, when it reports one.
@@ -36,6 +39,8 @@ pub struct EnvState {
     pub environment_icon: bool,
     pub phase: Phase,
     pub failure: Option<Failure>,
+    /// Routes in this environment whose host refused this device's sign-in.
+    pub refused_route_ids: BTreeSet<String>,
     pub attempt: u32,
     pub retry_at_ms: Option<u64>,
     /// The route the live connection uses.
@@ -59,12 +64,14 @@ impl EnvState {
             id,
             label,
             url: String::new(),
+            direct_url: None,
             machine: MachineKind::Server,
             detected_machine: None,
             environment_name: false,
             environment_icon: false,
             phase: Phase::Connecting,
             failure: None,
+            refused_route_ids: BTreeSet::new(),
             attempt: 0,
             retry_at_ms: None,
             via: None,
@@ -74,6 +81,16 @@ impl EnvState {
             server_version: None,
             permission: PermissionState::Unknown,
             permission_generation: 0,
+        }
+    }
+
+    pub fn note_route_connected(&mut self, route: &str) {
+        self.refused_route_ids.remove(route);
+    }
+
+    pub fn note_route_failure(&mut self, route: &str, failure: &Failure) {
+        if failure.reason == Reason::Authentication {
+            self.refused_route_ids.insert(route.to_owned());
         }
     }
 }
@@ -166,6 +183,23 @@ mod tests {
         assert_eq!(pending_phase(2, &None), Phase::Reconnecting);
         let failure = Some(Failure::new(Reason::Network, "x"));
         assert_eq!(pending_phase(1, &failure), Phase::Reconnecting);
+    }
+
+    #[test]
+    fn only_authentication_failures_refuse_their_own_route() {
+        let mut state = EnvState::new("e".into(), "Mini".into());
+        state.note_route_failure(
+            "direct",
+            &Failure::new(Reason::Authentication, "the saved pairing was rejected"),
+        );
+        assert!(state.refused_route_ids.contains("direct"));
+        assert!(!state.refused_route_ids.contains("relay"));
+
+        state.note_route_failure("relay", &Failure::new(Reason::Network, "offline"));
+        assert!(!state.refused_route_ids.contains("relay"));
+
+        state.note_route_connected("direct");
+        assert!(state.refused_route_ids.is_empty());
     }
 
     #[test]

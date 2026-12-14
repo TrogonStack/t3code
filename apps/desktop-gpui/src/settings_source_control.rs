@@ -680,6 +680,30 @@ impl SourceControlConfig {
         selection_of(selection)
     }
 
+    /// The models the task rows select, so a text generator's picker keeps them while its model
+    /// list loads. Project overrides apply where the task's setting is project-scoped.
+    pub fn text_task_selections(
+        &self,
+        members: &[String],
+        in_project: bool,
+    ) -> Vec<(String, String)> {
+        [
+            Field::TextModel,
+            Field::WriterModel,
+            Field::SpeechCleanupModel,
+        ]
+        .into_iter()
+        .filter_map(|field| {
+            let value = self.effective(field, members, in_project);
+            let selection = selection_of(&value)?;
+            Some((
+                selection.get("instanceId")?.as_str()?.to_owned(),
+                selection.get("model")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+    }
+
     /// A project's entry after `changes`, built the way `planScopedSettingsPatch` builds it: the
     /// style object is completed from the effective value because an entry replaces the whole
     /// setting. A reset removes the key, so its fields inherit again.

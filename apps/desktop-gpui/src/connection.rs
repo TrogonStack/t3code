@@ -29,10 +29,11 @@ use crate::rpc::{
     ToolsAgentMcpServers, VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus, VcsSwitchRef,
 };
 use crate::rpc::{
-    FilesystemBrowse, ProjectCloneStart, ProjectsListIgnoredFiles, ProjectsMutateJson,
-    ProjectsReadFile, ProjectsWriteFile, ServerRemoveKeybinding, ServerUpsertKeybinding,
-    SubscribeProjectClones, SubscribeServerConfig, WorkspaceApproveLayoutCommands,
-    WorkspaceLayoutCommands, WorkspaceListFolders, WorkspaceScanFolders,
+    FilesystemBrowse, FilesystemGetMetadata, ProjectCloneStart, ProjectsListIgnoredFiles,
+    ProjectsMutateJson, ProjectsReadFile, ProjectsSearchEntries, ProjectsWriteFile,
+    ServerRemoveKeybinding, ServerUpsertKeybinding, SubscribeProjectClones, SubscribeServerConfig,
+    WorkspaceApproveLayoutCommands, WorkspaceLayoutCommands, WorkspaceListFolders,
+    WorkspaceScanFolders,
 };
 use crate::rpc::{
     PullRequestsActivity, PullRequestsChangeBreakdown, PullRequestsChecks, PullRequestsComment,
@@ -295,6 +296,10 @@ pub enum Call {
     SandboxesCreate,
     ListIgnoredFiles,
     ReadFile,
+    /// `projects.searchEntries`: the web file picker's image search, on the owning environment.
+    SearchEntries,
+    /// `filesystem.getMetadata`: size and type of one chosen image, on the owning environment.
+    GetMetadata,
     WriteFile,
     StartProjectClone,
     /// A stream of the clone list that never ends by itself.
@@ -428,6 +433,8 @@ impl Call {
             Self::SandboxesCreate => "create an E2B sandbox",
             Self::ListIgnoredFiles => "list the ignored files",
             Self::ReadFile => "read the file",
+            Self::SearchEntries => "search project files",
+            Self::GetMetadata => "read the file",
             Self::WriteFile => "write the file",
             Self::StartProjectClone => "start the clone",
             Self::WatchProjectClones => "watch the clones",
@@ -586,6 +593,8 @@ impl Call {
             Self::SandboxesCreate => session.request::<SandboxesCreate>(payload),
             Self::ListIgnoredFiles => session.request::<ProjectsListIgnoredFiles>(payload),
             Self::ReadFile => session.request::<ProjectsReadFile>(payload),
+            Self::SearchEntries => session.request::<ProjectsSearchEntries>(payload),
+            Self::GetMetadata => session.request::<FilesystemGetMetadata>(payload),
             Self::WriteFile => session.request::<ProjectsWriteFile>(payload),
             Self::StartProjectClone => session.request::<ProjectCloneStart>(payload),
             Self::WatchProjectClones => session.request::<SubscribeProjectClones>(payload),

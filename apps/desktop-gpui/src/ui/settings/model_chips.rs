@@ -185,6 +185,8 @@ pub(super) trait ChipHost: Render + Sized + 'static {
     fn chip_text_targets(&self, _ctx: &ChipCtx) -> Vec<PickerInstance> {
         self.chips().text.clone()
     }
+    /// Gives a panel a chance to load the environment's picker data before it opens.
+    fn chip_prepare(&mut self, _slot: Slot, _ctx: &ChipCtx, _cx: &mut Context<Self>) {}
     /// A selection resolved the way the row's web helper resolves it, when a panel needs that.
     fn chip_choice(&self, _slot: Slot, _ctx: &ChipCtx) -> Option<Choice> {
         None
@@ -262,16 +264,28 @@ pub(super) trait ChipHost: Render + Sized + 'static {
         let picked = self.chip_selection(slot, ctx);
         let project = ctx.project();
         let catalog = self.chip_catalog(ctx);
-        if slot == Slot::Text {
+        let writer_generator = slot == Slot::Writer
+            && picked.as_ref().is_some_and(|picked| {
+                instances
+                    .iter()
+                    .find(|instance| instance.instance_id == picked.instance_id)
+                    .is_some_and(|instance| instance.text_only)
+                    || !catalog.is_some_and(|catalog| catalog.has_provider(&picked.instance_id))
+            });
+        if slot == Slot::Text || writer_generator {
             let picked = picked?;
             let found = instances
                 .iter()
                 .find(|instance| instance.instance_id == picked.instance_id);
-            let (traits, options) = catalog
-                .and_then(|catalog| catalog.trigger_for(None, Some(&picked)))
-                .filter(|trigger| trigger.instance_id == picked.instance_id)
-                .map(|trigger| (trigger.controls.traits, trigger.options))
-                .unwrap_or_default();
+            let (traits, options) = if slot == Slot::Writer {
+                (Default::default(), Vec::new())
+            } else {
+                catalog
+                    .and_then(|catalog| catalog.trigger_for(None, Some(&picked)))
+                    .filter(|trigger| trigger.instance_id == picked.instance_id)
+                    .map(|trigger| (trigger.controls.traits, trigger.options))
+                    .unwrap_or_default()
+            };
             return Some(Active {
                 mark: found.map_or_else(
                     || Mark {
@@ -340,6 +354,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
     /// Opens on the active model's rail entry, or on Favorites (`initialModelPickerProvider`).
     fn open_chip(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
         let ctx = self.chip_ctx(cx);
+        self.chip_prepare(slot, &ctx, cx);
         let instances = self.chip_instances(slot, &ctx, cx);
         let (instance, model) = self
             .chip_active(slot, &ctx, &instances)
