@@ -58,6 +58,7 @@ enum Pick {
     Prompt,
     Acceleration,
     UnloadTimeout,
+    SpeechSort,
     LinkTarget,
     SearchEngine,
     Viewport,
@@ -67,7 +68,7 @@ enum Pick {
 }
 
 impl Pick {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 19] = [
         Self::Permissions,
         Self::Workspace,
         Self::Streaming,
@@ -80,6 +81,7 @@ impl Pick {
         Self::Prompt,
         Self::Acceleration,
         Self::UnloadTimeout,
+        Self::SpeechSort,
         Self::LinkTarget,
         Self::SearchEngine,
         Self::Viewport,
@@ -145,6 +147,10 @@ impl Pick {
             Self::UnloadTimeout => (
                 "settings-speech-unload-timeout",
                 "settings-speech-unload-timeout-select",
+            ),
+            Self::SpeechSort => (
+                "settings-speech-model-sort",
+                "settings-speech-model-sort-select",
             ),
             Self::LinkTarget => (
                 "settings-browser-link-target",
@@ -451,6 +457,16 @@ pub struct ScopedPanel {
     voice_active: bool,
     voice_memory_poll: Option<gpui::Task<()>>,
     voice_memory_unavailable: bool,
+    voice_search: Entity<InputState>,
+    voice_link_path: Entity<InputState>,
+    voice_sort: crate::settings_voice::ModelSort,
+    voice_downloaded_only: bool,
+    voice_languages: Vec<String>,
+    voice_languages_open: bool,
+    voice_search_clear: bool,
+    voice_link_clear: bool,
+    voice_progress_generation: u64,
+    voice_progress_wait: bool,
     editors: [Editor; 2],
     instructions: Entity<TextareaState>,
     correction: Entity<InputState>,
@@ -623,6 +639,33 @@ impl ScopedPanel {
             },
         ));
         let correction = cx.new(|cx| InputState::new(window, cx).placeholder("sorry"));
+        let voice_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
+        let voice_link_path = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Already downloaded elsewhere? Paste the model file or folder path")
+        });
+        if page == Page::Voice {
+            subscriptions.push(cx.subscribe_in(
+                &voice_search,
+                window,
+                |_, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                },
+            ));
+            subscriptions.push(cx.subscribe_in(
+                &voice_link_path,
+                window,
+                |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.submit_voice_link(cx);
+                    } else if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                },
+            ));
+        }
         subscriptions.push(cx.subscribe_in(
             &correction,
             window,
@@ -661,6 +704,16 @@ impl ScopedPanel {
             voice_active: false,
             voice_memory_poll: None,
             voice_memory_unavailable: false,
+            voice_search,
+            voice_link_path,
+            voice_sort: crate::settings_voice::ModelSort::Recommended,
+            voice_downloaded_only: false,
+            voice_languages: Vec::new(),
+            voice_languages_open: false,
+            voice_search_clear: false,
+            voice_link_clear: false,
+            voice_progress_generation: 0,
+            voice_progress_wait: false,
             editors,
             instructions,
             correction,
@@ -1476,7 +1529,8 @@ impl ScopedPanel {
             | Pick::Destination
             | Pick::Prompt
             | Pick::Acceleration
-            | Pick::UnloadTimeout => self.pick_voice(pick, index, window, cx),
+            | Pick::UnloadTimeout
+            | Pick::SpeechSort => self.pick_voice(pick, index, window, cx),
             _ if pick.is_browser() => self.pick_browser(pick, index, &ctx, cx),
             Pick::KeepWhen => {
                 if let Some(value) = pick.value(index) {

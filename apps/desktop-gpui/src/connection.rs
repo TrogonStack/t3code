@@ -324,6 +324,10 @@ pub enum Call {
     VoiceEffect,
     /// `POST /api/connect/preferences` on this environment's own HTTP route.
     CloudLinkPreferences,
+    /// Clerk and relay link or relink. The payload's `managedTunnelsEnabled` is the
+    /// environment's current tunnel intent, which a publish change must not replace.
+    CloudEnvironmentLink,
+    CloudEnvironmentUnlink,
     PullRequestsList,
     PullRequestsListStats,
     PullRequestsFilterOptions,
@@ -463,6 +467,8 @@ impl Call {
             Self::CloudLinkState => "load T3 Connect link state",
             Self::VoiceEffect => "update transcription models",
             Self::CloudLinkPreferences => "update T3 Connect preferences",
+            Self::CloudEnvironmentLink => "link the environment to T3 Connect",
+            Self::CloudEnvironmentUnlink => "unlink the environment from T3 Connect",
             Self::PullRequestsList => "list the pull requests",
             Self::PullRequestsListStats => "count the pull requests",
             Self::PullRequestsFilterOptions => "load the list filters",
@@ -640,6 +646,9 @@ impl Call {
             Self::VoiceEffect => Err("transcription models are an HTTP request".to_owned()),
             Self::CloudLinkPreferences => {
                 Err("the cloud link preferences are an HTTP request".to_owned())
+            }
+            Self::CloudEnvironmentLink | Self::CloudEnvironmentUnlink => {
+                Err("environment linking is an HTTP and relay request".to_owned())
             }
             Self::PullRequestsList => session.request::<PullRequestsList>(payload),
             Self::PullRequestsListStats => session.request::<PullRequestsListStats>(payload),
@@ -1059,6 +1068,43 @@ impl EnvironmentHttp {
             publish(&status, Status::Call { token, event });
         });
     }
+
+    /// Clerk challenge, environment proof, relay link, then relay config on this environment.
+    fn start_cloud_environment_link(
+        &self,
+        token: u64,
+        managed_tunnels: bool,
+        environment_id: String,
+        status: &StatusSender,
+    ) {
+        let http = self.clone();
+        let status = status.clone();
+        tokio::spawn(async move {
+            let event =
+                match link_environment_for_publish(&http, managed_tunnels, &environment_id).await {
+                    Ok(()) => CallEvent::Done(serde_json::json!({ "ok": true })),
+                    Err(message) => CallEvent::Failed(message),
+                };
+            publish(&status, Status::Call { token, event });
+        });
+    }
+
+    fn start_cloud_environment_unlink(
+        &self,
+        token: u64,
+        environment_id: String,
+        status: &StatusSender,
+    ) {
+        let http = self.clone();
+        let status = status.clone();
+        tokio::spawn(async move {
+            let event = match unlink_environment_for_publish(&http, &environment_id).await {
+                Ok(()) => CallEvent::Done(serde_json::json!({ "ok": true })),
+                Err(message) => CallEvent::Failed(message),
+            };
+            publish(&status, Status::Call { token, event });
+        });
+    }
 }
 
 enum ConnectError {
@@ -1170,6 +1216,191 @@ async fn fetch_cloud_link_state(http: &EnvironmentHttp) -> Result<serde_json::Va
         Ok(Ok(value)) => Ok(value),
         _ => Err("Could not read environment cloud link state.".to_owned()),
     }
+}
+
+const CLOUD_LINK_TIMEOUT: Duration = Duration::from_secs(60);
+
+struct LinkTarget {
+    http_base_url: String,
+    ws_base_url: String,
+    origin_port: u16,
+    provider_kind: &'static str,
+}
+
+/// The endpoint the environment signs. The origin is this server's loopback port, and
+/// `managed_tunnels` is the tunnel intent already in effect, not a change this publish makes.
+fn link_target(http_base: &str, managed_tunnels: bool) -> Result<LinkTarget, String> {
+    let http_base_url = http_base.trim_end_matches('/').to_owned();
+    let url = reqwest::Url::parse(&http_base_url)
+        .map_err(|_| "The environment address could not be used to link T3 Connect.".to_owned())?;
+    let ws_base_url = http_base_url
+        .strip_prefix("http")
+        .map(|rest| format!("ws{rest}"))
+        .filter(|ws| ws.starts_with("ws://") || ws.starts_with("wss://"))
+        .ok_or_else(|| {
+            "The environment address could not be used to link T3 Connect.".to_owned()
+        })?;
+    let origin_port = url
+        .port()
+        .unwrap_or(if url.scheme() == "https" { 443 } else { 80 });
+    Ok(LinkTarget {
+        http_base_url,
+        ws_base_url,
+        origin_port,
+        provider_kind: if managed_tunnels {
+            "cloudflare_tunnel"
+        } else {
+            "manual"
+        },
+    })
+}
+
+fn relay_link_error(error: crate::relay::RelayError) -> String {
+    match error {
+        crate::relay::RelayError::Rejected(_) => {
+            "the T3 Connect session ended; sign in again".to_owned()
+        }
+        crate::relay::RelayError::Failed(message) => message,
+    }
+}
+
+async fn post_environment_json(
+    http: &EnvironmentHttp,
+    path: &str,
+    body: Option<&serde_json::Value>,
+    fallback: &str,
+) -> Result<serde_json::Value, String> {
+    let request = async {
+        let response = http
+            .auth
+            .post_json(&http.client, &http.base, path, body)
+            .await
+            .map_err(|_| fallback.to_owned())?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("{fallback} (HTTP {status})"));
+        }
+        response
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|_| fallback.to_owned())
+    };
+    match tokio::time::timeout(CLOUD_LINK_TIMEOUT, request).await {
+        Ok(result) => result,
+        Err(_) => Err(format!("{fallback} The request timed out.")),
+    }
+}
+
+async fn link_environment_for_publish(
+    http: &EnvironmentHttp,
+    managed_tunnels: bool,
+    environment_id: &str,
+) -> Result<(), String> {
+    let clerk =
+        match tokio::time::timeout(CLOUD_LINK_TIMEOUT, crate::cloud::service().relay_jwt()).await {
+            Ok(Ok(Some(token))) => token,
+            Ok(Ok(None)) => {
+                return Err("Sign in to T3 Connect before enabling this.".to_owned());
+            }
+            Ok(Err(_)) => return Err("Could not sign in to T3 Connect.".to_owned()),
+            Err(_) => return Err("The T3 Connect link request timed out.".to_owned()),
+        };
+    let relay =
+        crate::relay::RelayClient::new(crate::relay::DEFAULT_RELAY_URL, crate::cloud::device_key());
+    link_environment_with_relay(http, &relay, &clerk, environment_id, managed_tunnels).await
+}
+
+async fn unlink_environment_for_publish(
+    http: &EnvironmentHttp,
+    environment_id: &str,
+) -> Result<(), String> {
+    post_environment_json(
+        http,
+        "/api/connect/unlink",
+        None,
+        "Could not disconnect the environment from T3 Connect.",
+    )
+    .await?;
+    if let Ok(Ok(Some(clerk_token))) =
+        tokio::time::timeout(CLOUD_LINK_TIMEOUT, crate::cloud::service().relay_jwt()).await
+    {
+        let relay = crate::relay::RelayClient::new(
+            crate::relay::DEFAULT_RELAY_URL,
+            crate::cloud::device_key(),
+        );
+        relay
+            .unlink_environment(&clerk_token, environment_id)
+            .await
+            .map_err(|_| {
+                "Disconnected here, but T3 Connect did not confirm removal. Check your account."
+                    .to_owned()
+            })?;
+    }
+    Ok(())
+}
+
+async fn link_environment_with_relay(
+    http: &EnvironmentHttp,
+    relay: &crate::relay::RelayClient,
+    clerk_token: &str,
+    environment_id: &str,
+    managed_tunnels: bool,
+) -> Result<(), String> {
+    let target = link_target(&http.base, managed_tunnels)?;
+    let challenge = relay
+        .create_environment_link_challenge(clerk_token, managed_tunnels)
+        .await
+        .map_err(relay_link_error)?;
+    let proof_body = serde_json::json!({
+        "challenge": challenge,
+        "relayIssuer": relay.relay_url(),
+        "endpoint": {
+            "httpBaseUrl": target.http_base_url,
+            "wsBaseUrl": target.ws_base_url,
+            "providerKind": target.provider_kind,
+        },
+        "origin": {
+            "localHttpHost": "127.0.0.1",
+            "localHttpPort": target.origin_port,
+        },
+    });
+    let proof = post_environment_json(
+        http,
+        "/api/connect/link-proof",
+        Some(&proof_body),
+        "Could not obtain environment link proof.",
+    )
+    .await?;
+    let proof = proof
+        .as_str()
+        .filter(|proof| !proof.is_empty())
+        .ok_or_else(|| "Could not obtain environment link proof.".to_owned())?;
+    let link = relay
+        .link_environment(clerk_token, proof, managed_tunnels)
+        .await
+        .map_err(relay_link_error)?;
+    if link.environment_id != environment_id {
+        return Err("Relay returned credentials for a different environment.".to_owned());
+    }
+    if link.provider_kind != target.provider_kind {
+        return Err("Relay returned credentials for a different endpoint provider.".to_owned());
+    }
+    let config = serde_json::json!({
+        "relayUrl": relay.relay_url(),
+        "relayIssuer": link.relay_issuer,
+        "cloudUserId": link.cloud_user_id,
+        "environmentCredential": link.environment_credential,
+        "cloudMintPublicKey": link.cloud_mint_public_key,
+        "endpointRuntime": link.endpoint_runtime,
+    });
+    post_environment_json(
+        http,
+        "/api/connect/relay-config",
+        Some(&config),
+        "Could not configure environment relay access.",
+    )
+    .await?;
+    Ok(())
 }
 
 /// `environment.pullRequests.diff`: the large patch rides the authenticated HTTP API instead
@@ -1392,6 +1623,71 @@ async fn serve(
                     continue;
                 }
                 let call = match &action {
+                    Action::Call {
+                        token,
+                        call: Call::CloudEnvironmentUnlink,
+                        ..
+                    } => {
+                        let token = *token;
+                        match &environment_http {
+                            Some(http) => http.start_cloud_environment_unlink(
+                                token,
+                                environment.id.clone(),
+                                status,
+                            ),
+                            None => publish(
+                                status,
+                                Status::Call {
+                                    token,
+                                    event: CallEvent::Failed(
+                                        "The environment is not connected.".to_owned(),
+                                    ),
+                                },
+                            ),
+                        }
+                        continue;
+                    }
+                    Action::Call {
+                        token,
+                        call: Call::CloudEnvironmentLink,
+                        payload,
+                    } => {
+                        let token = *token;
+                        let Some(managed) = payload
+                            .get("managedTunnelsEnabled")
+                            .and_then(serde_json::Value::as_bool)
+                        else {
+                            publish(
+                                &status,
+                                Status::Call {
+                                    token,
+                                    event: CallEvent::Failed(
+                                        "The T3 Connect link request could not be sent.".to_owned(),
+                                    ),
+                                },
+                            );
+                            continue;
+                        };
+                        let environment_id = environment.id.clone();
+                        match environment_http.clone() {
+                            Some(http) => http.start_cloud_environment_link(
+                                token,
+                                managed,
+                                environment_id,
+                                status,
+                            ),
+                            None => publish(
+                                &status,
+                                Status::Call {
+                                    token,
+                                    event: CallEvent::Failed(
+                                        "The environment is not connected.".to_owned(),
+                                    ),
+                                },
+                            ),
+                        }
+                        continue;
+                    }
                     Action::Call {
                         token,
                         call: Call::CloudLinkPreferences,
@@ -2425,6 +2721,163 @@ mod tests {
         server.await.expect("server");
         assert!(error.contains("orchestration:read"));
         assert!(error.contains("403"));
+    }
+
+    #[test]
+    fn link_target_keeps_the_managed_tunnel_intent() {
+        let publish = link_target("http://127.0.0.1:3773/", false).expect("publish target");
+        assert_eq!(publish.provider_kind, "manual");
+        assert_eq!(publish.http_base_url, "http://127.0.0.1:3773");
+        assert_eq!(publish.ws_base_url, "ws://127.0.0.1:3773");
+        assert_eq!(publish.origin_port, 3773);
+        let managed = link_target("https://[::1]/", true).expect("managed target");
+        assert_eq!(managed.provider_kind, "cloudflare_tunnel");
+        assert_eq!(managed.ws_base_url, "wss://[::1]");
+        assert_eq!(managed.origin_port, 443);
+    }
+
+    fn http_json(raw: &str) -> serde_json::Value {
+        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap_or(""))
+            .unwrap_or(serde_json::Value::Null)
+    }
+
+    async fn exercise_publish_link(
+        managed: bool,
+        response_environment: &str,
+        response_kind: &str,
+    ) -> (Result<(), String>, Vec<String>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener");
+        let address = listener.local_addr().expect("address");
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let store = recorded.clone();
+        let response_environment = response_environment.to_owned();
+        let response_kind = response_kind.to_owned();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let request = read_http_request(&mut socket).await;
+                if let Ok(mut recorded) = store.lock() {
+                    recorded.push(request.clone());
+                }
+                let start = request.lines().next().unwrap_or("");
+                let body = if start.contains("environment-link-challenges") {
+                    json!({"challenge": "challenge-marker", "expiresAt": "2099-01-01T00:00:00Z"})
+                        .to_string()
+                } else if start.contains("/api/connect/link-proof") {
+                    json!("proof-marker").to_string()
+                } else if start.contains("/v1/client/environment-links") {
+                    json!({
+                        "ok": true,
+                        "cloudUserId": "user-1",
+                        "environmentId": response_environment,
+                        "endpoint": {
+                            "httpBaseUrl": "http://127.0.0.1",
+                            "wsBaseUrl": "ws://127.0.0.1",
+                            "providerKind": response_kind,
+                        },
+                        "endpointRuntime": null,
+                        "relayIssuer": "https://relay.example",
+                        "environmentCredential": "cred-marker",
+                        "cloudMintPublicKey": "mint-key",
+                    })
+                    .to_string()
+                } else if start.contains("/api/connect/relay-config") {
+                    json!({"ok": true}).to_string()
+                } else {
+                    json!({"message": "unexpected"}).to_string()
+                };
+                let status = if body.contains("unexpected") {
+                    404
+                } else {
+                    200
+                };
+                write_http_response(&mut socket, status, &body).await;
+            }
+        });
+        let base = format!("http://{address}");
+        let http = EnvironmentHttp {
+            client: auth::http_client(),
+            base: base.clone(),
+            auth: ConnectionAuth::Bearer("env-token".to_owned()),
+        };
+        let relay = crate::relay::RelayClient::new(
+            &base,
+            Arc::new(crate::dpop::DpopKey::generate().expect("device key")),
+        );
+        let result =
+            link_environment_with_relay(&http, &relay, "clerk-marker", "env-1", managed).await;
+        server.abort();
+        let recorded = recorded.lock().expect("recorded").clone();
+        (result, recorded)
+    }
+
+    #[tokio::test]
+    async fn publish_link_keeps_tunnel_intent_and_withholds_a_mismatched_credential() {
+        let (linked, requests) = exercise_publish_link(false, "env-1", "manual").await;
+        linked.expect("publish-only link");
+        assert_eq!(requests.len(), 4);
+        assert_eq!(http_json(&requests[0])["managedTunnelsEnabled"], false);
+        assert_eq!(
+            http_json(&requests[1])["endpoint"]["providerKind"],
+            "manual"
+        );
+        assert_eq!(
+            http_json(&requests[1])["origin"]["localHttpHost"],
+            "127.0.0.1"
+        );
+        assert_eq!(http_json(&requests[2])["proof"], "proof-marker");
+        assert_eq!(http_json(&requests[2])["managedTunnelsEnabled"], false);
+        assert_eq!(
+            http_json(&requests[3])["environmentCredential"],
+            "cred-marker"
+        );
+        assert_eq!(
+            http_json(&requests[3])["relayIssuer"],
+            "https://relay.example"
+        );
+        assert!(
+            requests
+                .iter()
+                .filter(|request| request.starts_with("POST /api/connect/"))
+                .all(|request| !request.to_ascii_lowercase().contains("clerk-marker"))
+        );
+
+        let (managed, requests) = exercise_publish_link(true, "env-1", "cloudflare_tunnel").await;
+        managed.expect("managed relink");
+        assert_eq!(http_json(&requests[0])["managedTunnelsEnabled"], true);
+        assert_eq!(
+            http_json(&requests[1])["endpoint"]["providerKind"],
+            "cloudflare_tunnel"
+        );
+
+        let (mismatched, requests) = exercise_publish_link(false, "other-env", "manual").await;
+        let error = mismatched.expect_err("different environment");
+        assert_eq!(
+            error,
+            "Relay returned credentials for a different environment."
+        );
+        assert!(!error.contains("cred-marker"));
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.contains("/api/connect/relay-config"))
+        );
+
+        let (provider, requests) = exercise_publish_link(false, "env-1", "cloudflare_tunnel").await;
+        let error = provider.expect_err("different provider");
+        assert_eq!(
+            error,
+            "Relay returned credentials for a different endpoint provider."
+        );
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.contains("/api/connect/relay-config"))
+        );
     }
 
     #[tokio::test]

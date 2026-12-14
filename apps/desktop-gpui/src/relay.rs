@@ -7,6 +7,7 @@
 //! seconds before they expire; a token the relay rejects is dropped and fetched once more.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -332,6 +333,169 @@ impl RelayClient {
             .await
             .map_err(|error| RelayError::Failed(format!("relay connect unreadable: {error}")))
     }
+
+    /// `POST /v1/client/environment-link-challenges` with the Clerk session as a bearer.
+    pub async fn create_environment_link_challenge(
+        &self,
+        clerk_token: &str,
+        managed_tunnels_enabled: bool,
+    ) -> Result<String, RelayError> {
+        let value = self
+            .post_bearer_json(
+                "/v1/client/environment-link-challenges",
+                clerk_token,
+                &environment_link_flags(managed_tunnels_enabled),
+            )
+            .await?;
+        value
+            .get("challenge")
+            .and_then(serde_json::Value::as_str)
+            .filter(|challenge| !challenge.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| RelayError::Failed("relay challenge response unreadable".to_owned()))
+    }
+
+    /// `POST /v1/client/environment-links`. The credential stays in the return value.
+    pub async fn link_environment(
+        &self,
+        clerk_token: &str,
+        proof: &str,
+        managed_tunnels_enabled: bool,
+    ) -> Result<EnvironmentLink, RelayError> {
+        let mut body = environment_link_flags(managed_tunnels_enabled);
+        body["proof"] = serde_json::Value::String(proof.to_owned());
+        let value = self
+            .post_bearer_json("/v1/client/environment-links", clerk_token, &body)
+            .await?;
+        EnvironmentLink::from_value(&value)
+    }
+
+    pub fn relay_url(&self) -> &str {
+        &self.relay_url
+    }
+
+    pub async fn unlink_environment(
+        &self,
+        clerk_token: &str,
+        environment_id: &str,
+    ) -> Result<(), RelayError> {
+        let invalid = || RelayError::Failed("The relay address is invalid.".to_owned());
+        let mut url = reqwest::Url::parse(&self.url("/v1/client/environment-links"))
+            .map_err(|_| invalid())?;
+        url.path_segments_mut()
+            .map_err(|_| invalid())?
+            .push(environment_id);
+        let request = self.http.delete(url).bearer_auth(clerk_token).send();
+        let response = tokio::time::timeout(Duration::from_secs(60), request)
+            .await
+            .map_err(|_| RelayError::Failed("Relay unlink timed out.".to_owned()))?
+            .map_err(|_| RelayError::Failed("Could not contact the relay.".to_owned()))?;
+        if !response.status().is_success() {
+            return Err(RelayError::Rejected(response.status().as_u16()));
+        }
+        Ok(())
+    }
+
+    async fn post_bearer_json(
+        &self,
+        path: &str,
+        clerk_token: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, RelayError> {
+        let url = self.url(path);
+        tokio::time::timeout(Duration::from_secs(60), async {
+            let response = self
+                .http
+                .post(&url)
+                .bearer_auth(clerk_token)
+                .json(body)
+                .send()
+                .await
+                .map_err(|_| RelayError::Failed("Could not contact the relay.".to_owned()))?;
+            let status = response.status();
+            if status == reqwest::StatusCode::UNAUTHORIZED {
+                return Err(RelayError::Rejected(status.as_u16()));
+            }
+            let value = response
+                .json::<serde_json::Value>()
+                .await
+                .unwrap_or(serde_json::Value::Null);
+            if !status.is_success() {
+                return Err(relay_refusal("T3 Connect", status.as_u16(), &value));
+            }
+            Ok(value)
+        })
+        .await
+        .map_err(|_| RelayError::Failed("relay request timed out".to_owned()))?
+    }
+}
+
+/// The relay's link result. `Debug` is intentionally absent: it carries the environment credential.
+pub struct EnvironmentLink {
+    pub environment_id: String,
+    pub provider_kind: String,
+    pub cloud_user_id: String,
+    pub relay_issuer: String,
+    pub environment_credential: String,
+    pub cloud_mint_public_key: String,
+    pub endpoint_runtime: serde_json::Value,
+}
+
+impl EnvironmentLink {
+    fn from_value(value: &serde_json::Value) -> Result<Self, RelayError> {
+        let field = |name: &str| {
+            value
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .filter(|field| !field.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| RelayError::Failed("relay link response unreadable".to_owned()))
+        };
+        let provider_kind = value
+            .get("endpoint")
+            .and_then(|endpoint| endpoint.get("providerKind"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|kind| !kind.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| RelayError::Failed("relay link response unreadable".to_owned()))?;
+        Ok(Self {
+            environment_id: field("environmentId")?,
+            provider_kind,
+            cloud_user_id: field("cloudUserId")?,
+            relay_issuer: field("relayIssuer")?,
+            environment_credential: field("environmentCredential")?,
+            cloud_mint_public_key: field("cloudMintPublicKey")?,
+            endpoint_runtime: value
+                .get("endpointRuntime")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        })
+    }
+}
+
+fn environment_link_flags(managed_tunnels_enabled: bool) -> serde_json::Value {
+    serde_json::json!({
+        "notificationsEnabled": true,
+        "liveActivitiesEnabled": true,
+        "managedTunnelsEnabled": managed_tunnels_enabled,
+    })
+}
+
+/// A refusal the UI can show. Credential and proof fields stay out of the sentence.
+fn relay_refusal(action: &str, status: u16, body: &serde_json::Value) -> RelayError {
+    if let Some(max) = body.get("maxTunnels").and_then(serde_json::Value::as_u64) {
+        return RelayError::Failed(format!(
+            "This account is at its T3 Connect tunnel limit ({max})."
+        ));
+    }
+    let detail = match body.get("reason").and_then(serde_json::Value::as_str) {
+        Some("challenge_invalid") => "The link challenge expired or was refused",
+        Some("not_authorized") => "The account is not authorized to link this environment",
+        _ => "The relay refused the request",
+    };
+    RelayError::Failed(format!(
+        "{action} request failed (HTTP {status}). {detail}."
+    ))
 }
 
 #[cfg(test)]
@@ -408,5 +572,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(list.environments[0].label, "L");
+    }
+
+    #[test]
+    fn a_link_refusal_names_the_reason_and_leaves_credentials_out() {
+        let body = serde_json::json!({
+            "environmentCredential": "cred-marker",
+            "proof": "proof-marker",
+            "reason": "challenge_invalid",
+            "traceId": "trace-1",
+        });
+        let RelayError::Failed(message) = relay_refusal("T3 Connect", 400, &body) else {
+            panic!("expected a failed relay error");
+        };
+        assert!(message.contains("challenge expired or was refused"));
+        assert!(!message.contains("trace-1"));
+        assert!(!message.contains("cred-marker"));
+        assert!(!message.contains("proof-marker"));
+        assert_eq!(
+            environment_link_flags(false)["managedTunnelsEnabled"],
+            false
+        );
+        assert_eq!(environment_link_flags(true)["managedTunnelsEnabled"], true);
     }
 }

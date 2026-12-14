@@ -4,12 +4,16 @@
 
 use super::super::components::{disclosure, row, row_with_preview, row_with_status_preview};
 use super::super::devices_panel::widgets::{Variant, button, icon_button};
+use super::super::secret_field::sm_field;
 use super::*;
 use crate::connection::{Action, Call};
 use crate::permissions::ScopeRequirement;
-use crate::settings_voice::{self as voice, Mic, PendingKind, Word};
+use crate::settings_voice::{self as voice, Mic, ModelSort, PendingKind, Word};
 use serde_json::{Value, json};
 use std::time::Duration;
+
+const MODEL_PROGRESS_POLL: Duration = Duration::from_secs(1);
+const FILESYSTEM_READ: &str = "filesystem:read";
 
 const SUCCESS: u32 = 0x10b981;
 /// `runtimeModeConfig` icons, in `RUNTIME_MODES` order.
@@ -28,6 +32,7 @@ impl ScopedPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        self.prepare_voice_fields(window, cx);
         self.ensure_voice_models(cx);
         self.sync_voice_memory_poll(cx);
         vec![
@@ -58,6 +63,19 @@ impl ScopedPanel {
             Pick::UnloadTimeout => voice::UNLOAD_TIMEOUTS
                 .iter()
                 .map(|(_, label)| (*label).to_owned())
+                .collect(),
+            Pick::SpeechSort => voice::MODEL_SORTS
+                .iter()
+                .map(|(_, label)| {
+                    if *label == "Most accurate" && !self.voice_languages.is_empty() {
+                        format!(
+                            "Most accurate in {}",
+                            voice::language_label(&self.voice_languages[0])
+                        )
+                    } else {
+                        (*label).to_owned()
+                    }
+                })
                 .collect(),
             _ if pick.is_browser() => Self::browser_labels(pick),
             _ => pick.labels().into_iter().map(str::to_owned).collect(),
@@ -174,6 +192,12 @@ impl ScopedPanel {
                 {
                     self.grants.destination = destination;
                     self.grants.save();
+                    self.voice_languages.clear();
+                    self.voice_downloaded_only = false;
+                    self.voice_languages_open = false;
+                    self.voice_sort = ModelSort::Recommended;
+                    self.voice_search_clear = true;
+                    self.voice_link_clear = true;
                     self.reset_voice_models();
                 }
             }
@@ -194,6 +218,9 @@ impl ScopedPanel {
                         cx,
                     );
                 }
+            }
+            Pick::SpeechSort => {
+                self.voice_sort = ModelSort::from_index(index);
             }
             Pick::Prompt => {
                 let custom = index == 1;
@@ -977,6 +1004,34 @@ impl ScopedPanel {
             })
     }
 
+    fn voice_can_read_files(&self, cx: &App) -> bool {
+        self.grants
+            .destination
+            .as_deref()
+            .is_some_and(|environment| {
+                self.scope.read(cx).data().environments.iter().any(|env| {
+                    env.id == environment
+                        && env.connected
+                        && env.permission.grants_named(FILESYSTEM_READ)
+                })
+            })
+    }
+
+    fn voice_linking_supported(&self) -> bool {
+        self.voice_catalog
+            .status
+            .as_ref()
+            .is_some_and(|status| status.supports_model_linking)
+    }
+
+    fn voice_can_link(&self, cx: &App) -> bool {
+        voice::can_link_existing_model(
+            self.voice_can_manage(cx),
+            self.voice_can_read_files(cx),
+            self.voice_linking_supported(),
+        )
+    }
+
     fn voice_controls_locked(&self) -> bool {
         self.voice_busy
             || self.voice_download.is_some()
@@ -1023,12 +1078,14 @@ impl ScopedPanel {
         self.voice_download = None;
         self.voice_memory_poll = None;
         self.voice_memory_unavailable = false;
+        self.stop_model_progress();
     }
 
     pub(in crate::ui::settings) fn set_voice_active(&mut self, active: bool) {
         self.voice_active = active;
         if !active {
             self.stop_voice_memory_poll();
+            self.stop_model_progress();
         }
     }
 
@@ -1089,6 +1146,30 @@ impl ScopedPanel {
         }
     }
 
+    fn prepare_voice_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.voice_search_clear {
+            self.voice_search_clear = false;
+            self.voice_search
+                .update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        }
+        if self.voice_link_clear {
+            self.voice_link_clear = false;
+            self.voice_link_path
+                .update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        }
+    }
+
+    pub(super) fn submit_voice_link(&mut self, cx: &mut Context<Self>) {
+        if !self.voice_can_link(cx) || self.voice_controls_locked() {
+            return;
+        }
+        let raw = self.voice_link_path.read(cx).value().to_string();
+        let Ok(path) = voice::environment_link_path(&raw) else {
+            return;
+        };
+        self.voice_effect(PendingKind::Link, json!({"kind": "link", "path": path}), cx);
+    }
+
     fn send_voice(&mut self, environment: &str, kind: PendingKind, payload: Value) -> bool {
         let Some(sender) = self.voice_sender(environment) else {
             return false;
@@ -1116,7 +1197,11 @@ impl ScopedPanel {
     }
 
     fn voice_effect(&mut self, kind: PendingKind, payload: Value, cx: &mut Context<Self>) {
-        if !self.voice_can_manage(cx) {
+        if kind == PendingKind::Link {
+            if !self.voice_can_link(cx) {
+                return;
+            }
+        } else if !self.voice_can_manage(cx) {
             return;
         }
         // Cancel stays available while a download is reported; every other effect waits.
@@ -1144,8 +1229,87 @@ impl ScopedPanel {
             self.voice_busy = false;
             self.voice_download = None;
             self.voice_notice = Some("The environment's connection is unavailable.".to_owned());
+        } else if kind == PendingKind::Download {
+            self.kick_model_progress(cx);
         }
         cx.notify();
+    }
+
+    fn voice_download_active(&self) -> bool {
+        self.voice_download.is_some()
+            || self
+                .voice_catalog
+                .models
+                .iter()
+                .any(|model| model.state == "downloading" || model.state == "verifying")
+    }
+
+    fn stop_model_progress(&mut self) {
+        self.voice_progress_generation = self.voice_progress_generation.wrapping_add(1);
+        self.voice_progress_wait = false;
+        self.voice_pending
+            .retain(|_, pending| pending.kind != PendingKind::ModelsProgress);
+    }
+
+    fn request_model_progress(&mut self, cx: &App) -> bool {
+        if !self.voice_active
+            || self
+                .voice_pending
+                .values()
+                .any(|pending| pending.kind == PendingKind::ModelsProgress)
+        {
+            return false;
+        }
+        let Some(environment) = self.grants.destination.clone() else {
+            return false;
+        };
+        if !self.voice_connected(&environment, cx)
+            || !self.voice_grants(&environment, ScopeRequirement::OrchestrationOperate, cx)
+        {
+            return false;
+        }
+        self.send_voice(
+            &environment,
+            PendingKind::ModelsProgress,
+            json!({"kind": "models-progress"}),
+        )
+    }
+
+    /// Asks for byte counts immediately. Later refreshes wait, so an open download does not spin.
+    fn kick_model_progress(&mut self, cx: &mut Context<Self>) {
+        if self.voice_download_active() {
+            let _ = self.request_model_progress(cx);
+        }
+    }
+
+    fn schedule_model_progress(&mut self, cx: &mut Context<Self>) {
+        if !self.voice_active || !self.voice_download_active() || self.voice_progress_wait {
+            return;
+        }
+        if self
+            .voice_pending
+            .values()
+            .any(|pending| pending.kind == PendingKind::ModelsProgress)
+        {
+            return;
+        }
+        self.voice_progress_wait = true;
+        self.voice_progress_generation = self.voice_progress_generation.wrapping_add(1);
+        let generation = self.voice_progress_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MODEL_PROGRESS_POLL).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.voice_progress_generation != generation {
+                    return;
+                }
+                this.voice_progress_wait = false;
+                if !this.voice_download_active() {
+                    return;
+                }
+                let _ = this.request_model_progress(cx);
+            });
+        })
+        .detach();
     }
 
     pub(super) fn settle_voice(
@@ -1171,15 +1335,15 @@ impl ScopedPanel {
             return true;
         }
         match event {
-            crate::status::CallEvent::Failed(message) => self.voice_failed(&pending, message),
-            crate::status::CallEvent::Done(value) => self.voice_done(&pending, value),
+            crate::status::CallEvent::Failed(message) => self.voice_failed(&pending, message, cx),
+            crate::status::CallEvent::Done(value) => self.voice_done(&pending, value, cx),
             crate::status::CallEvent::Progress(_) => {}
         }
         cx.notify();
         true
     }
 
-    fn voice_failed(&mut self, pending: &voice::Pending, message: &str) {
+    fn voice_failed(&mut self, pending: &voice::Pending, message: &str, cx: &mut Context<Self>) {
         match pending.kind {
             PendingKind::MemoryStatus => {
                 self.voice_memory_unavailable = true;
@@ -1195,6 +1359,7 @@ impl ScopedPanel {
             PendingKind::Status | PendingKind::Models => {
                 self.voice_notice = Some(message.to_owned());
             }
+            PendingKind::ModelsProgress => self.schedule_model_progress(cx),
             _ => {
                 self.voice_busy = false;
                 self.voice_download = None;
@@ -1203,7 +1368,7 @@ impl ScopedPanel {
         }
     }
 
-    fn voice_done(&mut self, pending: &voice::Pending, value: &Value) {
+    fn voice_done(&mut self, pending: &voice::Pending, value: &Value, cx: &mut Context<Self>) {
         let environment = pending.environment.as_str();
         match pending.kind {
             PendingKind::Status => match voice::decode_status(value) {
@@ -1212,7 +1377,9 @@ impl ScopedPanel {
                     self.voice_memory_unavailable = false;
                     self.finish_voice_load(environment);
                 }
-                None => self.voice_failed(pending, "The environment's answer could not be read."),
+                None => {
+                    self.voice_failed(pending, "The environment's answer could not be read.", cx)
+                }
             },
             PendingKind::MemoryStatus => {
                 let memory = voice::decode_status(value)
@@ -1229,24 +1396,46 @@ impl ScopedPanel {
                 Some(models) => {
                     self.voice_catalog.models = models;
                     self.finish_voice_load(environment);
+                    self.kick_model_progress(cx);
                 }
-                None => self.voice_failed(pending, "The environment's answer could not be read."),
+                None => {
+                    self.voice_failed(pending, "The environment's answer could not be read.", cx)
+                }
+            },
+            PendingKind::ModelsProgress => match voice::decode_models(value) {
+                Some(models) => {
+                    self.voice_catalog.models =
+                        voice::merge_catalog_benchmarks(&self.voice_catalog.models, models);
+                    self.schedule_model_progress(cx);
+                }
+                None => self.schedule_model_progress(cx),
             },
             PendingKind::Download
             | PendingKind::Remove
             | PendingKind::Select
-            | PendingKind::Cancel => {
+            | PendingKind::Cancel
+            | PendingKind::Link => {
+                self.stop_model_progress();
+                if pending.kind == PendingKind::Cancel {
+                    self.voice_pending
+                        .retain(|_, pending| pending.kind != PendingKind::Download);
+                }
                 self.voice_busy = false;
                 self.voice_download = None;
+                if pending.kind == PendingKind::Link {
+                    self.voice_link_clear = true;
+                }
                 match voice::decode_models(value) {
                     Some(models) => {
-                        self.voice_catalog.models = models;
+                        self.voice_catalog.models =
+                            voice::merge_catalog_benchmarks(&self.voice_catalog.models, models);
                         self.voice_notice = None;
                         let _ = self.send_voice(
                             environment,
                             PendingKind::Status,
                             json!({"kind": "status"}),
                         );
+                        self.kick_model_progress(cx);
                     }
                     None => {
                         self.voice_notice =
@@ -1397,12 +1586,51 @@ impl ScopedPanel {
         Some(row.into_any_element())
     }
 
-    fn voice_model_browser(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn visible_voice_models(&self, cx: &App) -> Vec<voice::Model> {
+        let search = self.voice_search.read(cx).value().to_string();
+        let tier = self
+            .voice_catalog
+            .status
+            .as_ref()
+            .map(|status| status.benchmark_tier.as_str())
+            .filter(|tier| !tier.is_empty());
+        let accuracy = self
+            .voice_languages
+            .first()
+            .map(String::as_str)
+            .unwrap_or("en");
+        voice::filter_models(
+            &self.voice_catalog.models,
+            &voice::ModelFilter {
+                search: &search,
+                languages: &self.voice_languages,
+                downloaded_only: self.voice_downloaded_only,
+                sort: self.voice_sort,
+                accuracy_language: accuracy,
+                benchmark_tier: tier,
+            },
+        )
+    }
+
+    fn voice_language_codes(&self) -> Vec<String> {
+        let mut languages = Vec::new();
+        for model in &self.voice_catalog.models {
+            for language in &model.languages {
+                if !languages.contains(language) {
+                    languages.push(language.clone());
+                }
+            }
+        }
+        voice::order_languages(&languages, &[])
+    }
+
+    fn voice_model_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = Tokens::of(cx);
         let view = cx.entity();
         let manage = self.voice_can_manage(cx);
         let locked = self.voice_controls_locked();
-        let models = self.voice_catalog.models.clone();
+        let models = self.visible_voice_models(cx);
+        let catalog_empty = self.voice_catalog.models.is_empty();
         let mut list = v_flex()
             .id("speech-models")
             .rounded(px(8.))
@@ -1415,19 +1643,57 @@ impl ScopedPanel {
                     .py_3()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No transcription models."),
+                    .child(if catalog_empty {
+                        "No transcription models."
+                    } else {
+                        "No models match."
+                    }),
             );
         }
         for (index, model) in models.iter().enumerate() {
-            let downloading = model.state == "downloading" || model.state == "verifying";
-            let state = if model.state == "verifying" {
-                "Verifying"
-            } else if downloading {
-                "Downloading"
-            } else {
-                ""
+            let mut shown = model.clone();
+            if self.voice_download.as_deref() == Some(shown.id.as_str())
+                && shown.state == "downloadable"
+            {
+                shown.state = "downloading".to_owned();
+            }
+            let progress = voice::progress_label(&shown.state, shown.downloaded, shown.size);
+            let detail = match &progress {
+                Some(progress) => format!("{progress} · {}", voice::format_size(shown.size)),
+                None => voice::format_size(shown.size),
             };
-            let actions = self.voice_model_actions(index, model, manage, locked, &view, cx);
+            let actions = self.voice_model_actions(index, &shown, manage, locked, &view, cx);
+            let mut detail_row = div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(detail);
+            if progress.is_some() {
+                detail_row = detail_row
+                    .debug_selector(move || format!("settings-speech-model-progress-{index}"));
+            }
+            let mut body = div().flex_1().min_w_0().child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(shown.name.clone()),
+            );
+            if !shown.description.is_empty() {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(shown.description.clone()),
+                );
+            }
+            if let Some(path) = shown.linked_from.clone() {
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Using your file at {path}")),
+                );
+            }
+            body = body.child(detail_row);
             list = list.child(
                 h_flex()
                     .id(("settings-speech-model", index))
@@ -1438,38 +1704,219 @@ impl ScopedPanel {
                     .when(index > 0, |item| {
                         item.border_t_1().border_color(theme.border.opacity(0.6))
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(model.name.clone()),
-                            )
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                if state.is_empty() {
-                                    voice::format_size(model.size)
-                                } else {
-                                    format!("{state} · {}", voice::format_size(model.size))
-                                },
-                            )),
-                    )
+                    .child(body)
                     .child(actions),
             );
         }
         let notice = self.voice_notice.clone().map(SharedString::from);
+        let toolbar = self.voice_model_toolbar(window, cx);
+        let link = self.voice_link_form(manage, locked, window, cx);
         row_with_status_preview(
             "Models",
-            "Download a model onto the environment, or remove one that is installed. Transcription uses the selected model.",
+            "Download a model onto the environment, or use a model file already on that machine. Transcription uses the selected model.",
             notice,
             div().into_any_element(),
-            div().mt_3().pb_2().child(list).into_any_element(),
+            div()
+                .mt_3()
+                .pb_2()
+                .child(toolbar)
+                .child(list)
+                .child(link)
+                .into_any_element(),
             self.wide,
             cx,
         )
         .into_any_element()
+    }
+
+    fn voice_model_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let languages_open = self.voice_languages_open;
+        let selected = self.voice_languages.clone();
+        let label = if selected.is_empty() {
+            "All languages".to_owned()
+        } else {
+            selected
+                .iter()
+                .map(|code| voice::language_label(code))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let languages = button(
+            "settings-speech-model-languages",
+            Variant::Outline,
+            true,
+            cx,
+        )
+        .debug_selector(|| "settings-speech-model-languages".to_owned())
+        .on_click({
+            let view = view.clone();
+            move |_, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.voice_languages_open = !this.voice_languages_open;
+                    cx.notify();
+                })
+            }
+        })
+        .child(label);
+        let downloaded = self.voice_downloaded_only;
+        let downloaded_only = button(
+            "settings-speech-model-downloaded",
+            if downloaded {
+                Variant::Primary
+            } else {
+                Variant::Outline
+            },
+            true,
+            cx,
+        )
+        .debug_selector(|| "settings-speech-model-downloaded".to_owned())
+        .on_click({
+            let view = view.clone();
+            move |_, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.voice_downloaded_only = !this.voice_downloaded_only;
+                    cx.notify();
+                })
+            }
+        })
+        .child("Downloaded only");
+        let mut bar = h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(|| "settings-speech-model-search".to_owned())
+                    .child(sm_field(
+                        &self.voice_search,
+                        false,
+                        false,
+                        false,
+                        window,
+                        cx,
+                    )),
+            )
+            .child(languages)
+            .child(self.select(Pick::SpeechSort, self.voice_sort.index(), 168., None, cx))
+            .child(downloaded_only);
+        if languages_open {
+            let codes = self.voice_language_codes();
+            let mut menu = v_flex()
+                .id("settings-speech-model-language-list")
+                .mt_2()
+                .max_h(px(220.))
+                .overflow_y_scroll()
+                .gap(px(4.));
+            let all_view = view.clone();
+            menu = menu.child(
+                button(
+                    "settings-speech-model-language-all",
+                    if selected.is_empty() {
+                        Variant::Primary
+                    } else {
+                        Variant::Outline
+                    },
+                    true,
+                    cx,
+                )
+                .debug_selector(|| "settings-speech-model-language-all".to_owned())
+                .on_click(move |_, _, cx| {
+                    all_view.update(cx, |this, cx| {
+                        this.voice_languages.clear();
+                        cx.notify();
+                    })
+                })
+                .child("All languages"),
+            );
+            for code in codes {
+                let on = selected.iter().any(|language| language == &code);
+                let picked = code.clone();
+                let view = view.clone();
+                menu = menu.child(
+                    button(
+                        SharedString::from(format!("settings-speech-model-language-{code}")),
+                        if on {
+                            Variant::Primary
+                        } else {
+                            Variant::Outline
+                        },
+                        true,
+                        cx,
+                    )
+                    .debug_selector({
+                        let code = code.clone();
+                        move || format!("settings-speech-model-language-{code}")
+                    })
+                    .on_click(move |_, _, cx| {
+                        let picked = picked.clone();
+                        view.update(cx, |this, cx| {
+                            if let Some(index) = this
+                                .voice_languages
+                                .iter()
+                                .position(|language| language == &picked)
+                            {
+                                this.voice_languages.remove(index);
+                            } else {
+                                this.voice_languages.push(picked);
+                            }
+                            cx.notify();
+                        })
+                    })
+                    .child(voice::language_label(&code)),
+                );
+            }
+            bar = v_flex().gap_2().child(bar).child(menu);
+        }
+        bar.into_any_element()
+    }
+
+    fn voice_link_form(
+        &mut self,
+        manage: bool,
+        locked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !voice::show_link_field(
+            self.voice_can_read_files(cx),
+            self.voice_linking_supported(),
+        ) {
+            return div().into_any_element();
+        }
+        let raw = self.voice_link_path.read(cx).value().to_string();
+        let enabled = manage
+            && !locked
+            && self.voice_can_link(cx)
+            && voice::environment_link_path(&raw).is_ok();
+        let view = cx.entity();
+        let mut submit = button("settings-speech-model-link", Variant::Outline, enabled, cx)
+            .debug_selector(|| "settings-speech-model-link".to_owned());
+        if enabled {
+            submit = submit
+                .on_click(move |_, _, cx| view.update(cx, |this, cx| this.submit_voice_link(cx)));
+        }
+        h_flex()
+            .mt_2()
+            .gap_2()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(|| "settings-speech-model-link-path".to_owned())
+                    .child(sm_field(
+                        &self.voice_link_path,
+                        true,
+                        false,
+                        false,
+                        window,
+                        cx,
+                    )),
+            )
+            .child(submit.child("Use existing"))
+            .into_any_element()
     }
 
     fn voice_model_actions(
@@ -1755,21 +2202,23 @@ mod tests {
     use crate::settings_labs::{Environment, ScopeData};
     use crate::status::CallEvent;
     use async_channel::Receiver;
+    use gpui::EntityInputHandler;
     use gpui::{AppContext, Entity};
     use serde_json::{Value, json};
     use std::time::Duration;
 
     const ENV_ID: &str = "voice-model-env";
+    const LINK_ENV: &str = "voice-link-env";
 
-    struct LinkedSender;
+    struct LinkedSender(&'static str);
 
     impl Drop for LinkedSender {
         fn drop(&mut self) {
-            crate::environments::set_sender_for_test(ENV_ID, None);
+            crate::environments::set_sender_for_test(self.0, None);
         }
     }
 
-    fn environment(id: &str) -> Environment {
+    fn environment_with(id: &str, permissions: &[&str]) -> Environment {
         Environment {
             id: id.to_owned(),
             label: "Voice".to_owned(),
@@ -1778,10 +2227,12 @@ mod tests {
             machine: MachineKind::Desktop,
             connected: true,
             writable: true,
-            permission: PermissionState::Known(SessionGrants::from_permissions(vec![
-                "orchestration:operate".into(),
-                "settings:write".into(),
-            ])),
+            permission: PermissionState::Known(SessionGrants::from_permissions(
+                permissions
+                    .iter()
+                    .map(|scope| (*scope).to_owned())
+                    .collect(),
+            )),
         }
     }
 
@@ -1801,6 +2252,12 @@ mod tests {
             "active": active,
             "state": state
         })
+    }
+
+    fn with_downloaded(id: &str, state: &str, active: bool, downloaded: f64) -> Value {
+        let mut value = model(id, state, active);
+        value["downloaded"] = json!(downloaded);
+        value
     }
 
     fn status(streaming: bool, acceleration: &str, timeout: &str, load: &str) -> Value {
@@ -1893,6 +2350,21 @@ mod tests {
         environment_id: &str,
         actions: crate::connection::ActionSender,
     ) -> (Entity<ScopedPanel>, &'a mut gpui::VisualTestContext) {
+        open_voice_with(
+            cx,
+            environment_id,
+            actions,
+            &["orchestration:operate", "settings:write"],
+        )
+    }
+
+    fn open_voice_with<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        environment_id: &str,
+        actions: crate::connection::ActionSender,
+        permissions: &[&str],
+    ) -> (Entity<ScopedPanel>, &'a mut gpui::VisualTestContext) {
+        let granted = environment_with(environment_id, permissions);
         cx.update(gpui_component::init);
         let (panel, cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
@@ -1900,7 +2372,7 @@ mod tests {
                 bar.set_data(
                     ScopeData {
                         ready: true,
-                        environments: vec![environment(environment_id)],
+                        environments: vec![granted.clone()],
                         projects: Vec::new(),
                     },
                     cx,
@@ -1919,6 +2391,7 @@ mod tests {
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.grants.destination = Some(environment_id.to_owned());
+                panel.set_voice_active(true);
                 cx.notify();
             });
         });
@@ -1931,7 +2404,7 @@ mod tests {
 
     #[gpui::test]
     fn voice_model_rows_send_effects_and_streaming_persists(cx: &mut gpui::TestAppContext) {
-        let _linked = LinkedSender;
+        let _linked = LinkedSender(ENV_ID);
         let (actions, calls) = async_channel::unbounded();
         let (primary, primary_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(ENV_ID, Some(actions));
@@ -1954,10 +2427,23 @@ mod tests {
             kind(&loaded, "models").0,
             json!({"models": [model("tiny", "downloadable", false), model("small", "downloading", false)]}),
         );
+        let progress = effects(&calls);
+        assert_eq!(progress.len(), 1);
+        assert_eq!(progress[0].1["kind"], "models-progress");
+        reply(
+            &panel,
+            cx,
+            progress[0].0,
+            json!({"models": [
+                model("tiny", "downloadable", false),
+                with_downloaded("small", "downloading", false, 40_000_000.0)
+            ]}),
+        );
 
-        assert!(painted(cx, "settings-speech-model-download-0"));
-        assert!(painted(cx, "settings-speech-model-cancel-1"));
-        click(cx, "settings-speech-model-cancel-1");
+        assert!(painted(cx, "settings-speech-model-download-1"));
+        assert!(painted(cx, "settings-speech-model-cancel-0"));
+        assert!(painted(cx, "settings-speech-model-progress-0"));
+        click(cx, "settings-speech-model-cancel-0");
         let cancel = effects(&calls);
         assert_eq!(cancel.len(), 1);
         assert_eq!(cancel[0].1["kind"], "cancel");
@@ -1972,13 +2458,13 @@ mod tests {
 
         click(cx, "settings-speech-model-download-0");
         let download = effects(&calls);
-        assert_eq!(download.len(), 1);
-        assert_eq!(download[0].1["kind"], "download");
-        assert_eq!(download[0].1["modelId"], "tiny");
+        let started = kind(&download, "download");
+        assert_eq!(started.1["modelId"], "tiny");
+        let _ = kind(&download, "models-progress");
         reply(
             &panel,
             cx,
-            download[0].0,
+            started.0,
             json!({"models": [model("tiny", "installed", false), model("small", "downloadable", false)]}),
         );
         answer_status(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
@@ -2158,6 +2644,200 @@ mod tests {
                 .clone()),
             Some("unloaded".to_owned())
         );
+    }
+
+    fn set_text(
+        cx: &mut gpui::VisualTestContext,
+        input: &Entity<gpui_component::input::InputState>,
+        text: &str,
+    ) {
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.select_all(window, cx);
+                state.replace_text_in_range(None, text, window, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn replace_permissions(
+        panel: &Entity<ScopedPanel>,
+        cx: &mut gpui::VisualTestContext,
+        id: &str,
+        permissions: &[&str],
+    ) {
+        let granted = environment_with(id, permissions);
+        cx.update(|_, cx| {
+            let scope = panel.read(cx).scope.clone();
+            scope.update(cx, |bar, cx| {
+                bar.set_data(
+                    ScopeData {
+                        ready: true,
+                        environments: vec![granted],
+                        projects: Vec::new(),
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn voice_model_browser_filters_progress_and_links_only_the_selected_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _linked = LinkedSender(LINK_ENV);
+        let (actions, calls) = async_channel::unbounded();
+        let (primary, primary_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(LINK_ENV, Some(actions));
+        let (panel, cx) = open_voice_with(
+            cx,
+            LINK_ENV,
+            primary,
+            &["orchestration:operate", "settings:write", "filesystem:read"],
+        );
+        let loaded = effects(&calls);
+        let mut listed = status(true, "auto", "min_5", "unloaded");
+        listed["supportsModelLinking"] = json!(true);
+        reply(&panel, cx, kind(&loaded, "status").0, listed);
+        reply(
+            &panel,
+            cx,
+            kind(&loaded, "models").0,
+            json!({"models": [
+                model("alpha", "installed", false),
+                {
+                    "id": "beta",
+                    "name": "beta",
+                    "description": "French notes",
+                    "size": 80_000_000,
+                    "languages": ["fr"],
+                    "accuracy": 1,
+                    "speed": 1,
+                    "recommended": false,
+                    "supportsStreaming": true,
+                    "supportsLanguageDetection": true,
+                    "supportsTranslation": false,
+                    "active": false,
+                    "state": "downloadable"
+                }
+            ]}),
+        );
+        let search = cx.read(|cx| panel.read(cx).voice_search.clone());
+        set_text(cx, &search, "beta");
+        assert!(painted(cx, "settings-speech-model-download-0"));
+        assert!(!painted(cx, "settings-speech-model-use-0"));
+        set_text(cx, &search, "");
+        click(cx, "settings-speech-model-languages");
+        click(cx, "settings-speech-model-language-en");
+        assert!(painted(cx, "settings-speech-model-use-0"));
+        assert!(!painted(cx, "settings-speech-model-download-0"));
+        click(cx, "settings-speech-model-language-all");
+        click(cx, "settings-speech-model-downloaded");
+        assert!(painted(cx, "settings-speech-model-use-0"));
+        assert!(!painted(cx, "settings-speech-model-download-0"));
+        click(cx, "settings-speech-model-downloaded");
+        click(cx, "settings-speech-model-sort");
+        click(cx, "settings-speech-model-sort-1");
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice_sort),
+            voice::ModelSort::Size
+        );
+        set_text(cx, &search, "beta");
+
+        click(cx, "settings-speech-model-download-0");
+        let started = effects(&calls);
+        let download = kind(&started, "download");
+        let progress = kind(&started, "models-progress");
+        reply(
+            &panel,
+            cx,
+            progress.0,
+            json!({"models": [
+                model("alpha", "installed", false),
+                with_downloaded("beta", "downloading", false, 40_000_000.0)
+            ]}),
+        );
+        let settled = cx.read(|cx| {
+            panel
+                .read(cx)
+                .voice_catalog
+                .models
+                .iter()
+                .find(|model| model.id == "beta")
+                .map(|model| (model.downloaded, model.state.clone()))
+                .unwrap()
+        });
+        assert_eq!(settled.0, Some(40_000_000.0));
+        assert_eq!(settled.1, "downloading");
+        assert_eq!(
+            voice::download_percent(settled.0.unwrap(), 80_000_000.0),
+            50
+        );
+        assert!(painted(cx, "settings-speech-model-progress-0"));
+        cx.run_until_parked();
+        cx.read(|app| app.background_executor().clone())
+            .advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let late_progress = kind(&effects(&calls), "models-progress").0;
+        reply(
+            &panel,
+            cx,
+            download.0,
+            json!({"models": [
+                model("alpha", "installed", false),
+                model("beta", "installed", false)
+            ]}),
+        );
+        reply(
+            &panel,
+            cx,
+            late_progress,
+            json!({"models": [with_downloaded("beta", "downloading", false, 50_000_000.0)]}),
+        );
+        assert!(!painted(cx, "settings-speech-model-progress-0"));
+        let mut linked_status = status(true, "auto", "min_5", "unloaded");
+        linked_status["supportsModelLinking"] = json!(true);
+        answer_status(&panel, cx, &calls, linked_status);
+
+        let path = "~/models/whisper.bin";
+        let link_input = cx.read(|cx| panel.read(cx).voice_link_path.clone());
+        set_text(cx, &link_input, path);
+        click(cx, "settings-speech-model-link");
+        let linked = effects(&calls);
+        assert_eq!(linked.len(), 1);
+        assert_eq!(linked[0].1["kind"], "link");
+        assert_eq!(linked[0].1["path"], path);
+        assert!(linked[0].1.get("localPath").is_none());
+        assert!(effects(&primary_calls).is_empty());
+
+        replace_permissions(
+            &panel,
+            cx,
+            LINK_ENV,
+            &["orchestration:operate", "filesystem:read"],
+        );
+        set_text(cx, &link_input, path);
+        assert!(painted(cx, "settings-speech-model-link"));
+        click(cx, "settings-speech-model-link");
+        assert!(
+            effects(&calls).is_empty(),
+            "linking also needs permission to change speech models"
+        );
+
+        replace_permissions(
+            &panel,
+            cx,
+            LINK_ENV,
+            &["orchestration:operate", "settings:write"],
+        );
+        assert!(
+            !painted(cx, "settings-speech-model-link"),
+            "a linked path is hidden without filesystem:read"
+        );
+        assert!(effects(&calls).is_empty());
+        assert!(effects(&primary_calls).is_empty());
     }
 }
 
