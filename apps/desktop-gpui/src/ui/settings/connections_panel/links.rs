@@ -7,13 +7,13 @@ use super::*;
 use crate::connection::{Action, ActionSender, Call};
 use crate::permissions::ScopeRequirement;
 use crate::settings_links::{
-    LinkAttemptOutcome, LinkBackOffer, LinkBackSource, LinkBackTarget, LinkBatchCandidate,
-    LinkBatchFailure, LinkBatchOutcome, LinkCallEvent, LinkCreate, LinkList, LinkListState,
-    LinkThroughHost, LinkThroughRoute, LinkableMachine, PairLinkResult, PeerLinkAccess,
-    PeerLinkHealth, PeerLinkStatus, PeerLinkSummary, link_back_block_label, link_back_offer,
-    link_batch_block_label, link_batch_candidates, link_batch_failure_label, link_batch_summary,
-    link_destination, link_failure, link_through_routes, may_pair_through, minted_code,
-    peer_link_health, peer_link_status_text,
+    LINK_BATCH_CONCURRENCY, LinkAttemptOutcome, LinkBackOffer, LinkBackSource, LinkBackTarget,
+    LinkBatchCandidate, LinkBatchFailure, LinkBatchOutcome, LinkCallEvent, LinkCreate, LinkList,
+    LinkListState, LinkThroughHost, LinkThroughRoute, LinkableMachine, PairLinkResult,
+    PeerLinkAccess, PeerLinkHealth, PeerLinkStatus, PeerLinkSummary, link_back_block_label,
+    link_back_offer, link_batch_block_label, link_batch_candidates, link_batch_failure_label,
+    link_batch_summary, link_destination, link_failure_display, link_through_routes,
+    may_pair_through, minted_code, peer_link_health, peer_link_status_text,
 };
 use gpui_component::Disableable as _;
 use gpui_component::checkbox::Checkbox;
@@ -34,6 +34,9 @@ struct ScopeMachine {
     offers_links: bool,
     permission: PermissionState,
     urls: Vec<String>,
+    /// The authorized T3 Connect endpoint, when the account lists this environment.
+    connect_url: Option<String>,
+    connect_only: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -78,7 +81,9 @@ enum DialogFlow {
         target_id: String,
         target_label: String,
     },
-    Link,
+    Link {
+        expected_id: Option<String>,
+    },
     BackMint {
         target_scope: String,
         target_id: String,
@@ -109,13 +114,14 @@ pub(super) struct BatchDialog {
     linking: HashSet<String>,
     also_link_back: bool,
     queue: VecDeque<String>,
-    current: Option<BatchCurrent>,
+    current: HashMap<String, BatchCurrent>,
+    linked_this_run: bool,
     error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
 struct BatchCurrent {
-    machine: String,
+    target_scope: String,
     phase: BatchPhase,
     back: bool,
 }
@@ -138,37 +144,55 @@ fn loopback(url: &url::Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
         Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => {
+            address.is_loopback() || address.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback())
+        }
         None => false,
     }
 }
 
-/// The addresses another machine could use, most preferred first, without loopback names.
+fn push_machine_url(urls: &mut Vec<String>, url: Option<&str>) {
+    let Some(url) = url.map(str::trim).filter(|url| !url.is_empty()) else {
+        return;
+    };
+    let Ok(parsed) = url::Url::parse(url) else {
+        return;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") || loopback(&parsed) {
+        return;
+    }
+    let origin = parsed.origin().ascii_serialization();
+    if !urls.contains(&origin) {
+        urls.push(origin);
+    }
+}
+
+/// `linkableMachines` URL order: the server's direct endpoints, then this client's direct routes,
+/// then the T3 Connect endpoint. A relay URL is never presented as a direct route.
 fn machine_urls(
-    environment: &crate::settings_labs::Environment,
+    environment_url: &str,
+    direct_endpoints: &[String],
     state: Option<&EnvState>,
 ) -> Vec<String> {
     let mut urls = Vec::new();
-    let mut push = |url: Option<&str>| {
-        let Some(url) = url.map(str::trim).filter(|url| !url.is_empty()) else {
-            return;
-        };
-        let Ok(parsed) = url::Url::parse(url) else {
-            return;
-        };
-        if !matches!(parsed.scheme(), "http" | "https") || loopback(&parsed) {
-            return;
-        }
-        if !urls.iter().any(|known| known == url) {
-            urls.push(url.to_owned());
-        }
-    };
-    if let Some(state) = state {
-        push(state.direct_url.as_deref());
-        push(Some(state.url.as_str()));
-        push(state.relay_url.as_deref());
+    for endpoint in direct_endpoints {
+        push_machine_url(&mut urls, Some(endpoint));
     }
-    push(Some(environment.display_url.as_str()));
+    let relay_url = state.and_then(|state| state.relay_url.as_deref());
+    if let Some(state) = state {
+        push_machine_url(&mut urls, state.direct_url.as_deref());
+        if state.via == Some(Via::Direct) {
+            push_machine_url(&mut urls, Some(state.url.as_str()));
+        }
+    }
+    if relay_url != Some(environment_url) {
+        push_machine_url(&mut urls, Some(environment_url));
+    }
+    urls
+}
+
+fn urls_with_connect(mut urls: Vec<String>, connect: Option<&str>) -> Vec<String> {
+    push_machine_url(&mut urls, connect);
     urls
 }
 
@@ -189,9 +213,16 @@ impl ConnectionsPanel {
 
     fn scope_machines(&self, cx: &App) -> Vec<ScopeMachine> {
         let data = self.sandboxes.read(cx).scope_data(cx);
+        let discovery = crate::environments::connect_discovery_snapshot();
+        let connect_url = |environment_id: &str| {
+            discovery
+                .iter()
+                .find(|environment| environment.environment_id == environment_id)
+                .map(|environment| environment.endpoint.http_base_url.clone())
+        };
         let mut machines = Vec::new();
         for environment in &data.environments {
-            let state = environment_state::get(&environment.id);
+            let state = self.envs.iter().find(|state| state.id == environment.id);
             let environment_id = if environment.id == "primary" {
                 self.primary_environment_id
                     .clone()
@@ -199,6 +230,16 @@ impl ConnectionsPanel {
             } else {
                 environment.id.clone()
             };
+            let direct_endpoints = if environment.id == "primary" {
+                self.primary_direct_endpoints.clone()
+            } else {
+                state
+                    .map(|state| state.direct_endpoints.clone())
+                    .unwrap_or_default()
+            };
+            let connect_url = connect_url(&environment_id);
+            let connect_only = environment.id != "primary"
+                && state.is_some_and(|state| state.relay_listed && !state.saved);
             machines.push(ScopeMachine {
                 scope_id: environment.id.clone(),
                 environment_id,
@@ -213,7 +254,9 @@ impl ConnectionsPanel {
                     state.as_ref().is_some_and(|state| state.offers_peer_links)
                 },
                 permission: environment.permission.clone(),
-                urls: machine_urls(environment, state.as_ref()),
+                urls: machine_urls(&environment.display_url, &direct_endpoints, state),
+                connect_url,
+                connect_only,
             });
         }
         machines
@@ -236,7 +279,7 @@ impl ConnectionsPanel {
                 label: machine.label,
                 connected: machine.connected,
                 access_write: machine.access_write,
-                urls: machine.urls,
+                urls: urls_with_connect(machine.urls, machine.connect_url.as_deref()),
             })
     }
 
@@ -268,24 +311,87 @@ impl ConnectionsPanel {
             .get(&source.scope_id)
             .and_then(LinkList::links)
             .unwrap_or(&[]);
-        self.scope_machines(cx)
-            .into_iter()
-            .filter(|machine| machine.scope_id != source.scope_id)
-            .map(|machine| LinkableMachine {
+        let linked_ids = linked
+            .iter()
+            .filter(|link| link.status != PeerLinkStatus::Expired)
+            .map(|link| link.environment_id.as_str())
+            .collect::<HashSet<_>>();
+        let discovery = crate::environments::connect_discovery_snapshot();
+        let connect_urls = discovery
+            .iter()
+            .map(|environment| {
+                (
+                    environment.environment_id.as_str(),
+                    environment.endpoint.http_base_url.as_str(),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let mut known = HashSet::new();
+        let mut machines = Vec::new();
+        for machine in self.scope_machines(cx) {
+            if machine.scope_id == source.scope_id
+                || machine.environment_id == source.environment_id
+            {
+                continue;
+            }
+            // A Connect-only row comes from the current authorized account inventory, not from a
+            // stale relay route left in local state.
+            if machine.connect_only && !connect_urls.contains_key(machine.environment_id.as_str()) {
+                continue;
+            }
+            let connect = connect_urls.get(machine.environment_id.as_str()).copied();
+            let mut urls = machine.urls.clone();
+            push_machine_url(&mut urls, connect);
+            known.insert(machine.environment_id.clone());
+            let mint_ready = machine.connected && machine.access_write;
+            machines.push(LinkableMachine {
                 environment_id: machine.environment_id.clone(),
                 scope_id: machine.scope_id.clone(),
                 label: machine.label.clone(),
                 machine: machine.machine,
-                connected: machine.connected,
-                connect_only: false,
-                linked: linked.iter().any(|link| {
-                    link.environment_id == machine.environment_id
-                        && link.status != PeerLinkStatus::Expired
-                }),
-                urls: machine.urls.clone(),
+                connected: machine.connected && !machine.connect_only,
+                connect_only: machine.connect_only,
+                mint_ready,
+                linked: linked_ids.contains(machine.environment_id.as_str()),
+                urls,
                 access_write: machine.access_write,
-            })
-            .collect()
+            });
+        }
+        for listed in discovery.iter() {
+            if listed.environment_id == source.environment_id
+                || !known.insert(listed.environment_id.clone())
+            {
+                continue;
+            }
+            let state = self
+                .envs
+                .iter()
+                .find(|state| state.id == listed.environment_id);
+            let mut urls = Vec::new();
+            push_machine_url(&mut urls, Some(&listed.endpoint.http_base_url));
+            let connected = state.is_some_and(|state| state.phase == Phase::Connected);
+            let access_write =
+                state.is_some_and(|state| state.permission.grants(ScopeRequirement::AccessWrite));
+            machines.push(LinkableMachine {
+                environment_id: listed.environment_id.clone(),
+                scope_id: listed.environment_id.clone(),
+                label: state
+                    .map(|state| state.label.clone())
+                    .unwrap_or_else(|| listed.label.clone()),
+                machine: state
+                    .map(|state| state.machine)
+                    .unwrap_or(MachineKind::Server),
+                // `linkBatchCandidates` intentionally blocks Connect-only machines: there is no
+                // saved session to mint a batch code. A single link uses `mint_ready` instead.
+                connected: false,
+                connect_only: true,
+                mint_ready: connected && access_write,
+                linked: linked_ids.contains(listed.environment_id.as_str()),
+                urls,
+                access_write,
+            });
+        }
+        machines
     }
 
     fn through_routes(&self, source: &SourceInfo, cx: &App) -> Vec<LinkThroughRoute> {
@@ -748,6 +854,7 @@ impl ConnectionsPanel {
         if !info.access_write {
             return;
         }
+        crate::environments::refresh_connect_discovery();
         // The source's links decide which machines are already linked; a target's links decide
         // whether it can link back; writable hosts' links are the through routes.
         self.ensure_link_list(&source, cx);
@@ -812,6 +919,7 @@ impl ConnectionsPanel {
         if !info.access_write {
             return;
         }
+        crate::environments::refresh_connect_discovery();
         self.ensure_link_list(&source, cx);
         for machine in self.scope_machines(cx) {
             if machine.scope_id != source && machine.connected && machine.access_write {
@@ -830,7 +938,8 @@ impl ConnectionsPanel {
             linking: HashSet::new(),
             also_link_back: false,
             queue: VecDeque::new(),
-            current: None,
+            current: HashMap::new(),
+            linked_this_run: false,
             error: None,
         });
         self.menu = None;
@@ -862,6 +971,7 @@ impl ConnectionsPanel {
                 machine: MachineKind::Server,
                 connected: false,
                 connect_only: false,
+                mint_ready: false,
                 linked: false,
                 urls: route.urls.clone(),
                 access_write: false,
@@ -877,8 +987,7 @@ impl ConnectionsPanel {
         target: &LinkableMachine,
         cx: &App,
     ) -> Option<LinkThroughRoute> {
-        let can_mint = target.connected
-            && target.access_write
+        let can_mint = target.mint_ready
             && !target.urls.is_empty()
             && !dialog.mint_failed.contains(&target.environment_id);
         if can_mint {
@@ -995,8 +1104,7 @@ impl ConnectionsPanel {
         let code = dialog.pairing_code.read(cx).value().to_string();
         let access = dialog.access;
         let can_mint = target.as_ref().is_some_and(|target| {
-            target.connected
-                && target.access_write
+            target.mint_ready
                 && !target.urls.is_empty()
                 && !dialog.mint_failed.contains(&target.environment_id)
         });
@@ -1048,7 +1156,7 @@ impl ConnectionsPanel {
                 return self.dialog_failed("Choose a machine.".to_owned(), cx);
             };
             let urls = if needs_address {
-                vec![address.trim().to_owned()]
+                vec![link_destination(&address)]
             } else {
                 target.urls.clone()
             };
@@ -1100,7 +1208,9 @@ impl ConnectionsPanel {
                     target_label: target_label.clone(),
                     urls: urls.clone(),
                 },
-                Outbound::Link(_) => DialogFlow::Link,
+                Outbound::Link(create) => DialogFlow::Link {
+                    expected_id: create.expected_environment_id.clone(),
+                },
             });
         }
         match outbound {
@@ -1188,6 +1298,11 @@ impl ConnectionsPanel {
                 cx,
             );
         }
+        if let Some(dialog) = &mut self.link_dialog {
+            dialog.flow = Some(DialogFlow::Link {
+                expected_id: create.expected_environment_id,
+            });
+        }
         self.pending.insert(token, Pending::LinkCreate);
     }
 
@@ -1202,7 +1317,7 @@ impl ConnectionsPanel {
     }
 
     fn on_dialog_mint(&mut self, event: LinkCallEvent, cx: &mut Context<Self>) {
-        let Some(dialog) = &mut self.link_dialog else {
+        let Some(dialog) = &self.link_dialog else {
             return;
         };
         let Some(DialogFlow::Mint {
@@ -1214,31 +1329,37 @@ impl ConnectionsPanel {
         else {
             return;
         };
-        match event {
-            LinkCallEvent::Done(value) => match minted_code(&value) {
-                Some(code) => {
-                    let create = LinkCreate {
-                        url: urls[0].clone(),
-                        alternate_urls: urls.iter().skip(1).cloned().collect(),
-                        pairing_code: code,
-                        access: dialog.access,
-                        expected_environment_id: Some(target_id),
-                        expected_label: Some(target_label),
-                    };
-                    dialog.flow = Some(DialogFlow::Link);
-                    self.send_dialog_link(create, cx);
-                }
-                None => self.dialog_failed(
-                    "Could not get a pairing code from there. Paste a code from there instead."
-                        .to_owned(),
-                    cx,
-                ),
-            },
-            LinkCallEvent::Failed { message, .. } => {
-                dialog.mint_failed.insert(target_id);
-                self.dialog_failed(message, cx);
-            }
+        if !self.dialog_machines(dialog, cx).iter().any(|target| {
+            target.environment_id == target_id && target.mint_ready && target.urls == urls
+        }) {
+            return self.dialog_failed(
+                "The target environment changed. Choose it again.".to_owned(),
+                cx,
+            );
         }
+        let code = match event {
+            LinkCallEvent::Done(value) => minted_code(&value),
+            LinkCallEvent::Failed { .. } => None,
+        };
+        let Some(code) = code else {
+            if let Some(dialog) = &mut self.link_dialog {
+                dialog.mint_failed.insert(target_id);
+            }
+            return self.dialog_failed(
+                "Could not get a pairing code from there. Paste a code from there instead."
+                    .to_owned(),
+                cx,
+            );
+        };
+        let create = LinkCreate {
+            url: urls[0].clone(),
+            alternate_urls: urls.iter().skip(1).cloned().collect(),
+            pairing_code: code,
+            access: dialog.access,
+            expected_environment_id: Some(target_id),
+            expected_label: Some(target_label),
+        };
+        self.send_dialog_link(create, cx);
     }
 
     fn on_dialog_through(&mut self, event: LinkCallEvent, cx: &mut Context<Self>) {
@@ -1261,10 +1382,14 @@ impl ConnectionsPanel {
             Some(PairLinkResult::Credential {
                 environment_id,
                 label,
-                urls,
+                urls: returned_urls,
                 credential,
                 ..
-            }) => {
+            }) if environment_id == target_id => {
+                let mut urls = Vec::new();
+                for url in &returned_urls {
+                    push_machine_url(&mut urls, Some(url));
+                }
                 let Some(url) = urls.first().cloned() else {
                     return self.dialog_failed(
                         "The linked environment gave no address for that machine.".to_owned(),
@@ -1279,7 +1404,6 @@ impl ConnectionsPanel {
                     expected_environment_id: Some(environment_id),
                     expected_label: Some(label),
                 };
-                dialog.flow = Some(DialogFlow::Link);
                 self.send_dialog_link(create, cx);
             }
             _ => {
@@ -1301,15 +1425,19 @@ impl ConnectionsPanel {
         };
         match event {
             LinkCallEvent::Done(value) => {
-                let linked =
-                    serde_json::from_value::<crate::settings_links::LinkedPeer>(value).ok();
-                let returned_id = linked.as_ref().map(|peer| peer.environment_id.clone());
-                let label = linked
-                    .map(|peer| peer.label)
-                    .or_else(|| dialog.back.as_ref().map(|back| back.target_label.clone()))
-                    .unwrap_or_default();
+                let Ok(linked) = serde_json::from_value::<crate::settings_links::LinkedPeer>(value)
+                else {
+                    return self
+                        .dialog_failed("The source returned an invalid link.".to_owned(), cx);
+                };
+                if matches!(&dialog.flow, Some(DialogFlow::Link { expected_id: Some(id) })
+                    if id != &linked.environment_id)
+                {
+                    return self.dialog_failed("Another environment answered.".to_owned(), cx);
+                }
+                let label = linked.label;
                 if let Some(back) = dialog.back.clone() {
-                    let target_matches = returned_id.as_deref() == Some(back.target_id.as_str());
+                    let target_matches = linked.environment_id == back.target_id;
                     if target_matches {
                         let source_scope = dialog.source.clone();
                         let source_id = dialog.source_environment_id.clone();
@@ -1352,15 +1480,15 @@ impl ConnectionsPanel {
                 self.link_dialog = None;
                 self.request_link_list(&source, cx);
             }
-            LinkCallEvent::Failed { message, error } => {
-                let (_, detail) = link_failure(error.as_ref());
-                self.dialog_failed(detail.unwrap_or(message), cx);
+            LinkCallEvent::Failed { error, .. } => {
+                let (_, detail) = link_failure_display(error.as_ref());
+                self.dialog_failed(detail, cx);
             }
         }
     }
 
     fn on_dialog_back_mint(&mut self, event: LinkCallEvent, cx: &mut Context<Self>) {
-        let Some(dialog) = &mut self.link_dialog else {
+        let Some(dialog) = &self.link_dialog else {
             return;
         };
         let Some(DialogFlow::BackMint {
@@ -1374,7 +1502,18 @@ impl ConnectionsPanel {
         match event {
             LinkCallEvent::Done(value) => match minted_code(&value) {
                 Some(code) => {
-                    let Some(url) = dialog.source_urls.first().cloned() else {
+                    let source = self.source_info(&dialog.source, cx).filter(|source| {
+                        source.environment_id == dialog.source_environment_id && source.access_write
+                    });
+                    let Some(source) = source else {
+                        return self.finish_back_link(
+                            target_id,
+                            target_label,
+                            Err("The source environment changed.".to_owned()),
+                            cx,
+                        );
+                    };
+                    let Some(url) = source.urls.first().cloned() else {
                         return self.finish_back_link(
                             target_id,
                             target_label,
@@ -1384,16 +1523,18 @@ impl ConnectionsPanel {
                     };
                     let create = LinkCreate {
                         url,
-                        alternate_urls: dialog.source_urls.iter().skip(1).cloned().collect(),
+                        alternate_urls: source.urls.into_iter().skip(1).collect(),
                         pairing_code: code,
                         access: dialog.access,
                         expected_environment_id: Some(dialog.source_environment_id.clone()),
                         expected_label: Some(dialog.source_label.clone()),
                     };
-                    dialog.flow = Some(DialogFlow::BackLink {
-                        target_id: target_id.clone(),
-                        target_label: target_label.clone(),
-                    });
+                    if let Some(dialog) = &mut self.link_dialog {
+                        dialog.flow = Some(DialogFlow::BackLink {
+                            target_id: target_id.clone(),
+                            target_label: target_label.clone(),
+                        });
+                    }
                     let token = next_token();
                     let Some(sender) = self.writable_host_sender(&target_scope, &target_id, cx)
                     else {
@@ -1428,9 +1569,12 @@ impl ConnectionsPanel {
                     cx,
                 ),
             },
-            LinkCallEvent::Failed { message, .. } => {
-                self.finish_back_link(target_id, target_label, Err(message), cx)
-            }
+            LinkCallEvent::Failed { .. } => self.finish_back_link(
+                target_id,
+                target_label,
+                Err("Could not get a pairing code there.".to_owned()),
+                cx,
+            ),
         }
     }
 
@@ -1447,9 +1591,9 @@ impl ConnectionsPanel {
         };
         let result = match event {
             LinkCallEvent::Done(_) => Ok(()),
-            LinkCallEvent::Failed { message, error } => {
-                let (_, detail) = link_failure(error.as_ref());
-                Err(detail.unwrap_or(message))
+            LinkCallEvent::Failed { error, .. } => {
+                let (_, detail) = link_failure_display(error.as_ref());
+                Err(detail)
             }
         };
         self.finish_back_link(target_id, target_label, result, cx);
@@ -1523,8 +1667,7 @@ impl ConnectionsPanel {
         let address = dialog.address.read(cx).value().to_string();
         let code = dialog.pairing_code.read(cx).value().to_string();
         let can_mint = target.as_ref().is_some_and(|target| {
-            target.connected
-                && target.access_write
+            target.mint_ready
                 && !target.urls.is_empty()
                 && !dialog.mint_failed.contains(&target.environment_id)
         });
@@ -1576,6 +1719,8 @@ impl ConnectionsPanel {
                         .child(note(
                             if machine.linked {
                                 "Linked"
+                            } else if machine.connect_only && !machine.connected {
+                                "T3 Connect"
                             } else if !machine.connected {
                                 "Not connected"
                             } else {
@@ -2366,53 +2511,68 @@ impl ConnectionsPanel {
             dialog.error = None;
             dialog.linking = chosen.iter().cloned().collect();
             dialog.queue = chosen.into();
+            dialog.linked_this_run = false;
         }
         self.start_next_batch(cx);
     }
 
     fn start_next_batch(&mut self, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.link_batch.as_ref()
-            && self
-                .writable_host_sender(&dialog.source, &dialog.source_environment_id, cx)
-                .is_none()
-        {
+        let source_available = self.link_batch.as_ref().is_some_and(|dialog| {
+            self.writable_host_sender(&dialog.source, &dialog.source_environment_id, cx)
+                .is_some()
+        });
+        if !source_available {
             if let Some(dialog) = self.link_batch.as_mut() {
-                dialog.queue.clear();
-                dialog.current = None;
-                dialog.linking.clear();
+                let queued = dialog.queue.drain(..).collect::<Vec<_>>();
+                for machine_id in queued {
+                    dialog.outcomes.insert(
+                        machine_id.clone(),
+                        LinkBatchOutcome::Failed {
+                            failure: LinkBatchFailure::Other,
+                            detail: None,
+                        },
+                    );
+                    dialog.linking.remove(&machine_id);
+                }
                 dialog.error =
                     Some("The source environment can no longer create links.".to_owned());
             }
+        } else {
+            loop {
+                let next = {
+                    let Some(dialog) = self.link_batch.as_mut() else {
+                        return;
+                    };
+                    if dialog.current.len() >= LINK_BATCH_CONCURRENCY {
+                        break;
+                    }
+                    dialog.queue.pop_front()
+                };
+                let Some(machine_id) = next else {
+                    break;
+                };
+                self.start_batch_machine(machine_id, cx);
+            }
+        }
+        let Some(dialog) = self.link_batch.as_mut() else {
+            return;
+        };
+        if !dialog.current.is_empty() || !dialog.queue.is_empty() {
             cx.notify();
             return;
         }
-        let next = {
-            let Some(dialog) = self.link_batch.as_mut() else {
-                return;
-            };
-            if dialog.current.is_some() {
-                return;
-            }
-            dialog.queue.pop_front()
-        };
-        let Some(machine_id) = next else {
-            let Some(dialog) = self.link_batch.as_mut() else {
-                return;
-            };
-            let (_, failed) = link_batch_summary(&dialog.outcomes);
-            dialog.selected = failed.into_iter().collect();
-            dialog.linking.clear();
-            let source = dialog.source.clone();
-            let refresh = dialog
-                .outcomes
-                .values()
-                .any(|outcome| matches!(outcome, LinkBatchOutcome::Linked { .. }));
-            if refresh {
-                self.request_link_list(&source, cx);
-            }
-            cx.notify();
-            return;
-        };
+        let (_, failed) = link_batch_summary(&dialog.outcomes);
+        dialog.selected = failed.into_iter().collect();
+        dialog.linking.clear();
+        let source = dialog.source.clone();
+        let refresh = dialog.linked_this_run;
+        if refresh {
+            self.request_link_list(&source, cx);
+        }
+        cx.notify();
+    }
+
+    fn start_batch_machine(&mut self, machine_id: String, cx: &mut Context<Self>) {
         let Some(dialog) = self.link_batch.as_ref() else {
             return;
         };
@@ -2435,31 +2595,24 @@ impl ConnectionsPanel {
                     && !machine.urls.is_empty()
             })
         else {
-            if let Some(dialog) = self.link_batch.as_mut() {
-                dialog.outcomes.insert(
-                    machine_id.clone(),
-                    LinkBatchOutcome::Failed {
-                        failure: LinkBatchFailure::Other,
-                        detail: None,
-                    },
-                );
-                dialog.linking.remove(&machine_id);
-            }
-            return self.start_next_batch(cx);
+            self.record_batch_outcome(machine_id, Err((LinkBatchFailure::Other, None)));
+            return;
         };
         if let Some(dialog) = self.link_batch.as_mut() {
-            dialog.current = Some(BatchCurrent {
-                machine: machine.environment_id.clone(),
-                phase: BatchPhase::Mint,
-                back: false,
-            });
+            dialog.current.insert(
+                machine.environment_id.clone(),
+                BatchCurrent {
+                    target_scope: machine.scope_id.clone(),
+                    phase: BatchPhase::Mint,
+                    back: false,
+                },
+            );
         }
         let token = next_token();
         let Some(sender) = self.sender_for(&machine.scope_id, cx) else {
-            self.finish_batch_machine(
+            self.record_batch_outcome(
                 machine.environment_id,
                 Err((LinkBatchFailure::NoCode, None)),
-                cx,
             );
             return;
         };
@@ -2471,10 +2624,9 @@ impl ConnectionsPanel {
             })
             .is_err()
         {
-            self.finish_batch_machine(
+            self.record_batch_outcome(
                 machine.environment_id,
                 Err((LinkBatchFailure::NoCode, None)),
-                cx,
             );
             return;
         }
@@ -2484,14 +2636,17 @@ impl ConnectionsPanel {
                 machine: machine.environment_id,
             },
         );
-        cx.notify();
     }
 
     fn on_batch_mint(&mut self, machine_id: String, event: LinkCallEvent, cx: &mut Context<Self>) {
         let Some(dialog) = self.link_batch.as_ref() else {
             return;
         };
-        if dialog.current.as_ref().map(|current| &current.machine) != Some(&machine_id) {
+        if !dialog
+            .current
+            .get(&machine_id)
+            .is_some_and(|current| current.phase == BatchPhase::Mint)
+        {
             return;
         }
         let code = match event {
@@ -2516,7 +2671,7 @@ impl ConnectionsPanel {
         let Some(machine) = self
             .linkable_machines(&source, cx)
             .into_iter()
-            .find(|machine| machine.environment_id == machine_id)
+            .find(|machine| machine.environment_id == machine_id && machine.mint_ready)
         else {
             return self.finish_batch_machine(machine_id, Err((LinkBatchFailure::Other, None)), cx);
         };
@@ -2535,7 +2690,7 @@ impl ConnectionsPanel {
             expected_label: Some(machine.label.clone()),
         };
         if let Some(dialog) = self.link_batch.as_mut()
-            && let Some(current) = &mut dialog.current
+            && let Some(current) = dialog.current.get_mut(&machine_id)
         {
             current.phase = BatchPhase::Link;
         }
@@ -2566,18 +2721,33 @@ impl ConnectionsPanel {
         let Some(dialog) = self.link_batch.as_ref() else {
             return;
         };
-        if dialog.current.as_ref().map(|current| &current.machine) != Some(&machine_id) {
+        if !dialog
+            .current
+            .get(&machine_id)
+            .is_some_and(|current| current.phase == BatchPhase::Link)
+        {
             return;
         }
         match event {
-            LinkCallEvent::Done(_) => {
+            LinkCallEvent::Done(value) => {
+                if value
+                    .get("environmentId")
+                    .and_then(serde_json::Value::as_str)
+                    != Some(machine_id.as_str())
+                {
+                    return self.finish_batch_machine(
+                        machine_id,
+                        Err((LinkBatchFailure::WrongEnvironment, None)),
+                        cx,
+                    );
+                }
                 let back = dialog.also_link_back
                     && self.batch_back_offer(dialog, &machine_id, cx) == LinkBackOffer::Offered;
                 let source_scope = dialog.source.clone();
                 let source_id = dialog.source_environment_id.clone();
                 let access = dialog.access;
                 if let Some(dialog) = self.link_batch.as_mut()
-                    && let Some(current) = &mut dialog.current
+                    && let Some(current) = dialog.current.get_mut(&machine_id)
                 {
                     current.back = back;
                 }
@@ -2621,7 +2791,7 @@ impl ConnectionsPanel {
                     );
                 }
                 if let Some(dialog) = self.link_batch.as_mut()
-                    && let Some(current) = &mut dialog.current
+                    && let Some(current) = dialog.current.get_mut(&machine_id)
                 {
                     current.phase = BatchPhase::BackMint;
                 }
@@ -2632,9 +2802,9 @@ impl ConnectionsPanel {
                     },
                 );
             }
-            LinkCallEvent::Failed { message, error } => {
-                let (failure, detail) = link_failure(error.as_ref());
-                self.finish_batch_machine(machine_id, Err((failure, detail.or(Some(message)))), cx);
+            LinkCallEvent::Failed { error, .. } => {
+                let (failure, detail) = link_failure_display(error.as_ref());
+                self.finish_batch_machine(machine_id, Err((failure, Some(detail))), cx);
             }
         }
         cx.notify();
@@ -2649,7 +2819,11 @@ impl ConnectionsPanel {
         let Some(dialog) = self.link_batch.as_ref() else {
             return;
         };
-        if dialog.current.as_ref().map(|current| &current.machine) != Some(&machine_id) {
+        if !dialog
+            .current
+            .get(&machine_id)
+            .is_some_and(|current| current.phase == BatchPhase::BackMint)
+        {
             return;
         }
         let code = match event {
@@ -2668,13 +2842,19 @@ impl ConnectionsPanel {
                 cx,
             );
         };
-        let Some(url) = dialog.source_urls.first().cloned() else {
+        let source = self.source_info(&dialog.source, cx).filter(|source| {
+            source.environment_id == dialog.source_environment_id && source.access_write
+        });
+        let Some((url, alternate_urls)) = source.and_then(|source| {
+            let mut urls = source.urls.into_iter();
+            urls.next().map(|url| (url, urls.collect()))
+        }) else {
             return self.finish_batch_machine(
                 machine_id,
                 Ok(LinkBatchOutcome::Linked {
                     back: Some(LinkAttemptOutcome::Failed {
                         failure: LinkBatchFailure::Other,
-                        detail: Some("This app has no address for the source.".to_owned()),
+                        detail: Some("The source no longer has a usable address.".to_owned()),
                     }),
                 }),
                 cx,
@@ -2682,29 +2862,17 @@ impl ConnectionsPanel {
         };
         let create = LinkCreate {
             url,
-            alternate_urls: dialog.source_urls.iter().skip(1).cloned().collect(),
+            alternate_urls,
             pairing_code: code,
             access: dialog.access,
             expected_environment_id: Some(dialog.source_environment_id.clone()),
             expected_label: Some(dialog.source_label.clone()),
         };
-        let target_scope = self
-            .scope_machines(cx)
-            .into_iter()
-            .find(|machine| machine.environment_id == machine_id)
-            .map(|machine| machine.scope_id);
-        let Some(target_scope) = target_scope else {
-            return self.finish_batch_machine(
-                machine_id,
-                Ok(LinkBatchOutcome::Linked {
-                    back: Some(LinkAttemptOutcome::Failed {
-                        failure: LinkBatchFailure::Other,
-                        detail: None,
-                    }),
-                }),
-                cx,
-            );
-        };
+        let target_scope = dialog
+            .current
+            .get(&machine_id)
+            .map(|current| current.target_scope.clone())
+            .unwrap_or_default();
         let token = next_token();
         let Some(sender) = self.writable_host_sender(&target_scope, &machine_id, cx) else {
             return self.finish_batch_machine(
@@ -2738,7 +2906,7 @@ impl ConnectionsPanel {
             );
         }
         if let Some(dialog) = self.link_batch.as_mut()
-            && let Some(current) = &mut dialog.current
+            && let Some(current) = dialog.current.get_mut(&machine_id)
         {
             current.phase = BatchPhase::BackLink;
         }
@@ -2760,16 +2928,20 @@ impl ConnectionsPanel {
         let Some(dialog) = self.link_batch.as_ref() else {
             return;
         };
-        if dialog.current.as_ref().map(|current| &current.machine) != Some(&machine_id) {
+        if !dialog
+            .current
+            .get(&machine_id)
+            .is_some_and(|current| current.phase == BatchPhase::BackLink)
+        {
             return;
         }
         let back = match event {
             LinkCallEvent::Done(_) => LinkAttemptOutcome::Linked,
-            LinkCallEvent::Failed { message, error } => {
-                let (failure, detail) = link_failure(error.as_ref());
+            LinkCallEvent::Failed { error, .. } => {
+                let (failure, detail) = link_failure_display(error.as_ref());
                 LinkAttemptOutcome::Failed {
                     failure,
-                    detail: detail.or(Some(message)),
+                    detail: Some(detail),
                 }
             }
         };
@@ -2786,6 +2958,16 @@ impl ConnectionsPanel {
         result: Result<LinkBatchOutcome, (LinkBatchFailure, Option<String>)>,
         cx: &mut Context<Self>,
     ) {
+        self.record_batch_outcome(machine_id, result);
+        self.start_next_batch(cx);
+        cx.notify();
+    }
+
+    fn record_batch_outcome(
+        &mut self,
+        machine_id: String,
+        result: Result<LinkBatchOutcome, (LinkBatchFailure, Option<String>)>,
+    ) {
         let Some(dialog) = self.link_batch.as_mut() else {
             return;
         };
@@ -2793,11 +2975,12 @@ impl ConnectionsPanel {
             Ok(outcome) => outcome,
             Err((failure, detail)) => LinkBatchOutcome::Failed { failure, detail },
         };
+        if matches!(outcome, LinkBatchOutcome::Linked { .. }) {
+            dialog.linked_this_run = true;
+        }
         dialog.outcomes.insert(machine_id.clone(), outcome);
         dialog.linking.remove(&machine_id);
-        dialog.current = None;
-        self.start_next_batch(cx);
-        cx.notify();
+        dialog.current.remove(&machine_id);
     }
 }
 
@@ -2818,6 +3001,11 @@ mod tests {
     use crate::ui::settings::test_support::{click, draw, environment, expect_call};
     use gpui::VisualTestContext;
     use serde_json::json;
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 
     fn permissions(write: bool) -> PermissionState {
         let mut scopes = vec!["access:read".to_owned()];
@@ -2928,6 +3116,7 @@ mod tests {
 
     #[gpui::test]
     fn linked_rows_show_health_and_forget_over_the_scoped_rpc(cx: &mut gpui::TestAppContext) {
+        let _serial = serial();
         let (panel, calls, cx) = open(
             cx,
             vec![
@@ -2963,6 +3152,7 @@ mod tests {
 
     #[gpui::test]
     fn read_only_scope_hides_link_and_forget(cx: &mut gpui::TestAppContext) {
+        let _serial = serial();
         let (panel, calls, cx) = open(cx, vec![scope("primary", "This app", false)], Vec::new());
         let (list_token, _) = expect_call(&calls, Call::PeerLinksList);
         reply(
@@ -2984,7 +3174,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn stale_link_list_replies_cannot_replace_a_newer_request(cx: &mut gpui::TestAppContext) {
+        let _serial = serial();
+        let (panel, calls, cx) = open(
+            cx,
+            vec![
+                scope("primary", "This app", true),
+                scope("stale-env", "Env A", true),
+            ],
+            vec![remote("stale-env", "Env A", "https://stale-env.example")],
+        );
+        let (first, _) = expect_call(&calls, Call::PeerLinksList);
+        panel.update(cx, |panel, cx| panel.request_link_list("primary", cx));
+        let (second, _) = expect_call(&calls, Call::PeerLinksList);
+
+        reply(
+            &panel,
+            cx,
+            first,
+            LinkCallEvent::Done(json!({"links": [link_json("old-link", "Old link")]})),
+        );
+        assert!(cx.debug_bounds("linked-row-primary-old-link").is_none());
+
+        reply(
+            &panel,
+            cx,
+            second,
+            LinkCallEvent::Done(json!({"links": [link_json("new-link", "New link")]})),
+        );
+        assert!(cx.debug_bounds("linked-row-primary-old-link").is_none());
+        assert!(cx.debug_bounds("linked-row-primary-new-link").is_some());
+        cleanup(&["stale-env"]);
+    }
+
+    #[gpui::test]
     fn link_dialog_mints_then_links_and_only_closes_on_the_rpc(cx: &mut gpui::TestAppContext) {
+        let _serial = serial();
         let (remote_actions, remote_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("dialog-env", Some(remote_actions));
         let (panel, primary_calls, cx) = open(
@@ -3034,9 +3259,9 @@ mod tests {
             cx,
             link_token,
             LinkCallEvent::Done(json!({
-                "environmentId": "batch-env-a",
+                "environmentId": "dialog-env",
                 "label": "Env A",
-                "urls": ["https://batch-env-a.example"],
+                "urls": ["https://dialog-env.example"],
                 "access": "approval-required",
                 "linkedAt": "2026-12-14T00:00:00.000Z",
                 "expiresAt": "2099-01-01T00:00:00.000Z",
@@ -3051,6 +3276,7 @@ mod tests {
 
     #[gpui::test]
     fn batch_links_each_machine_and_keeps_only_failures_selected(cx: &mut gpui::TestAppContext) {
+        let _serial = serial();
         let (a_actions, a_calls) = async_channel::unbounded();
         let (b_actions, b_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("batch-env-a", Some(a_actions));
@@ -3111,9 +3337,9 @@ mod tests {
             cx,
             a_link,
             LinkCallEvent::Done(json!({
-                "environmentId": "dialog-env",
+                "environmentId": "batch-env-a",
                 "label": "Env A",
-                "urls": ["https://dialog-env.example"],
+                "urls": ["https://batch-env-a.example"],
                 "access": "approval-required",
                 "linkedAt": "2026-12-14T00:00:00.000Z",
                 "expiresAt": "2099-01-01T00:00:00.000Z",
@@ -3169,5 +3395,407 @@ mod tests {
         assert!(!busy);
         let _ = expect_call(&primary_calls, Call::PeerLinksList);
         cleanup(&["batch-env-a", "batch-env-b"]);
+    }
+
+    #[gpui::test]
+    fn pairing_through_drops_a_credential_for_another_environment(cx: &mut gpui::TestAppContext) {
+        let _serial = serial();
+        let (via_sender, via_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("through-owner", Some(via_sender));
+        let grants = PermissionState::Known(SessionGrants::from_permissions(
+            [
+                "access:read",
+                "access:write",
+                "orchestration:read",
+                "orchestration:operate",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        ));
+        let via_scope = environment("through-owner", "Via", grants.clone());
+        let mut via = remote("through-owner", "Via", "https://via.example");
+        via.permission = grants;
+        let (panel, primary, cx) = open(
+            cx,
+            vec![scope("primary", "This app", true), via_scope],
+            vec![via],
+        );
+        let (list, _) = expect_call(&primary, Call::PeerLinksList);
+        reply(&panel, cx, list, LinkCallEvent::Done(json!({"links": []})));
+        click(cx, "link-environment-primary");
+        let (list, _) = expect_call(&via_calls, Call::PeerLinksList);
+        let mut through = link_json("through-target", "Selected machine");
+        through["access"] = json!("full-access");
+        reply(
+            &panel,
+            cx,
+            list,
+            LinkCallEvent::Done(json!({"links": [through]})),
+        );
+        click(cx, "link-machine-through-target");
+        click(cx, "link-submit");
+        let (mint, payload) = expect_call(&via_calls, Call::PeerLinksPairLink);
+        assert_eq!(payload["environmentId"], "through-target");
+        reply(
+            &panel,
+            cx,
+            mint,
+            LinkCallEvent::Done(json!({
+                "type": "credential",
+                "environmentId": "other-environment",
+                "label": "Other",
+                "urls": ["https://other.example"],
+                "credential": "SYNTHETIC-CODE",
+                "expiresAt": "2099-01-01T00:00:00.000Z"
+            })),
+        );
+        assert!(primary.try_recv().is_err());
+        assert!(
+            panel.update(cx, |panel, _| panel.link_dialog.as_ref().is_some_and(
+                |dialog| { !dialog.busy && dialog.through_failed.contains("through-target") }
+            ))
+        );
+        cleanup(&["through-owner"]);
+    }
+
+    #[gpui::test]
+    fn link_candidates_merge_connect_only_and_advertised_endpoints(cx: &mut gpui::TestAppContext) {
+        let _serial = serial();
+        use crate::relay::{ManagedEndpoint, RelayEnvironment};
+
+        crate::environments::set_connect_environment_for_test(RelayEnvironment {
+            environment_id: "connect-only-env".to_owned(),
+            label: "Connect Only".to_owned(),
+            endpoint: ManagedEndpoint {
+                http_base_url: "https://connect-only.example".to_owned(),
+                ws_base_url: "wss://connect-only.example".to_owned(),
+            },
+        });
+        crate::environments::set_connect_environment_for_test(RelayEnvironment {
+            environment_id: "direct-env".to_owned(),
+            label: "Direct".to_owned(),
+            endpoint: ManagedEndpoint {
+                http_base_url: "https://connect.example".to_owned(),
+                ws_base_url: "wss://connect.example".to_owned(),
+            },
+        });
+        let mut direct = remote("direct-env", "Direct", "https://saved.example");
+        direct.direct_url = Some("https://saved.example".to_owned());
+        direct.direct_endpoints = vec![
+            "https://lan.example/path".to_owned(),
+            "https://lan.example:443".to_owned(),
+            "http://[::ffff:127.0.0.1]:3773".to_owned(),
+        ];
+        direct.relay_url = Some("https://stale-relay.example".to_owned());
+        let (panel, _calls, cx) = open(
+            cx,
+            vec![
+                scope("primary", "This app", true),
+                scope("direct-env", "Direct", true),
+            ],
+            vec![direct],
+        );
+        let machines = panel.update(cx, |panel, cx| {
+            let source = panel.source_info("primary", cx).expect("source");
+            panel.linkable_machines(&source, cx)
+        });
+        let direct = machines
+            .iter()
+            .find(|machine| machine.environment_id == "direct-env")
+            .expect("direct candidate");
+        assert_eq!(
+            direct.urls,
+            [
+                "https://lan.example".to_owned(),
+                "https://saved.example".to_owned(),
+                "https://connect.example".to_owned(),
+            ]
+        );
+        assert!(direct.mint_ready);
+
+        let connect = machines
+            .iter()
+            .find(|machine| machine.environment_id == "connect-only-env")
+            .expect("Connect-only candidate");
+        assert!(connect.connect_only);
+        assert!(!connect.connected);
+        assert!(!connect.mint_ready);
+        assert_eq!(connect.urls, ["https://connect-only.example".to_owned()]);
+
+        click(cx, "link-environment-primary");
+        assert!(cx.debug_bounds("link-machine-connect-only-env").is_some());
+
+        crate::environments::remove_connect_environment_for_test("connect-only-env");
+        crate::environments::remove_connect_environment_for_test("direct-env");
+        let machines = panel.update(cx, |panel, cx| {
+            let source = panel.source_info("primary", cx).expect("source");
+            panel.linkable_machines(&source, cx)
+        });
+        let direct = machines
+            .iter()
+            .find(|machine| machine.environment_id == "direct-env")
+            .expect("direct candidate");
+        assert_eq!(
+            direct.urls,
+            ["https://lan.example", "https://saved.example"]
+        );
+        assert!(
+            machines
+                .iter()
+                .all(|machine| machine.environment_id != "connect-only-env")
+        );
+        cleanup(&["direct-env"]);
+    }
+
+    #[gpui::test]
+    fn batch_runs_four_machine_flows_at_once_and_refills_slots(cx: &mut gpui::TestAppContext) {
+        let _serial = serial();
+        let ids = ["conc-a", "conc-b", "conc-c", "conc-d", "conc-e", "conc-f"];
+        let mut scopes = vec![scope("primary", "This app", true)];
+        let mut envs = Vec::new();
+        let mut channels = Vec::new();
+        for id in ids {
+            let (sender, calls) = async_channel::unbounded();
+            crate::environments::set_sender_for_test(id, Some(sender));
+            scopes.push(scope(id, id, true));
+            envs.push(remote(id, id, &format!("https://{id}.example")));
+            channels.push((id, calls));
+        }
+        let (panel, primary_calls, cx) = open(cx, scopes, envs);
+        let (list, _) = expect_call(&primary_calls, Call::PeerLinksList);
+        reply(&panel, cx, list, LinkCallEvent::Done(json!({"links": []})));
+        click(cx, "link-several-primary");
+        for (_, calls) in &channels {
+            let (list, _) = expect_call(calls, Call::PeerLinksList);
+            reply(&panel, cx, list, LinkCallEvent::Done(json!({"links": []})));
+        }
+        click(cx, "batch-select-all");
+        click(cx, "batch-submit");
+
+        let mut minted = Vec::new();
+        for (id, calls) in channels.iter().take(LINK_BATCH_CONCURRENCY) {
+            let (token, payload) = expect_call(calls, Call::MintPeerLinkCode);
+            assert_eq!(payload, json!({"access": "approval-required"}));
+            minted.push((*id, token));
+        }
+        for (_, calls) in channels.iter().skip(LINK_BATCH_CONCURRENCY) {
+            assert!(calls.try_recv().is_err(), "a fifth flow started early");
+        }
+
+        let (first_id, first_token) = minted[0];
+        reply(
+            &panel,
+            cx,
+            first_token,
+            LinkCallEvent::Done(json!({
+                "id": "pairing-a",
+                "credential": "CODE-A",
+                "expiresAt": "2099-01-01T00:00:00.000Z"
+            })),
+        );
+        let (link_token, payload) = expect_call(&primary_calls, Call::PeerLinksLink);
+        assert_eq!(payload["expectedEnvironmentId"], first_id);
+        assert_eq!(payload["pairingCode"], "CODE-A");
+        reply(
+            &panel,
+            cx,
+            link_token,
+            LinkCallEvent::Done(json!({
+                "environmentId": first_id,
+                "label": first_id,
+            })),
+        );
+
+        let (_, fifth) = expect_call(&channels[4].1, Call::MintPeerLinkCode);
+        assert_eq!(fifth, json!({"access": "approval-required"}));
+        assert!(
+            channels[5].1.try_recv().is_err(),
+            "the sixth flow started early"
+        );
+        cleanup(&ids);
+    }
+
+    #[gpui::test]
+    fn batch_partial_link_back_keeps_forward_and_retries_only_failed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let _serial = serial();
+        let (a_actions, a_calls) = async_channel::unbounded();
+        let (b_actions, b_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("back-a", Some(a_actions));
+        crate::environments::set_sender_for_test("back-b", Some(b_actions));
+        let mut primary = scope("primary", "This app", true);
+        primary.display_url = "https://primary.example".to_owned();
+        let (panel, primary_calls, cx) = open(
+            cx,
+            vec![
+                primary,
+                scope("back-a", "Env A", true),
+                scope("back-b", "Env B", true),
+            ],
+            vec![
+                remote("back-a", "Env A", "https://back-a.example"),
+                remote("back-b", "Env B", "https://back-b.example"),
+            ],
+        );
+        let (list, _) = expect_call(&primary_calls, Call::PeerLinksList);
+        reply(&panel, cx, list, LinkCallEvent::Done(json!({"links": []})));
+        click(cx, "link-several-primary");
+        for calls in [&a_calls, &b_calls] {
+            let (list, _) = expect_call(calls, Call::PeerLinksList);
+            reply(&panel, cx, list, LinkCallEvent::Done(json!({"links": []})));
+        }
+        click(cx, "batch-also-back");
+        click(cx, "batch-select-all");
+        click(cx, "batch-submit");
+
+        let (a_mint, _) = expect_call(&a_calls, Call::MintPeerLinkCode);
+        let (b_mint, _) = expect_call(&b_calls, Call::MintPeerLinkCode);
+        for (token, code) in [(a_mint, "CODE-A"), (b_mint, "CODE-B")] {
+            reply(
+                &panel,
+                cx,
+                token,
+                LinkCallEvent::Done(json!({
+                    "id": code,
+                    "credential": code,
+                    "expiresAt": "2099-01-01T00:00:00.000Z"
+                })),
+            );
+        }
+        for _ in 0..2 {
+            let (token, payload) = expect_call(&primary_calls, Call::PeerLinksLink);
+            let target = payload["expectedEnvironmentId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            reply(
+                &panel,
+                cx,
+                token,
+                LinkCallEvent::Done(json!({
+                    "environmentId": target,
+                    "label": target,
+                })),
+            );
+        }
+
+        let (first_back_mint, _) = expect_call(&primary_calls, Call::MintPeerLinkCode);
+        let (second_back_mint, _) = expect_call(&primary_calls, Call::MintPeerLinkCode);
+        let mut machine_for = |token| {
+            panel.update(cx, |panel, _| match panel.pending.get(&token) {
+                Some(Pending::BatchBackMint { machine }) => machine.clone(),
+                _ => panic!("expected a back mint"),
+            })
+        };
+        let failed_back = machine_for(first_back_mint);
+        let linked_back = machine_for(second_back_mint);
+        reply(
+            &panel,
+            cx,
+            first_back_mint,
+            LinkCallEvent::Failed {
+                message: "mint failed with request CODE-A".to_owned(),
+                error: None,
+            },
+        );
+        reply(
+            &panel,
+            cx,
+            second_back_mint,
+            LinkCallEvent::Done(json!({
+                "id": "back-mint",
+                "credential": "SOURCE-CODE",
+                "expiresAt": "2099-01-01T00:00:00.000Z"
+            })),
+        );
+
+        let target_calls = if linked_back == "back-a" {
+            &a_calls
+        } else {
+            &b_calls
+        };
+        let (back_link, payload) = expect_call(target_calls, Call::PeerLinksLink);
+        assert_eq!(payload["pairingCode"], "SOURCE-CODE");
+        assert_eq!(payload["expectedEnvironmentId"], "primary-real");
+        reply(
+            &panel,
+            cx,
+            back_link,
+            LinkCallEvent::Failed {
+                message: "request failed with SOURCE-CODE".to_owned(),
+                error: Some(json!({
+                    "_tag": "PeerLinkError",
+                    "reason": "unreachable",
+                    "message": "The source did not answer."
+                })),
+            },
+        );
+
+        let (outcomes, selected, busy) = panel.update(cx, |panel, _| {
+            let batch = panel.link_batch.as_ref().expect("batch");
+            (batch.outcomes.clone(), batch.selected.clone(), batch.busy())
+        });
+        assert!(!busy);
+        assert!(selected.is_empty(), "only forward failures are retried");
+        for id in ["back-a", "back-b"] {
+            let Some(LinkBatchOutcome::Linked { back }) = outcomes.get(id) else {
+                panic!("expected a forward link for {id}");
+            };
+            assert!(matches!(back, Some(LinkAttemptOutcome::Failed { .. })));
+        }
+        let failed_back = outcomes.get(&failed_back).expect("failed back outcome");
+        assert!(matches!(
+            failed_back,
+            LinkBatchOutcome::Linked {
+                back: Some(LinkAttemptOutcome::Failed {
+                    failure: LinkBatchFailure::NoCode,
+                    ..
+                })
+            }
+        ));
+        let rendered = format!("{outcomes:?}");
+        assert!(!rendered.contains("CODE-A"));
+        assert!(!rendered.contains("CODE-B"));
+        assert!(!rendered.contains("SOURCE-CODE"));
+        let _ = expect_call(&primary_calls, Call::PeerLinksList);
+        cleanup(&["back-a", "back-b"]);
+    }
+
+    #[gpui::test]
+    fn connect_only_candidates_require_current_authorized_discovery(cx: &mut gpui::TestAppContext) {
+        let _serial = serial();
+        let mut stale = EnvState::new("stale-connect-only".to_owned(), "Stale".to_owned());
+        stale.saved = false;
+        stale.relay_listed = true;
+        stale.relay_url = Some("https://stale-connect.example".to_owned());
+        stale.phase = Phase::Available;
+        let (panel, _calls, cx) = open(
+            cx,
+            vec![
+                scope("primary", "This app", true),
+                scope("saved-env", "Saved", true),
+            ],
+            vec![
+                stale,
+                remote("saved-env", "Saved", "https://saved-env.example"),
+            ],
+        );
+        let machines = panel.update(cx, |panel, cx| {
+            let source = panel.source_info("primary", cx).expect("source");
+            panel.linkable_machines(&source, cx)
+        });
+        assert!(
+            machines
+                .iter()
+                .all(|machine| machine.environment_id != "stale-connect-only"),
+            "an old relay route must not survive a failed/empty account discovery"
+        );
+        assert!(
+            machines
+                .iter()
+                .any(|machine| machine.environment_id == "saved-env")
+        );
+        cleanup(&["stale-connect-only", "saved-env"]);
     }
 }

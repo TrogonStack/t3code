@@ -1502,6 +1502,17 @@ impl MainView {
             .providers
             .as_ref()
             .map(|catalog| catalog.maintenance().clone());
+        let primary_link_endpoints = self
+            .providers
+            .as_ref()
+            .map(|catalog| {
+                catalog
+                    .direct_endpoints()
+                    .iter()
+                    .map(|endpoint| endpoint.http_base_url.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         let archive_visibility = self.archive_visibility();
         self.settings.update(cx, |settings, cx| {
             settings.set_primary_environment_id(environment_id.clone(), cx);
@@ -1511,6 +1522,7 @@ impl MainView {
                     .is_some_and(Catalog::offers_peer_links),
                 cx,
             );
+            settings.set_primary_link_endpoints(primary_link_endpoints, cx);
             settings.set_labs_data(data, flags, cx);
             settings.set_archive_visibility("primary".to_owned(), archive_visibility, cx);
             if let Some((config, managed_policy)) = tools {

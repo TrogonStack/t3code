@@ -800,6 +800,12 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.set_primary_link_host(offered, cx));
     }
 
+    pub fn set_primary_link_endpoints(&mut self, endpoints: Vec<String>, cx: &mut Context<Self>) {
+        self.connections.update(cx, |panel, cx| {
+            panel.set_primary_link_endpoints(endpoints, cx)
+        });
+    }
+
     pub fn mark_scope_ready(&mut self, cx: &mut Context<Self>) {
         self.scope.update(cx, |bar, cx| bar.mark_ready(cx));
     }

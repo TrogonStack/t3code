@@ -21,6 +21,64 @@ fn senders() -> &'static Mutex<HashMap<String, ActionSender>> {
     SENDERS.get_or_init(Mutex::default)
 }
 
+fn connect_discovery() -> &'static tokio::sync::watch::Sender<Arc<Vec<RelayEnvironment>>> {
+    static DISCOVERY: OnceLock<tokio::sync::watch::Sender<Arc<Vec<RelayEnvironment>>>> =
+        OnceLock::new();
+    DISCOVERY.get_or_init(|| tokio::sync::watch::channel(Arc::default()).0)
+}
+
+fn discovery_wake() -> &'static tokio::sync::Notify {
+    static WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    WAKE.get_or_init(tokio::sync::Notify::new)
+}
+
+/// The latest authorized T3 Connect inventory for the link dialogs.
+pub fn connect_discovery_snapshot() -> Arc<Vec<RelayEnvironment>> {
+    connect_discovery().borrow().clone()
+}
+
+/// Wakes the environment service so it re-lists the account inventory. The service owns the
+/// network call; callers only ask for a refresh.
+pub fn refresh_connect_discovery() {
+    discovery_wake().notify_one();
+}
+
+pub fn subscribe_connect_discovery() -> tokio::sync::watch::Receiver<Arc<Vec<RelayEnvironment>>> {
+    connect_discovery().subscribe()
+}
+
+fn publish_connect_discovery(environments: Vec<RelayEnvironment>) {
+    connect_discovery().send_if_modified(|current| {
+        if current.as_ref() == &environments {
+            return false;
+        }
+        *current = Arc::new(environments);
+        true
+    });
+}
+
+/// Replaces one listed environment in tests without disturbing unrelated synthetic entries.
+#[cfg(test)]
+pub fn set_connect_environment_for_test(environment: RelayEnvironment) {
+    connect_discovery().send_modify(|discovery| {
+        let environments = Arc::make_mut(discovery);
+        match environments
+            .iter_mut()
+            .find(|listed| listed.environment_id == environment.environment_id)
+        {
+            Some(listed) => *listed = environment,
+            None => environments.push(environment),
+        }
+    });
+}
+
+#[cfg(test)]
+pub fn remove_connect_environment_for_test(environment_id: &str) {
+    connect_discovery().send_modify(|discovery| {
+        Arc::make_mut(discovery).retain(|environment| environment.environment_id != environment_id);
+    });
+}
+
 fn publish_archive_visibility(
     status: &StatusSender,
     environment: &str,
@@ -182,11 +240,23 @@ pub async fn run(primary_id: String, store: Arc<dyn CredentialStore>, status: St
         ids.insert(primary_id);
     }
     loop {
-        let relay = if account_state.borrow().signed_in {
-            discover().await
+        let signed_in = account_state.borrow_and_update().signed_in;
+        publish_connect_discovery(Vec::new());
+        let relay = if signed_in {
+            tokio::select! {
+                biased;
+                changed = account_state.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                environments = discover() => environments,
+            }
         } else {
             Vec::new()
         };
+        publish_connect_discovery(relay.clone());
         let mut targets: Vec<Target> = Vec::new();
         for credential in saved.drain(..) {
             let relay = relay
@@ -221,9 +291,15 @@ pub async fn run(primary_id: String, store: Arc<dyn CredentialStore>, status: St
                 tokio::spawn(follow(store.clone(), target, status.clone()));
             }
         }
-        // Signing in later brings the relay's environments in.
-        if account_state.changed().await.is_err() {
-            return;
+        // Signing in later brings the relay's environments in; opening a link dialog asks for a
+        // fresh account inventory through the same service.
+        tokio::select! {
+            changed = account_state.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            _ = discovery_wake().notified() => {}
         }
     }
 }
@@ -233,16 +309,16 @@ async fn discover() -> Vec<RelayEnvironment> {
     let jwt = match cloud::service().relay_jwt().await {
         Ok(Some(jwt)) => jwt,
         Ok(None) => return Vec::new(),
-        Err(message) => {
-            eprintln!("[environments] T3 Connect: {message}");
+        Err(_) => {
+            eprintln!("[environments] Could not authorize T3 Connect discovery");
             return Vec::new();
         }
     };
     let relay = RelayClient::new(DEFAULT_RELAY_URL, cloud::device_key());
     match relay.list_environments(&jwt).await {
         Ok(environments) => environments,
-        Err(error) => {
-            eprintln!("[environments] T3 Connect list failed: {error}");
+        Err(_) => {
+            eprintln!("[environments] Could not list T3 Connect environments");
             Vec::new()
         }
     }
@@ -530,6 +606,11 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     );
                     environment_state::update(&id, |state| {
                         state.offers_peer_links = catalog.offers_peer_links();
+                        state.direct_endpoints = catalog
+                            .direct_endpoints()
+                            .iter()
+                            .map(|endpoint| endpoint.http_base_url.clone())
+                            .collect();
                         if let Some(label) = catalog.environment_label() {
                             state.label = label.to_owned();
                         }
