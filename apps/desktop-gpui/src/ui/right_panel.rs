@@ -503,7 +503,7 @@ impl MainView {
                     .is_some_and(|previews| previews.tabs().next().is_some()))
     }
 
-    fn right_panel_is_open(&self) -> bool {
+    pub(super) fn right_panel_is_open(&self) -> bool {
         self.right_panel_available()
             && self
                 .preview_thread()
@@ -582,7 +582,7 @@ impl MainView {
         self.select_surface(Active::PullRequest(key), cx);
     }
 
-    fn active_surface(&self) -> Option<Active> {
+    pub(super) fn active_surface(&self) -> Option<Active> {
         let thread = self.preview_thread()?;
         let previews = self.previews.thread(&thread);
         match self.right_panel_active.get(&thread) {
@@ -868,9 +868,11 @@ impl MainView {
         let content: AnyElement = match active {
             Some(Active::Diff) => self.diff_list.clone().into_any_element(),
             Some(Active::PullRequest(_)) => self.pull_request_panel.clone().into_any_element(),
-            Some(Active::Preview(source)) => {
-                self.preview_info(&source, cx).p_4().into_any_element()
-            }
+            Some(Active::Preview(source)) => self
+                .preview_info(&source, false, cx)
+                .p_4()
+                .size_full()
+                .into_any_element(),
             None => div().into_any_element(),
         };
         v_flex()

@@ -1,6 +1,40 @@
 use super::*;
 use crate::preview::{Source, Thread, ThreadPreviews, Update};
+use crate::preview_stream::{Feed, View};
+use gpui::{RenderImage, Task};
 use right_panel::Active;
+use std::sync::Arc;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct BrowserTarget {
+    thread: Thread,
+    tab: String,
+}
+
+struct BrowserView {
+    state: tokio::sync::watch::Receiver<View>,
+    sampled: View,
+    _observe: Task<()>,
+}
+
+#[derive(Default)]
+pub(super) struct BrowserViews {
+    visible: HashMap<BrowserTarget, BrowserView>,
+    painted: Vec<Arc<RenderImage>>,
+}
+
+impl BrowserView {
+    fn state(&self) -> View {
+        if self.state.has_changed().is_err() {
+            // A terminal status survives sender drop, while a lost RPC session invalidates frames.
+            return match &*self.state.borrow() {
+                View::Ended(message) => View::Ended(message),
+                _ => View::Ended("Browser preview disconnected."),
+            };
+        }
+        self.state.borrow().clone()
+    }
+}
 
 impl MainView {
     pub(super) fn preview_thread(&self) -> Option<Thread> {
@@ -41,6 +75,11 @@ impl MainView {
         update: Update,
         cx: &mut Context<Self>,
     ) {
+        if matches!(&update, Update::BrowserReset) {
+            self.browser_views
+                .visible
+                .retain(|target, _| target.thread.environment != environment);
+        }
         let auto_show = self.settings.read(cx).browser_auto_show(cx);
         let opener = update.closed_browser().and_then(|(id, source)| {
             let thread = Thread {
@@ -98,6 +137,15 @@ impl MainView {
             }
             false
         });
+        self.browser_views.visible.retain(|target, _| {
+            self.previews
+                .thread(&target.thread)
+                .is_some_and(|previews| {
+                    previews
+                        .metadata(&Source::Browser(target.tab.clone()))
+                        .is_some()
+                })
+        });
         cx.notify();
     }
 
@@ -115,32 +163,164 @@ impl MainView {
         }
     }
 
-    pub(super) fn preview_info(&self, source: &Source, cx: &App) -> gpui::Div {
-        let metadata = self
-            .current_previews()
-            .and_then(|previews| previews.metadata(source));
-        div().children(metadata.map(|(label, status)| {
-            let availability = match source {
-                Source::Browser(_) => "Live browser viewing is unavailable in this app.",
-                Source::Device { .. } => "Live device viewing is unavailable in this app.",
+    fn browser_target(&self, thread: &Thread, source: &Source) -> Option<BrowserTarget> {
+        let Source::Browser(tab) = source else {
+            return None;
+        };
+        self.previews.thread(thread)?.metadata(source)?;
+        Some(BrowserTarget {
+            thread: thread.clone(),
+            tab: tab.clone(),
+        })
+    }
+
+    pub(super) fn sync_browser_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut wanted = HashSet::new();
+        if let Some(thread) = self.preview_thread() {
+            let floating = self
+                .previews
+                .thread(&thread)
+                .and_then(ThreadPreviews::floating);
+            let docked = self
+                .right_panel_is_open()
+                .then(|| self.active_surface())
+                .flatten();
+            let docked = match docked.as_ref() {
+                Some(Active::Preview(source)) => Some(source),
+                _ => None,
             };
-            v_flex()
-                .min_w_0()
-                .gap_1()
-                .child(div().truncate().text_sm().child(label.to_owned()))
-                .child(
+            for source in floating.into_iter().chain(docked) {
+                wanted.extend(self.browser_target(&thread, source));
+            }
+        }
+        self.browser_views
+            .visible
+            .retain(|target, _| wanted.contains(target));
+        for target in wanted {
+            if self.browser_views.visible.contains_key(&target) {
+                continue;
+            }
+            let sender = if self.linked_thread.is_none() {
+                Some(self.actions.clone())
+            } else {
+                crate::environments::sender(&target.thread.environment)
+            };
+            let (feed, mut receiver) = Feed::channel();
+            let state = receiver.clone();
+            let observe = cx.spawn(async move |this, cx| {
+                loop {
+                    let closed = receiver.changed().await.is_err();
+                    if this.update(cx, |_, cx| cx.notify()).is_err() || closed {
+                        break;
+                    }
+                }
+            });
+            if !sender.is_some_and(|sender| {
+                sender
+                    .try_send(Action::ViewBrowserPreview {
+                        environment_id: target.thread.environment.clone(),
+                        thread_id: target.thread.id.clone(),
+                        tab_id: target.tab.clone(),
+                        feed: feed.clone(),
+                    })
+                    .is_ok()
+            }) {
+                feed.publish(View::Ended("Browser preview disconnected."));
+            }
+            self.browser_views.visible.insert(
+                target,
+                BrowserView {
+                    state,
+                    sampled: View::Connecting,
+                    _observe: observe,
+                },
+            );
+        }
+
+        let frames: Vec<_> = self
+            .browser_views
+            .visible
+            .values_mut()
+            .filter_map(|viewer| {
+                viewer.sampled = viewer.state();
+                match &viewer.sampled {
+                    View::Frame(frame) => Some(frame.clone()),
+                    _ => None,
+                }
+            })
+            .collect();
+        for old in std::mem::replace(&mut self.browser_views.painted, frames) {
+            if !self
+                .browser_views
+                .painted
+                .iter()
+                .any(|frame| Arc::ptr_eq(frame, &old))
+            {
+                let _ = window.drop_image(old);
+            }
+        }
+    }
+
+    pub(super) fn preview_info(&self, source: &Source, floating: bool, cx: &App) -> gpui::Div {
+        let Some(thread) = self.preview_thread() else {
+            return div();
+        };
+        let Some((label, status)) = self
+            .previews
+            .thread(&thread)
+            .and_then(|previews| previews.metadata(source))
+        else {
+            return div();
+        };
+        let mut info = v_flex()
+            .min_w_0()
+            .gap_1()
+            .child(div().truncate().text_sm().child(label.to_owned()))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(status),
+            );
+        let view = self
+            .browser_target(&thread, source)
+            .and_then(|target| self.browser_views.visible.get(&target))
+            .map(|viewer| &viewer.sampled);
+        let message = match view {
+            Some(View::Frame(frame)) => {
+                let selector = if floating {
+                    "floating-browser-frame"
+                } else {
+                    "docked-browser-frame"
+                };
+                let image = gpui::img(frame.clone()).size_full();
+                return info.child(
                     div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(status),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(availability),
-                )
-        }))
+                        .id(selector)
+                        .debug_selector(move || selector.to_owned())
+                        .w_full()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .when(floating, |frame| frame.h(px(128.)))
+                        .when(!floating, |frame| frame.flex_1())
+                        .child(image),
+                );
+            }
+            Some(View::Connecting) => "Connecting to browser preview…",
+            Some(View::Waiting) => "Waiting for browser frames…",
+            Some(View::Ended(message)) => *message,
+            None if matches!(source, Source::Device { .. }) => {
+                "Live device viewing is unavailable in this app."
+            }
+            None => "Connecting to browser preview…",
+        };
+        info = info.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(message),
+        );
+        info
     }
 
     pub(super) fn floating_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -181,7 +361,7 @@ impl MainView {
                         .size(px(16.))
                         .text_color(theme.muted_foreground),
                 )
-                .child(self.preview_info(&source, cx).flex_1().min_w_0())
+                .child(self.preview_info(&source, true, cx).flex_1().min_w_0())
                 .when(dock, |card| {
                     card.child(
                         ghost_icon_button(

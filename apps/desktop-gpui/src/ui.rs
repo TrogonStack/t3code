@@ -380,6 +380,7 @@ pub struct MainView {
     /// Threads whose right panel is open, in memory like the web's `rightPanelStore` state.
     right_panel_open: HashSet<crate::preview::Thread>,
     previews: crate::preview::State,
+    browser_views: floating_preview::BrowserViews,
     preview_sheet: bool,
     /// The docked panel's width as dragged, before fitting the window.
     right_panel_width: f32,
@@ -787,6 +788,7 @@ impl MainView {
             vcs_watching: None,
             right_panel_open: HashSet::new(),
             previews: crate::preview::State::default(),
+            browser_views: floating_preview::BrowserViews::default(),
             preview_sheet: right_panel::is_sheet(f32::from(window.viewport_size().width)),
             right_panel_width: right_panel::DEFAULT_WIDTH,
             diffs: HashMap::new(),
@@ -8902,6 +8904,7 @@ impl Render for MainView {
         let overlay = narrow && self.sidebar_overlay_open;
         let container = width - if docked { sidebar_width } else { 0. };
         self.preview_sheet = right_panel::is_sheet(width);
+        self.sync_browser_views(window, cx);
         let panel = self.right_panel(width, container, cx);
         let close_confirm = self.close_confirm_dialog(window, cx);
         self.main_width.set(container - panel.docked_width);
@@ -9173,6 +9176,124 @@ mod tests {
                 "reveal": true, "revealRequest": {"id": reveal, "force": force}, "navStatus": nav,
             }
         })).unwrap())
+    }
+
+    fn browser_feed(
+        calls: &async_channel::Receiver<Action>,
+        environment: &str,
+    ) -> crate::preview_stream::Feed {
+        while let Ok(action) = calls.try_recv() {
+            if let Action::ViewBrowserPreview {
+                environment_id,
+                thread_id,
+                tab_id,
+                feed,
+            } = action
+            {
+                assert_eq!(environment_id, environment);
+                assert_eq!(thread_id, "first");
+                assert_eq!(tab_id, "tab-1");
+                return feed;
+            }
+        }
+        panic!("expected a preview subscription on the owning connection");
+    }
+
+    #[gpui::test]
+    fn preview_browser_frames_follow_native_docking_and_the_owner(cx: &mut gpui::TestAppContext) {
+        use crate::preview_stream::{View, synthetic_frame};
+
+        let (view, calls, cx) = preview_view(cx);
+        preview_status(
+            &view,
+            cx,
+            "primary-real",
+            browser_event(1, "primary", false, false),
+        );
+        let primary = browser_feed(&calls, "primary-real");
+        primary.publish(synthetic_frame());
+        draw(cx);
+        assert!(cx.debug_bounds("floating-browser-frame").is_some());
+
+        click(cx, "dock-floating-preview");
+        assert!(cx.debug_bounds("floating-browser-frame").is_none());
+        assert!(cx.debug_bounds("docked-browser-frame").is_some());
+        assert!(
+            !std::iter::from_fn(|| calls.try_recv().ok())
+                .any(|call| matches!(call, Action::ViewBrowserPreview { .. }))
+        );
+
+        primary.publish(View::Ended("Browser preview access was denied."));
+        draw(cx);
+        assert!(cx.debug_bounds("docked-browser-frame").is_none());
+
+        let (linked_sender, linked) = async_channel::unbounded();
+        let environment = "linked-browser-frame-owner";
+        crate::environments::set_sender_for_test(environment, Some(linked_sender));
+        synthetic_linked(
+            &view,
+            cx,
+            environment,
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target(environment, "first", window, cx)
+            });
+        });
+        preview_status(
+            &view,
+            cx,
+            environment,
+            browser_event(1, "linked", false, false),
+        );
+        let owner = browser_feed(&linked, environment);
+        assert!(
+            !std::iter::from_fn(|| calls.try_recv().ok())
+                .any(|call| matches!(call, Action::ViewBrowserPreview { .. }))
+        );
+
+        primary.publish(synthetic_frame());
+        draw(cx);
+        assert!(cx.debug_bounds("floating-browser-frame").is_none());
+        assert!(cx.debug_bounds("docked-browser-frame").is_none());
+        owner.publish(synthetic_frame());
+        draw(cx);
+        assert!(cx.debug_bounds("floating-browser-frame").is_some());
+
+        drop(owner);
+        draw(cx);
+        assert!(cx.debug_bounds("floating-browser-frame").is_none());
+        preview_status(&view, cx, environment, crate::preview::Update::BrowserReset);
+        assert!(cx.debug_bounds("floating-preview").is_none());
+        preview_status(
+            &view,
+            cx,
+            environment,
+            browser_event(1, "after-reconnect", false, false),
+        );
+        let owner = browser_feed(&linked, environment);
+        owner.publish(synthetic_frame());
+        draw(cx);
+        assert!(cx.debug_bounds("floating-browser-frame").is_some());
+
+        preview_status(
+            &view,
+            cx,
+            environment,
+            crate::preview::Update::BrowserEvent(
+                serde_json::from_value(serde_json::json!({
+                    "type": "closed", "threadId": "first", "tabId": "tab-1",
+                    "revision": 2, "serverEpoch": "epoch-1"
+                }))
+                .unwrap(),
+            ),
+        );
+        owner.publish(synthetic_frame());
+        draw(cx);
+        assert!(cx.debug_bounds("floating-browser-frame").is_none());
+        crate::environments::set_sender_for_test(environment, None);
     }
 
     #[gpui::test]

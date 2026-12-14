@@ -83,8 +83,8 @@ pub struct Session {
 }
 
 #[derive(Deserialize)]
-struct TicketResult {
-    ticket: String,
+pub(crate) struct TicketResult {
+    pub(crate) ticket: String,
 }
 
 /// What the app proves itself with: the secret it handed a server it spawned, a pairing token
