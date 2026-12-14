@@ -761,6 +761,10 @@ impl MainView {
             .as_ref()
             .map(|catalog| catalog.available_editors().to_vec())
             .unwrap_or_default();
+        let logs_directory = self
+            .providers
+            .as_ref()
+            .and_then(|catalog| catalog.logs_directory_path().map(str::to_owned));
         let last_editor = self.card.read(cx).last_editor().map(str::to_owned);
         let flags = self.providers.as_ref().map(|c| c.labs_flags());
         let devices = self.providers.as_ref().map(|c| {
@@ -872,6 +876,13 @@ impl MainView {
                 settings.set_providers_data(config, instances, sources, pickers, cx);
             }
             settings.set_keybindings_data(keybindings.clone(), cx);
+            settings.set_diagnostics_logs(
+                "primary".to_owned(),
+                logs_directory,
+                keybinding_editors.clone(),
+                last_editor.clone(),
+                cx,
+            );
             settings.set_keybindings_editors(keybinding_editors, last_editor, cx);
             settings.set_projects_data(
                 settings::ProjectsData {

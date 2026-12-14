@@ -12,6 +12,14 @@ enum Mode {
     Ssh,
 }
 
+/// Add Environment, Add a route, and Connect to a chosen machine stay separate dialogs.
+#[derive(Clone, PartialEq, Eq)]
+enum Intent {
+    Environment,
+    Route { id: String, label: String },
+    Connect(add_environment::MachinePrefill),
+}
+
 pub(super) struct AddDialog {
     mode: Mode,
     host: Entity<InputState>,
@@ -19,13 +27,45 @@ pub(super) struct AddDialog {
     ssh_host: Entity<InputState>,
     ssh_user: Entity<InputState>,
     ssh_port: Entity<InputState>,
-    /// The environment a route is being added to: its id and label.
-    target: Option<(String, String)>,
+    intent: Intent,
     pub(super) busy: bool,
     error: Option<String>,
     /// `None` while `~/.ssh/config` is still being read.
     hosts: Option<Vec<SshHost>>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl AddDialog {
+    #[cfg(test)]
+    pub(super) fn host(&self, cx: &App) -> String {
+        self.host.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
+    pub(super) fn code(&self, cx: &App) -> String {
+        self.code.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
+    pub(super) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The machine a route or a prefill must answer as. A blank Add Environment accepts any.
+    fn expected_environment(&self) -> Option<String> {
+        match &self.intent {
+            Intent::Environment => None,
+            Intent::Route { id, .. } => Some(id.clone()),
+            Intent::Connect(prefill) => Some(prefill.environment_id.clone()),
+        }
+    }
+
+    fn route_label(&self) -> Option<String> {
+        match &self.intent {
+            Intent::Route { label, .. } => Some(label.clone()),
+            Intent::Environment | Intent::Connect(_) => None,
+        }
+    }
 }
 
 fn input(
@@ -36,6 +76,24 @@ fn input(
     cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
 }
 
+/// The host and pairing fields, so a click focuses the real input.
+fn entry_field(
+    selector: &'static str,
+    input: &Entity<InputState>,
+    disabled: bool,
+    window: &mut Window,
+    cx: &mut Context<ConnectionsPanel>,
+) -> impl IntoElement {
+    let focus = input.clone();
+    div()
+        .id(selector)
+        .debug_selector(move || selector.to_owned())
+        .on_click(move |_, window, cx| {
+            window.focus(&focus.read(cx).focus_handle(cx), cx);
+        })
+        .child(field(input, disabled, window, cx))
+}
+
 impl ConnectionsPanel {
     pub(super) fn open_add(
         &mut self,
@@ -43,7 +101,36 @@ impl ConnectionsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let host = input("backend.example.com", window, cx);
+        let intent = match target {
+            Some((id, label)) => Intent::Route { id, label },
+            None => Intent::Environment,
+        };
+        self.open_intent(intent, window, cx);
+    }
+
+    /// `openAddEnvironment`: Connect to a machine chosen elsewhere. The host is its address.
+    pub(super) fn open_connect(
+        &mut self,
+        prefill: add_environment::MachinePrefill,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_intent(Intent::Connect(prefill), window, cx);
+    }
+
+    fn open_intent(&mut self, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
+        let host_value = match &intent {
+            Intent::Connect(prefill) => prefill.host.clone().unwrap_or_default(),
+            Intent::Environment | Intent::Route { .. } => String::new(),
+        };
+        let host = cx.new(|cx| {
+            let state = InputState::new(window, cx).placeholder("backend.example.com");
+            if host_value.is_empty() {
+                state
+            } else {
+                state.default_value(host_value)
+            }
+        });
         let code = input("PAIRCODE", window, cx);
         let ssh_host = input("Search hosts or type devbox", window, cx);
         let ssh_user = input("root", window, cx);
@@ -90,7 +177,12 @@ impl ConnectionsPanel {
                 },
             ));
         }
-        window.focus(&host.read(cx).focus_handle(cx), cx);
+        let focus_code = matches!(
+            &intent,
+            Intent::Connect(prefill) if prefill.host.as_ref().is_some_and(|host| !host.is_empty())
+        );
+        let focus = if focus_code { &code } else { &host };
+        window.focus(&focus.read(cx).focus_handle(cx), cx);
         self.add = Some(AddDialog {
             mode: Mode::Remote,
             host,
@@ -98,7 +190,7 @@ impl ConnectionsPanel {
             ssh_host,
             ssh_user,
             ssh_port,
-            target,
+            intent,
             busy: false,
             error: None,
             hosts: None,
@@ -151,46 +243,29 @@ impl ConnectionsPanel {
                     Ok(fields) => fields,
                     Err(message) => return self.add_failed(message, cx),
                 };
+                let expected = add.expected_environment();
+                let route_label = add.route_label();
+                #[cfg(test)]
+                if let Some(result) = pair_hook(&host, &code, &expected) {
+                    self.finish_pair(result, route_label, cx);
+                    return;
+                }
                 let Some((store, runtime)) = crate::environments::services() else {
                     return self.add_failed("Environments are not running yet.".into(), cx);
                 };
                 add.busy = true;
                 add.error = None;
-                let target = add.target.clone();
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 runtime.spawn(async move {
-                    let _ = tx.send(add_environment::pair_remote(store, host, code).await);
+                    let _ =
+                        tx.send(add_environment::pair_remote(store, host, code, expected).await);
                 });
                 cx.spawn(async move |this, cx| {
-                    let result = rx.await.unwrap_or_else(|_| Err("Pairing was interrupted.".into()));
-                    let _ = this.update(cx, |panel, cx| match result {
-                        Ok(credential) => {
-                            let label = credential.label.clone();
-                            crate::environments::attach(credential);
-                            panel.add = None;
-                            match target {
-                                Some((_, name)) => panel.notice(
-                                    "Route added",
-                                    Some(format!("{name} now has another way to connect.")),
-                                    false,
-                                    cx,
-                                ),
-                                None => panel.notice(
-                                    "Backend added",
-                                    Some("The environment is saved and will reconnect on app startup.".into()),
-                                    false,
-                                    cx,
-                                ),
-                            }
-                            let _ = label;
-                            panel.refresh(cx);
-                        }
-                        Err(message) => {
-                            if let Some(add) = &mut panel.add {
-                                add.busy = false;
-                            }
-                            panel.add_failed(message, cx);
-                        }
+                    let result = rx
+                        .await
+                        .unwrap_or_else(|_| Err("Pairing was interrupted.".into()));
+                    let _ = this.update(cx, |panel, cx| {
+                        panel.finish_pair(result, route_label, cx);
                     });
                 })
                 .detach();
@@ -208,6 +283,41 @@ impl ConnectionsPanel {
                         cx,
                     ),
                 }
+            }
+        }
+    }
+
+    fn finish_pair(
+        &mut self,
+        result: Result<crate::credentials::StoredCredential, String>,
+        route_label: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(credential) => {
+                crate::environments::attach(credential);
+                self.add = None;
+                match route_label {
+                    Some(name) => self.notice(
+                        "Route added",
+                        Some(format!("{name} now has another way to connect.")),
+                        false,
+                        cx,
+                    ),
+                    None => self.notice(
+                        "Backend added",
+                        Some("The environment is saved and will reconnect on app startup.".into()),
+                        false,
+                        cx,
+                    ),
+                }
+                self.refresh(cx);
+            }
+            Err(message) => {
+                if let Some(add) = &mut self.add {
+                    add.busy = false;
+                }
+                self.add_failed(message, cx);
             }
         }
     }
@@ -230,16 +340,24 @@ impl ConnectionsPanel {
         let Some(add) = &self.add else {
             return div().into_any_element();
         };
-        let routing = add.target.clone();
-        let title = match &routing {
-            Some((_, label)) => format!("Add a route to {label}"),
-            None => "Add Environment".to_owned(),
+        let (title, description) = match &add.intent {
+            Intent::Route { label, .. } => (
+                format!("Add a route to {label}"),
+                "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.".to_owned(),
+            ),
+            Intent::Connect(prefill) => (
+                format!("Connect to {}", prefill.label),
+                format!(
+                    "Create a pairing code on {}, in its Settings → Sharing & access or with `t3 auth pairing create`, and enter it here.",
+                    prefill.label
+                ),
+            ),
+            Intent::Environment => (
+                "Add Environment".to_owned(),
+                "Pair another environment to this client.".to_owned(),
+            ),
         };
-        let description = if routing.is_some() {
-            "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine."
-        } else {
-            "Pair another environment to this client."
-        };
+        let routing = matches!(add.intent, Intent::Route { .. });
         let card =
             |id: &'static str, mode: Mode, icon: Icons, label: &'static str, text: &'static str| {
                 let selected = add.mode == mode;
@@ -324,7 +442,7 @@ impl ConnectionsPanel {
         let busy = add.busy;
         let label = if busy {
             "Adding\u{2026}"
-        } else if routing.is_some() {
+        } else if routing {
             "Add route"
         } else {
             "Add environment"
@@ -332,6 +450,10 @@ impl ConnectionsPanel {
         let submit = {
             let panel = view.clone();
             button("add-environment-submit", Variant::Outline, !busy, cx)
+                .debug_selector({
+                    let label = label.to_owned();
+                    move || format!("add-submit:{label}")
+                })
                 .w_full()
                 .child(Icon::new(Icons::Plus).size(px(14.)))
                 .child(label)
@@ -373,14 +495,26 @@ impl ConnectionsPanel {
                                     .flex_1()
                                     .gap(px(6.))
                                     .child(div().text_sm().child("Host"))
-                                    .child(field(&add.host, busy, window, cx)),
+                                    .child(entry_field(
+                                        "add-environment-host",
+                                        &add.host,
+                                        busy,
+                                        window,
+                                        cx,
+                                    )),
                             )
                             .child(
                                 v_flex()
                                     .w(px(160.))
                                     .gap(px(6.))
                                     .child(div().text_sm().child("Pairing code"))
-                                    .child(field(&add.code, busy, window, cx)),
+                                    .child(entry_field(
+                                        "add-environment-code",
+                                        &add.code,
+                                        busy,
+                                        window,
+                                        cx,
+                                    )),
                             ),
                     )
                     .child(helper)
@@ -429,6 +563,12 @@ impl ConnectionsPanel {
             .child(submit)
             .into_any_element();
         let dismiss = view.clone();
+        let description = div()
+            .debug_selector({
+                let description = description.clone();
+                move || format!("add-description:{description}")
+            })
+            .child(description);
         dialog_of(
             "add-environment-dialog",
             768.,
@@ -522,3 +662,51 @@ impl ConnectionsPanel {
 
 #[allow(dead_code)]
 fn unused(_: Menu) {}
+
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PairAttempt {
+    pub(super) host: String,
+    pub(super) code: String,
+    pub(super) expected: Option<String>,
+}
+
+#[cfg(test)]
+struct PairHook {
+    tx: std::sync::mpsc::Sender<PairAttempt>,
+    result: Result<crate::credentials::StoredCredential, String>,
+}
+
+#[cfg(test)]
+fn pair_hooks() -> &'static std::sync::Mutex<Option<PairHook>> {
+    static HOOKS: std::sync::OnceLock<std::sync::Mutex<Option<PairHook>>> =
+        std::sync::OnceLock::new();
+    HOOKS.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Records the next remote submit and answers it without a server. `None` uses the real pairing.
+#[cfg(test)]
+pub(super) fn set_pair_hook(
+    hook: Option<(
+        std::sync::mpsc::Sender<PairAttempt>,
+        Result<crate::credentials::StoredCredential, String>,
+    )>,
+) {
+    *pair_hooks().lock().expect("pair hook") = hook.map(|(tx, result)| PairHook { tx, result });
+}
+
+#[cfg(test)]
+fn pair_hook(
+    host: &str,
+    code: &str,
+    expected: &Option<String>,
+) -> Option<Result<crate::credentials::StoredCredential, String>> {
+    let hooks = pair_hooks().lock().expect("pair hook");
+    let hook = hooks.as_ref()?;
+    let _ = hook.tx.send(PairAttempt {
+        host: host.to_owned(),
+        code: code.to_owned(),
+        expected: expected.clone(),
+    });
+    Some(hook.result.clone())
+}

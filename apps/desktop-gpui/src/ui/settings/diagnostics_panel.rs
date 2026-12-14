@@ -3,8 +3,9 @@
 //!
 //! The web keeps this route environment-scoped. This panel reads the same
 //! diagnostics contracts, preflights `diagnostics:read` (and
-//! `environment:maintain` for signals), and retains the last successful result
-//! while a refresh is in flight.
+//! `environment:maintain` for signals, `orchestration:operate` to open that
+//! server's logs folder), and retains the last successful result while a
+//! refresh is in flight.
 
 use super::components::{group, note_row, section, section_with_action};
 use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
@@ -14,6 +15,7 @@ use super::telemetry_export_panel::TelemetryExportPanel;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::details;
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings_diagnostics::{
     self, ProcessDiagnostics, ProcessEntry, ProcessResourceHistory, ProcessSignal,
@@ -24,7 +26,7 @@ use crate::status::CallEvent;
 use crate::ui::add_to_machine::Notice;
 use gpui::{ClipboardItem, ElementId, Entity, EventEmitter, Subscription};
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug)]
@@ -38,6 +40,12 @@ struct ResourceRequest {
     token: u64,
     environment: String,
     window: ResourceHistoryWindow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LogsFolder {
+    path: Option<String>,
+    editors: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +108,10 @@ pub(super) struct DiagnosticsPanel {
     collapsed_processes: HashSet<u64>,
     pending_signal_confirmation: Option<PendingSignal>,
     signal_request: Option<SignalRequest>,
+    logs_folders: HashMap<String, LogsFolder>,
+    last_editor: Option<String>,
+    open_request: Option<Request>,
+    open_logs_error: Option<String>,
     expanded: HashSet<String>,
     telemetry_export: Entity<TelemetryExportPanel>,
     _subscription: Subscription,
@@ -142,6 +154,10 @@ impl DiagnosticsPanel {
             collapsed_processes: HashSet::new(),
             pending_signal_confirmation: None,
             signal_request: None,
+            logs_folders: HashMap::new(),
+            last_editor: None,
+            open_request: None,
+            open_logs_error: None,
             expanded: HashSet::new(),
             telemetry_export,
             _subscription: subscription,
@@ -167,6 +183,8 @@ impl DiagnosticsPanel {
             self.loaded_resources = None;
             self.signal_request = None;
             self.pending_signal_confirmation = None;
+            self.open_request = None;
+            self.open_logs_error = None;
         }
         self.telemetry_export
             .update(cx, |panel, cx| panel.set_active(active, cx));
@@ -221,6 +239,15 @@ impl DiagnosticsPanel {
         {
             let request = self.signal_request.take().expect("request checked above");
             self.finish_signal(request, event, cx);
+            return;
+        }
+        if self
+            .open_request
+            .as_ref()
+            .is_some_and(|request| request.token == token)
+        {
+            let request = self.open_request.take().expect("request checked above");
+            self.finish_open_logs(request, event, cx);
         }
     }
 
@@ -488,6 +515,131 @@ impl DiagnosticsPanel {
             )
     }
 
+    pub fn set_logs_folder(
+        &mut self,
+        environment: String,
+        path: Option<String>,
+        editors: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let path = path.filter(|path| !path.is_empty());
+        let next = LogsFolder { path, editors };
+        if self.logs_folders.get(&environment) == Some(&next) {
+            return;
+        }
+        self.logs_folders.insert(environment, next);
+        cx.notify();
+    }
+
+    pub fn set_last_editor(&mut self, last_editor: Option<String>, cx: &mut Context<Self>) {
+        if self.last_editor == last_editor {
+            return;
+        }
+        self.last_editor = last_editor;
+        cx.notify();
+    }
+
+    fn operate_allowed(&self, cx: &App) -> bool {
+        let Some(environment) = self.environment.as_deref() else {
+            return false;
+        };
+        let Some(environment) = self
+            .scope
+            .read(cx)
+            .data()
+            .environments
+            .iter()
+            .find(|candidate| candidate.id == environment)
+        else {
+            return false;
+        };
+        environment.connected
+            && matches!(
+                &environment.permission,
+                PermissionState::Known(grants)
+                    if grants.grants(ScopeRequirement::OrchestrationOperate)
+            )
+    }
+
+    fn can_open_logs(&self, cx: &App) -> bool {
+        self.access(cx) == Access::Allowed
+            && self.operate_allowed(cx)
+            && self.open_request.is_none()
+            && self
+                .environment
+                .as_ref()
+                .and_then(|environment| self.logs_folders.get(environment))
+                .and_then(|folder| folder.path.as_ref())
+                .is_some()
+    }
+
+    fn open_logs(&mut self, cx: &mut Context<Self>) {
+        if !self.can_open_logs(cx) {
+            return;
+        }
+        let Some(environment) = self.environment.clone() else {
+            return;
+        };
+        if self.target_environment(cx).as_deref() != Some(environment.as_str()) {
+            return;
+        }
+        let Some(folder) = self.logs_folders.get(&environment).cloned() else {
+            return;
+        };
+        let Some(path) = folder.path else {
+            return;
+        };
+        // The server that owns these logs opens them. Sending another machine's
+        // path to the attached server would open it on the wrong host.
+        let installed = details::installed_editors(&folder.editors);
+        let Some(editor) = details::preferred_editor(self.last_editor.as_deref(), &installed)
+        else {
+            self.open_logs_error = Some("Unable to open logs folder.".to_owned());
+            cx.notify();
+            return;
+        };
+        let Some(sender) = self.sender(&environment) else {
+            self.open_logs_error = Some("Unable to open logs folder.".to_owned());
+            cx.notify();
+            return;
+        };
+        self.open_logs_error = None;
+        let token = settings_diagnostics::next_token();
+        let sent = sender.try_send(Action::OpenInEditor {
+            cwd: path,
+            editor: editor.to_owned(),
+            token: Some(token),
+        });
+        if sent.is_ok() {
+            self.open_request = Some(Request { token, environment });
+        } else {
+            self.open_logs_error = Some("Unable to open logs folder.".to_owned());
+        }
+        cx.notify();
+    }
+
+    fn finish_open_logs(&mut self, request: Request, event: CallEvent, cx: &mut Context<Self>) {
+        let allowed = self.target_environment(cx).as_deref() == Some(request.environment.as_str())
+            && self.access(cx) == Access::Allowed
+            && self.operate_allowed(cx);
+        if !allowed {
+            cx.notify();
+            return;
+        }
+        match event {
+            CallEvent::Done(_) => self.open_logs_error = None,
+            CallEvent::Failed(message) => {
+                self.open_logs_error = Some(if message.is_empty() {
+                    "Unable to open logs folder.".to_owned()
+                } else {
+                    message
+                });
+            }
+            CallEvent::Progress(_) => {}
+        }
+        cx.notify();
+    }
+
     fn clear_environment_data(&mut self) {
         self.request = None;
         self.loaded_environment = None;
@@ -509,6 +661,8 @@ impl DiagnosticsPanel {
         self.collapsed_processes.clear();
         self.signal_request = None;
         self.pending_signal_confirmation = None;
+        self.open_request = None;
+        self.open_logs_error = None;
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
@@ -529,6 +683,9 @@ impl DiagnosticsPanel {
         if !self.maintain_allowed(cx) {
             self.signal_request = None;
             self.pending_signal_confirmation = None;
+        }
+        if !self.operate_allowed(cx) {
+            self.open_request = None;
         }
         if self.active
             && let Some(environment) = target
@@ -825,9 +982,22 @@ impl DiagnosticsPanel {
         let refresh = if loading {
             refresh
         } else {
+            let refresh_view = view.clone();
             refresh.on_click(move |_, _, cx| {
-                view.update(cx, |this, cx| this.refresh(cx));
+                refresh_view.update(cx, |this, cx| this.refresh(cx));
             })
+        };
+        let can_open = self.can_open_logs(cx);
+        let open = icon_button("diagnostics-open-logs", Variant::GhostMuted, can_open, cx)
+            .debug_selector(|| "diagnostics-open-logs".to_owned())
+            .tooltip(tooltip("Open logs folder"))
+            .child(Icon::new(Icons::FolderOpen).size(px(14.)));
+        let open = if can_open {
+            open.on_click(move |_, _, cx| {
+                view.update(cx, |this, cx| this.open_logs(cx));
+            })
+        } else {
+            open
         };
         h_flex()
             .items_center()
@@ -838,6 +1008,7 @@ impl DiagnosticsPanel {
                     .text_color(theme.muted_foreground.opacity(0.6))
                     .child(checked),
             )
+            .child(open)
             .child(refresh)
             .into_any_element()
     }
@@ -949,6 +1120,9 @@ impl DiagnosticsPanel {
     fn error_element(&self, cx: &App) -> Option<AnyElement> {
         let theme = Tokens::of(cx);
         let mut rows = Vec::new();
+        if let Some(error) = &self.open_logs_error {
+            rows.push(error_row(error.clone(), theme.destructive));
+        }
         if let Some(error) = &self.error {
             rows.push(error_row(error.clone(), theme.destructive));
         }
@@ -3343,5 +3517,224 @@ mod tests {
             let panel = panel.read(cx);
             panel.process_data.is_none() && panel.resource_data.is_none()
         }));
+    }
+
+    fn operate_permission() -> PermissionState {
+        permission(&[
+            ScopeRequirement::DiagnosticsRead,
+            ScopeRequirement::OrchestrationOperate,
+        ])
+    }
+
+    fn machine(id: &str) -> ScopeSearch {
+        ScopeSearch {
+            project: None,
+            machine: Some(id.to_owned()),
+        }
+    }
+
+    fn paint_click(cx: &mut gpui::VisualTestContext, id: &'static str) {
+        cx.simulate_resize(gpui::size(px(1400.), px(1800.)));
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+        let point = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn take_open(calls: &async_channel::Receiver<Action>) -> (String, String, u64) {
+        let mut found = None;
+        while let Ok(action) = calls.try_recv() {
+            if let Action::OpenInEditor { cwd, editor, token } = action {
+                let token = token.expect("open logs reports its result");
+                assert!(found.is_none(), "opened the logs folder twice");
+                found = Some((cwd, editor, token));
+            }
+        }
+        found.expect("server open")
+    }
+
+    fn assert_no_open(calls: &async_channel::Receiver<Action>) {
+        while let Ok(action) = calls.try_recv() {
+            assert!(
+                !matches!(action, Action::OpenInEditor { .. }),
+                "unexpected open: {action:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_open_logs_asks_that_server_to_open_its_folder(cx: &mut TestAppContext) {
+        let (panel, calls, cx) = panel(
+            cx,
+            scope(vec![environment("primary", operate_permission())]),
+            machine("primary"),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_logs_folder(
+                    "primary".to_owned(),
+                    Some("/var/t3/userdata/logs".to_owned()),
+                    vec!["file-manager".to_owned()],
+                    cx,
+                );
+                panel.set_last_editor(Some("cursor".to_owned()), cx);
+                panel.set_active(true, cx);
+            });
+        });
+        let _ = initial_tokens(&calls);
+
+        paint_click(cx, "diagnostics-open-logs");
+
+        let (cwd, editor, token) = take_open(&calls);
+        assert_eq!(cwd, "/var/t3/userdata/logs");
+        assert_eq!(editor, "file-manager");
+        assert!(calls.try_recv().is_err());
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Failed("no display".to_owned()), cx)
+            })
+        });
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).open_logs_error.clone())
+                .as_deref(),
+            Some("no display")
+        );
+
+        paint_click(cx, "diagnostics-open-logs");
+        let (_, _, token) = take_open(&calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Failed(String::new()), cx)
+            })
+        });
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).open_logs_error.clone())
+                .as_deref(),
+            Some("Unable to open logs folder.")
+        );
+
+        paint_click(cx, "diagnostics-open-logs");
+        let (_, _, token) = take_open(&calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(json!({})), cx)
+            })
+        });
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).open_logs_error.clone()),
+            None
+        );
+    }
+
+    #[gpui::test]
+    fn a_linked_environment_does_not_open_the_attached_servers_logs(cx: &mut TestAppContext) {
+        let (panel, primary, cx) = panel(
+            cx,
+            scope(vec![
+                environment("primary", operate_permission()),
+                environment("logs-linked", operate_permission()),
+            ]),
+            machine("primary"),
+        );
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("logs-linked", Some(linked_sender));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_logs_folder(
+                    "primary".to_owned(),
+                    Some("/attached/logs".to_owned()),
+                    vec!["file-manager".to_owned()],
+                    cx,
+                );
+                panel.set_active(true, cx);
+            });
+        });
+        let _ = initial_tokens(&primary);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_scope(machine("logs-linked"), cx);
+                });
+            });
+        });
+        assert_no_open(&linked);
+        paint_click(cx, "diagnostics-open-logs");
+        assert_no_open(&primary);
+        assert_no_open(&linked);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_logs_folder(
+                    "logs-linked".to_owned(),
+                    Some("/linked/logs".to_owned()),
+                    vec!["file-manager".to_owned()],
+                    cx,
+                );
+            });
+        });
+        paint_click(cx, "diagnostics-open-logs");
+        let (cwd, editor, _) = take_open(&linked);
+        assert_eq!(cwd, "/linked/logs");
+        assert_eq!(editor, "file-manager");
+        assert_no_open(&primary);
+        crate::environments::set_sender_for_test("logs-linked", None);
+    }
+
+    #[gpui::test]
+    fn open_logs_does_not_launch_without_operate_scope_or_an_editor(cx: &mut TestAppContext) {
+        let (panel, calls, cx) = panel(
+            cx,
+            scope(vec![environment(
+                "primary",
+                PermissionState::granted(ScopeRequirement::DiagnosticsRead),
+            )]),
+            machine("primary"),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_logs_folder(
+                    "primary".to_owned(),
+                    Some("/var/t3/userdata/logs".to_owned()),
+                    vec!["file-manager".to_owned()],
+                    cx,
+                );
+                panel.set_active(true, cx);
+            });
+        });
+        let _ = initial_tokens(&calls);
+        paint_click(cx, "diagnostics-open-logs");
+        assert_no_open(&calls);
+
+        let allowed = scope(vec![environment("primary", operate_permission())]);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |bar, cx| {
+                    bar.set_data(allowed, cx);
+                });
+                panel.set_logs_folder(
+                    "primary".to_owned(),
+                    Some("/var/t3/userdata/logs".to_owned()),
+                    vec!["not-an-editor".to_owned()],
+                    cx,
+                );
+            });
+        });
+        paint_click(cx, "diagnostics-open-logs");
+        assert_no_open(&calls);
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).open_logs_error.clone())
+                .as_deref(),
+            Some("Unable to open logs folder.")
+        );
     }
 }

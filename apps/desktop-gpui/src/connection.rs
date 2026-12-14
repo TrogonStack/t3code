@@ -14,11 +14,11 @@ use crate::rpc::{
     GitRunStackedAction, IssueTrackersBindProject, IssueTrackersConnect, IssueTrackersList,
     McpGatewayServerInput, McpGatewayServers, McpGatewaySignInComplete,
     McpGatewaySignInCompleteInput, McpGatewaySignInStart, McpGatewaySignOut,
-    OrchestrationDispatchCommand, OrchestrationLaunchThread, PING_FRAME, PreviewClearProfile,
-    ProjectsMutate, ProviderAuthCancel, ProviderAuthComplete, ProviderAuthRespond,
-    ProviderAuthStart, ProviderAuthSubscribe, ProviderConsumeResetCredit, ReviewGetDiffPreview,
-    SandboxesCreate, SandboxesList, ServerAcceptAcpRegistryUrlAuth, ServerCheckOtlpEndpoint,
-    ServerCheckSecretSource, ServerDiscoverSourceControl, ServerGetConfig,
+    OrchestrationDispatchCommand, OrchestrationLaunchThread, OrchestrationOpenProjectCoordinator,
+    PING_FRAME, PreviewClearProfile, ProjectsMutate, ProviderAuthCancel, ProviderAuthComplete,
+    ProviderAuthRespond, ProviderAuthStart, ProviderAuthSubscribe, ProviderConsumeResetCredit,
+    ReviewGetDiffPreview, SandboxesCreate, SandboxesList, ServerAcceptAcpRegistryUrlAuth,
+    ServerCheckOtlpEndpoint, ServerCheckSecretSource, ServerDiscoverSourceControl, ServerGetConfig,
     ServerGetDatabaseStorage, ServerGetResourceTelemetryHistory, ServerGetStorageCleanupReport,
     ServerGetUsageSummary, ServerListOnePasswordAccounts, ServerListTextGeneratorModels,
     ServerPrepareAcpRegistryAgent, ServerReclaimDatabaseSpace, ServerRefreshProviders,
@@ -229,6 +229,8 @@ pub enum Call {
     RefreshStatus,
     LaunchThread,
     DispatchCommand,
+    /// `orchestration.openProjectCoordinator` for one checkout.
+    OpenProjectCoordinator,
     UpdateSettings,
     CheckOtlpEndpoint,
     McpGatewayServers,
@@ -363,6 +365,7 @@ impl Call {
             Self::RefreshStatus => "refresh the status",
             Self::LaunchThread => "start the thread",
             Self::DispatchCommand => "send the command",
+            Self::OpenProjectCoordinator => "open the project conversation",
             Self::UpdateSettings => "update the settings",
             Self::McpGatewayServers => "load the MCP servers",
             Self::McpGatewaySignInStart => "start the MCP sign-in",
@@ -468,6 +471,9 @@ impl Call {
             Self::RefreshStatus => session.request::<VcsRefreshStatus>(payload),
             Self::LaunchThread => session.request::<OrchestrationLaunchThread>(payload),
             Self::DispatchCommand => session.request::<OrchestrationDispatchCommand>(payload),
+            Self::OpenProjectCoordinator => {
+                session.request::<OrchestrationOpenProjectCoordinator>(payload)
+            }
             Self::UpdateSettings => session.request::<ServerUpdateSettings>(payload),
             Self::CheckOtlpEndpoint => {
                 let payload =

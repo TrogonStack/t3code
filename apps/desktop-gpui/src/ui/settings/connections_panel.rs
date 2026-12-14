@@ -567,6 +567,19 @@ fn route_usable(env: &EnvState, route: &presentation::RouteRow, signed_in: bool)
     if route.relay { signed_in } else { env.saved }
 }
 
+/// A machine this app can ask to pair with: a direct address and no saved session.
+/// A T3 Connect listing is the relay, not an address to pair, and a saved environment adds a route.
+fn machine_prefill(env: &EnvState) -> Option<crate::add_environment::MachinePrefill> {
+    if env.saved || env.url.is_empty() || env.relay_url.as_deref() == Some(env.url.as_str()) {
+        return None;
+    }
+    Some(crate::add_environment::MachinePrefill {
+        environment_id: env.id.clone(),
+        label: env.label.clone(),
+        host: Some(env.url.clone()),
+    })
+}
+
 fn icon_block(env: &EnvState) -> Option<&'static str> {
     if env.phase != Phase::Connected {
         Some("Connect to this environment to change its icon.")
@@ -655,6 +668,7 @@ impl Render for ConnectionsPanel {
         let add_button = {
             let view = view.clone();
             xs_button("add-environment", Variant::GhostMuted, true, cx)
+                .debug_selector(|| "add-environment".to_owned())
                 .child(Icon::new(Icons::Plus).size(px(12.)))
                 .child("Add environment")
                 .on_click(move |_, window, cx| {
@@ -916,6 +930,21 @@ impl ConnectionsPanel {
                 .child(control)
         };
 
+        let connect = machine_prefill(env).map(|prefill| {
+            let view = view.clone();
+            xs_button(eid("connect", &id), Variant::Outline, !removing, cx)
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("connect-{id}")
+                })
+                .child("Add environment")
+                .when(!removing, |button| {
+                    button.on_click(move |_, window, cx| {
+                        let prefill = prefill.clone();
+                        view.update(cx, |this, cx| this.open_connect(prefill, window, cx))
+                    })
+                })
+        });
         let menu_trigger = icon_button(eid("env-menu", &id), Variant::GhostMuted, !removing, cx)
             .size(px(24.))
             .debug_selector({
@@ -948,6 +977,7 @@ impl ConnectionsPanel {
                 h_flex()
                     .items_center()
                     .gap_1()
+                    .children(connect)
                     .child(pin)
                     .child(toggle)
                     .child(menu),
@@ -1308,6 +1338,10 @@ impl ConnectionsPanel {
         let add_route = {
             let (view, id, label) = (view.clone(), env.id.clone(), env.label.clone());
             button(eid("add-route", &env.id), Variant::GhostMuted, true, cx)
+                .debug_selector({
+                    let id = env.id.clone();
+                    move || format!("add-route-{id}")
+                })
                 .h(px(24.))
                 .px(px(7.))
                 .text_size(px(12.))
@@ -2259,6 +2293,7 @@ mod tests {
     use super::*;
     use crate::connection::Call;
     use crate::connection_diagnosis::{Failure, Reason};
+    use crate::credentials::CredentialStore;
     use crate::permissions::ScopeRequirement;
     use crate::settings_broker_sandboxes::{
         BrokerSandboxList, BrokerSandboxResource, ResourceState,
@@ -2660,5 +2695,200 @@ mod tests {
             cx.debug_bounds("environment-broker-summary-primary")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn prefill_is_a_direct_address_without_a_saved_session() {
+        let saved = remote("prefill-rule-saved", "Saved");
+        assert!(machine_prefill(&saved).is_none());
+        let mut relay = EnvState::new("prefill-rule-relay".into(), "Relay".into());
+        relay.url = "https://relay.example/env".into();
+        relay.relay_url = Some(relay.url.clone());
+        relay.saved = false;
+        assert!(machine_prefill(&relay).is_none());
+        let mut vm = EnvState::new("prefill-rule-vm".into(), "vm".into());
+        vm.url = "https://vm.example.ts.net".into();
+        vm.saved = false;
+        let prefill = machine_prefill(&vm).expect("prefill");
+        assert_eq!(prefill.environment_id, "prefill-rule-vm");
+        assert_eq!(prefill.label, "vm");
+        assert_eq!(prefill.host.as_deref(), Some("https://vm.example.ts.net"));
+        assert!(!format!("{prefill:?}").contains("token"));
+    }
+
+    const SESSION_SECRET: &str = "existing-session-secret";
+
+    fn close_add(panel: &Entity<ConnectionsPanel>, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(panel.close_menu(window, cx));
+            });
+        });
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn connect_prefill_checks_the_machine_and_keeps_the_saved_session(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const VM: &str = "prefill-vm";
+        const SAVED: &str = "prefill-saved";
+        const RELAY: &str = "prefill-relay";
+        let store = std::sync::Arc::new(crate::credentials::MemoryStore::default());
+        store
+            .save(&crate::credentials::StoredCredential {
+                environment_id: VM.to_owned(),
+                label: "vm".into(),
+                http_base: "https://vm.example.ts.net".into(),
+                token: SESSION_SECRET.to_owned(),
+                saved_at_ms: 1,
+                expires_at_ms: None,
+            })
+            .expect("seed");
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        crate::environments::set_services_for_test(Some((store.clone(), runtime.handle().clone())));
+        let _guard = PrefillGuard {
+            ids: &[VM, SAVED, RELAY],
+            runtime: Some(runtime),
+        };
+        let mut relay = EnvState::new(RELAY.to_owned(), "Relay".into());
+        relay.url = "https://relay.example/env".into();
+        relay.relay_url = Some(relay.url.clone());
+        relay.saved = false;
+        relay.phase = Phase::Available;
+        let mut vm = EnvState::new(VM.to_owned(), "vm".into());
+        vm.url = "https://vm.example.ts.net".into();
+        vm.saved = false;
+        vm.phase = Phase::Available;
+        let (panel, cx) = open(cx, vec![remote(SAVED, "Saved"), vm, relay]);
+        cx.simulate_resize(gpui::size(px(1200.), px(1600.)));
+        draw(cx);
+        let (notes_tx, notes_rx) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event: &Notice, _| {
+                let _ = notes_tx.try_send((event.title.clone(), event.description.clone()));
+            })
+            .detach();
+        });
+        let (attempts_tx, attempts_rx) = std::sync::mpsc::channel();
+        let mismatch = crate::add_environment::different_machine("vm", "other", "other-box")
+            .expect("mismatch");
+        add::set_pair_hook(Some((attempts_tx.clone(), Err(mismatch.clone()))));
+
+        assert!(cx.debug_bounds("connect-prefill-relay").is_none());
+        assert!(cx.debug_bounds("connect-prefill-saved").is_none());
+        click(cx, "add-environment");
+        assert!(cx.debug_bounds("dialog-title:Add Environment").is_some());
+        assert!(
+            cx.debug_bounds("add-description:Pair another environment to this client.")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("add-submit:Add environment").is_some());
+        let (host, code) = panel.update(cx, |panel, cx| {
+            let add = panel.add.as_ref().expect("add");
+            (add.host(cx), add.code(cx))
+        });
+        assert!(host.is_empty());
+        assert!(code.is_empty());
+        close_add(&panel, cx);
+
+        click(cx, "routes-prefill-saved");
+        click(cx, "add-route-prefill-saved");
+        assert!(
+            cx.debug_bounds("dialog-title:Add a route to Saved")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("add-submit:Add route").is_some());
+        assert!(cx.debug_bounds("add-submit:Add environment").is_none());
+        cx.simulate_keystrokes("b o x . e x a m p l e");
+        click(cx, "add-environment-code");
+        cx.simulate_keystrokes("R O U T E C O D E");
+        click(cx, "add-submit:Add route");
+        let route = attempts_rx.try_recv().expect("route attempt");
+        assert_eq!(route.host, "box.example");
+        assert_eq!(route.code, "ROUTECODE");
+        assert_eq!(route.expected.as_deref(), Some(SAVED));
+        assert!(!route.code.contains(SESSION_SECRET));
+        close_add(&panel, cx);
+
+        click(cx, "connect-prefill-vm");
+        assert!(cx.debug_bounds("dialog-title:Connect to vm").is_some());
+        assert!(cx.debug_bounds("add-submit:Add environment").is_some());
+        assert!(cx.debug_bounds("add-submit:Add route").is_none());
+        assert!(cx
+            .debug_bounds(
+                "add-description:Create a pairing code on vm, in its Settings → Sharing & access or with `t3 auth pairing create`, and enter it here.",
+            )
+            .is_some());
+        let (host, code) = panel.update(cx, |panel, cx| {
+            let add = panel.add.as_ref().expect("connect");
+            (add.host(cx), add.code(cx))
+        });
+        assert_eq!(host, "https://vm.example.ts.net");
+        assert!(code.is_empty());
+        assert!(!host.contains(SESSION_SECRET));
+        click(cx, "add-environment-code");
+        cx.simulate_keystrokes("P A I R C O D E");
+        click(cx, "add-submit:Add environment");
+        let connect = attempts_rx.try_recv().expect("connect attempt");
+        assert_eq!(connect.host, "https://vm.example.ts.net");
+        assert_eq!(connect.code, "PAIRCODE");
+        assert_eq!(connect.expected.as_deref(), Some(VM));
+        assert!(!connect.code.contains(SESSION_SECRET));
+        let error = panel.update(cx, |panel, _| {
+            panel
+                .add
+                .as_ref()
+                .expect("still open")
+                .error()
+                .unwrap()
+                .to_owned()
+        });
+        assert_eq!(error, mismatch);
+        assert!(!error.contains(SESSION_SECRET));
+        assert!(!error.contains("PAIRCODE"));
+        let kept = store.load(VM).expect("load").expect("vm");
+        assert_eq!(kept.token, SESSION_SECRET);
+
+        crate::environments::set_services_for_test(None);
+        add::set_pair_hook(Some((
+            attempts_tx,
+            Ok(crate::credentials::StoredCredential {
+                environment_id: VM.to_owned(),
+                label: "vm".into(),
+                http_base: "https://vm.example.ts.net".into(),
+                token: "fresh-session".into(),
+                saved_at_ms: 2,
+                expires_at_ms: None,
+            }),
+        )));
+        click(cx, "add-submit:Add environment");
+        assert!(cx.debug_bounds("dialog-title:Connect to vm").is_none());
+        let notes: Vec<_> = std::iter::from_fn(|| notes_rx.try_recv().ok()).collect();
+        assert!(notes.iter().any(|(title, _)| title == "Backend added"));
+        assert!(notes.iter().all(|(title, _)| title != "Route added"));
+        assert!(notes.iter().all(|(_, description)| {
+            description.as_deref().is_none_or(|text| {
+                !text.contains(SESSION_SECRET) && !text.contains("fresh-session")
+            })
+        }));
+        let kept = store.load(VM).expect("load").expect("vm");
+        assert_eq!(kept.token, SESSION_SECRET);
+    }
+
+    struct PrefillGuard {
+        ids: &'static [&'static str],
+        runtime: Option<tokio::runtime::Runtime>,
+    }
+
+    impl Drop for PrefillGuard {
+        fn drop(&mut self) {
+            add::set_pair_hook(None);
+            crate::environments::set_services_for_test(None);
+            for id in self.ids {
+                environment_state::remove(id);
+            }
+            self.runtime.take();
+        }
     }
 }

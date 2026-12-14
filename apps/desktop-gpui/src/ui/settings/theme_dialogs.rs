@@ -14,7 +14,7 @@ use crate::settings_themes::{
     parse_css_color, parse_environment_theme_file, parse_theme_file, serialize_theme_file,
     theme_id_from_name,
 };
-use gpui::{ClipboardItem, Entity, Subscription};
+use gpui::{Entity, Subscription};
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1223,8 +1223,62 @@ fn versioned_copy(
     Err(format!("Too many copies of \"{base}\"."))
 }
 
-/// The export action: native has no browser download, so the file lands on the clipboard and the
-/// panel says so. The JSON is exactly `serializeThemeFile` output.
-pub(crate) fn export_theme(theme: &ThemeDefinition, cx: &mut App) {
-    cx.write_to_clipboard(ClipboardItem::new_string(serialize_theme_file(theme)));
+pub(crate) enum ThemeExport {
+    Saved(String),
+    Copied(String),
+    Failed(String),
+    Cancelled,
+}
+
+/// Opens the native save panel for the versioned theme file. Platforms that cannot open one
+/// report [`ThemeExport::Copied`] so the caller can keep the clipboard export.
+pub(crate) fn export_theme(
+    theme: &ThemeDefinition,
+    cx: &mut App,
+) -> impl std::future::Future<Output = ThemeExport> + use<> {
+    // `use<>` stops Rust 2024 from capturing `theme` on this future, which has to be `'static`.
+    let contents = serialize_theme_file(theme);
+    let filename = format!("{}.json", theme.id);
+    let directory = theme_export_directory();
+    let picked = cx.prompt_for_new_path(&directory, Some(&filename));
+    let executor = cx.background_executor().clone();
+    async move {
+        match picked.await {
+            Ok(Ok(Some(path))) => {
+                executor
+                    .spawn(async move {
+                        match std::fs::write(&path, &contents) {
+                            Ok(()) => ThemeExport::Saved(exported_file_name(&path, &filename)),
+                            Err(error) => ThemeExport::Failed(error.to_string()),
+                        }
+                    })
+                    .await
+            }
+            Ok(Err(_)) => ThemeExport::Copied(contents),
+            Ok(Ok(None)) | Err(_) => ThemeExport::Cancelled,
+        }
+    }
+}
+
+fn theme_export_directory() -> std::path::PathBuf {
+    let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .ok()
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_dir());
+    if let Some(home) = home {
+        let downloads = home.join("Downloads");
+        if downloads.is_dir() {
+            return downloads;
+        }
+        return home;
+    }
+    std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir())
+}
+
+fn exported_file_name(path: &std::path::Path, fallback: &str) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| fallback.to_owned())
 }

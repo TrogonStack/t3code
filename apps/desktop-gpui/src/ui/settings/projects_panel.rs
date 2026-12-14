@@ -1,7 +1,8 @@
 //! The Projects tab: `ProjectsSettings.tsx` (the list under "All projects") and
 //! `ProjectSettingsPanel.tsx` (Name, Location, Project icon, Pin, Archive, New threads, Actions,
-//! Checkouts, project instructions and Danger). The icon picker dialogs are not here: the buttons
-//! show and stay off. Writes go out as `project.update` and `project.delete` per member, and as
+//! Checkouts, Open project conversation, project instructions and Danger). The icon picker dialogs
+//! are not here: the buttons show and stay off. Writes go out as `project.update` and
+//! `project.delete` per member, and as
 //! settings patches for the New threads and Actions overrides and for each checkout's
 //! `setProjectInstructions`; the streams bring the result back.
 
@@ -145,6 +146,24 @@ const DIALOG_WIDTH: f32 = 512.;
 const INFO: &str =
     "Can't find a setting? Keep this project picked above and hop to any other settings page.";
 const CHOOSE: &str = "Choose a project to manage its name, icon, checkouts and actions.";
+const CONVERSATION_FAILURE: &str = "Could not open project conversation";
+
+/// The coordinator thread a checkout asked to open. `environment` is the scope id
+/// (`primary` for the attached machine). A linked id is not rewritten to that machine:
+/// this window has no thread route for another environment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ProjectsEvent {
+    OpenConversation {
+        environment: String,
+        thread_id: String,
+    },
+}
+
+/// One `orchestration.openProjectCoordinator` call, so its reply opens that checkout only.
+struct ConversationOpen {
+    environment: String,
+    project_id: String,
+}
 
 pub struct ProjectsPanel {
     actions: ActionSender,
@@ -221,10 +240,23 @@ pub struct ProjectsPanel {
     instruction_committed: HashMap<(String, String), Option<String>>,
     /// Set while copying stored text into an editor, so that update is not a new draft.
     instruction_syncing: bool,
+    /// `orchestration.openProjectCoordinator` calls in flight, by token.
+    conversation_opens: HashMap<u64, ConversationOpen>,
     folder_dialog: Option<FolderDialog>,
     folder_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
+
+fn conversation_failure(message: &str) -> String {
+    let detail = if message.is_empty() {
+        "An error occurred."
+    } else {
+        message
+    };
+    format!("{CONVERSATION_FAILURE}: {detail}")
+}
+
+impl gpui::EventEmitter<ProjectsEvent> for ProjectsPanel {}
 
 impl ProjectsPanel {
     pub fn new(
@@ -322,6 +354,7 @@ impl ProjectsPanel {
             instruction_saves: HashMap::new(),
             instruction_committed: HashMap::new(),
             instruction_syncing: false,
+            conversation_opens: HashMap::new(),
             folder_dialog: None,
             folder_input,
             _subscriptions: subscriptions,
@@ -657,6 +690,7 @@ impl ProjectsPanel {
             self.name_reset_guard = None;
             self.name_blur_hold = None;
             self.rename_scope.clear();
+            self.conversation_opens.clear();
             self.seeded = None;
         }
         let data = scope.data();
@@ -963,6 +997,13 @@ impl ProjectsPanel {
             self.finish_instruction_save(token, event, cx);
             return;
         }
+        if self.conversation_opens.contains_key(&token) {
+            if matches!(event, CallEvent::Progress(_)) {
+                return;
+            }
+            self.finish_conversation(token, event, cx);
+            return;
+        }
         if let Some(save) = self.saves.remove(&token) {
             if matches!(event, CallEvent::Progress(_)) {
                 self.saves.insert(token, save);
@@ -1018,6 +1059,110 @@ impl ProjectsPanel {
             }
         }
         cx.notify();
+    }
+
+    fn conversation_pending(&self, environment: &str, project_id: &str) -> bool {
+        self.conversation_opens
+            .values()
+            .any(|open| open.environment == environment && open.project_id == project_id)
+    }
+
+    fn clear_conversation_error(&mut self) {
+        if self
+            .error
+            .as_ref()
+            .is_some_and(|error| error.starts_with(CONVERSATION_FAILURE))
+        {
+            self.error = None;
+        }
+    }
+
+    /// `useOpenProjectCoordinator` for one checkout. The request goes to that environment's
+    /// connection. A linked checkout never falls back to the attached machine.
+    fn open_conversation(&mut self, checkout: &Checkout, cx: &mut Context<Self>) {
+        let project_id = checkout.member.id.as_str();
+        let environment = checkout.environment.as_str();
+        if checkout.member.archived
+            || self.conversation_pending(environment, project_id)
+            || !self.can_operate(environment, cx)
+            || !self
+                .config_for(environment)
+                .is_some_and(SourceControlConfig::project_coordinator)
+            || !self.checkouts(cx).iter().any(|current| {
+                current.environment == environment
+                    && current.member.id == project_id
+                    && !current.member.archived
+            })
+        {
+            return;
+        }
+        let token = model::next_token();
+        let sent = self.sender_for(environment).is_some_and(|sender| {
+            sender
+                .try_send(Action::Call {
+                    token,
+                    call: Call::OpenProjectCoordinator,
+                    payload: json!({ "projectId": project_id }),
+                })
+                .is_ok()
+        });
+        if !sent {
+            self.error = Some(conversation_failure("could not send the request"));
+            cx.notify();
+            return;
+        }
+        self.clear_conversation_error();
+        self.conversation_opens.insert(
+            token,
+            ConversationOpen {
+                environment: environment.to_owned(),
+                project_id: project_id.to_owned(),
+            },
+        );
+        cx.notify();
+    }
+
+    fn finish_conversation(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        let Some(open) = self.conversation_opens.remove(&token) else {
+            return;
+        };
+        if !self.can_operate(&open.environment, cx)
+            || !self.checkouts(cx).iter().any(|checkout| {
+                checkout.environment == open.environment
+                    && checkout.member.id == open.project_id
+                    && !checkout.member.archived
+            })
+        {
+            cx.notify();
+            return;
+        }
+        match event {
+            CallEvent::Progress(_) => {
+                self.conversation_opens.insert(token, open);
+            }
+            CallEvent::Failed(message) => {
+                self.error = Some(conversation_failure(&message));
+                cx.notify();
+            }
+            CallEvent::Done(value) => {
+                let Some(thread_id) = value
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+                else {
+                    self.error = Some(conversation_failure("the server did not return a thread"));
+                    cx.notify();
+                    return;
+                };
+                self.clear_conversation_error();
+                cx.emit(ProjectsEvent::OpenConversation {
+                    environment: open.environment,
+                    thread_id,
+                });
+                cx.notify();
+            }
+        }
     }
 
     fn note_scratch_root(&mut self, environment_id: &str, config: &Value, cx: &mut Context<Self>) {
@@ -5005,5 +5150,225 @@ mod tests {
         assert!(project_mutates(&linked_calls).is_empty());
         assert!(project_mutates(&primary_calls).is_empty());
         crate::environments::set_sender_for_test(linked_id, None);
+    }
+
+    fn listen(
+        panel: &Entity<ProjectsPanel>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> async_channel::Receiver<ProjectsEvent> {
+        let (events, received) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            cx.subscribe(panel, move |_, event: &ProjectsEvent, _| {
+                let _ = events.try_send(event.clone());
+            })
+            .detach();
+        });
+        received
+    }
+
+    fn conversation_payloads(calls: &async_channel::Receiver<Action>) -> Vec<Value> {
+        take_calls(calls)
+            .into_iter()
+            .filter(|(_, call, _)| *call == Call::OpenProjectCoordinator)
+            .map(|(_, _, payload)| payload)
+            .collect()
+    }
+
+    #[gpui::test]
+    fn open_project_conversation_scopes_the_request_and_reports_pending_failure_and_the_thread(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = panel(cx);
+        resize(cx);
+        draw(cx);
+        let _ = expect_call(&calls, Call::ReadFile);
+        assert!(cx.debug_bounds("project-conversation-0").is_none());
+        assert!(cx.debug_bounds("project-instructions-input-0").is_none());
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.config.set_project_coordinator(true);
+                cx.notify();
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("project-conversation-0").is_some());
+        assert!(cx.debug_bounds("project-conversation-1").is_some());
+        assert!(cx.debug_bounds("project-instructions-input-0").is_some());
+        assert!(cx.debug_bounds("project-instructions-input-1").is_some());
+
+        let received = listen(&panel, cx);
+        click(cx, "project-conversation-0");
+        assert!(conversation_payloads(&calls).is_empty());
+        assert!(received.try_recv().is_err());
+
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission(
+                    "primary",
+                    grants(&["orchestration:operate", "settings:write"]),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+
+        click(cx, "project-conversation-0");
+        let (first, payload) = expect_any_call(&calls, Call::OpenProjectCoordinator);
+        assert_eq!(payload, json!({ "projectId": TARGET_ID }));
+        assert!(cx.debug_bounds("project-conversation-pending-0").is_some());
+        assert!(cx.debug_bounds("project-conversation-0").is_none());
+        assert!(cx.debug_bounds("project-instructions-input-0").is_some());
+        click(cx, "project-conversation-pending-0");
+        assert!(conversation_payloads(&calls).is_empty());
+
+        click(cx, "project-conversation-1");
+        let (second, payload) = expect_any_call(&calls, Call::OpenProjectCoordinator);
+        assert_eq!(payload, json!({ "projectId": OTHER_ID }));
+        assert!(cx.debug_bounds("project-conversation-pending-1").is_some());
+
+        fail_with(&panel, cx, first, "offline");
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).error.clone()).as_deref(),
+            Some("Could not open project conversation: offline")
+        );
+        assert!(received.try_recv().is_err());
+        assert!(cx.debug_bounds("project-conversation-0").is_some());
+        assert!(cx.debug_bounds("project-conversation-pending-0").is_none());
+        assert!(cx.debug_bounds("project-conversation-pending-1").is_some());
+
+        answer(&panel, cx, second, json!({ "threadId": "thread-other" }));
+        draw(cx);
+        assert_eq!(
+            received.try_recv().expect("other checkout navigation"),
+            ProjectsEvent::OpenConversation {
+                environment: "primary".to_owned(),
+                thread_id: "thread-other".to_owned(),
+            }
+        );
+        assert!(received.try_recv().is_err());
+        assert!(cx.update(|_, cx| panel.read(cx).error.is_none()));
+
+        click(cx, "project-conversation-0");
+        let (retry, payload) = expect_any_call(&calls, Call::OpenProjectCoordinator);
+        assert_eq!(payload, json!({ "projectId": TARGET_ID }));
+        answer(&panel, cx, retry, json!({ "threadId": "" }));
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).error.clone()).as_deref(),
+            Some("Could not open project conversation: the server did not return a thread")
+        );
+        assert!(received.try_recv().is_err());
+
+        click(cx, "project-conversation-0");
+        let (retry, _) = expect_any_call(&calls, Call::OpenProjectCoordinator);
+        answer(&panel, cx, retry, json!({ "threadId": "thread-target" }));
+        draw(cx);
+        assert_eq!(
+            received.try_recv().expect("target checkout navigation"),
+            ProjectsEvent::OpenConversation {
+                environment: "primary".to_owned(),
+                thread_id: "thread-target".to_owned(),
+            }
+        );
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .environment_projects
+                    .get_mut("primary")
+                    .expect("primary projects")
+                    .iter_mut()
+                    .find(|entry| entry.scope_key() == "repo")
+                    .expect("repo")
+                    .members[1]
+                    .archived = true;
+                cx.notify();
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("project-conversation-1").is_none());
+        assert!(cx.debug_bounds("project-conversation-pending-1").is_none());
+        assert!(cx.debug_bounds("project-conversation-0").is_some());
+        assert!(cx.debug_bounds("project-instructions-input-0").is_some());
+        assert!(cx.debug_bounds("project-instructions-input-1").is_some());
+
+        click(cx, "project-conversation-0");
+        let (revoked, _) = expect_any_call(&calls, Call::OpenProjectCoordinator);
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                scope.set_environment_permission("primary", grants(&["orchestration:read"]), cx);
+            });
+        });
+        answer(&panel, cx, revoked, json!({ "threadId": "thread-revoked" }));
+        assert!(received.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn open_project_conversation_dispatches_on_the_linked_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let environment_id = "linked-conversation";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read", "orchestration:operate"]),
+            true,
+        );
+        resize(cx);
+        draw(cx);
+        let (config_token, _) = expect_any_call(&linked_calls, Call::GetConfig);
+        answer(
+            &panel,
+            cx,
+            config_token,
+            json!({
+                "settings": linked_config_json(),
+                "environment": {"capabilities": {"projectCoordinator": true}}
+            }),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("project-conversation-0").is_some());
+        assert!(cx.debug_bounds("project-instructions-input-0").is_some());
+        assert!(cx.debug_bounds("project-instructions-input-1").is_some());
+
+        let received = listen(&panel, cx);
+        click(cx, "project-conversation-0");
+        let (token, payload) = expect_any_call(&linked_calls, Call::OpenProjectCoordinator);
+        assert_eq!(payload, json!({ "projectId": LINKED_TARGET_ID }));
+        assert!(conversation_payloads(&primary_calls).is_empty());
+        assert!(cx.debug_bounds("project-conversation-pending-0").is_some());
+        click(cx, "project-conversation-pending-0");
+        assert!(conversation_payloads(&linked_calls).is_empty());
+        assert!(conversation_payloads(&primary_calls).is_empty());
+
+        fail_with(&panel, cx, token, "denied");
+        draw(cx);
+        assert!(received.try_recv().is_err());
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).error.clone()).as_deref(),
+            Some("Could not open project conversation: denied")
+        );
+        assert!(conversation_payloads(&primary_calls).is_empty());
+
+        click(cx, "project-conversation-0");
+        let (token, payload) = expect_any_call(&linked_calls, Call::OpenProjectCoordinator);
+        assert_eq!(payload, json!({ "projectId": LINKED_TARGET_ID }));
+        assert!(conversation_payloads(&primary_calls).is_empty());
+        answer(&panel, cx, token, json!({ "threadId": "thread-linked" }));
+        draw(cx);
+        assert_eq!(
+            received.try_recv().expect("linked navigation"),
+            ProjectsEvent::OpenConversation {
+                environment: environment_id.to_owned(),
+                thread_id: "thread-linked".to_owned(),
+            }
+        );
+        assert!(received.try_recv().is_err());
+        assert!(conversation_payloads(&primary_calls).is_empty());
+        crate::environments::set_sender_for_test(environment_id, None);
     }
 }
