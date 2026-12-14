@@ -294,6 +294,8 @@ pub struct Auth {
     pub subscription_sharing: Option<bool>,
     #[serde(default, rename = "type")]
     pub kind: Option<String>,
+    #[serde(default)]
+    pub can_logout: Option<bool>,
     /// `AcpRegistryUrlAuthAction`: the browser step an ACP registry provider needs.
     #[serde(default)]
     pub action: Option<UrlAuthAction>,

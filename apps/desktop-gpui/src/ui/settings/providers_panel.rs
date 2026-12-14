@@ -34,6 +34,7 @@ mod accent;
 mod add_provider;
 mod extras;
 mod models;
+mod setup;
 
 const LIST_WIDTH: f32 = 272.;
 const SPLIT_WIDTH: f32 = 768.;
@@ -66,9 +67,23 @@ struct SetupField {
 use add_provider::AddDialog;
 
 /// A removal or reset the confirmation asks about.
+enum ConfirmAction {
+    Instance {
+        reset: bool,
+    },
+    RemoveRuntime {
+        environment: String,
+        instance_id: String,
+    },
+    SignOut {
+        environment: String,
+        instance_id: String,
+    },
+}
+
 struct Confirm {
     id: String,
-    reset: bool,
+    action: ConfirmAction,
 }
 
 /// What the scope bar says about the environment the tab manages.
@@ -203,6 +218,10 @@ pub struct ProvidersPanel {
     linked_writes: HashMap<u64, LinkedWrite>,
     /// Linked provider refreshes in flight, with the scope that requested them.
     linked_refreshing: HashMap<u64, LinkedRead>,
+    /// Per-instance auth and install streams for the Setup and Authentication sections.
+    setup_sessions: HashMap<String, setup::Session>,
+    /// Tokens of those streams and of the commands they drive.
+    setup_tokens: HashMap<u64, setup::Token>,
     scope_key: Option<ScopeKey>,
     extras: extras::Extras,
     models: models::Models,
@@ -313,6 +332,8 @@ impl ProvidersPanel {
             linked_reads: HashMap::new(),
             linked_writes: HashMap::new(),
             linked_refreshing: HashMap::new(),
+            setup_sessions: HashMap::new(),
+            setup_tokens: HashMap::new(),
             scope_key: None,
             extras,
             models,
@@ -464,6 +485,7 @@ impl ProvidersPanel {
         self.selected = None;
         self.setup_target = None;
         self.creating = None;
+        self.reset_setup();
         self.reseed = true;
         self.extras_reload(cx);
         self.models.reset();
@@ -551,6 +573,7 @@ impl ProvidersPanel {
         self.close_add_dialog(cx);
         self.confirm = None;
         self.creating = None;
+        self.reset_setup();
         self.clear_usage_dialogs();
         self.selected = None;
         if self.live_setup_target(cx).is_none() {
@@ -1285,6 +1308,11 @@ impl ProvidersPanel {
             self.scope_changed(cx);
         }
         if self.on_add_call(token, &event, cx) {
+            cx.notify();
+            return;
+        }
+        if self.setup_tokens.contains_key(&token) {
+            self.on_setup_call(token, event, cx);
             cx.notify();
             return;
         }
@@ -3066,13 +3094,18 @@ impl ProvidersPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let editable = self.can_manage_custom_models_for(environment, cx);
+        self.ensure_setup_session(environment, instance, cx);
         let models = self.models_section_for(environment, instance, editable, window, cx);
+        let setup = self.setup_section(environment, instance, editable, false, window, cx);
+        let runtime = self.managed_codex_runtime(environment, instance, cx);
         let mut sections = Vec::new();
         if let Some(args_row) = self.arguments_row(environment, instance, editable, window, cx) {
             sections.push(section("Runtime", flat_group(vec![args_row], cx)).into_any_element());
         }
         v_flex()
             .gap_6()
+            .children(setup)
+            .children(runtime)
             .children(self.grok_account_note(instance, editable, cx))
             .children(sections)
             .child(section("Models", models))
@@ -3377,14 +3410,17 @@ impl ProvidersPanel {
                     view.update(cx, |this, cx| {
                         this.confirm = Some(Confirm {
                             id,
-                            reset: default_slot,
+                            action: ConfirmAction::Instance {
+                                reset: default_slot,
+                            },
                         });
                         cx.notify();
                     })
                 })
                 .into_any_element()
         });
-        let setup = self.setup_section(instance, editable, locks.as_ref(), window, cx);
+        self.ensure_setup_session("primary", instance, cx);
+        let setup = self.setup_section("primary", instance, editable, true, window, cx);
         let runtime = self.runtime_section(instance, editable, locks.as_ref(), window, cx);
         let models = self.models_section(instance, editable, window, cx);
         let title = h_flex()
@@ -3434,84 +3470,6 @@ impl ProvidersPanel {
         }
     }
 
-    fn setup_section(
-        &mut self,
-        instance: &InstanceRow,
-        editable: bool,
-        locks: Option<&ManagedInstanceLocks>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if self.setup_fields.is_empty() {
-            return None;
-        }
-        let stored = self.base_of(instance);
-        let rows: Vec<AnyElement> = self
-            .setup_fields
-            .iter()
-            .map(|setup| {
-                let locked = locks.and_then(|locks| {
-                    (locks.whole_environment || locks.environment_names.contains(setup.spec.name))
-                        .then(|| locks.reason.clone())
-                });
-                let disabled = !editable || locked.is_some();
-                let configured = crate::secret_source::is_set(&model::environment_field_saved(
-                    &stored,
-                    setup.spec.name,
-                ));
-                let clear = (configured && !disabled).then(|| {
-                    let view = cx.entity();
-                    let name = setup.spec.name;
-                    icon_button(
-                        SharedString::from(format!("provider-env-clear-{name}")),
-                        Variant::GhostDestructive,
-                        true,
-                        cx,
-                    )
-                    .size(px(20.))
-                    .tooltip(tooltip(format!("Clear {}", setup.spec.label)))
-                    .child(Icon::new(Icons::X).size(px(12.)))
-                    .on_click(move |_, window, cx| {
-                        view.update(cx, |this, cx| this.clear_setup_field(name, window, cx))
-                    })
-                    .into_any_element()
-                });
-                let control = setup.field.update(cx, |field, cx| {
-                    field.set_disabled(disabled, cx);
-                    field.set_check_access(
-                        self.secret_check_supported,
-                        self.can_check_secret_source(cx),
-                        cx,
-                    );
-                    field.value_element(clear, window, cx)
-                });
-                let mut description = v_flex().gap_1().child(setup.spec.description);
-                if let Some(reason) = locked {
-                    description = description.child(
-                        div()
-                            .text_xs()
-                            .text_color(Tokens::of(cx).muted_foreground)
-                            .child(reason),
-                    );
-                }
-                row(
-                    setup.spec.label,
-                    description,
-                    None,
-                    h_flex()
-                        .w(px(288.))
-                        .justify_end()
-                        .child(control)
-                        .into_any_element(),
-                    self.wide,
-                    cx,
-                )
-                .into_any_element()
-            })
-            .collect();
-        Some(section("Setup", flat_group(rows, cx)).into_any_element())
-    }
-
     fn runtime_section(
         &mut self,
         instance: &InstanceRow,
@@ -3551,48 +3509,7 @@ impl ProvidersPanel {
         }
         let mut fields = Vec::new();
         if managed {
-            let paths = instance.runtime_paths.clone().unwrap_or_default();
-            let shadow = paths.shadow_home_path.clone();
-            fields.push(
-                row(
-                    "Binary path",
-                    "Selected by T3 Code.",
-                    None,
-                    self.read_only_value("", "Not installed", cx),
-                    self.wide,
-                    cx,
-                )
-                .into_any_element(),
-            );
-            fields.push(
-                row(
-                    "CODEX_HOME path",
-                    "Shared Codex config, sessions, and state.",
-                    None,
-                    self.read_only_value(&paths.home_path, "Unavailable", cx),
-                    wide,
-                    cx,
-                )
-                .into_any_element(),
-            );
-            fields.push(
-                row(
-                    "Shadow home path",
-                    shadow.as_ref().map_or(
-                        "This instance uses the shared Codex home directly.",
-                        |_| "Account-specific home sharing the Codex state above.",
-                    ),
-                    None,
-                    self.read_only_value(
-                        shadow.as_deref().unwrap_or(""),
-                        if shadow.is_some() { "" } else { "Not used" },
-                        cx,
-                    ),
-                    wide,
-                    cx,
-                )
-                .into_any_element(),
-            );
+            fields = self.managed_codex_runtime_rows("primary", instance, cx);
             return Some(section("Runtime", flat_group(fields, cx)).into_any_element());
         }
         for spec in specs {
@@ -3864,6 +3781,34 @@ impl ProvidersPanel {
 }
 
 impl ProvidersPanel {
+    fn environment_label_for(&self, environment: &str, cx: &App) -> String {
+        self.scope
+            .read(cx)
+            .data()
+            .environments
+            .iter()
+            .find(|entry| entry.id == environment)
+            .map(|entry| entry.label.clone())
+            .unwrap_or_else(|| environment.to_owned())
+    }
+
+    fn confirm_allowed(&self, confirm: &Confirm, cx: &App) -> bool {
+        match &confirm.action {
+            ConfirmAction::Instance { .. } => self.ctx(cx).editable,
+            ConfirmAction::RemoveRuntime {
+                environment,
+                instance_id,
+            }
+            | ConfirmAction::SignOut {
+                environment,
+                instance_id,
+            } => self
+                .environment_instances(environment)
+                .and_then(|instances| instances.iter().find(|row| row.id == *instance_id))
+                .is_some_and(|instance| self.setup_action_allowed(environment, instance, cx)),
+        }
+    }
+
     fn confirm_view(
         &self,
         view: &Entity<Self>,
@@ -3871,29 +3816,113 @@ impl ProvidersPanel {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let name = self
-            .instances
-            .iter()
-            .find(|instance| instance.id == confirm.id)
-            .map_or_else(|| confirm.id.clone(), |i| i.mark.display_name.clone());
-        let question = if confirm.reset {
-            format!("Reset the {name} provider to its defaults?")
-        } else {
-            format!("Remove the {name} provider instance?")
+        let (spec, action) = match &confirm.action {
+            ConfirmAction::Instance { reset } => {
+                let name = self
+                    .instances
+                    .iter()
+                    .find(|instance| instance.id == confirm.id)
+                    .map_or_else(|| confirm.id.clone(), |i| i.mark.display_name.clone());
+                let question = if *reset {
+                    format!("Reset the {name} provider to its defaults?")
+                } else {
+                    format!("Remove the {name} provider instance?")
+                };
+                (
+                    ConfirmSpec::from_message(
+                        "provider-remove",
+                        &format!(
+                            "{question}\nIts saved settings, including any custom binary path, will be removed."
+                        ),
+                    )
+                    .destructive(),
+                    ConfirmAction::Instance { reset: *reset },
+                )
+            }
+            ConfirmAction::RemoveRuntime {
+                environment,
+                instance_id,
+            } => {
+                let name = self
+                    .environment_instances(environment)
+                    .and_then(|instances| instances.iter().find(|row| row.id == *instance_id))
+                    .map_or_else(|| instance_id.clone(), |row| row.mark.display_name.clone());
+                let label = self.environment_label_for(environment, cx);
+                (
+                    ConfirmSpec::from_message(
+                        "provider-install-remove",
+                        &format!(
+                            "Remove the downloaded {name} runtime from {label}? Google sign-in and thread history are kept."
+                        ),
+                    )
+                    .destructive()
+                    .confirm_label("Remove runtime"),
+                    ConfirmAction::RemoveRuntime {
+                        environment: environment.clone(),
+                        instance_id: instance_id.clone(),
+                    },
+                )
+            }
+            ConfirmAction::SignOut {
+                environment,
+                instance_id,
+            } => {
+                let name = self
+                    .environment_instances(environment)
+                    .and_then(|instances| instances.iter().find(|row| row.id == *instance_id))
+                    .map_or_else(|| instance_id.clone(), |row| row.mark.display_name.clone());
+                let label = self.environment_label_for(environment, cx);
+                (
+                    ConfirmSpec::from_message(
+                        "provider-auth-logout",
+                        &format!(
+                            "Sign out of {name} on {label}? This stops running threads that share this sign-in. Thread history is kept."
+                        ),
+                    ),
+                    ConfirmAction::SignOut {
+                        environment: environment.clone(),
+                        instance_id: instance_id.clone(),
+                    },
+                )
+            }
         };
-        let id = confirm.id.clone();
         let (go, dismiss) = (view.clone(), view.clone());
+        let id = confirm.id.clone();
         confirm_dialog(
-            ConfirmSpec::from_message(
-                "provider-remove",
-                &format!(
-                    "{question}\nIts saved settings, including any custom binary path, will be removed."
-                ),
-            )
-            .destructive(),
+            spec,
             move |_, cx| {
                 let id = id.clone();
-                go.update(cx, |this, cx| this.remove(&id, cx))
+                let action = match &action {
+                    ConfirmAction::Instance { reset } => ConfirmAction::Instance { reset: *reset },
+                    ConfirmAction::RemoveRuntime {
+                        environment,
+                        instance_id,
+                    } => ConfirmAction::RemoveRuntime {
+                        environment: environment.clone(),
+                        instance_id: instance_id.clone(),
+                    },
+                    ConfirmAction::SignOut {
+                        environment,
+                        instance_id,
+                    } => ConfirmAction::SignOut {
+                        environment: environment.clone(),
+                        instance_id: instance_id.clone(),
+                    },
+                };
+                go.update(cx, |this, cx| {
+                    this.confirm = None;
+                    match action {
+                        ConfirmAction::Instance { .. } => this.remove(&id, cx),
+                        ConfirmAction::RemoveRuntime {
+                            environment,
+                            instance_id,
+                        } => this.remove_install(&environment, &instance_id, cx),
+                        ConfirmAction::SignOut {
+                            environment,
+                            instance_id,
+                        } => this.logout_auth(&environment, &instance_id, cx),
+                    }
+                })
             },
             move |_, cx| {
                 dismiss.update(cx, |this, cx| {
@@ -3914,15 +3943,15 @@ impl ProvidersPanel {
             self.confirm = None;
             return None;
         }
-        if ctx.editable {
-            if let Some(confirm) = self.confirm.take() {
-                let element = self.confirm_view(&cx.entity(), &confirm, window, cx);
-                self.confirm = Some(confirm);
-                return Some(element);
-            }
-        } else {
+        if let Some(confirm) = self.confirm.take()
+            && self.confirm_allowed(&confirm, cx)
+        {
+            let element = self.confirm_view(&cx.entity(), &confirm, window, cx);
+            self.confirm = Some(confirm);
+            return Some(element);
+        }
+        if !ctx.editable {
             self.close_add_dialog(cx);
-            self.confirm = None;
         }
         if self.dialog.is_none() {
             return self.extras_overlay(&ctx.label, window, cx);
@@ -6572,5 +6601,754 @@ mod tests {
         assert_eq!(instance["config"]["commandPath"], json!("/bin/dsh"));
 
         crate::environments::set_sender_for_test(linked, None);
+    }
+    fn install_state(phase: &str, operation_id: Option<&str>, can_remove: bool) -> Value {
+        json!({
+            "driver": "antigravity",
+            "operationId": operation_id,
+            "phase": phase,
+            "downloadedBytes": 0,
+            "totalBytes": null,
+            "version": "1.0.0",
+            "installedVersion": (phase == "succeeded").then_some("1.0.0"),
+            "executablePath": (phase == "succeeded").then_some("/managed/agy"),
+            "source": "managed",
+            "canRemove": can_remove,
+            "message": null
+        })
+    }
+
+    fn auth_state(phase: &str, interaction: Value) -> Value {
+        json!({
+            "instanceId": "antigravity",
+            "phase": phase,
+            "flowId": "flow-1",
+            "authorizationUrl": null,
+            "message": null,
+            "methods": [
+                {"id": "google", "name": "Google", "description": null},
+                {"id": "vertex", "name": "Vertex", "description": null}
+            ],
+            "interaction": interaction
+        })
+    }
+
+    fn antigravity() -> Value {
+        let mut provider = provider("antigravity", "antigravity", "Antigravity", Value::Null);
+        provider["setup"] = json!({"canAuthenticate": true, "canInstall": true});
+        provider["auth"] = json!({"status": "unauthenticated"});
+        provider
+    }
+
+    #[gpui::test]
+    fn setup_antigravity_runtime_lifecycle_and_update_required(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        let mut runtime = antigravity();
+        runtime["installed"] = json!(false);
+        seed(
+            &panel,
+            cx,
+            json!([runtime.clone()]),
+            json!({"providerInstances": {"antigravity": {"driver": "antigravity", "enabled": true}}}),
+            None,
+        );
+        draw(cx);
+        assert_eq!(expect_call(&calls).1, Call::ProviderAuthSubscribe);
+        assert_eq!(expect_call(&calls).1, Call::ProviderInstallSubscribe);
+        assert!(
+            cx.debug_bounds("provider-install-start-antigravity")
+                .is_some()
+        );
+
+        click(cx, "provider-install-start-antigravity");
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ProviderInstallStart);
+        assert_eq!(payload, json!({"instanceId": "antigravity"}));
+        assert!(
+            cx.debug_bounds("provider-install-start-antigravity")
+                .is_some(),
+            "the busy row stays painted"
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(install_state("downloading", Some("op-1"), false)),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("provider-install-cancel-antigravity")
+                .is_some()
+        );
+        click(cx, "provider-install-cancel-antigravity");
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ProviderInstallCancel);
+        assert_eq!(
+            payload,
+            json!({"instanceId": "antigravity", "operationId": "op-1"})
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(install_state("cancelled", None, false)),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        click(cx, "provider-install-start-antigravity");
+        let (token, call, _) = expect_call(&calls);
+        assert_eq!(call, Call::ProviderInstallStart);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(install_state("succeeded", None, true)),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("provider-install-remove-antigravity")
+                .is_some()
+        );
+        click(cx, "provider-install-remove-antigravity");
+        click(cx, "provider-install-remove-confirm");
+        let (_, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ProviderInstallRemove);
+        assert_eq!(payload, json!({"instanceId": "antigravity"}));
+
+        let mut legacy = runtime;
+        legacy.as_object_mut().unwrap().remove("setup");
+        seed(
+            &panel,
+            cx,
+            json!([legacy]),
+            json!({"providerInstances": {"antigravity": {"driver": "antigravity", "enabled": true}}}),
+            None,
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("provider-setup-update-required").is_some());
+    }
+
+    #[gpui::test]
+    fn setup_can_install_enable_and_auth_start_for_claude(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        let mut claude = provider("claudeAgent", "claudeAgent", "Claude", Value::Null);
+        claude["setup"] = json!({"canAuthenticate": true, "canInstall": true});
+        claude["installed"] = json!(false);
+        claude["auth"] = json!({"status": "unauthenticated"});
+        seed(
+            &panel,
+            cx,
+            json!([claude.clone()]),
+            json!({"providerInstances": {"claudeAgent": {"driver": "claudeAgent", "enabled": false}}}),
+            None,
+        );
+        draw(cx);
+        assert_eq!(expect_call(&calls).1, Call::ProviderAuthSubscribe);
+        assert_eq!(expect_call(&calls).1, Call::ProviderInstallSubscribe);
+        assert!(
+            cx.debug_bounds("provider-setup-enable-claudeAgent")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("provider-install-start-claudeAgent")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("provider-auth-start-claudeAgent").is_some());
+        click(cx, "provider-setup-enable-claudeAgent");
+        let (_, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(
+            payload["providerInstanceMutation"]["instance"]["enabled"],
+            json!(true)
+        );
+
+        claude["enabled"] = json!(true);
+        seed(
+            &panel,
+            cx,
+            json!([claude]),
+            json!({"providerInstances": {"claudeAgent": {"driver": "claudeAgent", "enabled": true}}}),
+            None,
+        );
+        let auth_token = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel
+                .setup_sessions
+                .get(&setup::setup_key("primary", "claudeAgent"))
+                .unwrap()
+                .auth_stream
+                .unwrap()
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    auth_token,
+                    CallEvent::Progress(auth_state("idle", Value::Null)),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        click(cx, "provider-auth-start-claudeAgent");
+        let (_, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ProviderAuthStart);
+        assert_eq!(
+            payload,
+            json!({"instanceId": "claudeAgent", "callbackMode": "server"})
+        );
+    }
+
+    #[gpui::test]
+    fn setup_auth_methods_credentials_and_redaction(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        let mut runtime = antigravity();
+        runtime["installed"] = json!(true);
+        runtime["auth"] = json!({
+            "status": "authenticated",
+            "email": "user@example.com",
+            "type": "gemini-api-key"
+        });
+        seed(
+            &panel,
+            cx,
+            json!([runtime]),
+            json!({"providerInstances": {"antigravity": {"driver": "antigravity", "enabled": true}}}),
+            None,
+        );
+        draw(cx);
+        let (auth_token, _, _) = expect_call(&calls);
+        assert_eq!(expect_call(&calls).1, Call::ProviderInstallSubscribe);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    auth_token,
+                    CallEvent::Progress(auth_state("idle", Value::Null)),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("provider-auth-method-antigravity")
+                .is_some()
+        );
+        click(cx, "provider-auth-method-antigravity");
+        click(cx, "provider-auth-method-option-2");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    auth_token,
+                    CallEvent::Progress(auth_state(
+                        "waiting",
+                        json!({
+                            "type": "credentials",
+                            "id": "credentials-1",
+                            "fields": [
+                                {"name": "apiKey", "label": "API key", "secret": true},
+                                {"name": "project", "label": "Project", "secret": false}
+                            ]
+                        }),
+                    )),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("provider-auth-credentials-submit-antigravity")
+                .is_some()
+        );
+        let key = setup::setup_key("primary", "antigravity");
+        let (secret_masked, plain_masked, reveal) = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let session = panel.setup_sessions.get(&key).expect("setup session");
+            let secret = session
+                .credentials
+                .iter()
+                .find(|(name, _)| name == "apiKey")
+                .map(|(_, input)| input.read(cx).context_menu_capabilities().is_masked())
+                .expect("secret input");
+            let plain = session
+                .credentials
+                .iter()
+                .find(|(name, _)| name == "project")
+                .map(|(_, input)| input.read(cx).context_menu_capabilities().is_masked())
+                .expect("plain input");
+            (secret, plain, session.reveal_email)
+        });
+        assert!(secret_masked);
+        assert!(!plain_masked);
+        assert!(!reveal);
+        let masked_email = crate::settings_source_control::redacted("user@example.com");
+        assert_ne!(masked_email, "user@example.com");
+        assert_eq!(masked_email.len(), "user@example.com".len());
+        assert!(masked_email.contains('@'));
+        assert!(masked_email.contains('.'));
+
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                let session = panel.setup_sessions.get(&key).unwrap();
+                for (name, input) in &session.credentials {
+                    let value = if name == "apiKey" {
+                        "secret-key"
+                    } else {
+                        "proj"
+                    };
+                    input.update(cx, |input, cx| input.set_value(value, window, cx));
+                }
+            });
+        });
+        click(cx, "provider-auth-credentials-submit-antigravity");
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ProviderAuthRespond);
+        assert_eq!(
+            payload["response"],
+            json!({"type": "credentials", "values": {"apiKey": "secret-key", "project": "proj"}})
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(auth_state("idle", Value::Null)), cx);
+            });
+        });
+        draw(cx);
+        click(cx, "provider-auth-start-antigravity");
+        let (_, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ProviderAuthStart);
+        assert_eq!(payload["methodId"], json!("vertex"));
+    }
+
+    #[gpui::test]
+    fn setup_auth_terminal_callback_cancel_and_sign_out(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        let mut runtime = antigravity();
+        runtime["installed"] = json!(true);
+        runtime["auth"] = json!({"status": "unauthenticated"});
+        seed(
+            &panel,
+            cx,
+            json!([runtime]),
+            json!({"providerInstances": {"antigravity": {"driver": "antigravity", "enabled": true}}}),
+            None,
+        );
+        draw(cx);
+        let (auth_token, _, _) = expect_call(&calls);
+        assert_eq!(expect_call(&calls).1, Call::ProviderInstallSubscribe);
+        let key = setup::setup_key("primary", "antigravity");
+        let send_auth = |cx: &mut VisualTestContext, state: Value| {
+            cx.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.on_call(auth_token, CallEvent::Progress(state), cx);
+                });
+            });
+        };
+        send_auth(
+            cx,
+            auth_state(
+                "waiting",
+                json!({"type": "terminal", "id": "term-1", "output": "Continue? "}),
+            ),
+        );
+        draw(cx);
+        assert!(
+            cx.debug_bounds("provider-auth-terminal-send-antigravity")
+                .is_some()
+        );
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                let input = panel
+                    .setup_sessions
+                    .get(&key)
+                    .unwrap()
+                    .terminal
+                    .clone()
+                    .unwrap();
+                input.update(cx, |input, cx| input.set_value("y", window, cx));
+            });
+        });
+        click(cx, "provider-auth-terminal-send-antigravity");
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ProviderAuthRespond);
+        assert_eq!(
+            payload["response"],
+            json!({"type": "terminal", "data": "y", "binary": false})
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(auth_state("waiting", Value::Null)),
+                    cx,
+                );
+            });
+        });
+
+        send_auth(
+            cx,
+            auth_state(
+                "waiting",
+                json!({
+                    "type": "browser",
+                    "id": "browser-1",
+                    "url": "https://example.com/auth",
+                    "requiresConsent": false,
+                    "acceptsCallback": true
+                }),
+            ),
+        );
+        draw(cx);
+        assert!(
+            cx.debug_bounds("provider-auth-callback-antigravity")
+                .is_some()
+        );
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                let input = panel
+                    .setup_sessions
+                    .get(&key)
+                    .unwrap()
+                    .callback
+                    .clone()
+                    .unwrap();
+                input.update(cx, |input, cx| {
+                    input.set_value("http://localhost/callback?code=secret", window, cx)
+                });
+            });
+        });
+        click(cx, "provider-auth-callback-antigravity");
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ProviderAuthComplete);
+        assert_eq!(
+            payload["callbackUrl"],
+            json!("http://localhost/callback?code=secret")
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(auth_state("waiting", Value::Null)),
+                    cx,
+                );
+            });
+        });
+
+        send_auth(
+            cx,
+            auth_state(
+                "waiting",
+                json!({
+                    "type": "browser",
+                    "id": "browser-2",
+                    "url": "https://example.com/auth",
+                    "requiresConsent": false
+                }),
+            ),
+        );
+        draw(cx);
+        click(cx, "provider-auth-cancel-antigravity");
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ProviderAuthCancel);
+        assert_eq!(
+            payload,
+            json!({"instanceId": "antigravity", "flowId": "flow-1"})
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(auth_state("waiting", Value::Null)),
+                    cx,
+                );
+            });
+        });
+
+        let mut signed_in = antigravity();
+        signed_in["installed"] = json!(true);
+        signed_in["auth"] = json!({"status": "authenticated", "email": "user@example.com"});
+        seed(
+            &panel,
+            cx,
+            json!([signed_in]),
+            json!({"providerInstances": {"antigravity": {"driver": "antigravity", "enabled": true}}}),
+            None,
+        );
+        send_auth(cx, auth_state("succeeded", Value::Null));
+        draw(cx);
+        click(cx, "provider-auth-signout-antigravity");
+        click(cx, "provider-auth-logout-confirm");
+        let mut saw_logout = false;
+        while let Ok(Action::Call { call, payload, .. }) = calls.try_recv() {
+            if call == Call::ProviderAuthLogout {
+                assert_eq!(payload, json!({"instanceId": "antigravity"}));
+                saw_logout = true;
+            }
+        }
+        assert!(saw_logout);
+    }
+
+    #[gpui::test]
+    fn managed_codex_reads_executable_path_from_install_state(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open(cx, scope(grants));
+        let mut codex = provider("codex", "codex", "Codex", Value::Null);
+        codex["setup"] = json!({"canAuthenticate": true, "canInstall": true});
+        codex["runtimePaths"] = json!({"homePath": "/managed/home", "shadowHomePath": null});
+        seed(
+            &panel,
+            cx,
+            json!([codex]),
+            json!({"providerInstances": {"codex": {
+                "driver": "codex",
+                "enabled": true,
+                "config": {"setupMode": "managed"}
+            }}}),
+            None,
+        );
+        draw(cx);
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ProviderInstallSubscribe);
+        assert_eq!(payload, json!({"instanceId": "codex"}));
+        assert!(
+            calls.try_recv().is_err(),
+            "managed Codex does not subscribe auth"
+        );
+        assert!(cx.debug_bounds("provider-codex-binary-path").is_some());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Progress(json!({
+                        "driver": "codex",
+                        "operationId": null,
+                        "phase": "succeeded",
+                        "downloadedBytes": 0,
+                        "totalBytes": null,
+                        "version": "1.0.0",
+                        "installedVersion": "1.0.0",
+                        "executablePath": "/managed/codex",
+                        "source": "managed",
+                        "canRemove": false,
+                        "message": null
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        let key = setup::setup_key("primary", "codex");
+        let executable = cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .setup_sessions
+                .get(&key)
+                .and_then(|session| session.install.as_ref())
+                .and_then(|install| install.executable_path.clone())
+        });
+        assert_eq!(executable.as_deref(), Some("/managed/codex"));
+    }
+
+    #[gpui::test]
+    fn linked_setup_uses_scoped_transport_and_drops_stale_replies(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-setup";
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, primary_calls, cx) = open(
+            cx,
+            scope_data(vec![
+                environment("primary", grants.clone()),
+                environment(linked, grants),
+            ]),
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        select_environment(&panel, cx, linked);
+        let Ok(Action::Call { token, call, .. }) = linked_calls.try_recv() else {
+            panic!("linked config read");
+        };
+        assert_eq!(call, Call::GetConfig);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(json!({
+                        "providers": [antigravity()],
+                        "settings": {"providerInstances": {
+                            "antigravity": {"driver": "antigravity", "enabled": true}
+                        }},
+                        "managedPolicy": null
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert_eq!(expect_call(&linked_calls).1, Call::ProviderAuthSubscribe);
+        assert_eq!(expect_call(&linked_calls).1, Call::ProviderInstallSubscribe);
+        assert!(primary_calls.try_recv().is_err());
+        let key = setup::setup_key(linked, "antigravity");
+        let auth_token = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel.setup_sessions.get(&key).unwrap().auth_stream.unwrap()
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    auth_token,
+                    CallEvent::Progress(auth_state(
+                        "waiting",
+                        json!({
+                            "type": "browser",
+                            "id": "browser-1",
+                            "url": "https://example.com/auth",
+                            "requiresConsent": true
+                        }),
+                    )),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        click(cx, "provider-auth-open-antigravity");
+        let (token, call, payload) = expect_call(&linked_calls);
+        assert_eq!(call, Call::ProviderAuthRespond);
+        assert_eq!(
+            payload["response"],
+            json!({"type": "browser", "action": "accept"})
+        );
+        assert!(cx.opened_url().is_none());
+        select_environment(&panel, cx, "primary");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(auth_state("succeeded", Value::Null)),
+                    cx,
+                );
+            });
+        });
+        assert!(
+            cx.opened_url().is_none(),
+            "stale consent never opens a browser"
+        );
+        assert!(cx.update(|_, cx| panel.read(cx).setup_sessions.is_empty()));
+        crate::environments::set_sender_for_test(linked, None);
+    }
+
+    #[gpui::test]
+    fn setup_busy_ignores_duplicate_commands(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open(cx, scope(grants));
+        let mut runtime = antigravity();
+        runtime["installed"] = json!(false);
+        seed(
+            &panel,
+            cx,
+            json!([runtime]),
+            json!({"providerInstances": {"antigravity": {"driver": "antigravity", "enabled": true}}}),
+            None,
+        );
+        draw(cx);
+        assert_eq!(expect_call(&calls).1, Call::ProviderAuthSubscribe);
+        assert_eq!(expect_call(&calls).1, Call::ProviderInstallSubscribe);
+        click(cx, "provider-install-start-antigravity");
+        let (_, call, _) = expect_call(&calls);
+        assert_eq!(call, Call::ProviderInstallStart);
+        click(cx, "provider-install-start-antigravity");
+        assert!(calls.try_recv().is_err(), "busy blocks a second install");
+    }
+    #[gpui::test]
+    fn setup_actions_follow_permissions_and_managed_driver_policy(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open(
+            cx,
+            scope(permissions(&[ScopeRequirement::OrchestrationRead])),
+        );
+        let mut runtime = antigravity();
+        runtime["installed"] = json!(false);
+        seed(
+            &panel,
+            cx,
+            json!([runtime.clone()]),
+            json!({"providerInstances": {"antigravity": {"driver": "antigravity", "enabled": true}}}),
+            None,
+        );
+        draw(cx);
+        assert!(
+            calls.try_recv().is_err(),
+            "read-only scope does not subscribe"
+        );
+        assert!(cx.debug_bounds("provider-setup-unavailable").is_some());
+        assert!(
+            cx.debug_bounds("provider-install-start-antigravity")
+                .is_none()
+        );
+
+        let (panel, calls, cx) = open(
+            cx,
+            scope(permissions(&[
+                ScopeRequirement::OrchestrationRead,
+                ScopeRequirement::ProvidersManage,
+                ScopeRequirement::SettingsWrite,
+            ])),
+        );
+        seed(
+            &panel,
+            cx,
+            json!([runtime]),
+            json!({"providerInstances": {"antigravity": {"driver": "antigravity", "enabled": true}}}),
+            Some(json!({
+                "organization": "Example",
+                "limits": {"providers": {"allowedDrivers": ["codex"]}}
+            })),
+        );
+        draw(cx);
+        assert_eq!(expect_call(&calls).1, Call::ProviderAuthSubscribe);
+        assert_eq!(expect_call(&calls).1, Call::ProviderInstallSubscribe);
+        assert!(
+            cx.debug_bounds("provider-install-start-antigravity")
+                .is_some()
+        );
+        click(cx, "provider-install-start-antigravity");
+        assert!(
+            calls.try_recv().is_err(),
+            "managed driver policy blocks the install"
+        );
     }
 }
