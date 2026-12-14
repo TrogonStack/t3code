@@ -87,6 +87,22 @@ pub fn services() -> Option<(Arc<dyn CredentialStore>, tokio::runtime::Handle)> 
     Some((context.store.clone(), context.runtime.clone()))
 }
 
+/// Installs or clears the store Add Environment pairs through. The handle must outlive the slot.
+#[cfg(test)]
+pub fn set_services_for_test(services: Option<(Arc<dyn CredentialStore>, tokio::runtime::Handle)>) {
+    let Ok(mut slot) = context().lock() else {
+        return;
+    };
+    *slot = services.map(|(store, runtime)| {
+        let (status, _status) = async_channel::unbounded();
+        Context {
+            store,
+            status,
+            runtime,
+        }
+    });
+}
+
 /// Starts following an environment this app just paired with (Add Environment).
 pub fn attach(credential: StoredCredential) {
     let Ok(context) = context().lock() else {

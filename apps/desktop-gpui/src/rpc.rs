@@ -78,6 +78,15 @@ impl Method for OrchestrationDispatchCommand {
     type Success = Value;
 }
 
+/// `orchestration.openProjectCoordinator`, which finds or creates one checkout's coordinator.
+pub struct OrchestrationOpenProjectCoordinator;
+
+impl Method for OrchestrationOpenProjectCoordinator {
+    const TAG: &'static str = "orchestration.openProjectCoordinator";
+    type Payload = Value;
+    type Success = Value;
+}
+
 pub struct OrchestrationGetArchivedShellSnapshot;
 
 impl Method for OrchestrationGetArchivedShellSnapshot {

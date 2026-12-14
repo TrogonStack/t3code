@@ -10,7 +10,7 @@ use super::components::{
 };
 use super::devices_panel::widgets::{Variant, button as dialog_button, dialog_of};
 use super::theme_dialogs::{
-    ThemeEditor, ThemeEditorSeed, ThemeImportAction, ThemeImportDialog, export_theme,
+    ThemeEditor, ThemeEditorSeed, ThemeExport, ThemeImportAction, ThemeImportDialog, export_theme,
 };
 use super::tokens::Tokens;
 use super::*;
@@ -22,7 +22,9 @@ use crate::settings_themes::{ThemeAppearance, ThemeDefinition, ThemeLibrary};
 use crate::sidebar_row_layout::{
     Form as RowForm, ItemId as RowItem, Layout as RowLayout, Line as RowLine, Token as RowToken,
 };
-use gpui::{BoxShadow, Entity, FocusHandle, KeyDownEvent, MouseButton, point, relative};
+use gpui::{
+    BoxShadow, ClipboardItem, Entity, FocusHandle, KeyDownEvent, MouseButton, point, relative,
+};
 use std::rc::Rc;
 
 fn menu_order_button(
@@ -613,10 +615,33 @@ impl AppearancePanel {
         cx.notify();
     }
 
-    fn export_custom_theme(&mut self, theme: ThemeDefinition, cx: &mut Context<Self>) {
-        export_theme(&theme, cx);
-        self.export_notice = Some(format!("{}.json copied to the clipboard.", theme.id));
-        cx.notify();
+    fn export_custom_theme(
+        &mut self,
+        theme: ThemeDefinition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = theme.id.clone();
+        let pending = export_theme(&theme, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = pending.await;
+            this.update(cx, |this, cx| {
+                this.export_notice = match outcome {
+                    ThemeExport::Saved(name) => Some(format!("{name} saved.")),
+                    ThemeExport::Copied(contents) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(contents));
+                        Some(format!("{id}.json copied to the clipboard."))
+                    }
+                    ThemeExport::Failed(message) => {
+                        Some(format!("Could not save the theme file: {message}"))
+                    }
+                    ThemeExport::Cancelled => return,
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1603,9 +1628,10 @@ impl AppearancePanel {
                     format!("settings-theme-export-{}", definition.id),
                     Icons::Upload,
                     "Export theme file",
-                    move |_, cx| {
-                        export_view
-                            .update(cx, |this, cx| this.export_custom_theme(export.clone(), cx))
+                    move |window, cx| {
+                        export_view.update(cx, |this, cx| {
+                            this.export_custom_theme(export.clone(), window, cx)
+                        })
                     },
                     cx,
                 ))
@@ -2462,14 +2488,71 @@ mod tests {
     }
 
     #[gpui::test]
-    fn custom_theme_export_copies_the_versioned_file(cx: &mut gpui::TestAppContext) {
+    fn custom_theme_export_saves_the_versioned_file(cx: &mut gpui::TestAppContext) {
         let (panel, cx) = host(cx);
         cx.update(|_, cx| panel.update(cx, |panel, _| panel.custom_themes = synthetic_library()));
+        let expected = cx.update(|_, cx| {
+            let theme = panel
+                .read(cx)
+                .custom_themes
+                .find("rosewood")
+                .expect("rosewood")
+                .clone();
+            crate::settings_themes::serialize_theme_file(&theme)
+        });
+
         click(cx, "settings-theme-export-rosewood");
-        let exported = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
-        let exported = exported.expect("theme export on the clipboard");
-        assert!(exported.contains("\"version\": 1"));
-        assert!(exported.contains("\"name\": \"Rosewood\""));
+        choose_export(cx, None);
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert!(panel.export_notice.is_none());
+        });
+        assert!(clipboard_text(cx).is_none());
+
+        click(cx, "settings-theme-export-rosewood");
+        let files = ThemeFiles::new("export");
+        let saved = files.dir.join("rosewood.json");
+        choose_export(cx, Some(saved.clone()));
+        assert_eq!(
+            std::fs::read_to_string(&saved).expect("saved theme"),
+            expected
+        );
+        cx.update(|_, cx| {
+            assert_eq!(
+                panel.read(cx).export_notice.as_deref(),
+                Some("rosewood.json saved.")
+            );
+        });
+        assert!(clipboard_text(cx).is_none());
+
+        click(cx, "settings-theme-export-rosewood");
+        let missing = files.dir.join("missing").join("rosewood.json");
+        choose_export(cx, Some(missing.clone()));
+        assert!(!missing.exists());
+        cx.update(|_, cx| {
+            let notice = panel.read(cx).export_notice.clone().expect("write error");
+            assert!(
+                notice.starts_with("Could not save the theme file:"),
+                "{notice}"
+            );
+        });
+        assert!(clipboard_text(cx).is_none());
+    }
+
+    fn clipboard_text(cx: &mut gpui::VisualTestContext) -> Option<String> {
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    }
+
+    fn choose_export(cx: &mut gpui::VisualTestContext, path: Option<std::path::PathBuf>) {
+        assert!(cx.did_prompt_for_new_path(), "export opens a save panel");
+        cx.simulate_new_path_selection(move |directory| {
+            assert!(
+                directory.is_dir(),
+                "save panel starts in an existing directory"
+            );
+            path
+        });
+        cx.run_until_parked();
     }
 
     #[gpui::test]

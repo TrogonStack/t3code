@@ -276,6 +276,7 @@ pub(in crate::ui::settings) fn dialog_of(
     } else {
         theme.foreground.opacity(0.1)
     };
+    let title = gpui::SharedString::from(title.into());
     let header = v_flex()
         .gap_2()
         .px_6()
@@ -283,9 +284,13 @@ pub(in crate::ui::settings) fn dialog_of(
         .pb_3()
         .child(
             div()
+                .debug_selector({
+                    let title = title.clone();
+                    move || format!("dialog-title:{title}")
+                })
                 .text_xl()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(title.into()),
+                .child(title),
         )
         .child(
             div()

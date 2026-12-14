@@ -653,6 +653,8 @@ pub struct Catalog {
     providers: Vec<Provider>,
     settings: Settings,
     available_editors: Vec<String>,
+    /// `observability.logsDirectoryPath`. Only the server that reported it can open it.
+    logs_directory_path: Option<String>,
     /// `environment.capabilities.fileAttachments.maxUploadBytes`.
     max_file_upload_bytes: Option<u64>,
     /// `server.getConfig` `scratchWorkspaceRoot`, when this server publishes one.
@@ -1345,6 +1347,12 @@ impl Catalog {
             .map(str::trim)
             .filter(|root| !root.is_empty())
             .map(str::to_owned);
+        let logs_directory_path = value
+            .pointer("/observability/logsDirectoryPath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned);
         let devices = crate::settings_devices::DeviceConfig::from_settings(&value["settings"]);
         let source_control =
             crate::settings_source_control::SourceControlConfig::from_config(&value);
@@ -1390,6 +1398,7 @@ impl Catalog {
             providers,
             settings,
             available_editors,
+            logs_directory_path,
             devices,
             source_control,
             secrets,
@@ -1513,6 +1522,11 @@ impl Catalog {
     /// The editor ids the server found on its machine (`server.getConfig` `availableEditors`).
     pub fn available_editors(&self) -> &[String] {
         &self.available_editors
+    }
+
+    /// The logs directory this server reported. Absent when it published none.
+    pub fn logs_directory_path(&self) -> Option<&str> {
+        self.logs_directory_path.as_deref()
     }
 
     /// The attached environment's device settings.
@@ -3018,6 +3032,25 @@ mod tests {
         .unwrap();
         assert_eq!(with.available_editors(), ["zed", "file-manager"]);
         assert!(catalog(vec![], json!({})).available_editors().is_empty());
+    }
+
+    #[test]
+    fn logs_directory_path_is_the_servers_and_blank_means_absent() {
+        let with = Catalog::decode(json!({
+            "providers": [],
+            "settings": {},
+            "observability": {"logsDirectoryPath": " /var/t3/userdata/logs "},
+        }))
+        .unwrap();
+        assert_eq!(with.logs_directory_path(), Some("/var/t3/userdata/logs"));
+        assert_eq!(catalog(vec![], json!({})).logs_directory_path(), None);
+        let blank = Catalog::decode(json!({
+            "providers": [],
+            "settings": {},
+            "observability": {"logsDirectoryPath": "  "},
+        }))
+        .unwrap();
+        assert_eq!(blank.logs_directory_path(), None);
     }
 
     #[test]

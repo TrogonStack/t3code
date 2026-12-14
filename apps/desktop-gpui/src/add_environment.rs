@@ -62,6 +62,31 @@ pub fn parse_pairing_url_fields(input: &str) -> Option<(String, String)> {
     Some((url.origin().ascii_serialization(), token))
 }
 
+/// A machine chosen elsewhere (`AddEnvironmentPrefill`). The address is where it must answer;
+/// this carries no session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MachinePrefill {
+    pub(crate) environment_id: String,
+    pub(crate) label: String,
+    /// `None` when the machine was named without an address (`host: null`).
+    pub(crate) host: Option<String>,
+}
+
+/// `That address reaches {label}...` when the descriptor is a different machine. `None` when it
+/// is the machine the user chose.
+pub(crate) fn different_machine(
+    expected_id: &str,
+    answered_id: &str,
+    answered_label: &str,
+) -> Option<String> {
+    if answered_id == expected_id {
+        return None;
+    }
+    Some(format!(
+        "That address reaches {answered_label}, a different machine. Add it as its own environment instead."
+    ))
+}
+
 /// What Add environment pairs with: a pasted pairing URL wins over the two fields.
 pub fn parse_remote_fields(host: &str, code: &str) -> Result<(String, String), String> {
     if let Some(parsed) = parse_pairing_url_fields(host) {
@@ -114,16 +139,24 @@ pub fn http_base(host: &str) -> Result<String, String> {
 }
 
 /// Pairs with a remote environment and saves the pairing, as `connectPairing` does.
+/// `expected_environment_id` is the machine the user chose. The descriptor is read before the
+/// one-time code is sent, so a different machine does not spend it and no saved session is copied.
 pub async fn pair_remote(
     store: Arc<dyn CredentialStore>,
     host: String,
     code: String,
+    expected_environment_id: Option<String>,
 ) -> Result<StoredCredential, String> {
     let http_base = http_base(&host)?;
     let client = auth::http_client();
     let environment = crate::server::fetch_environment(&client, &http_base)
         .await
         .map_err(|message| format!("Could not reach {http_base}: {message}"))?;
+    if let Some(expected) = expected_environment_id.as_deref()
+        && let Some(message) = different_machine(expected, &environment.id, &environment.label)
+    {
+        return Err(message);
+    }
     let session = auth::exchange_session(
         &client,
         &http_base,
@@ -453,5 +486,172 @@ mod tests {
             .collect();
         assert_eq!(aliases, ["dev", "my-dev", "x"]);
         assert_eq!(filter_ssh_hosts(&hosts, "").len(), 4);
+    }
+
+    #[test]
+    fn a_prefill_names_the_machine_and_not_a_session() {
+        let prefill = MachinePrefill {
+            environment_id: "vm".into(),
+            label: "vm".into(),
+            host: Some("https://vm.example.ts.net".into()),
+        };
+        let rendered = format!("{prefill:?}");
+        assert!(!rendered.contains("token"));
+        assert_eq!(different_machine("vm", "vm", "vm"), None);
+        assert_eq!(
+            different_machine("vm", "other", "other-box").as_deref(),
+            Some(
+                "That address reaches other-box, a different machine. Add it as its own environment instead."
+            )
+        );
+    }
+
+    const OLD_SECRET: &str = "existing-session-secret";
+    const OTHER_SECRET: &str = "other-environment-secret";
+    const FRESH_SESSION: &str = "fresh-session";
+    const PAIRING_CODE: &str = "ONE-TIME-CODE";
+
+    struct Stub {
+        base: String,
+        token_hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        stop: std::sync::mpsc::Sender<()>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for Stub {
+        fn drop(&mut self) {
+            let _ = self.stop.send(());
+            let _ = std::net::TcpStream::connect(&self.base.trim_start_matches("http://"));
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn serve(environment_id: &str, label: &str) -> Stub {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let base = format!("http://127.0.0.1:{port}");
+        let token_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits = token_hits.clone();
+        let (stop, stop_rx) = std::sync::mpsc::channel();
+        let environment_id = environment_id.to_owned();
+        let label = label.to_owned();
+        let thread = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_rx.try_recv().is_ok() {
+                    break;
+                }
+                let Ok(mut stream) = stream else { break };
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .expect("timeout");
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                while !buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    }
+                }
+                let request = String::from_utf8_lossy(&buf);
+                let body = if request.contains("POST /oauth/token") {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    format!(r#"{{"access_token":"{FRESH_SESSION}","expires_in":60}}"#)
+                } else {
+                    format!(r#"{{"environmentId":"{environment_id}","label":"{label}"}}"#)
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                if stop_rx.try_recv().is_ok() {
+                    break;
+                }
+            }
+        });
+        Stub {
+            base,
+            token_hits,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn seeded(id: &str, token: &str, host: &str) -> StoredCredential {
+        StoredCredential {
+            environment_id: id.to_owned(),
+            label: id.to_owned(),
+            http_base: host.to_owned(),
+            token: token.to_owned(),
+            saved_at_ms: 1,
+            expires_at_ms: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn prefill_rejects_a_different_machine_without_spending_the_code() {
+        let stub = serve("other", "other-box");
+        let store = Arc::new(crate::credentials::MemoryStore::default());
+        store
+            .save(&seeded("vm", OLD_SECRET, &stub.base))
+            .expect("seed");
+        store
+            .save(&seeded("other-env", OTHER_SECRET, "https://other.example"))
+            .expect("seed other");
+        let error = pair_remote(
+            store.clone(),
+            stub.base.clone(),
+            PAIRING_CODE.to_owned(),
+            Some("vm".to_owned()),
+        )
+        .await
+        .expect_err("different machine");
+        assert_eq!(
+            error,
+            "That address reaches other-box, a different machine. Add it as its own environment instead."
+        );
+        assert!(!error.contains(OLD_SECRET));
+        assert!(!error.contains(OTHER_SECRET));
+        assert!(!error.contains(PAIRING_CODE));
+        assert_eq!(stub.token_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let saved = store.load("vm").expect("load").expect("vm");
+        assert_eq!(saved.token, OLD_SECRET);
+        let other = store.load("other-env").expect("load").expect("other");
+        assert_eq!(other.token, OTHER_SECRET);
+    }
+
+    #[tokio::test]
+    async fn prefill_saves_a_matching_machine_in_the_existing_credential() {
+        let stub = serve("vm", "vm");
+        let store = Arc::new(crate::credentials::MemoryStore::default());
+        store
+            .save(&seeded("vm", OLD_SECRET, &stub.base))
+            .expect("seed");
+        store
+            .save(&seeded("other-env", OTHER_SECRET, "https://other.example"))
+            .expect("seed other");
+        let saved = pair_remote(
+            store.clone(),
+            stub.base.clone(),
+            PAIRING_CODE.to_owned(),
+            Some("vm".to_owned()),
+        )
+        .await
+        .expect("paired");
+        assert_eq!(saved.environment_id, "vm");
+        assert_eq!(saved.label, "vm");
+        assert_eq!(saved.token, FRESH_SESSION);
+        assert_ne!(saved.token, OLD_SECRET);
+        assert!(!format!("{saved:?}").contains(FRESH_SESSION));
+        assert!(!format!("{saved:?}").contains(OLD_SECRET));
+        let stored = store.load("vm").expect("load").expect("vm");
+        assert_eq!(stored.token, FRESH_SESSION);
+        let other = store.load("other-env").expect("load").expect("other");
+        assert_eq!(other.token, OTHER_SECRET);
+        assert_eq!(stub.token_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

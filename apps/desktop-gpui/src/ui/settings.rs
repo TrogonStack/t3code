@@ -68,7 +68,7 @@ use keybindings_panel::KeybindingsPanel;
 use labs_panel::{LabsEvent, LabsPanel};
 use maintenance_panel::{MaintenanceEvent, MaintenancePanel};
 pub use projects_panel::ProjectsData;
-use projects_panel::ProjectsPanel;
+use projects_panel::{ProjectsEvent, ProjectsPanel};
 use providers_panel::ProvidersPanel;
 use resource_monitor_panel::ResourceMonitorPanel;
 use sandboxes_panel::{SandboxesEvent, SandboxesPanel};
@@ -293,6 +293,7 @@ pub struct SettingsDialog {
     _text_targets: Subscription,
     _tools_events: Subscription,
     _scheduled_tasks_events: Subscription,
+    _projects_events: Subscription,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -401,6 +402,18 @@ impl SettingsDialog {
         })
         .detach();
         let projects = cx.new(|cx| ProjectsPanel::new(actions.clone(), scope.clone(), window, cx));
+        // `OpenThread` opens this window only for `primary`. A linked environment has no
+        // in-window thread route, so the existing handoff opens that environment's web thread.
+        let projects_events =
+            cx.subscribe(&projects, |_, _, event: &ProjectsEvent, cx| match event {
+                ProjectsEvent::OpenConversation {
+                    environment,
+                    thread_id,
+                } => cx.emit(SettingsEvent::OpenThread {
+                    environment: environment.clone(),
+                    thread_id: thread_id.clone(),
+                }),
+            });
         let keybindings =
             cx.new(|cx| KeybindingsPanel::new(actions.clone(), scope.clone(), window, cx));
         let scheduled_tasks =
@@ -586,6 +599,7 @@ impl SettingsDialog {
             _text_targets: text_targets,
             _tools_events: tools_events,
             _scheduled_tasks_events: scheduled_tasks_events,
+            _projects_events: projects_events,
         }
     }
 
@@ -1216,6 +1230,11 @@ impl SettingsDialog {
         });
         let accounts = catalog.issue_tracker_accounts();
         let managed = catalog.managed_issue_trackers_message();
+        let logs_path = catalog.logs_directory_path().map(str::to_owned);
+        let logs_editors = catalog.available_editors().to_vec();
+        self.diagnostics.update(cx, |panel, cx| {
+            panel.set_logs_folder(environment.clone(), logs_path, logs_editors, cx)
+        });
         self.source_control.update(cx, |panel, cx| {
             panel.set_issue_tracker_facts(environment.clone(), accounts, managed, cx)
         });
@@ -1265,6 +1284,20 @@ impl SettingsDialog {
     ) {
         self.keybindings
             .update(cx, |panel, cx| panel.set_editors(editors, last_editor, cx));
+    }
+
+    pub fn set_diagnostics_logs(
+        &mut self,
+        environment: String,
+        path: Option<String>,
+        editors: Vec<String>,
+        last_editor: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.diagnostics.update(cx, |panel, cx| {
+            panel.set_logs_folder(environment, path, editors, cx);
+            panel.set_last_editor(last_editor, cx);
+        });
     }
 
     pub fn on_keybindings_call(

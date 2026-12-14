@@ -1403,6 +1403,36 @@ impl ProjectsPanel {
             cx,
         );
         let mut controls = h_flex().gap_2().items_center().child(select);
+        if !checkout.member.archived
+            && self
+                .config_for(&checkout.environment)
+                .is_some_and(|config| config.project_coordinator())
+        {
+            let pending = self.conversation_pending(&checkout.environment, &checkout.member.id);
+            let enabled = self.can_operate(&checkout.environment, cx) && !pending;
+            let mut open = button(
+                ("project-conversation", index),
+                Variant::Outline,
+                enabled,
+                cx,
+            )
+            .debug_selector(move || {
+                if pending {
+                    format!("project-conversation-pending-{index}")
+                } else {
+                    format!("project-conversation-{index}")
+                }
+            })
+            .child("Open project conversation")
+            .aria_label("Open project conversation");
+            if enabled {
+                let target = checkout.clone();
+                open = open.on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_conversation(&target, cx);
+                }));
+            }
+            controls = controls.child(open);
+        }
         if many {
             let target = checkout.clone();
             let label: SharedString = format!("Remove checkout {}", checkout.member.root).into();
