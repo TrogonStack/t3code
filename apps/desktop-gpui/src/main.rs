@@ -76,6 +76,7 @@ mod settings_threads;
 mod settings_tools;
 mod settings_typography;
 mod settings_voice;
+mod settings_welcome;
 mod settings_worktrees;
 mod shell;
 mod sidebar_row_layout;
@@ -177,6 +178,7 @@ fn main() {
         settings_typography::TypographySettings::load().apply_to_theme(cx);
         cx.bind_keys(ui::usage_bindings());
         cx.bind_keys(ui::add_to_machine_bindings());
+        cx.bind_keys(ui::welcome_bindings());
         cx.bind_keys(ui::settings_bindings());
         cx.bind_keys([
             // `CmdOrCtrl+,` of the desktop application menu (DesktopApplicationMenu.ts:174).

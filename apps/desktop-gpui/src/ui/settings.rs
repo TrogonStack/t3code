@@ -314,6 +314,10 @@ pub(super) enum SettingsEvent {
         environment: String,
         thread_id: String,
     },
+    OpenWelcome {
+        environment: String,
+        label: String,
+    },
 }
 
 impl gpui::EventEmitter<SettingsEvent> for SettingsDialog {}
@@ -401,6 +405,13 @@ impl SettingsDialog {
             });
         })
         .detach();
+        cx.subscribe(&about, |_, _, _event: &about_panel::AboutEvent, cx| {
+            cx.emit(SettingsEvent::OpenWelcome {
+                environment: "primary".to_owned(),
+                label: String::new(),
+            });
+        })
+        .detach();
         cx.subscribe(&connections, |_, _, notice: &Notice, cx| {
             cx.emit(Notice {
                 title: notice.title.clone(),
@@ -437,6 +448,12 @@ impl SettingsDialog {
                     environment: environment.clone(),
                     thread_id: thread_id.clone(),
                 }),
+                ProjectsEvent::OpenWelcome { environment, label } => {
+                    cx.emit(SettingsEvent::OpenWelcome {
+                        environment: environment.clone(),
+                        label: label.clone(),
+                    })
+                }
             });
         let keybindings =
             cx.new(|cx| KeybindingsPanel::new(actions.clone(), scope.clone(), window, cx));

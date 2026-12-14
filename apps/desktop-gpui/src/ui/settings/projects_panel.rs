@@ -6,8 +6,8 @@
 //! `setProjectInstructions`; the streams bring the result back.
 
 use super::components::{
-    focus_ring, focus_visible, group, note_row, reset_button_labeled, row, section, switch,
-    tab_stop,
+    focus_ring, focus_visible, group, note_row, outline_button, reset_button_labeled, row, section,
+    switch, tab_stop,
 };
 use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
 use super::devices_panel::widgets::{
@@ -162,6 +162,10 @@ pub(super) enum ProjectsEvent {
     OpenConversation {
         environment: String,
         thread_id: String,
+    },
+    OpenWelcome {
+        environment: String,
+        label: String,
     },
 }
 
@@ -618,6 +622,70 @@ impl ProjectsPanel {
                 })
             })
             .collect()
+    }
+
+    /// The environment the welcome surface targets: the scope's selected environment, preferring
+    /// the attached one, with no environment chosen when the scope selects nothing connected.
+    fn selected_welcome_target(&self, cx: &App) -> Option<(String, String)> {
+        let scope = self.scope.read(cx);
+        let data = scope.data();
+        let ids = self.scope_environment_ids(cx);
+        let connected = |id: &str| {
+            data.environments
+                .iter()
+                .any(|env| env.id == id && env.connected)
+        };
+        let id = ids
+            .iter()
+            .find(|id| id.as_str() == "primary" && connected(id))
+            .or_else(|| ids.iter().find(|id| connected(id.as_str())))
+            .cloned()?;
+        let label = data
+            .environments
+            .iter()
+            .find(|env| env.id == id)
+            .map(|env| env.label.clone())
+            .unwrap_or_else(|| "Primary".to_owned());
+        Some((id, label))
+    }
+
+    /// The environment the row opens welcome for and the label its description shows.
+    fn welcome_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let (environment, label) = self.selected_welcome_target(cx)?;
+        let key = ElementId::Name("projects-open-welcome".into());
+        let handle = tab_stop(&key, window, cx);
+        let click_environment = environment.clone();
+        let click_label = label.clone();
+        let key_environment = environment.clone();
+        let key_label = label.clone();
+        let button = outline_button("projects-open-welcome", cx)
+            .track_focus(&handle)
+            .debug_selector(|| "projects-open-welcome".to_owned())
+            .child("Open")
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(ProjectsEvent::OpenWelcome {
+                    environment: click_environment.clone(),
+                    label: click_label.clone(),
+                })
+            }))
+            .on_key_down(cx.listener(move |_, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    cx.emit(ProjectsEvent::OpenWelcome {
+                        environment: key_environment.clone(),
+                        label: key_label.clone(),
+                    });
+                }
+            }))
+            .into_any_element();
+        Some(row(
+            "Import projects and their threads",
+            label.clone(),
+            None,
+            button,
+            self.wide,
+            cx,
+        ))
     }
 
     /// The environments the scope selects, whether it is a project, one environment, all of
@@ -2351,6 +2419,9 @@ impl ProjectsPanel {
         }
 
         let mut page = v_flex().gap_8();
+        if let Some(welcome) = self.welcome_row(window, cx) {
+            page = page.child(welcome);
+        }
         page = page.child(Self::callout(INFO, cx));
         if let Some(error) = self.error.clone() {
             page = page.child(
@@ -2549,11 +2620,12 @@ impl Render for ProjectsPanel {
                         .child(CHOOSE),
                 )
                 .child(body);
-            return v_flex()
-                .gap_6()
-                .child(actions)
-                .child(notice)
-                .into_any_element();
+            let mut column = v_flex().gap_6().child(actions);
+            if let Some(welcome) = self.welcome_row(window, cx) {
+                column = column.child(welcome);
+            }
+            column = column.child(notice);
+            return column.into_any_element();
         }
         let Some(entry) = self.selected(cx).cloned() else {
             self.project_file = None;
@@ -6329,6 +6401,37 @@ mod tests {
         assert!(project_mutates(&linked_calls).is_empty());
         assert!(project_mutates(&primary_calls).is_empty());
         crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn welcome_row_opens_the_selected_environment_and_deselects_nothing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, _calls, cx) = panel(cx);
+        set_search(&panel, cx, ScopeSearch::default());
+        draw(cx);
+
+        assert!(cx.debug_bounds("projects-open-welcome").is_some());
+        let events = listen(&panel, cx);
+        click(cx, "projects-open-welcome");
+        let event = events.try_recv().expect("OpenWelcome event");
+        assert_eq!(
+            event,
+            ProjectsEvent::OpenWelcome {
+                environment: "primary".to_owned(),
+                label: "Primary".to_owned(),
+            }
+        );
+        set_search(
+            &panel,
+            cx,
+            ScopeSearch {
+                project: Some("repo".into()),
+                ..Default::default()
+            },
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("projects-open-welcome").is_some());
     }
 
     #[gpui::test]

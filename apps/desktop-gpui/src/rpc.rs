@@ -60,6 +60,24 @@ impl Method for ProjectsMutateJson {
     type Success = Value;
 }
 
+/// `agentSessions.scan`, the onboarding scan of agent session candidates per project.
+pub struct AgentSessionsScan;
+
+impl Method for AgentSessionsScan {
+    const TAG: &'static str = "agentSessions.scan";
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `agentSessions.import`, importing one candidate's sessions into the named project.
+pub struct AgentSessionsImport;
+
+impl Method for AgentSessionsImport {
+    const TAG: &'static str = "agentSessions.import";
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `orchestration.launchThread`, a unary call that creates a thread and starts its first turn.
 pub struct OrchestrationLaunchThread;
 

@@ -9,6 +9,12 @@ use crate::permissions::{self, PermissionState};
 use crate::projects::MachineKind;
 use crate::providers::Catalog;
 use crate::rpc::{
+    AgentSessionsImport, AgentSessionsScan, PullRequestsActivity, PullRequestsChangeBreakdown,
+    PullRequestsChecks, PullRequestsComment, PullRequestsDetail, PullRequestsFilterOptions,
+    PullRequestsInvalidate, PullRequestsLinkedThreads, PullRequestsList, PullRequestsListStats,
+    PullRequestsRouting, PullRequestsRunAction, PullRequestsStack, PullRequestsSummary,
+};
+use crate::rpc::{
     AssetsCreateUrl, AttachmentsCreateUploadUrl, AttachmentsDelete, DeviceConfigure,
     DeviceEasAccount, DeviceList, DeviceSimlockIdentity, DeviceTestHost, Event,
     GitRunStackedAction, IssueTrackersBindProject, IssueTrackersConnect, IssueTrackersList,
@@ -36,12 +42,6 @@ use crate::rpc::{
     ServerRemoveKeybinding, ServerUpsertKeybinding, SubscribeProjectClones, SubscribeServerConfig,
     WorkspaceApproveLayoutCommands, WorkspaceLayoutCommands, WorkspaceListFolders,
     WorkspaceScanFolders,
-};
-use crate::rpc::{
-    PullRequestsActivity, PullRequestsChangeBreakdown, PullRequestsChecks, PullRequestsComment,
-    PullRequestsDetail, PullRequestsFilterOptions, PullRequestsInvalidate,
-    PullRequestsLinkedThreads, PullRequestsList, PullRequestsListStats, PullRequestsRouting,
-    PullRequestsRunAction, PullRequestsStack, PullRequestsSummary,
 };
 use crate::rpc::{
     ScheduledTasksDelete, ScheduledTasksGetWebhookDelivery, ScheduledTasksListWebhookDeliveries,
@@ -345,6 +345,10 @@ pub enum Call {
     PullRequestsRunAction,
     PullRequestsComment,
     GetArchivedShellSnapshot,
+    /// `agentSessions.scan`, the web onboarding scan of per-project candidates.
+    AgentSessionsScan,
+    /// `agentSessions.import`, importing one candidate's sessions.
+    AgentSessionsImport,
 }
 
 pub type ActionSender = async_channel::Sender<Action>;
@@ -485,6 +489,8 @@ impl Call {
             Self::PullRequestsRunAction => "run the pull request action",
             Self::PullRequestsComment => "post the comment",
             Self::GetArchivedShellSnapshot => "load archived threads",
+            Self::AgentSessionsScan => "scan the agent sessions",
+            Self::AgentSessionsImport => "import the agent sessions",
         }
     }
 
@@ -676,6 +682,8 @@ impl Call {
                     serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
                 session.request::<crate::rpc::OrchestrationGetArchivedShellSnapshot>(&payload)
             }
+            Self::AgentSessionsScan => session.request::<AgentSessionsScan>(payload),
+            Self::AgentSessionsImport => session.request::<AgentSessionsImport>(payload),
         }
     }
 }

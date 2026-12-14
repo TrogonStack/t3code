@@ -13,6 +13,12 @@ const APP_STORE_URL: &str = "https://apps.apple.com/us/app/t3-code-remote-claude
 const GOOGLE_PLAY_URL: &str = "https://play.google.com/store/apps/details?id=com.t3tools.t3code";
 const PRIVACY_POLICY_URL: &str = "https://t3.codes/privacy-policy";
 
+/// The row actions the About tab emits for the windowed welcome surface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AboutEvent {
+    OpenWelcome,
+}
+
 struct MobileStore {
     id: &'static str,
     title: &'static str,
@@ -54,6 +60,8 @@ pub struct AboutPanel {
 }
 
 impl gpui::EventEmitter<Notice> for AboutPanel {}
+
+impl gpui::EventEmitter<AboutEvent> for AboutPanel {}
 
 impl AboutPanel {
     pub fn new() -> Self {
@@ -150,6 +158,23 @@ impl AboutPanel {
                     cx.open_url(&key_url);
                 }
             })
+            .into_any_element()
+    }
+
+    fn welcome_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let key = ElementId::Name("about-open-welcome".into());
+        let handle = tab_stop(&key, window, cx);
+        outline_button("about-open-welcome", cx)
+            .track_focus(&handle)
+            .debug_selector(|| "about-open-welcome".to_owned())
+            .child("Open")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(AboutEvent::OpenWelcome)))
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    cx.emit(AboutEvent::OpenWelcome);
+                }
+            }))
             .into_any_element()
     }
 
@@ -308,6 +333,15 @@ impl Render for AboutPanel {
             cx,
         ));
 
+        rows.push(row(
+            "Welcome",
+            "Find agent sessions and import projects and their threads.",
+            None,
+            self.welcome_button(window, cx),
+            wide,
+            cx,
+        ));
+
         let rows = rows
             .into_iter()
             .map(IntoElement::into_any_element)
@@ -336,6 +370,7 @@ impl Render for AboutPanel {
 mod tests {
     use super::super::test_support::{click, draw};
     use super::*;
+    use async_channel::Receiver;
 
     #[gpui::test]
     fn each_store_button_opens_its_own_qr_and_store_link(cx: &mut gpui::TestAppContext) {
@@ -351,6 +386,22 @@ mod tests {
             draw(cx);
             assert!(cx.debug_bounds(store.code).is_none());
         }
+    }
+
+    #[gpui::test]
+    fn welcome_row_emits_open_welcome(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (panel, cx) = cx.add_window_view(|_, _| AboutPanel::new());
+        let (events, received): (async_channel::Sender<AboutEvent>, Receiver<AboutEvent>) =
+            async_channel::unbounded();
+        cx.update(|_, cx| {
+            cx.subscribe(&panel, move |_, event: &AboutEvent, _| {
+                let _ = events.try_send(event.clone());
+            })
+            .detach();
+        });
+        click(cx, "about-open-welcome");
+        assert_eq!(received.try_recv(), Ok(AboutEvent::OpenWelcome));
     }
 
     #[cfg(feature = "headless-screenshots")]
