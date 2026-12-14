@@ -90,6 +90,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>T3 Code uses your microphone for voice input and microphone tests.</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

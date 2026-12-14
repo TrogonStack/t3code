@@ -142,6 +142,14 @@ pub enum Mic {
     Device { id: String, label: String },
 }
 
+/// An audio input as the native audio layer reports it (`BrowserMicrophone`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputDevice {
+    pub id: String,
+    pub label: String,
+    pub is_default: bool,
+}
+
 impl Mic {
     /// `microphoneKey`.
     pub fn key(&self) -> String {
@@ -306,6 +314,67 @@ pub fn microphone_order(saved: &[Mic], legacy: &str) -> Vec<Mic> {
         out.push(Mic::Default);
     }
     out
+}
+
+/// Chromium's id-less and alias inputs stand for the system default.
+pub fn is_system_default_device_id(id: &str) -> bool {
+    matches!(id, "" | "default" | "communications")
+}
+
+/// `rememberMicrophones`: add newly seen inputs below System default and refresh labels.
+pub fn remember_microphones(order: &[Mic], devices: &[InputDevice]) -> Vec<Mic> {
+    let mut next = microphone_order(order, "");
+    let mut insert_at = next
+        .iter()
+        .position(|mic| *mic == Mic::Default)
+        .map_or(next.len(), |index| index + 1);
+    for device in devices {
+        if device.label.trim().is_empty() || is_system_default_device_id(&device.id) {
+            continue;
+        }
+        let entry = Mic::Device {
+            id: device.id.clone(),
+            label: device.label.clone(),
+        };
+        let index = next.iter().position(|mic| mic.key() == entry.key());
+        match index {
+            Some(index) if next[index] == entry => {}
+            Some(index) => next[index] = entry,
+            None => {
+                next.insert(insert_at, entry);
+                insert_at += 1;
+            }
+        }
+    }
+    next
+}
+
+/// `preferredMicrophone`: the first entry connected right now; System default always is.
+pub fn preferred_microphone(order: &[Mic], devices: &[InputDevice]) -> Mic {
+    let fallback = order.first().cloned().unwrap_or(Mic::Default);
+    if devices.iter().all(|device| device.id.is_empty()) {
+        return fallback;
+    }
+    order
+        .iter()
+        .find(|mic| match mic {
+            Mic::Default => true,
+            Mic::Device { id, .. } => devices.iter().any(|device| &device.id == id),
+        })
+        .cloned()
+        .unwrap_or(Mic::Default)
+}
+
+pub fn microphone_connected(mic: &Mic, devices: &[InputDevice]) -> bool {
+    match mic {
+        Mic::Default => true,
+        Mic::Device { id, .. } => devices.iter().any(|device| &device.id == id),
+    }
+}
+
+/// Device ids stay hidden until microphone permission, so connection is unknown before it.
+pub fn devices_known(devices: &[InputDevice]) -> bool {
+    devices.iter().any(|device| !device.id.is_empty())
 }
 
 /// `moveMicrophone`: clamped; unchanged for an unknown key.
@@ -610,6 +679,11 @@ pub struct SpeechStatus {
     pub supported: bool,
     pub reason: String,
     pub supports_streaming: bool,
+    /// `supportsBufferedStreaming`; older environments omit it.
+    pub supports_buffered_streaming: bool,
+    pub supports_translation: bool,
+    pub languages: Vec<String>,
+    pub supports_language_detection: bool,
     pub acceleration: String,
     pub gpu_devices: Vec<(String, String)>,
     pub unload_timeout: String,
@@ -889,6 +963,10 @@ pub fn decode_status(value: &Value) -> Option<SpeechStatus> {
                 .unwrap_or("this environment cannot transcribe")
                 .to_owned(),
             supports_streaming: false,
+            supports_buffered_streaming: false,
+            supports_translation: false,
+            languages: Vec::new(),
+            supports_language_detection: false,
             acceleration: String::new(),
             gpu_devices: Vec::new(),
             unload_timeout: String::new(),
@@ -925,6 +1003,27 @@ pub fn decode_status(value: &Value) -> Option<SpeechStatus> {
                 supported: true,
                 reason: String::new(),
                 supports_streaming: value.get("supportsStreaming")?.as_bool()?,
+                supports_buffered_streaming: value
+                    .get("supportsBufferedStreaming")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                supports_translation: value
+                    .get("supportsTranslation")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                languages: value
+                    .get("languages")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|entry| entry.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                supports_language_detection: value
+                    .get("supportsLanguageDetection")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 acceleration: acceleration.clone(),
                 benchmark_tier: benchmark_tier(value, &acceleration, gpu_devices.len()),
                 supports_model_linking: value
@@ -1076,6 +1175,37 @@ pub fn order_languages(languages: &[String], preferred: &[String]) -> Vec<String
         rank(left).cmp(&rank(right)).then(left.cmp(right))
     });
     languages
+}
+
+/// The primary subtag of a BCP 47 tag, as `preferredSpeechLanguages` uses it.
+pub fn primary_language(tag: &str) -> Option<String> {
+    let code = tag
+        .trim()
+        .to_lowercase()
+        .replace('_', "-")
+        .split('-')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    (!code.is_empty()).then_some(code)
+}
+
+/// The first system-preferred language the catalog supports, or `None` for All languages.
+pub fn first_preferred_language(supported: &[String], preferred: &[String]) -> Option<String> {
+    for code in preferred.iter().filter_map(|tag| primary_language(tag)) {
+        if let Some(found) = supported
+            .iter()
+            .find(|language| language.as_str() == code)
+            .or_else(|| {
+                supported
+                    .iter()
+                    .find(|language| primary_language(language).as_deref() == Some(&code))
+            })
+        {
+            return Some(found.clone());
+        }
+    }
+    None
 }
 
 fn model_rank(model: &Model) -> i32 {
@@ -1413,6 +1543,85 @@ mod tests {
         assert_eq!(Mic::Default.name(), "System default");
         assert_eq!(device("a", "Desk mic").name(), "Desk mic");
         assert_eq!(device("a", "  ").name(), "Saved microphone");
+    }
+
+    #[test]
+    fn device_changes_remember_labels_and_pick_the_first_connected_input() {
+        let devices = vec![
+            InputDevice {
+                id: "usb".to_owned(),
+                label: "USB mic".to_owned(),
+                is_default: false,
+            },
+            InputDevice {
+                id: "desk".to_owned(),
+                label: "Desk mic".to_owned(),
+                is_default: false,
+            },
+        ];
+        let order = remember_microphones(&[Mic::Default], &devices);
+        assert_eq!(
+            order,
+            vec![
+                Mic::Default,
+                device("usb", "USB mic"),
+                device("desk", "Desk mic")
+            ]
+        );
+        assert_eq!(preferred_microphone(&order, &devices), Mic::Default);
+        let reordered = move_microphone(&order, "device:desk", -2);
+        assert_eq!(
+            preferred_microphone(&reordered, &devices),
+            device("desk", "Desk mic")
+        );
+        assert_eq!(
+            preferred_microphone(&reordered, &devices[1..]),
+            device("desk", "Desk mic")
+        );
+        assert!(!microphone_connected(
+            &device("usb", "USB mic"),
+            &devices[1..]
+        ));
+        assert!(microphone_connected(&Mic::Default, &[]));
+        assert!(!devices_known(&[]));
+        assert!(devices_known(&devices));
+        let relabeled = remember_microphones(
+            &order,
+            &[InputDevice {
+                id: "usb".to_owned(),
+                label: "USB mic (new)".to_owned(),
+                is_default: false,
+            }],
+        );
+        assert_eq!(
+            relabeled
+                .iter()
+                .find(|mic| mic.key() == "device:usb")
+                .and_then(|mic| match mic {
+                    Mic::Device { label, .. } => Some(label.as_str()),
+                    Mic::Default => None,
+                }),
+            Some("USB mic (new)")
+        );
+    }
+
+    #[test]
+    fn the_first_preferred_system_language_is_the_catalog_default() {
+        let supported = vec!["en".to_owned(), "fr".to_owned(), "de-DE".to_owned()];
+        assert_eq!(
+            first_preferred_language(&supported, &["fr-CA".to_owned(), "en-US".to_owned()]),
+            Some("fr".to_owned())
+        );
+        assert_eq!(
+            first_preferred_language(&supported, &["de_DE".to_owned()]),
+            Some("de-DE".to_owned())
+        );
+        assert_eq!(
+            first_preferred_language(&supported, &["ja-JP".to_owned()]),
+            None
+        );
+        assert_eq!(primary_language("pt_BR"), Some("pt".to_owned()));
+        assert_eq!(primary_language(""), None);
     }
 
     #[test]

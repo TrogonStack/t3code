@@ -2,13 +2,17 @@
 //! (`settings_voice::VoiceSettings`); the shared dictionary and the cleanup model are server
 //! settings written through `ScopedPanel::write`.
 
-use super::super::components::{disclosure, row, row_with_preview, row_with_status_preview};
+use super::super::components::{
+    disclosure, row, row_with_preview, row_with_status_preview, slider,
+};
 use super::super::devices_panel::widgets::{Variant, button, icon_button};
 use super::super::secret_field::sm_field;
 use super::*;
 use crate::connection::{Action, Call};
 use crate::permissions::ScopeRequirement;
 use crate::settings_voice::{self as voice, Mic, ModelSort, PendingKind, Word};
+use crate::voice_audio::{self, CaptureEvent, PlaybackEvent, Recording};
+use gpui::relative;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -16,6 +20,15 @@ const MODEL_PROGRESS_POLL: Duration = Duration::from_secs(1);
 const FILESYSTEM_READ: &str = "filesystem:read";
 
 const SUCCESS: u32 = 0x10b981;
+const RECORDING_LIMIT: Duration = Duration::from_secs(voice_audio::TEST_RECORDING_SECONDS as u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MicTest {
+    Idle,
+    Starting,
+    Recording,
+    Ready,
+}
 /// `runtimeModeConfig` icons, in `RUNTIME_MODES` order.
 const PERMISSION_ICONS: [Icons; 4] = [
     Icons::Lock,
@@ -32,6 +45,7 @@ impl ScopedPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        self.sync_voice_device_poll(cx);
         self.prepare_voice_fields(window, cx);
         self.ensure_voice_models(cx);
         self.sync_voice_memory_poll(cx);
@@ -395,6 +409,7 @@ impl ScopedPanel {
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| {
                         this.voice = VoiceSettings::load();
+                        this.refresh_voice_devices(cx);
                         cx.notify();
                     })
                 })
@@ -403,6 +418,8 @@ impl ScopedPanel {
         };
         let order = self.voice.order();
         let count = order.len();
+        let in_use = voice::preferred_microphone(&order, &self.voice_devices).key();
+        let devices_known = voice::devices_known(&self.voice_devices);
         let mut list = v_flex()
             .rounded(px(8.))
             .border_1()
@@ -410,6 +427,9 @@ impl ScopedPanel {
         for (index, mic) in order.iter().enumerate() {
             let key = mic.key();
             let name = mic.name();
+            let is_in_use = key == in_use;
+            let not_connected =
+                devices_known && !voice::microphone_connected(mic, &self.voice_devices);
             let forget = (*mic != Mic::Default).then(|| {
                 let (view, key) = (view.clone(), key.clone());
                 icon_button(
@@ -433,6 +453,7 @@ impl ScopedPanel {
                     let (view, key) = (view.clone(), key.clone());
                     icon_button((id, index), Variant::GhostMuted, enabled, cx)
                         .size(px(24.))
+                        .debug_selector(move || format!("{id}-{index}"))
                         .tooltip(tooltip(label))
                         .when(enabled, |button| {
                             button.on_click(move |_, _, cx| {
@@ -465,15 +486,29 @@ impl ScopedPanel {
                             .child((index + 1).to_string()),
                     )
                     .child(div().flex_1().min_w_0().text_sm().child(name.clone()))
-                    .when(index == 0, |item| {
+                    .when(is_in_use, |item| {
                         item.child(
                             div()
+                                .debug_selector(move || {
+                                    format!("settings-microphone-in-use-{index}")
+                                })
                                 .rounded(px(4.))
                                 .bg(gpui::rgb(SUCCESS).opacity(0.12))
                                 .px_1()
                                 .text_size(px(11.))
                                 .text_color(gpui::rgb(if theme.dark { 0x34d399 } else { 0x047857 }))
                                 .child("In use"),
+                        )
+                    })
+                    .when(not_connected && !is_in_use, |item| {
+                        item.child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("settings-microphone-disconnected-{index}")
+                                })
+                                .text_size(px(11.))
+                                .text_color(theme.muted_foreground)
+                                .child("Not connected"),
                         )
                     })
                     .child(
@@ -518,14 +553,7 @@ impl ScopedPanel {
             self.wide,
             cx,
         );
-        let test = row(
-            "Test microphone",
-            "Record ten seconds and play it back. The audio stays on this device.",
-            None,
-            button_disabled("settings-test-microphone", "Record", cx),
-            self.wide,
-            cx,
-        );
+        let test = self.voice_microphone_test(window, cx);
         let selected = voice::shortcut_index(&self.voice.shortcut);
         let hint = voice::SHORTCUTS[selected].2;
         let shortcut = row(
@@ -549,6 +577,537 @@ impl ScopedPanel {
             ),
         )
         .into_any_element()
+    }
+
+    fn voice_microphone_test(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let phase = self.voice_mic_test;
+        let view = cx.entity();
+        let control = match phase {
+            MicTest::Starting => button("settings-test-microphone", Variant::Outline, false, cx)
+                .debug_selector(|| "settings-test-microphone".to_owned())
+                .child(glyph(Icons::Mic, 16., theme.muted_foreground).mx(px(-2.)))
+                .child("Opening…")
+                .into_any_element(),
+            MicTest::Recording => button("settings-test-microphone", Variant::Outline, true, cx)
+                .debug_selector(|| "settings-test-microphone".to_owned())
+                .on_click({
+                    let view = view.clone();
+                    move |_, _, cx| {
+                        view.update(cx, |this, cx| this.stop_mic_test(cx));
+                    }
+                })
+                .child(glyph(Icons::Square, 16., theme.foreground).mx(px(-2.)))
+                .child("Stop")
+                .into_any_element(),
+            MicTest::Idle | MicTest::Ready => {
+                let again = phase == MicTest::Ready;
+                button("settings-test-microphone", Variant::Outline, true, cx)
+                    .debug_selector(|| "settings-test-microphone".to_owned())
+                    .on_click({
+                        let view = view.clone();
+                        move |_, _, cx| {
+                            view.update(cx, |this, cx| this.start_mic_test(cx));
+                        }
+                    })
+                    .child(
+                        glyph(
+                            if again { Icons::RotateCcw } else { Icons::Mic },
+                            16.,
+                            theme.foreground,
+                        )
+                        .mx(px(-2.)),
+                    )
+                    .child(if again { "Record again" } else { "Record" })
+                    .into_any_element()
+            }
+        };
+        let cancel = || {
+            let view = view.clone();
+            icon_button(
+                "settings-test-microphone-cancel",
+                Variant::GhostMuted,
+                true,
+                cx,
+            )
+            .debug_selector(|| "settings-test-microphone-cancel".to_owned())
+            .tooltip(tooltip("Cancel microphone test"))
+            .on_click(move |_, _, cx| {
+                view.update(cx, |this, cx| this.cancel_mic_test(cx));
+            })
+            .child(Icon::new(Icons::X).size(px(14.)))
+            .into_any_element()
+        };
+        let preview =
+            if let Some(error) = self.voice_mic_error.clone() {
+                Some(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(gpui::rgb(0xef4444))
+                                .child(error),
+                        )
+                        .child(cancel())
+                        .into_any_element(),
+                )
+            } else {
+                match phase {
+                    MicTest::Starting => Some(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Opening microphone…"),
+                            )
+                            .child(cancel())
+                            .into_any_element(),
+                    ),
+                    MicTest::Recording => Some(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().size(px(6.)).rounded_full().bg(gpui::rgb(0xef4444)))
+                            .child(
+                                div()
+                                    .w(px(96.))
+                                    .h(px(4.))
+                                    .rounded_full()
+                                    .bg(theme.muted_foreground.opacity(0.2))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(self.voice_mic_level.clamp(0., 1.)))
+                                            .rounded_full()
+                                            .bg(theme.primary),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .ml_auto()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!(
+                                        "{} / {}",
+                                        format_time(self.voice_mic_elapsed.as_secs_f32()),
+                                        format_time(voice_audio::TEST_RECORDING_SECONDS as f32)
+                                    )),
+                            )
+                            .child(cancel())
+                            .into_any_element(),
+                    ),
+                    MicTest::Ready => self.voice_recording.clone().map(|recording| {
+                        let duration = recording.duration_secs();
+                        let position = self.voice_playback_position.min(duration.max(0.));
+                        let playing = self.voice_playback_playing;
+                        let play_view = view.clone();
+                        let seek_view = view.clone();
+                        let discard_view = view.clone();
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                icon_button(
+                                    "settings-test-microphone-play",
+                                    Variant::Outline,
+                                    true,
+                                    cx,
+                                )
+                                .debug_selector(|| "settings-test-microphone-play".to_owned())
+                                .tooltip(tooltip(if playing {
+                                    "Pause recording"
+                                } else {
+                                    "Play recording"
+                                }))
+                                .on_click(move |_, _, cx| {
+                                    play_view.update(cx, |this, cx| this.toggle_playback(cx));
+                                })
+                                .child(
+                                    Icon::new(if playing { Icons::Pause } else { Icons::Play })
+                                        .size(px(14.)),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .debug_selector(|| {
+                                        "settings-test-microphone-position".to_owned()
+                                    })
+                                    .child(slider(
+                                        "settings-test-microphone-position",
+                                        crate::settings_appearance::Slide {
+                                            min: 0,
+                                            max: (duration * 1000.).round().max(1.) as u32,
+                                            step: 10,
+                                            default: 0,
+                                        },
+                                        (position * 1000.).round() as u32,
+                                        std::rc::Rc::new(move |value, _, cx| {
+                                            seek_view.update(cx, |this, cx| {
+                                                this.seek_playback(value as f32 / 1000., cx);
+                                            });
+                                        }),
+                                        window,
+                                        cx,
+                                    )),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                format!("{} / {}", format_time(position), format_time(duration)),
+                            ))
+                            .child(
+                                icon_button(
+                                    "settings-test-microphone-discard",
+                                    Variant::GhostMuted,
+                                    true,
+                                    cx,
+                                )
+                                .debug_selector(|| "settings-test-microphone-discard".to_owned())
+                                .tooltip(tooltip("Discard recording"))
+                                .on_click(move |_, _, cx| {
+                                    discard_view.update(cx, |this, cx| {
+                                        this.discard_recording(cx);
+                                    });
+                                })
+                                .child(Icon::new(Icons::X).size(px(14.))),
+                            )
+                            .into_any_element()
+                    }),
+                    MicTest::Idle => None,
+                }
+            };
+        let title = "Test microphone";
+        let description = "Record ten seconds and play it back. The audio stays on this device.";
+        match preview {
+            Some(preview) => row_with_preview(
+                title,
+                description,
+                None,
+                control,
+                div().mt_3().pb_2().child(preview).into_any_element(),
+                self.wide,
+                cx,
+            )
+            .into_any_element(),
+            None => row(title, description, None, control, self.wide, cx).into_any_element(),
+        }
+    }
+
+    fn sync_voice_device_poll(&mut self, cx: &mut Context<Self>) {
+        if !self.voice_active {
+            self.voice_device_poll = None;
+            return;
+        }
+        if self.voice_device_poll.is_some() {
+            return;
+        }
+        self.refresh_voice_devices(cx);
+        self.voice_device_poll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this
+                    .update(cx, |this, cx| this.refresh_voice_devices(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(super) fn refresh_voice_devices(&mut self, cx: &mut Context<Self>) {
+        let devices = self.voice_audio.input_devices();
+        let changed = devices != self.voice_devices;
+        self.voice_devices = devices;
+        let order = self.voice.order();
+        let remembered = voice::remember_microphones(&order, &self.voice_devices);
+        if remembered != order {
+            self.update_voice(|settings| settings.microphones = remembered, cx);
+        } else if changed {
+            cx.notify();
+        }
+    }
+
+    fn start_mic_test(&mut self, cx: &mut Context<Self>) {
+        self.cancel_mic_test(cx);
+        self.voice_mic_error = None;
+        self.voice_mic_test = MicTest::Starting;
+        let order = self.voice.order();
+        let preferred = voice::preferred_microphone(&order, &self.voice_devices);
+        let device_id = match preferred {
+            Mic::Device { id, .. } => Some(id),
+            Mic::Default => None,
+        };
+        let (events, receiver) = async_channel::unbounded();
+        match self.voice_audio.start_capture(device_id.as_deref(), events) {
+            Ok(capture) => {
+                self.voice_capture = Some(capture);
+                self.voice_capture_events = Some(receiver.clone());
+                self.voice_capture_buffer.clear();
+                self.voice_mic_elapsed = Duration::ZERO;
+                self.voice_mic_test = MicTest::Recording;
+                self.start_capture_pump(receiver, cx);
+                self.start_mic_timer(cx);
+                self.refresh_voice_devices(cx);
+            }
+            Err(message) => {
+                self.voice_mic_test = MicTest::Idle;
+                self.voice_mic_error = Some(microphone_error(&message));
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_capture_pump(
+        &mut self,
+        receiver: async_channel::Receiver<CaptureEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        self.voice_capture_pump = Some(cx.spawn(async move |this, cx| {
+            while let Ok(event) = receiver.recv().await {
+                if this
+                    .update(cx, |this, cx| this.on_capture_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn on_capture_event(&mut self, event: CaptureEvent, cx: &mut Context<Self>) {
+        match event {
+            CaptureEvent::Samples(samples) => {
+                if self.voice_mic_test == MicTest::Recording {
+                    self.voice_capture_buffer.extend(samples);
+                }
+            }
+            CaptureEvent::Level(level) => {
+                self.voice_mic_level = level;
+                cx.notify();
+            }
+            CaptureEvent::Error(message) => {
+                self.voice_mic_error = Some(microphone_error(&message));
+                self.finish_mic_test(cx);
+            }
+            CaptureEvent::Ended => {
+                if self.voice_mic_test == MicTest::Recording {
+                    self.finish_mic_test(cx);
+                }
+            }
+        }
+    }
+
+    fn start_mic_timer(&mut self, cx: &mut Context<Self>) {
+        self.voice_mic_timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if this.voice_mic_test != MicTest::Recording {
+                            return false;
+                        }
+                        this.voice_mic_elapsed += Duration::from_millis(100);
+                        if this.voice_mic_elapsed >= RECORDING_LIMIT {
+                            this.finish_mic_test(cx);
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn stop_capture(&mut self) {
+        if let Some(mut capture) = self.voice_capture.take() {
+            capture.stop();
+        }
+        self.voice_capture_events = None;
+    }
+
+    fn stop_mic_test(&mut self, cx: &mut Context<Self>) {
+        self.voice_capture_pump = None;
+        self.voice_mic_timer = None;
+        self.stop_capture();
+        self.finish_mic_test(cx);
+    }
+
+    fn finish_mic_test(&mut self, cx: &mut Context<Self>) {
+        if self.voice_mic_test != MicTest::Recording {
+            return;
+        }
+        self.stop_capture();
+        let samples = std::mem::take(&mut self.voice_capture_buffer);
+        self.voice_mic_level = 0.;
+        if samples.is_empty() {
+            self.voice_mic_test = MicTest::Idle;
+            if self.voice_mic_error.is_none() {
+                self.voice_mic_error = Some("No audio was recorded. Try again.".to_owned());
+            }
+        } else {
+            self.voice_recording = Some(Recording {
+                samples,
+                sample_rate: voice_audio::TRANSCRIPTION_SAMPLE_RATE,
+            });
+            self.voice_mic_test = MicTest::Ready;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn cancel_mic_test(&mut self, cx: &mut Context<Self>) {
+        self.voice_capture_pump = None;
+        self.voice_mic_timer = None;
+        self.stop_capture();
+        self.stop_playback();
+        self.voice_capture_buffer.clear();
+        self.voice_recording = None;
+        self.voice_mic_error = None;
+        self.voice_mic_level = 0.;
+        self.voice_mic_elapsed = Duration::ZERO;
+        self.voice_playback_position = 0.;
+        self.voice_mic_test = MicTest::Idle;
+        cx.notify();
+    }
+
+    fn start_playback(&mut self, cx: &mut Context<Self>) {
+        self.stop_playback();
+        let Some(recording) = self.voice_recording.clone() else {
+            return;
+        };
+        let (events, receiver) = async_channel::unbounded();
+        match self.voice_audio.play(&recording, events) {
+            Ok(playback) => {
+                self.voice_playback = Some(playback);
+                self.voice_playback_events = Some(receiver.clone());
+                self.voice_playback_position = 0.;
+                self.voice_playback_playing = true;
+                self.start_playback_pump(receiver, cx);
+                self.start_playback_timer(cx);
+            }
+            Err(message) => {
+                self.voice_mic_error = Some(message);
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_playback(&mut self, cx: &mut Context<Self>) {
+        let Some(playback) = self.voice_playback.as_mut() else {
+            self.start_playback(cx);
+            return;
+        };
+        let result = if playback.is_playing() {
+            playback.pause()
+        } else {
+            playback.play()
+        };
+        match result {
+            Ok(()) => self.voice_playback_playing = playback.is_playing(),
+            Err(message) => self.voice_mic_error = Some(message),
+        }
+        cx.notify();
+    }
+
+    fn seek_playback(&mut self, seconds: f32, cx: &mut Context<Self>) {
+        if let Some(playback) = self.voice_playback.as_mut() {
+            playback.seek(seconds);
+            self.voice_playback_position = seconds;
+        }
+        cx.notify();
+    }
+
+    fn start_playback_pump(
+        &mut self,
+        receiver: async_channel::Receiver<PlaybackEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        self.voice_playback_pump = Some(cx.spawn(async move |this, cx| {
+            while let Ok(event) = receiver.recv().await {
+                if this
+                    .update(cx, |this, cx| this.on_playback_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn on_playback_event(&mut self, event: PlaybackEvent, cx: &mut Context<Self>) {
+        match event {
+            PlaybackEvent::Ended => {
+                if let Some(playback) = self.voice_playback.as_ref() {
+                    self.voice_playback_position = playback.position();
+                }
+                self.voice_playback_playing = false;
+                cx.notify();
+            }
+            PlaybackEvent::Error(message) => {
+                self.voice_mic_error = Some(message);
+                self.voice_playback_playing = false;
+                cx.notify();
+            }
+        }
+    }
+
+    fn start_playback_timer(&mut self, cx: &mut Context<Self>) {
+        self.voice_playback_timer = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        let Some(playback) = this.voice_playback.as_ref() else {
+                            return false;
+                        };
+                        this.voice_playback_position = playback.position();
+                        let playing = this.voice_playback_playing;
+                        if playing {
+                            cx.notify();
+                        }
+                        playing
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn stop_playback(&mut self) {
+        self.voice_playback_pump = None;
+        self.voice_playback_timer = None;
+        if let Some(mut playback) = self.voice_playback.take() {
+            playback.stop();
+        }
+        self.voice_playback_events = None;
+        self.voice_playback_playing = false;
+    }
+
+    fn discard_recording(&mut self, cx: &mut Context<Self>) {
+        self.stop_playback();
+        self.voice_recording = None;
+        self.voice_playback_position = 0.;
+        self.voice_mic_error = None;
+        self.voice_mic_test = MicTest::Idle;
+        cx.notify();
     }
 
     fn voice_transcription(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1070,7 +1629,9 @@ impl ScopedPanel {
     }
 
     pub(super) fn reset_voice_models(&mut self) {
+        self.cancel_native_transcription();
         self.voice_catalog = voice::Catalog::default();
+        self.voice_languages_initialized = false;
         self.voice_pending.clear();
         self.voice_loading = None;
         self.voice_notice = None;
@@ -1084,8 +1645,124 @@ impl ScopedPanel {
     pub(in crate::ui::settings) fn set_voice_active(&mut self, active: bool) {
         self.voice_active = active;
         if !active {
+            self.cancel_native_transcription();
+            self.voice_device_poll = None;
             self.stop_voice_memory_poll();
             self.stop_model_progress();
+            self.voice_capture_pump = None;
+            if let Some(mut capture) = self.voice_capture.take() {
+                capture.stop();
+            }
+            self.voice_capture_events = None;
+            self.voice_capture_buffer.clear();
+            self.voice_mic_timer = None;
+            self.voice_playback_pump = None;
+            if let Some(mut playback) = self.voice_playback.take() {
+                playback.stop();
+            }
+            self.voice_playback_timer = None;
+            self.voice_playback_events = None;
+            self.voice_playback_playing = false;
+            self.voice_mic_test = MicTest::Idle;
+            self.voice_mic_error = None;
+            self.voice_mic_level = 0.;
+            self.voice_recording = None;
+        }
+    }
+
+    /// Starts the native local transcription session a composer will drive. It snapshots
+    /// `speechStreaming` and the selected environment, and keeps running until finish, cancel,
+    /// or that environment changes.
+    #[allow(dead_code)]
+    pub(in crate::ui::settings) fn start_native_transcription(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let environment = self
+            .grants
+            .destination
+            .clone()
+            .ok_or_else(|| "Voice transcription is off.".to_owned())?;
+        let status = self
+            .voice_catalog
+            .status
+            .clone()
+            .ok_or_else(|| "Transcription models are still loading.".to_owned())?;
+        if !status.supported {
+            return Err(if status.reason.is_empty() {
+                "This environment cannot transcribe audio.".to_owned()
+            } else {
+                status.reason
+            });
+        }
+        let sender = self
+            .voice_sender(&environment)
+            .ok_or_else(|| "The environment is not connected.".to_owned())?;
+        self.cancel_native_transcription();
+        let token = self.next_token;
+        self.next_token += 1;
+        let transport =
+            crate::voice_input::EnvironmentTransport::new(sender, token, (&status).into());
+        let mut session =
+            crate::voice_input::TranscriptionSession::new(Box::new(transport.clone()));
+        let (events, receiver) = async_channel::unbounded();
+        session.start(&self.voice, events.clone())?;
+        self.voice_session = Some(session);
+        self.voice_session_transport = Some(transport);
+        self.voice_session_events = Some(events);
+        self.voice_session_token = Some(token);
+        self.voice_session_pump = Some(cx.spawn(async move |this, cx| {
+            while let Ok(event) = receiver.recv().await {
+                let done = this
+                    .update(cx, |this, _| {
+                        let Some(session) = this.voice_session.as_mut() else {
+                            return true;
+                        };
+                        matches!(
+                            session.on_transport_event(event),
+                            crate::voice_input::SessionEvent::Done(_)
+                                | crate::voice_input::SessionEvent::Error(_)
+                        )
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+        }));
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub(in crate::ui::settings) fn push_native_transcription_audio(
+        &mut self,
+        pcm: &[f32],
+    ) -> Result<(), String> {
+        self.voice_session
+            .as_mut()
+            .ok_or_else(|| "Transcription has not started.".to_owned())?
+            .push(pcm)
+    }
+
+    #[allow(dead_code)]
+    pub(in crate::ui::settings) fn finish_native_transcription(&mut self) -> Result<(), String> {
+        let events = self
+            .voice_session_events
+            .clone()
+            .ok_or_else(|| "Transcription has not started.".to_owned())?;
+        self.voice_session
+            .as_mut()
+            .ok_or_else(|| "Transcription has not started.".to_owned())?
+            .finish(events)
+    }
+
+    pub(super) fn cancel_native_transcription(&mut self) {
+        self.voice_session_pump = None;
+        self.voice_session_token = None;
+        self.voice_session_transport = None;
+        self.voice_session_events = None;
+        if let Some(mut session) = self.voice_session.take() {
+            session.cancel();
         }
     }
 
@@ -1395,6 +2072,7 @@ impl ScopedPanel {
             PendingKind::Models => match voice::decode_models(value) {
                 Some(models) => {
                     self.voice_catalog.models = models;
+                    self.maybe_default_voice_language();
                     self.finish_voice_load(environment);
                     self.kick_model_progress(cx);
                 }
@@ -1621,7 +2299,34 @@ impl ScopedPanel {
                 }
             }
         }
-        voice::order_languages(&languages, &[])
+        let preferred = self
+            .voice_audio
+            .preferred_languages()
+            .iter()
+            .filter_map(|tag| voice::primary_language(tag))
+            .collect::<Vec<_>>();
+        voice::order_languages(&languages, &preferred)
+    }
+
+    /// The web model browser opens on the first system-preferred language the catalog supports.
+    /// A user's explicit choice (including All languages) wins for the rest of this catalog.
+    fn maybe_default_voice_language(&mut self) {
+        if self.voice_languages_initialized {
+            return;
+        }
+        self.voice_languages_initialized = true;
+        let mut supported = Vec::new();
+        for model in &self.voice_catalog.models {
+            for language in &model.languages {
+                if !supported.contains(language) {
+                    supported.push(language.clone());
+                }
+            }
+        }
+        let preferred = self.voice_audio.preferred_languages();
+        if let Some(language) = voice::first_preferred_language(&supported, &preferred) {
+            self.voice_languages = vec![language];
+        }
     }
 
     fn voice_model_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1825,6 +2530,7 @@ impl ScopedPanel {
                 .on_click(move |_, _, cx| {
                     all_view.update(cx, |this, cx| {
                         this.voice_languages.clear();
+                        this.voice_languages_initialized = true;
                         cx.notify();
                     })
                 })
@@ -1852,6 +2558,7 @@ impl ScopedPanel {
                     .on_click(move |_, _, cx| {
                         let picked = picked.clone();
                         view.update(cx, |this, cx| {
+                            this.voice_languages_initialized = true;
                             if let Some(index) = this
                                 .voice_languages
                                 .iter()
@@ -2184,31 +2891,164 @@ impl ScopedPanel {
     }
 }
 
-/// `Button size="sm" variant="outline"` with a 16px `MicIcon` at `-mx-0.5`, with no action to run.
-fn button_disabled(id: &'static str, label: &'static str, cx: &App) -> AnyElement {
-    let muted = Tokens::of(cx).muted_foreground;
-    button(id, Variant::Outline, false, cx)
-        .child(glyph(Icons::Mic, 16., muted).mx(px(-2.)))
-        .child(label)
-        .into_any_element()
+fn format_time(seconds: f32) -> String {
+    let seconds = seconds.max(0.).round() as u32;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn microphone_error(message: &str) -> String {
+    let lower = message.to_lowercase();
+    if lower.contains("denied") || lower.contains("permission") || lower.contains("not authorized")
+    {
+        "Microphone access is off. Enable it in System Settings → Privacy & Security → Microphone."
+            .to_owned()
+    } else if lower.contains("no microphone") || lower.contains("not found") {
+        "No microphone found.".to_owned()
+    } else {
+        message.to_owned()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{Action, Call, Page, ScopeBar, ScopedPanel};
-    use super::voice;
+    use super::{MicTest, voice};
     use crate::permissions::{PermissionState, SessionGrants};
     use crate::projects::MachineKind;
     use crate::settings_labs::{Environment, ScopeData};
+    use crate::settings_voice::InputDevice;
     use crate::status::CallEvent;
+    use crate::voice_audio::{
+        CaptureEvent, CaptureHandle, PlaybackEvent, PlaybackHandle, Recording, VoiceAudio,
+    };
     use async_channel::Receiver;
     use gpui::EntityInputHandler;
     use gpui::{AppContext, Entity};
     use serde_json::{Value, json};
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::time::Duration;
 
     const ENV_ID: &str = "voice-model-env";
     const LINK_ENV: &str = "voice-link-env";
+
+    #[derive(Default)]
+    struct FakeAudioState {
+        devices: Vec<InputDevice>,
+        languages: Vec<String>,
+        capture_starts: usize,
+        capture_devices: Vec<Option<String>>,
+        capture_sender: Option<async_channel::Sender<CaptureEvent>>,
+        capture_stops: usize,
+        fail_capture: Option<String>,
+        plays: usize,
+        play_sender: Option<async_channel::Sender<PlaybackEvent>>,
+        play_stops: usize,
+        position: f32,
+        playing: bool,
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeAudio {
+        state: Rc<RefCell<FakeAudioState>>,
+    }
+
+    impl VoiceAudio for FakeAudio {
+        fn input_devices(&mut self) -> Vec<InputDevice> {
+            self.state.borrow().devices.clone()
+        }
+
+        fn preferred_languages(&self) -> Vec<String> {
+            self.state.borrow().languages.clone()
+        }
+
+        fn start_capture(
+            &mut self,
+            device_id: Option<&str>,
+            events: async_channel::Sender<CaptureEvent>,
+        ) -> Result<Box<dyn CaptureHandle>, String> {
+            let mut state = self.state.borrow_mut();
+            state.capture_starts += 1;
+            state.capture_devices.push(device_id.map(str::to_owned));
+            if let Some(error) = &state.fail_capture {
+                return Err(error.clone());
+            }
+            state.capture_sender = Some(events);
+            drop(state);
+            Ok(Box::new(FakeCapture {
+                state: self.state.clone(),
+            }))
+        }
+
+        fn play(
+            &mut self,
+            _: &Recording,
+            events: async_channel::Sender<PlaybackEvent>,
+        ) -> Result<Box<dyn PlaybackHandle>, String> {
+            let mut state = self.state.borrow_mut();
+            state.plays += 1;
+            state.play_sender = Some(events);
+            state.position = 0.;
+            state.playing = true;
+            drop(state);
+            Ok(Box::new(FakePlayback {
+                state: self.state.clone(),
+            }))
+        }
+    }
+
+    struct FakeCapture {
+        state: Rc<RefCell<FakeAudioState>>,
+    }
+
+    impl CaptureHandle for FakeCapture {
+        fn stop(&mut self) {
+            let mut state = self.state.borrow_mut();
+            state.capture_stops += 1;
+            state.capture_sender = None;
+        }
+    }
+
+    struct FakePlayback {
+        state: Rc<RefCell<FakeAudioState>>,
+    }
+
+    impl PlaybackHandle for FakePlayback {
+        fn play(&mut self) -> Result<(), String> {
+            self.state.borrow_mut().playing = true;
+            Ok(())
+        }
+
+        fn pause(&mut self) -> Result<(), String> {
+            self.state.borrow_mut().playing = false;
+            Ok(())
+        }
+
+        fn seek(&mut self, seconds: f32) {
+            self.state.borrow_mut().position = seconds;
+        }
+
+        fn position(&self) -> f32 {
+            self.state.borrow().position
+        }
+
+        fn is_playing(&self) -> bool {
+            self.state.borrow().playing
+        }
+
+        fn stop(&mut self) {
+            let mut state = self.state.borrow_mut();
+            state.play_stops += 1;
+            state.playing = false;
+        }
+    }
+
+    fn advance(cx: &gpui::VisualTestContext, duration: Duration) {
+        cx.run_until_parked();
+        cx.read(|app| app.background_executor().clone())
+            .advance_clock(duration);
+        cx.run_until_parked();
+    }
 
     struct LinkedSender(&'static str);
 
@@ -2386,6 +3226,52 @@ mod tests {
                 scope,
                 window,
                 cx,
+            )
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.grants.destination = Some(environment_id.to_owned());
+                panel.set_voice_active(true);
+                cx.notify();
+            });
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        (panel, cx)
+    }
+
+    fn open_voice_audio<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        environment_id: &str,
+        actions: crate::connection::ActionSender,
+        permissions: &[&str],
+        audio: Box<dyn VoiceAudio>,
+    ) -> (Entity<ScopedPanel>, &'a mut gpui::VisualTestContext) {
+        let granted = environment_with(environment_id, permissions);
+        cx.update(gpui_component::init);
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut bar = ScopeBar::new(window, cx);
+                bar.set_data(
+                    ScopeData {
+                        ready: true,
+                        environments: vec![granted.clone()],
+                        projects: Vec::new(),
+                    },
+                    cx,
+                );
+                bar
+            });
+            ScopedPanel::new_with_voice_audio(
+                Page::Voice,
+                voice::TOKEN_BASE,
+                actions.clone(),
+                scope,
+                window,
+                cx,
+                audio,
             )
         });
         cx.update(|_, cx| {
@@ -2838,6 +3724,375 @@ mod tests {
         );
         assert!(effects(&calls).is_empty());
         assert!(effects(&primary_calls).is_empty());
+    }
+
+    fn input_device(id: &str, label: &str) -> InputDevice {
+        InputDevice {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            is_default: false,
+        }
+    }
+
+    #[gpui::test]
+    fn voice_microphones_follow_device_changes_and_mark_in_use(cx: &mut gpui::TestAppContext) {
+        let state = Rc::new(RefCell::new(FakeAudioState {
+            devices: vec![
+                input_device("usb", "USB mic"),
+                input_device("desk", "Desk mic"),
+            ],
+            ..FakeAudioState::default()
+        }));
+        let (actions, _calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice_audio(
+            cx,
+            "primary",
+            actions,
+            &["orchestration:operate"],
+            Box::new(FakeAudio {
+                state: state.clone(),
+            }),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.voice.microphones = vec![voice::Mic::Default];
+                panel.refresh_voice_devices(cx);
+            });
+        });
+        assert!(painted(cx, "settings-microphone-in-use-0"));
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice.order()),
+            vec![
+                voice::Mic::Default,
+                voice::Mic::Device {
+                    id: "usb".to_owned(),
+                    label: "USB mic".to_owned()
+                },
+                voice::Mic::Device {
+                    id: "desk".to_owned(),
+                    label: "Desk mic".to_owned()
+                },
+            ]
+        );
+
+        state.borrow_mut().devices = vec![input_device("desk", "Desk mic")];
+        advance(cx, Duration::from_secs(1));
+        assert!(
+            painted(cx, "settings-microphone-disconnected-1"),
+            "a device that leaves is marked without pressing Refresh"
+        );
+
+        click(cx, "settings-move-microphone-up-2");
+        click(cx, "settings-move-microphone-up-1");
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice.order().first().cloned().unwrap()),
+            voice::Mic::Device {
+                id: "desk".to_owned(),
+                label: "Desk mic".to_owned()
+            }
+        );
+        assert!(
+            painted(cx, "settings-microphone-in-use-0"),
+            "the first connected microphone in the saved order is in use"
+        );
+    }
+
+    #[gpui::test]
+    fn voice_microphone_test_records_and_plays_synthetic_audio(cx: &mut gpui::TestAppContext) {
+        let state = Rc::new(RefCell::new(FakeAudioState {
+            devices: vec![input_device("usb", "USB mic")],
+            ..FakeAudioState::default()
+        }));
+        let (actions, _calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice_audio(
+            cx,
+            "primary",
+            actions,
+            &["orchestration:operate"],
+            Box::new(FakeAudio {
+                state: state.clone(),
+            }),
+        );
+        click(cx, "settings-test-microphone");
+        assert_eq!(state.borrow().capture_starts, 1);
+        assert_eq!(state.borrow().capture_devices, vec![None]);
+        let capture = state.borrow().capture_sender.clone().unwrap();
+        capture
+            .try_send(CaptureEvent::Samples(vec![0.25; 1_600]))
+            .unwrap();
+        capture.try_send(CaptureEvent::Level(0.5)).unwrap();
+        advance(cx, Duration::from_secs(1));
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice_mic_test),
+            MicTest::Recording
+        );
+        assert_eq!(cx.read(|cx| panel.read(cx).voice_mic_level), 0.5);
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice_mic_elapsed),
+            Duration::from_secs(1)
+        );
+
+        click(cx, "settings-test-microphone");
+        assert_eq!(state.borrow().capture_stops, 1);
+        assert_eq!(cx.read(|cx| panel.read(cx).voice_mic_test), MicTest::Ready);
+        assert_eq!(
+            cx.read(|cx| panel
+                .read(cx)
+                .voice_recording
+                .as_ref()
+                .unwrap()
+                .samples
+                .len()),
+            1_600
+        );
+        assert!(painted(cx, "settings-test-microphone-play"));
+
+        click(cx, "settings-test-microphone-play");
+        assert_eq!(state.borrow().plays, 1);
+        assert!(cx.read(|cx| panel.read(cx).voice_playback_playing));
+        let playback = state.borrow().play_sender.clone().unwrap();
+        playback.try_send(PlaybackEvent::Ended).unwrap();
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| panel.read(cx).voice_playback_playing));
+
+        click(cx, "settings-test-microphone-discard");
+        assert_eq!(cx.read(|cx| panel.read(cx).voice_mic_test), MicTest::Idle);
+        assert!(cx.read(|cx| panel.read(cx).voice_recording.is_none()));
+        assert_eq!(state.borrow().play_stops, 1);
+    }
+
+    #[gpui::test]
+    fn voice_microphone_test_reports_permission_and_stops_with_the_tab(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let state = Rc::new(RefCell::new(FakeAudioState {
+            devices: vec![input_device("usb", "USB mic")],
+            fail_capture: Some("Microphone permission denied".to_owned()),
+            ..FakeAudioState::default()
+        }));
+        let (actions, _calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice_audio(
+            cx,
+            "primary",
+            actions,
+            &["orchestration:operate"],
+            Box::new(FakeAudio {
+                state: state.clone(),
+            }),
+        );
+        click(cx, "settings-test-microphone");
+        let error = cx.read(|cx| panel.read(cx).voice_mic_error.clone().unwrap());
+        assert!(error.contains("Microphone access is off"), "{error}");
+        assert_eq!(cx.read(|cx| panel.read(cx).voice_mic_test), MicTest::Idle);
+        click(cx, "settings-test-microphone-cancel");
+        assert!(cx.read(|cx| panel.read(cx).voice_mic_error.is_none()));
+
+        state.borrow_mut().fail_capture = None;
+        click(cx, "settings-test-microphone");
+        assert_eq!(state.borrow().capture_starts, 2);
+        cx.update(|_, cx| panel.update(cx, |panel, _| panel.set_voice_active(false)));
+        assert_eq!(state.borrow().capture_stops, 1);
+        assert_eq!(cx.read(|cx| panel.read(cx).voice_mic_test), MicTest::Idle);
+        assert!(cx.read(|cx| panel.read(cx).voice_recording.is_none()));
+    }
+
+    #[gpui::test]
+    fn voice_model_browser_defaults_to_the_first_preferred_system_language(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const LANG_ENV: &str = "voice-language-env";
+        let _linked = LinkedSender(LANG_ENV);
+        let state = Rc::new(RefCell::new(FakeAudioState {
+            languages: vec!["fr-CA".to_owned(), "en-US".to_owned()],
+            ..FakeAudioState::default()
+        }));
+        let (actions, calls) = async_channel::unbounded();
+        let (primary, _primary_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(LANG_ENV, Some(actions));
+        let (panel, cx) = open_voice_audio(
+            cx,
+            LANG_ENV,
+            primary,
+            &["orchestration:operate", "settings:write"],
+            Box::new(FakeAudio {
+                state: state.clone(),
+            }),
+        );
+        let loaded = effects(&calls);
+        reply(
+            &panel,
+            cx,
+            kind(&loaded, "status").0,
+            status(true, "auto", "min_5", "loaded"),
+        );
+        reply(
+            &panel,
+            cx,
+            kind(&loaded, "models").0,
+            json!({"models": [
+                model("alpha", "installed", false),
+                {
+                    "id": "beta",
+                    "name": "beta",
+                    "description": "French notes",
+                    "size": 80_000_000,
+                    "languages": ["fr"],
+                    "accuracy": 1,
+                    "speed": 1,
+                    "recommended": false,
+                    "supportsStreaming": true,
+                    "supportsLanguageDetection": true,
+                    "supportsTranslation": false,
+                    "active": false,
+                    "state": "installed"
+                }
+            ]}),
+        );
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice_languages.clone()),
+            vec!["fr".to_owned()]
+        );
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice_language_codes())[0],
+            "fr".to_owned()
+        );
+
+        click(cx, "settings-speech-model-languages");
+        click(cx, "settings-speech-model-language-all");
+        assert!(cx.read(|cx| panel.read(cx).voice_languages.is_empty()));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| panel.maybe_default_voice_language());
+        });
+        assert!(
+            cx.read(|cx| panel.read(cx).voice_languages.is_empty()),
+            "an explicit All languages choice is not replaced by the system default"
+        );
+    }
+
+    #[gpui::test]
+    fn native_transcription_consumes_the_streaming_switch_and_routes_replies(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let state = Rc::new(RefCell::new(FakeAudioState::default()));
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice_audio(
+            cx,
+            "primary",
+            actions,
+            &["orchestration:operate"],
+            Box::new(FakeAudio {
+                state: state.clone(),
+            }),
+        );
+        let loaded = effects(&calls);
+        reply(
+            &panel,
+            cx,
+            kind(&loaded, "status").0,
+            status(true, "auto", "min_5", "loaded"),
+        );
+        reply(&panel, cx, kind(&loaded, "models").0, json!({"models": []}));
+
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.start_native_transcription(cx)))
+            .unwrap();
+        assert!(cx.read(|cx| {
+            panel
+                .read(cx)
+                .voice_session
+                .as_ref()
+                .unwrap()
+                .used_streaming()
+        }));
+        let mut started = false;
+        while let Ok(action) = calls.try_recv() {
+            if let Action::VoiceStream {
+                command: crate::connection::VoiceStreamCommand::Start { .. },
+                ..
+            } = action
+            {
+                started = true;
+            }
+        }
+        assert!(started, "the live path opens a speech stream");
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.push_native_transcription_audio(&[0.1, 0.2]).unwrap();
+                panel.finish_native_transcription().unwrap();
+            })
+        });
+        let mut audio = false;
+        let mut finished = false;
+        while let Ok(action) = calls.try_recv() {
+            match action {
+                Action::VoiceStream {
+                    command: crate::connection::VoiceStreamCommand::Audio(pcm),
+                    ..
+                } => {
+                    assert_eq!(pcm.len(), 8);
+                    audio = true;
+                }
+                Action::VoiceStream {
+                    command: crate::connection::VoiceStreamCommand::Finish,
+                    ..
+                } => finished = true,
+                _ => {}
+            }
+        }
+        assert!(audio && finished);
+
+        let token = cx.read(|cx| panel.read(cx).voice_session_token.unwrap());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(json!({"text": "hello"})), cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice_session.as_ref().unwrap().phase()),
+            crate::voice_input::SessionPhase::Done
+        );
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.voice.speech_streaming = false;
+                panel.start_native_transcription(cx).unwrap();
+            })
+        });
+        assert!(!cx.read(|cx| {
+            panel
+                .read(cx)
+                .voice_session
+                .as_ref()
+                .unwrap()
+                .used_streaming()
+        }));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.push_native_transcription_audio(&[0.5]).unwrap();
+                panel.finish_native_transcription().unwrap();
+            })
+        });
+        let mut batch = None;
+        while let Ok(action) = calls.try_recv() {
+            if let Action::VoiceTranscribe { pcm, options, .. } = action {
+                batch = Some((pcm, options));
+            }
+        }
+        let (pcm, options) = batch.expect("the batch path posts one transcription");
+        assert_eq!(pcm.len(), 4);
+        assert_eq!(options["speechLanguage"], "auto");
+        let token = cx.read(|cx| panel.read(cx).voice_session_token.unwrap());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(json!({"text": "batch"})), cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice_session.as_ref().unwrap().phase()),
+            crate::voice_input::SessionPhase::Done
+        );
     }
 }
 

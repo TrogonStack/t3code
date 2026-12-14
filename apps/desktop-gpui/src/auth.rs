@@ -176,6 +176,29 @@ impl ConnectionAuth {
             }
         }
     }
+
+    /// An authenticated binary POST on the environment, used by local speech transcription.
+    pub async fn post_bytes(
+        &self,
+        client: &reqwest::Client,
+        http_base: &str,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<reqwest::Response, AuthError> {
+        match self {
+            Self::Bearer(token) => client
+                .post(format!("{}{path}", http_base.trim_end_matches('/')))
+                .bearer_auth(token)
+                .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                .body(body)
+                .send()
+                .await
+                .map_err(AuthError::from),
+            Self::Dpop(session) => {
+                crate::auth_dpop::post_bytes(client, http_base, session, path, body).await
+            }
+        }
+    }
 }
 
 /// The token from what a user pastes: a bare token, or the `/pair#token=...` link `t3` prints.
@@ -253,7 +276,18 @@ pub async fn issue_ws_ticket(
     http_base: &str,
     bearer: &str,
 ) -> Result<String, AuthError> {
-    let mint = |path: &'static str| async move {
+    issue_ws_ticket_for(client, http_base, bearer, "rpc").await
+}
+
+/// Mints a ticket for one WebSocket use (`rpc` or `media`). Older servers only have the bare
+/// path, whose tickets are valid for RPC.
+pub async fn issue_ws_ticket_for(
+    client: &reqwest::Client,
+    http_base: &str,
+    bearer: &str,
+    use_name: &'static str,
+) -> Result<String, AuthError> {
+    let mint = |path: String| async move {
         client
             .post(format!("{http_base}{path}"))
             .bearer_auth(bearer)
@@ -261,9 +295,9 @@ pub async fn issue_ws_ticket(
             .await
             .map_err(AuthError::from)
     };
-    let mut response = mint("/api/auth/websocket-ticket/rpc").await?;
+    let mut response = mint(format!("/api/auth/websocket-ticket/{use_name}")).await?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        response = mint("/api/auth/websocket-ticket").await?;
+        response = mint("/api/auth/websocket-ticket".to_owned()).await?;
     }
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {

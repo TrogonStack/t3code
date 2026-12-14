@@ -110,6 +110,8 @@ mod usage;
 mod usage_data;
 mod usage_limits;
 mod usage_prices;
+mod voice_audio;
+mod voice_input;
 mod vscode_theme;
 mod wire;
 mod workspace;

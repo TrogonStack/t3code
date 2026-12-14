@@ -33,6 +33,8 @@ gpui_kit_assets::icon_assets!(
         Sparkles,
         Mic,
         MicOff,
+        Pause,
+        Play,
         GripVertical,
         ArrowUp,
         ArrowDown,
