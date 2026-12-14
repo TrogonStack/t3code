@@ -99,6 +99,7 @@ mod terminal_view;
 mod theme_runtime;
 mod thread;
 mod thread_card;
+mod thread_groups;
 mod thread_notifications;
 mod toast;
 mod ui;

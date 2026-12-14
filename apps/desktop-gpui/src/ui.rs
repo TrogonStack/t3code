@@ -21,7 +21,8 @@ use crate::sidebar_row_layout::{
 };
 use crate::slow_requests;
 use crate::status::{
-    CallEvent, LastError, PrBadge, PrState, Section, ShellView, Status, ThreadRow, TopStatus,
+    CallEvent, LastError, PrBadge, PrState, Section, ShellView, Status, ThreadGroup, ThreadRow,
+    TopStatus,
 };
 use crate::strip::{
     self, Branch, Defaults, EnvMode, HOST_SHORTCUT, PERMISSIONS_SHORTCUT, RuntimeMode,
@@ -32,6 +33,7 @@ use crate::terminal_state::{self, Placement, Terminals};
 use crate::terminal_view::TerminalView;
 use crate::thread::{Entry, Kind};
 use crate::thread_card::{self, ChainKind, PrLine};
+use crate::thread_groups::{self, Item as ThreadListItem};
 use crate::thread_notifications::{
     self, CoordinatorOutput, DesktopNotification, NotificationActivation,
     NotificationActivationSender, NotificationDelivery, NotificationPermission,
@@ -298,6 +300,10 @@ pub struct MainView {
     settled_shown: usize,
     /// Working, Snoozed and Settled shelves; the web starts all of them collapsed.
     shelves: [bool; 3],
+    /// Collapsed Thread groups by their web-compatible section keys.
+    collapsed_groups: HashSet<String>,
+    /// The group a group-heading New thread action picked for the draft.
+    draft_group: Option<ThreadGroup>,
     sidebar_open: bool,
     sidebar_overlay_open: bool,
     /// The docked sidebar's width as dragged, before fitting the window.
@@ -733,6 +739,8 @@ impl MainView {
             composer,
             settled_shown: SETTLED_TAIL_INITIAL_COUNT,
             shelves: [false; 3],
+            collapsed_groups: HashSet::new(),
+            draft_group: None,
             sidebar_open: true,
             sidebar_overlay_open: false,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
@@ -2345,6 +2353,8 @@ impl MainView {
         if let Status::Connected { environment_id, .. } = &status {
             if self.primary_environment_id.as_deref() != Some(environment_id.as_str()) {
                 self.pending_project_actions.clear();
+                self.draft_group = None;
+                self.collapsed_groups.clear();
                 self.settings.update(cx, |settings, cx| {
                     settings.set_environment_themes(Vec::new(), cx)
                 });
@@ -2442,6 +2452,9 @@ impl MainView {
             let composer = send::Composer {
                 thread: self.selected_thread.as_deref(),
                 project: project_id,
+                group: (self.selected_thread.is_none() && self.thread_groups_enabled())
+                    .then(|| self.draft_group.clone())
+                    .flatten(),
                 text: &text,
                 model: trigger.as_ref().map(|trigger| send::Model {
                     instance_id: &trigger.instance_id,
@@ -3098,6 +3111,7 @@ impl MainView {
     }
 
     fn apply_route(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.draft_group = None;
         self.sidebar_overlay_open = false;
         self.pull_requests_open = false;
         self.close_linked_thread();
@@ -3179,6 +3193,61 @@ impl MainView {
         if let Some(id) = scratch {
             self.select_project(id, cx);
         }
+    }
+
+    /// The group heading's New thread action: reuse a member's project and keep the group on
+    /// the launch payload, like the web's `handleNewThread(projectRef, { group })`.
+    fn new_thread_in_group(&mut self, group: ThreadGroup, cx: &mut Context<Self>) {
+        let Some(shell) = self.shell().filter(|_| self.thread_groups_enabled()) else {
+            return;
+        };
+        let member_projects: Vec<&ProjectEntry> = shell
+            .rows
+            .iter()
+            .filter(|row| {
+                row.group
+                    .as_ref()
+                    .is_some_and(|candidate| candidate.id == group.id)
+            })
+            .filter_map(|row| {
+                shell
+                    .project_entries
+                    .iter()
+                    .find(|entry| entry.contains(&row.project_id))
+            })
+            .collect();
+        let mut unique_projects: Vec<&ProjectEntry> = Vec::new();
+        for project in member_projects {
+            if !unique_projects.iter().any(|known| known.id == project.id) {
+                unique_projects.push(project);
+            }
+        }
+        let member_projects = unique_projects;
+        let Some(project) = self
+            .selected_project
+            .as_ref()
+            .and_then(|selected| {
+                member_projects
+                    .iter()
+                    .find(|entry| entry.contains(selected))
+            })
+            .or_else(|| member_projects.first())
+            .map(|entry| entry.id.clone())
+        else {
+            self.error_toast(
+                "Could not start a thread in this group",
+                "None of this group's projects is available. Choose a project first.".to_owned(),
+                cx,
+            );
+            return;
+        };
+        let route = Route {
+            project: Some(project),
+            thread: None,
+        };
+        self.history.visit(route.clone());
+        self.apply_route(route, cx);
+        self.draft_group = Some(group);
     }
 
     fn refresh_project_sources(&mut self, cx: &mut Context<Self>) {
@@ -3897,6 +3966,14 @@ impl MainView {
         }
     }
 
+    /// The attached machine's Labs -> Thread groups setting. Linked threads use their own
+    /// server's setting when rendered by that environment's clients.
+    fn thread_groups_enabled(&self) -> bool {
+        self.providers
+            .as_ref()
+            .is_some_and(Catalog::thread_groups_enabled)
+    }
+
     fn scheduled_task_editor_data(
         &self,
         primary: &[crate::projects::ProjectEntry],
@@ -4404,9 +4481,21 @@ impl MainView {
         let scoped = self
             .shell()
             .map(|shell| projects::scoped_rows(&shell.rows, &shell.project_entries, &scope));
-        let rows: &[ThreadRow] = scoped.as_deref().unwrap_or(&[]);
+        let grouped = thread_groups::for_display(
+            scoped.as_deref().unwrap_or(&[]),
+            self.thread_groups_enabled(),
+        );
+        let rows: &[ThreadRow] = grouped.as_ref();
         let shelves = shelves(rows, self.shelves);
         let top = top_rows(rows);
+        let top = thread_groups::items(
+            rows,
+            &top,
+            None,
+            self.thread_groups_enabled(),
+            &self.collapsed_groups,
+            self.selected_thread.as_deref(),
+        );
         let appearance = settings_appearance::runtime();
         let mut list = v_flex()
             .id("threads")
@@ -4414,11 +4503,8 @@ impl MainView {
             .min_h_0()
             .gap_px()
             .overflow_y_scroll();
-        for index in top {
-            list = list.child(
-                self.thread_item(&rows[index], &appearance, cx)
-                    .flex_shrink_0(),
-            );
+        for item in top {
+            list = list.child(self.thread_list_item(item, rows, &appearance, cx));
         }
         for (position, shelf) in shelves.into_iter().enumerate() {
             list = list.child(self.shelf(shelf, position == 0, rows, &appearance, cx));
@@ -4523,6 +4609,112 @@ impl MainView {
         .on_click(cx.listener(move |this, _, _, cx| this.open_thread(Some(id.clone()), cx)))
     }
 
+    fn thread_list_item(
+        &self,
+        item: ThreadListItem,
+        rows: &[ThreadRow],
+        appearance: &settings_appearance::RuntimeAppearance,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match item {
+            ThreadListItem::Thread(index) => self
+                .thread_item(&rows[index], appearance, cx)
+                .flex_shrink_0()
+                .into_any_element(),
+            ThreadListItem::Group {
+                group,
+                section,
+                count,
+                partial,
+            } => self
+                .group_heading(group, section, count, partial, cx)
+                .into_any_element(),
+        }
+    }
+
+    /// A group heading in the normal sidebar: collapse it, or start a draft in the group.
+    fn group_heading(
+        &self,
+        group: ThreadGroup,
+        section: Section,
+        count: usize,
+        partial: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, hover, foreground) =
+            (theme.muted_foreground, theme.list_hover, theme.foreground);
+        let collapsed = self
+            .collapsed_groups
+            .contains(&thread_groups::collapse_key(section, &group.id));
+        let collapse_key = thread_groups::collapse_key(section, &group.id);
+        let toggle = cx.listener(move |this, _, _, cx| {
+            if !this.collapsed_groups.insert(collapse_key.clone()) {
+                this.collapsed_groups.remove(&collapse_key);
+            }
+            cx.notify();
+        });
+        let new_group = group.clone();
+        let new_thread = cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.new_thread_in_group(new_group.clone(), cx);
+        });
+        let id = SharedString::from(format!("thread-group-{}-{}", section as u8, group.id));
+        let new_id = SharedString::from(format!("thread-group-new-{}-{}", section as u8, group.id));
+        let count = format!("{count}{}", if partial { "+" } else { "" });
+        h_flex()
+            .id(id.clone())
+            .debug_selector({
+                let id = id.clone();
+                move || id.to_string()
+            })
+            .h(px(32.))
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .child(
+                Icon::new(if collapsed {
+                    Icons::ChevronRight
+                } else {
+                    Icons::ChevronDown
+                })
+                .size(px(12.))
+                .text_color(muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(foreground)
+                    .child(group.name),
+            )
+            .child(div().text_xs().text_color(muted).child(count))
+            .child(
+                div()
+                    .id(new_id.clone())
+                    .debug_selector({
+                        let id = new_id.clone();
+                        move || id.to_string()
+                    })
+                    .flex_shrink_0()
+                    .rounded_sm()
+                    .p_0p5()
+                    .text_color(muted)
+                    .hover(|style| style.bg(theme.accent))
+                    .tooltip(tooltip("New thread in group"))
+                    .child(Icon::new(Icons::Plus).size(px(12.)))
+                    .on_click(new_thread),
+            )
+            .on_click(toggle)
+    }
+
     /// One collapsible shelf: its header, then its rows while expanded. The first shelf takes
     /// the free space above it (`mt-auto`), so shelves sit at the bottom until content overflows.
     fn shelf(
@@ -4559,11 +4751,25 @@ impl MainView {
                 rows = window.rows;
                 more = window.more;
             }
-            items.extend(rows.into_iter().map(|row| {
-                self.thread_item(&all[row], appearance, cx)
-                    .flex_shrink_0()
-                    .into_any_element()
-            }));
+            let all_settled;
+            let full = if section == Section::Settled {
+                all_settled = shelf_rows(all, section, true, selected);
+                Some(all_settled.as_slice())
+            } else {
+                None
+            };
+            items.extend(
+                thread_groups::items(
+                    all,
+                    &rows,
+                    full,
+                    self.thread_groups_enabled(),
+                    &self.collapsed_groups,
+                    selected,
+                )
+                .into_iter()
+                .map(|item| self.thread_list_item(item, all, appearance, cx)),
+            );
         }
         if more > 0 {
             items.push(
@@ -10668,6 +10874,7 @@ mod tests {
             project_id: project_id.to_owned(),
             project: project_id.to_owned(),
             title: String::new(),
+            group: None,
             branch: None,
             worktree: false,
             provider_instance: String::new(),
@@ -10690,6 +10897,76 @@ mod tests {
         thread.project = "own".to_owned();
         assert_eq!(project_name(&thread, Some(&entry("group", false))), "group");
         assert_eq!(project_name(&thread, None), "own");
+    }
+
+    #[gpui::test]
+    fn a_group_heading_starts_a_draft_in_that_group(cx: &mut gpui::TestAppContext) {
+        let group = ThreadGroup {
+            id: "launch".to_owned(),
+            name: "Launch week".to_owned(),
+        };
+        let mut first = row("project");
+        first.id = "thread-1".to_owned();
+        first.title = "First".to_owned();
+        first.group = Some(group.clone());
+        let mut second = row("project");
+        second.id = "thread-2".to_owned();
+        second.title = "Second".to_owned();
+        second.group = Some(group.clone());
+        let shell = ShellView {
+            project_entries: vec![entry("project", false)],
+            rows: vec![first, second],
+            ..ShellView::default()
+        };
+        let (view, _calls, cx) = view(cx, connected(shell));
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.providers = Some(
+                    Catalog::decode(serde_json::json!({
+                        "settings": {"threadGroupsEnabled": true},
+                        "environment": {"capabilities": {"threadGroups": true}}
+                    }))
+                    .unwrap(),
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("thread-group-1-launch").is_some());
+
+        click(cx, "thread-group-new-1-launch");
+        let (draft_group, selected_thread, selected_project) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            (
+                view.draft_group.clone(),
+                view.selected_thread.clone(),
+                view.selected_project.clone(),
+            )
+        });
+        assert_eq!(draft_group, Some(group));
+        assert_eq!(selected_thread, None);
+        assert_eq!(selected_project.as_deref(), Some("project"));
+        assert!(cx.update(|_, cx| view.read(cx).collapsed_groups.is_empty()));
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.open_thread(Some("thread-1".to_owned()), cx)
+            })
+        });
+        cx.update(|_, cx| view.update(cx, |view, cx| view.go_back(cx)));
+        assert!(cx.update(|_, cx| view.read(cx).draft_group.is_none()));
+
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.providers = Some(
+                    Catalog::decode(serde_json::json!({
+                        "settings": {"threadGroupsEnabled": false},
+                        "environment": {"capabilities": {"threadGroups": true}}
+                    }))
+                    .unwrap(),
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("thread-group-1-launch").is_none());
     }
 
     #[test]

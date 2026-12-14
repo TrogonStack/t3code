@@ -3,7 +3,9 @@
 
 use crate::projects;
 use crate::settings_projects::Script;
-use crate::status::{LastError, PrBadge, PrState, Section, ShellView, ThreadRow, TopStatus};
+use crate::status::{
+    LastError, PrBadge, PrState, Section, ShellView, ThreadGroup, ThreadRow, TopStatus,
+};
 use crate::thread_card;
 use crate::wire::generated::{
     LineageRelationshipToParent as LineageRelationship, PendingRuntimeRequestKind as RequestKind,
@@ -444,6 +446,10 @@ impl ShellState {
                 .map(|project| project.title.clone())
                 .unwrap_or_default(),
             title: thread.title.clone(),
+            group: thread.group.as_ref().map(|group| ThreadGroup {
+                id: group.id.clone(),
+                name: group.name.clone(),
+            }),
             branch: thread.branch.clone(),
             worktree: thread
                 .worktree_path
@@ -882,6 +888,20 @@ mod tests {
         let mut shown = ids(&view);
         shown.sort_unstable();
         assert_eq!(shown, ["forked", "top"]);
+    }
+
+    #[test]
+    fn rows_keep_the_threads_group_for_the_sidebar() {
+        let view = view_of(vec![thread("grouped", |thread| {
+            thread["group"] = serde_json::json!({"id": "launch", "name": "Launch week"});
+        })]);
+        assert_eq!(
+            view.rows[0].group,
+            Some(crate::status::ThreadGroup {
+                id: "launch".to_owned(),
+                name: "Launch week".to_owned(),
+            })
+        );
     }
 
     #[test]

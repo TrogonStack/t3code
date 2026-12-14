@@ -9,7 +9,7 @@
 //! - Server settings, environment-wide: `guestSharingEnabled`, `linkedEnvironmentsEnabled`,
 //!   `simlockDeviceHostsEnabled`, `mcpGatewayEnabled`, `workflowsEnabled`,
 //!   `fastWorktreeCheckout`, `workflowSkippedRunsKept`, `promptSuggestionsEnabled`,
-//!   `agentFeedback`. None is in
+//!   `threadGroupsEnabled`, `agentFeedback`. None is in
 //!   `PROJECT_SCOPED_SERVER_SETTING_KEYS`, so a project scope cannot write them.
 
 use crate::permissions::PermissionState;
@@ -208,11 +208,12 @@ pub enum ServerKey {
     FastWorktreeCheckout,
     WorkflowSkippedRuns,
     PromptSuggestions,
+    ThreadGroups,
     AgentFeedback,
 }
 
 impl ServerKey {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::GuestSharing,
         Self::LinkedEnvironments,
         Self::SimlockHosts,
@@ -221,6 +222,7 @@ impl ServerKey {
         Self::FastWorktreeCheckout,
         Self::WorkflowSkippedRuns,
         Self::PromptSuggestions,
+        Self::ThreadGroups,
         Self::AgentFeedback,
     ];
 
@@ -234,6 +236,7 @@ impl ServerKey {
             Self::FastWorktreeCheckout => "fastWorktreeCheckout",
             Self::WorkflowSkippedRuns => "workflowSkippedRunsKept",
             Self::PromptSuggestions => "promptSuggestionsEnabled",
+            Self::ThreadGroups => "threadGroupsEnabled",
             Self::AgentFeedback => "agentFeedback",
         }
     }
@@ -255,6 +258,7 @@ impl ServerKey {
             Self::McpGateway
                 | Self::WorkflowSkippedRuns
                 | Self::PromptSuggestions
+                | Self::ThreadGroups
                 | Self::AgentFeedback
         )
     }
@@ -271,9 +275,12 @@ pub struct ServerFlags {
     pub fast_worktree_checkout_supported: bool,
     pub workflow_skipped_runs_kept: u32,
     pub prompt_suggestions: bool,
+    pub thread_groups: bool,
     pub agent_feedback_mode: AgentFeedbackMode,
     /// `environment.capabilities.agentFeedback`: older servers drop the setting.
     pub agent_feedback_supported: bool,
+    /// `environment.capabilities.threadGroups`: older servers drop the setting.
+    pub thread_groups_supported: bool,
     pub locked: HashSet<ServerKey>,
     /// The organization behind `locked`, for the web's "Managed by <organization>." copy.
     pub managed_organization: Option<String>,
@@ -291,8 +298,10 @@ impl Default for ServerFlags {
             fast_worktree_checkout_supported: false,
             workflow_skipped_runs_kept: DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
             prompt_suggestions: false,
+            thread_groups: false,
             agent_feedback_mode: AgentFeedbackMode::Off,
             agent_feedback_supported: false,
+            thread_groups_supported: false,
             locked: HashSet::new(),
             managed_organization: None,
         }
@@ -309,6 +318,7 @@ impl ServerFlags {
             ServerKey::Workflows => self.workflows,
             ServerKey::FastWorktreeCheckout => self.fast_worktree_checkout,
             ServerKey::PromptSuggestions => self.prompt_suggestions,
+            ServerKey::ThreadGroups => self.thread_groups,
             ServerKey::WorkflowSkippedRuns | ServerKey::AgentFeedback => false,
         }
     }
@@ -322,6 +332,7 @@ impl ServerFlags {
             ServerKey::Workflows => self.workflows = enabled,
             ServerKey::FastWorktreeCheckout => self.fast_worktree_checkout = enabled,
             ServerKey::PromptSuggestions => self.prompt_suggestions = enabled,
+            ServerKey::ThreadGroups => self.thread_groups = enabled,
             ServerKey::WorkflowSkippedRuns | ServerKey::AgentFeedback => {}
         }
     }
@@ -336,6 +347,7 @@ impl ServerFlags {
             ServerKey::FastWorktreeCheckout => ServerValue::Bool(self.fast_worktree_checkout),
             ServerKey::WorkflowSkippedRuns => ServerValue::Count(self.workflow_skipped_runs_kept),
             ServerKey::PromptSuggestions => ServerValue::Bool(self.prompt_suggestions),
+            ServerKey::ThreadGroups => ServerValue::Bool(self.thread_groups),
             ServerKey::AgentFeedback => ServerValue::Feedback(self.agent_feedback_mode),
         }
     }
@@ -410,6 +422,11 @@ pub const LINKED_ENVIRONMENTS: &[Piece] = &[
     Piece::Text(". While off, nothing new starts over a link; running tasks finish."),
 ];
 
+/// `LabsSettingsPanel.tsx`'s Thread groups row.
+pub const THREAD_GROUPS: &[Piece] = &[Piece::Text(
+    "Keep this machine's related threads together in its sidebar, across projects. Its agents can read and change groups. Turn it on for each machine. While off, its threads keep their groups.",
+)];
+
 /// `LabsSettingsPanel.tsx:208-225`.
 pub const SIMLOCK_HOSTS: &[Piece] = &[
     Piece::Text("Let the Device panel lease simulators and emulators from your own "),
@@ -468,6 +485,11 @@ pub const LABS_ITEMS: &[SearchItem] = &[
         "boring-sidebar-multiline",
         "Two-line folder rows",
         "beta boring sidebar folder rows multiline branch pull request details",
+    ),
+    item(
+        "thread-groups",
+        "Thread groups",
+        "beta group related threads sidebar machines",
     ),
     item(
         "guest-links",
@@ -1410,6 +1432,7 @@ mod tests {
             search_hits("autocomplete").first(),
             Some(&"prompt-suggestions-beta")
         );
+        assert_eq!(search_hits("thread groups").first(), Some(&"thread-groups"));
         assert_eq!(search_hits("feedback").first(), Some(&"agent-feedback"));
         assert!(LABS_ITEMS.iter().all(|i| i.section == Section::Labs));
     }

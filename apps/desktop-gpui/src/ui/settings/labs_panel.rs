@@ -13,7 +13,7 @@ use crate::permissions::ScopeRequirement;
 use crate::settings_labs::{
     self as labs, AgentFeedbackMode, DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT, GUEST_LINKS,
     LINKED_ENVIRONMENTS, LabsSettings, Link, MAX_WORKFLOW_SKIPPED_RUNS_KEPT, MCP_GATEWAY, Piece,
-    Reach, SIMLOCK_HOSTS, Scope, ServerFlags, ServerKey, ServerValue,
+    Reach, SIMLOCK_HOSTS, Scope, ServerFlags, ServerKey, ServerValue, THREAD_GROUPS,
 };
 use gpui::{
     Anchor, ElementId, EventEmitter, HighlightStyle, InteractiveText, StyledText, UnderlineStyle,
@@ -240,12 +240,20 @@ impl LabsPanel {
     }
 
     /// Scope data with `writable` reflecting the channels this panel can actually send on.
-    /// The MCP gateway and the three newer rows use linked environments; the older Labs rows
-    /// keep their attached-environment behavior.
+    /// Multi-environment Labs rows use linked environments; the older rows keep their
+    /// attached-environment behavior.
     fn writable_data(&self, key: ServerKey, cx: &App) -> labs::ScopeData {
         let mut data = self.scope.read(cx).data().clone();
         for environment in &mut data.environments {
-            if environment.id == "primary" {
+            if key == ServerKey::ThreadGroups {
+                environment.writable = environment.connected
+                    && (environment.id == "primary"
+                        || self.action_sender(&environment.id).is_some())
+                    && self
+                        .configs
+                        .get(&environment.id)
+                        .is_some_and(|flags| flags.thread_groups_supported);
+            } else if environment.id == "primary" {
                 environment.writable = environment.connected;
             } else if key == ServerKey::McpGateway {
                 environment.writable =
@@ -286,7 +294,17 @@ impl LabsPanel {
 
     /// Scope, managed policy, permission and config availability for one write.
     fn target_ids(&self, key: ServerKey, cx: &App) -> Result<Vec<String>, String> {
-        let targets = self.scoped_targets(key, cx)?;
+        let mut targets = self.scoped_targets(key, cx)?;
+        if key == ServerKey::ThreadGroups {
+            targets.retain(|id| {
+                self.configs
+                    .get(id)
+                    .is_some_and(|flags| flags.thread_groups_supported)
+            });
+            if targets.is_empty() {
+                return Err("Thread groups needs a newer server on the selected machine.".into());
+            }
+        }
         if let Some(message) = self.managed_reason(key, &targets) {
             return Err(message);
         }
@@ -399,6 +417,31 @@ impl LabsPanel {
         values.all(|value| value == first).then_some(first)
     }
 
+    /// Whether any loaded machine supports the Thread groups beta.
+    fn thread_groups_available(&self) -> bool {
+        self.configs
+            .values()
+            .any(|flags| flags.thread_groups_supported)
+    }
+
+    /// One value across the machines in scope that support Thread groups, or None when mixed.
+    fn thread_groups_value_in_scope(&self, cx: &App) -> Option<bool> {
+        let targets: Vec<String> = self
+            .connected_targets(cx)
+            .into_iter()
+            .filter(|id| {
+                self.configs
+                    .get(id)
+                    .is_some_and(|flags| flags.thread_groups_supported)
+            })
+            .collect();
+        let first = self.displayed(ServerKey::ThreadGroups, targets.first()?);
+        targets
+            .iter()
+            .all(|id| self.displayed(ServerKey::ThreadGroups, id) == first)
+            .then_some(first)
+    }
+
     /// The outcome of a config read or a server write: a failure puts the switch back.
     pub fn on_call(&mut self, token: u64, event: crate::status::CallEvent, cx: &mut Context<Self>) {
         use crate::status::CallEvent;
@@ -474,10 +517,16 @@ impl LabsPanel {
         }
         let requested = match key {
             ServerKey::McpGateway => !self.gateway_value_in_scope(cx).unwrap_or(false),
-            ServerKey::PromptSuggestions => !self
-                .scoped_value(key, cx)
-                .and_then(ServerValue::as_bool)
-                .unwrap_or(false),
+            ServerKey::PromptSuggestions | ServerKey::ThreadGroups => {
+                if key == ServerKey::ThreadGroups {
+                    !self.thread_groups_value_in_scope(cx).unwrap_or(false)
+                } else {
+                    !self
+                        .scoped_value(key, cx)
+                        .and_then(ServerValue::as_bool)
+                        .unwrap_or(false)
+                }
+            }
             _ => {
                 let Ok(targets) = self.target_ids(key, cx) else {
                     return;
@@ -575,6 +624,7 @@ impl LabsPanel {
             ServerKey::PromptSuggestions => {
                 self.scoped_value(key, cx).and_then(ServerValue::as_bool)
             }
+            ServerKey::ThreadGroups => self.thread_groups_value_in_scope(cx),
             _ => {
                 let scope = self.scope.read(cx);
                 Some(
@@ -1171,6 +1221,26 @@ impl Render for LabsPanel {
                 cx,
             ),
         ];
+        if self.thread_groups_available() {
+            items.insert(
+                2,
+                div()
+                    .debug_selector(|| "settings-thread-groups-row".to_owned())
+                    .child(row(
+                        "Thread groups",
+                        self.linked("settings-labs-thread-groups", THREAD_GROUPS, cx),
+                        None,
+                        self.server_switch(
+                            "settings-thread-groups",
+                            ServerKey::ThreadGroups,
+                            window,
+                            cx,
+                        ),
+                        wide,
+                        cx,
+                    )),
+            );
+        }
         if let Some(skipped) = self.skipped_runs_row(wide, window, cx) {
             items.push(skipped);
         }
@@ -1397,6 +1467,132 @@ mod tests {
         });
         assert!(displayed(cx, &panel, "primary"));
         assert!(cx.update(|_, cx| panel.read(cx).pending.is_empty()));
+    }
+
+    #[gpui::test]
+    fn thread_groups_needs_the_capability_and_writes_every_supporting_machine(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let permission = PermissionState::granted(ScopeRequirement::SettingsWrite);
+        let (_panel, _calls, cx) = open_panel(
+            cx,
+            data(vec![environment("primary", "Primary", permission.clone())]),
+            ScopeSearch::default().select_environment("primary"),
+            vec![(
+                "primary",
+                ServerFlags {
+                    thread_groups_supported: false,
+                    ..ServerFlags::default()
+                },
+            )],
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("settings-thread-groups-row").is_none());
+
+        let (panel, calls, cx) = open_panel(
+            cx,
+            data(vec![
+                environment("primary", "Primary", permission.clone()),
+                environment("linked", "Linked", permission),
+            ]),
+            ScopeSearch::default(),
+            vec![
+                (
+                    "primary",
+                    ServerFlags {
+                        thread_groups: true,
+                        thread_groups_supported: true,
+                        ..ServerFlags::default()
+                    },
+                ),
+                (
+                    "linked",
+                    ServerFlags {
+                        thread_groups: false,
+                        thread_groups_supported: true,
+                        ..ServerFlags::default()
+                    },
+                ),
+            ],
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel
+                    .test_senders
+                    .insert("linked".to_owned(), linked_actions);
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| panel.read(cx).thread_groups_available()));
+        assert!(cx.debug_bounds("settings-thread-groups-row").is_some());
+
+        // Mixed values read as off, and the next click turns every supporting machine on.
+        toggle(cx, &panel, ServerKey::ThreadGroups);
+        let writes = drain_calls(&calls);
+        let linked_writes = drain_calls(&linked_calls);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(linked_writes.len(), 1);
+        assert_eq!(writes[0].2, json!({"patch": {"threadGroupsEnabled": true}}));
+        assert_eq!(
+            linked_writes[0].2,
+            json!({"patch": {"threadGroupsEnabled": true}})
+        );
+
+        for (token, _, _) in writes.iter().chain(linked_writes.iter()) {
+            cx.update(|_, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.on_call(
+                        *token,
+                        CallEvent::Done(json!({"threadGroupsEnabled": true})),
+                        cx,
+                    );
+                });
+            });
+        }
+        assert!(cx.update(|_, cx| panel.read(cx).displayed(ServerKey::ThreadGroups, "primary")));
+        assert!(cx.update(|_, cx| panel.read(cx).displayed(ServerKey::ThreadGroups, "linked")));
+    }
+
+    #[gpui::test]
+    fn thread_groups_skips_a_linked_machine_without_the_capability(cx: &mut gpui::TestAppContext) {
+        let permission = PermissionState::granted(ScopeRequirement::SettingsWrite);
+        let (panel, calls, cx) = open_panel(
+            cx,
+            data(vec![
+                environment("primary", "Primary", permission.clone()),
+                environment("linked", "Linked", permission),
+            ]),
+            ScopeSearch::default(),
+            vec![
+                (
+                    "primary",
+                    ServerFlags {
+                        thread_groups_supported: true,
+                        ..ServerFlags::default()
+                    },
+                ),
+                (
+                    "linked",
+                    ServerFlags {
+                        thread_groups_supported: false,
+                        ..ServerFlags::default()
+                    },
+                ),
+            ],
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel
+                    .test_senders
+                    .insert("linked".to_owned(), linked_actions);
+            });
+        });
+
+        toggle(cx, &panel, ServerKey::ThreadGroups);
+        assert_eq!(drain_calls(&calls).len(), 1);
+        assert!(drain_calls(&linked_calls).is_empty());
     }
 
     #[gpui::test]

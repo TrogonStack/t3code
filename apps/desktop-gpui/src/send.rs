@@ -6,6 +6,7 @@
 
 use crate::attachments::{self, Item};
 use crate::connection::Call;
+use crate::status::ThreadGroup;
 use crate::strip::{Branch, EnvMode, RuntimeMode};
 use serde_json::{Value, json};
 
@@ -223,6 +224,8 @@ pub struct Composer<'a> {
     pub thread: Option<&'a str>,
     /// The draft's project.
     pub project: Option<&'a str>,
+    /// The group an existing group's New thread action picked for this draft.
+    pub group: Option<ThreadGroup>,
     pub text: &'a str,
     pub attachments: &'a [Item],
     /// The model the trigger shows.
@@ -271,6 +274,7 @@ pub fn plan(composer: &Composer, ids: Ids) -> Result<Plan, String> {
                     model,
                     composer.runtime_mode,
                     workspace,
+                    composer.group.as_ref(),
                 ),
                 opens: Some(ids.thread),
             })
@@ -286,8 +290,9 @@ pub fn launch_payload(
     model: Model,
     runtime_mode: RuntimeMode,
     workspace: Workspace,
+    group: Option<&ThreadGroup>,
 ) -> Value {
-    json!({
+    let mut payload = json!({
         "commandId": ids.command,
         "creationSource": CREATION_SOURCE,
         "threadId": ids.thread,
@@ -299,7 +304,11 @@ pub fn launch_payload(
         "interactionMode": "default",
         "workspaceStrategy": workspace.strategy(),
         "initialMessage": message.initial(&ids.message),
-    })
+    });
+    if let Some(group) = group {
+        payload["group"] = json!({"id": group.id, "name": group.name});
+    }
+    payload
 }
 
 /// `message.dispatch` as `startThreadTurn` sends it to an existing thread.
@@ -376,6 +385,7 @@ mod tests {
         Composer {
             thread: None,
             project: Some("project-1"),
+            group: None,
             text,
             attachments: &[],
             model: Some(MODEL),
@@ -461,6 +471,21 @@ mod tests {
                     "attachments": [],
                 },
             })
+        );
+        assert_matches_contract("orchestration.launchThread", &plan.payload);
+    }
+
+    #[test]
+    fn a_group_draft_starts_the_thread_in_that_group() {
+        let mut draft = composer("  ship it ", Ok(Workspace::Root { branch: None }));
+        draft.group = Some(ThreadGroup {
+            id: "launch".to_owned(),
+            name: "Launch week".to_owned(),
+        });
+        let plan = plan(&draft, ids()).unwrap();
+        assert_eq!(
+            plan.payload["group"],
+            json!({"id": "launch", "name": "Launch week"})
         );
         assert_matches_contract("orchestration.launchThread", &plan.payload);
     }

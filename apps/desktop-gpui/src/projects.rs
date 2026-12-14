@@ -906,6 +906,7 @@ mod tests {
             project_id: project_id.to_owned(),
             project: project_id.to_owned(),
             title: String::new(),
+            group: None,
             branch: None,
             worktree: false,
             provider_instance: String::new(),
