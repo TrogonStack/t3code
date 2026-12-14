@@ -318,6 +318,10 @@ pub enum Call {
     GetScheduledTaskWebhookDelivery,
     /// `GET /api/connect/link-state` on this environment's own HTTP route.
     CloudLinkState,
+    /// One speech-model HTTP effect (`settings_voice::voice_http`) on this environment.
+    VoiceEffect,
+    /// `POST /api/connect/preferences` on this environment's own HTTP route.
+    CloudLinkPreferences,
     PullRequestsList,
     PullRequestsListStats,
     PullRequestsFilterOptions,
@@ -454,6 +458,8 @@ impl Call {
             Self::ListScheduledTaskWebhookDeliveries => "load the webhook deliveries",
             Self::GetScheduledTaskWebhookDelivery => "load the webhook delivery",
             Self::CloudLinkState => "load T3 Connect link state",
+            Self::VoiceEffect => "update transcription models",
+            Self::CloudLinkPreferences => "update T3 Connect preferences",
             Self::PullRequestsList => "list the pull requests",
             Self::PullRequestsListStats => "count the pull requests",
             Self::PullRequestsFilterOptions => "load the list filters",
@@ -627,6 +633,10 @@ impl Call {
                 session.request::<ScheduledTasksGetWebhookDelivery>(payload)
             }
             Self::CloudLinkState => Err("the cloud link state is an HTTP request".to_owned()),
+            Self::VoiceEffect => Err("transcription models are an HTTP request".to_owned()),
+            Self::CloudLinkPreferences => {
+                Err("the cloud link preferences are an HTTP request".to_owned())
+            }
             Self::PullRequestsList => session.request::<PullRequestsList>(payload),
             Self::PullRequestsListStats => session.request::<PullRequestsListStats>(payload),
             Self::PullRequestsFilterOptions => {
@@ -995,6 +1005,56 @@ impl EnvironmentHttp {
             publish(&status, Status::AccessMutation { token, result });
         });
     }
+
+    /// `POST /api/connect/preferences` with this environment's own credentials.
+    fn start_cloud_preferences(
+        &self,
+        token: u64,
+        payload: serde_json::Value,
+        status: &StatusSender,
+    ) {
+        let http = self.clone();
+        let status = status.clone();
+        tokio::spawn(async move {
+            let request = async {
+                let response = http
+                    .auth
+                    .post_json(
+                        &http.client,
+                        &http.base,
+                        "/api/connect/preferences",
+                        Some(&payload),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let status = response.status();
+                let value = response.json::<serde_json::Value>().await.ok();
+                if !status.is_success() {
+                    let message = value
+                        .as_ref()
+                        .and_then(|value| {
+                            value
+                                .get("message")
+                                .or_else(|| value.get("reason"))
+                                .or_else(|| value.get("detail"))
+                                .and_then(serde_json::Value::as_str)
+                        })
+                        .filter(|message| !message.is_empty())
+                        .unwrap_or("The T3 Connect preferences request was refused.");
+                    return Err(format!("{message} (HTTP {status})"));
+                }
+                Ok(value.unwrap_or(serde_json::Value::Null))
+            };
+            let event = match tokio::time::timeout(Duration::from_secs(8), request).await {
+                Ok(Ok(value)) => CallEvent::Done(value),
+                Ok(Err(message)) => CallEvent::Failed(message),
+                Err(_) => {
+                    CallEvent::Failed("The T3 Connect preferences request timed out.".to_owned())
+                }
+            };
+            publish(&status, Status::Call { token, event });
+        });
+    }
 }
 
 enum ConnectError {
@@ -1150,6 +1210,55 @@ async fn fetch_pull_request_diff(
     }
 }
 
+/// One speech-model effect on the environment's own HTTP route (`SpeechService`).
+async fn fetch_voice_effect(
+    http: &EnvironmentHttp,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let request = crate::settings_voice::voice_http(payload)?;
+    let call = async {
+        let response = match request.method {
+            "GET" => http.auth.get(&http.client, &http.base, request.path).await,
+            "POST" => {
+                http.auth
+                    .post_json(
+                        &http.client,
+                        &http.base,
+                        request.path,
+                        request.body.as_ref(),
+                    )
+                    .await
+            }
+            _ => return Err("The transcription model request could not be sent.".to_owned()),
+        }
+        .map_err(|_| "The transcription model request could not be sent.".to_owned())?;
+        let status = response.status();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|_| "The environment's answer could not be read.".to_owned())?;
+        if !status.is_success() {
+            let value = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .unwrap_or(serde_json::Value::Null);
+            let message = value
+                .get("message")
+                .or_else(|| value.get("reason"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|message| !message.is_empty())
+                .unwrap_or("The transcription model request was refused.");
+            return Err(format!("{message} (HTTP {status})"));
+        }
+        if bytes.is_empty() {
+            return Ok(serde_json::Value::Null);
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(|_| "The environment's answer could not be read.".to_owned())
+    };
+    tokio::time::timeout(Duration::from_secs(request.timeout_secs), call)
+        .await
+        .unwrap_or_else(|_| Err("The transcription model request timed out.".to_owned()))
+}
+
 /// Subscribes to the shell stream and keeps the socket alive; returns why it ended.
 async fn serve(
     socket: Socket,
@@ -1281,6 +1390,28 @@ async fn serve(
                 let call = match &action {
                     Action::Call {
                         token,
+                        call: Call::CloudLinkPreferences,
+                        payload,
+                    } => {
+                        let token = *token;
+                        match environment_http.clone() {
+                            Some(http) => {
+                                http.start_cloud_preferences(token, payload.clone(), status);
+                            }
+                            None => publish(
+                                &status,
+                                Status::Call {
+                                    token,
+                                    event: CallEvent::Failed(
+                                        "The environment is not connected.".to_owned(),
+                                    ),
+                                },
+                            ),
+                        }
+                        continue;
+                    }
+                    Action::Call {
+                        token,
                         call: Call::CloudLinkState,
                         ..
                     } => {
@@ -1321,6 +1452,36 @@ async fn serve(
                                 tokio::spawn(async move {
                                     let event = match fetch_pull_request_diff(&http, &payload).await
                                     {
+                                        Ok(value) => CallEvent::Done(value),
+                                        Err(message) => CallEvent::Failed(message),
+                                    };
+                                    publish(&status, Status::Call { token, event });
+                                });
+                            }
+                            None => publish(
+                                &status,
+                                Status::Call {
+                                    token,
+                                    event: CallEvent::Failed(
+                                        "The environment is not connected.".to_owned(),
+                                    ),
+                                },
+                            ),
+                        }
+                        continue;
+                    }
+                    Action::Call {
+                        token,
+                        call: Call::VoiceEffect,
+                        payload,
+                    } => {
+                        let token = *token;
+                        let payload = payload.clone();
+                        let status = status.clone();
+                        match environment_http.clone() {
+                            Some(http) => {
+                                tokio::spawn(async move {
+                                    let event = match fetch_voice_effect(&http, &payload).await {
                                         Ok(value) => CallEvent::Done(value),
                                         Err(message) => CallEvent::Failed(message),
                                     };

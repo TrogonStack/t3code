@@ -56,6 +56,8 @@ enum Pick {
     Shortcut,
     Destination,
     Prompt,
+    Acceleration,
+    UnloadTimeout,
     LinkTarget,
     SearchEngine,
     Viewport,
@@ -65,7 +67,7 @@ enum Pick {
 }
 
 impl Pick {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 18] = [
         Self::Permissions,
         Self::Workspace,
         Self::Streaming,
@@ -76,6 +78,8 @@ impl Pick {
         Self::Shortcut,
         Self::Destination,
         Self::Prompt,
+        Self::Acceleration,
+        Self::UnloadTimeout,
         Self::LinkTarget,
         Self::SearchEngine,
         Self::Viewport,
@@ -133,6 +137,14 @@ impl Pick {
             Self::Prompt => (
                 "settings-cleanup-instructions",
                 "settings-cleanup-instructions-select",
+            ),
+            Self::Acceleration => (
+                "settings-speech-hardware",
+                "settings-speech-hardware-select",
+            ),
+            Self::UnloadTimeout => (
+                "settings-speech-unload-timeout",
+                "settings-speech-unload-timeout-select",
             ),
             Self::LinkTarget => (
                 "settings-browser-link-target",
@@ -429,6 +441,13 @@ pub struct ScopedPanel {
     areas: Vec<(Field, Entity<TextareaState>)>,
     voice: VoiceSettings,
     grants: Grants,
+    voice_catalog: crate::settings_voice::Catalog,
+    voice_pending: HashMap<u64, crate::settings_voice::Pending>,
+    /// The environment whose status and catalog are in flight.
+    voice_loading: Option<String>,
+    voice_busy: bool,
+    voice_download: Option<String>,
+    voice_notice: Option<String>,
     editors: [Editor; 2],
     instructions: Entity<TextareaState>,
     correction: Entity<InputState>,
@@ -630,6 +649,12 @@ impl ScopedPanel {
             areas,
             voice: VoiceSettings::load(),
             grants: Grants::load(),
+            voice_catalog: crate::settings_voice::Catalog::default(),
+            voice_pending: HashMap::new(),
+            voice_loading: None,
+            voice_busy: false,
+            voice_download: None,
+            voice_notice: None,
             editors,
             instructions,
             correction,
@@ -711,6 +736,7 @@ impl ScopedPanel {
         if self.page == Page::Voice {
             self.voice = VoiceSettings::load();
             self.grants = Grants::load();
+            self.reset_voice_models();
             for editor in &mut self.editors {
                 editor.alias_for = None;
             }
@@ -743,6 +769,9 @@ impl ScopedPanel {
 
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
         if matches!(event, CallEvent::Progress(_)) {
+            return;
+        }
+        if self.settle_voice(token, &event, cx) {
             return;
         }
         if let Some(environment) = self.worktree_config_requests.remove(&token) {
@@ -1437,9 +1466,11 @@ impl ScopedPanel {
         }
         let ctx = self.ctx(cx);
         match pick {
-            Pick::Shortcut | Pick::Destination | Pick::Prompt => {
-                self.pick_voice(pick, index, window, cx)
-            }
+            Pick::Shortcut
+            | Pick::Destination
+            | Pick::Prompt
+            | Pick::Acceleration
+            | Pick::UnloadTimeout => self.pick_voice(pick, index, window, cx),
             _ if pick.is_browser() => self.pick_browser(pick, index, &ctx, cx),
             Pick::KeepWhen => {
                 if let Some(value) = pick.value(index) {
