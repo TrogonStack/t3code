@@ -72,4 +72,11 @@ gpui-pre-bench-metrics = { path = "test-support/gpui-pre-bench-metrics" }
 gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+mac-usernotifications = "0.3.1"
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-user-notifications = { version = "0.3.2", features = ["UNUserNotificationCenter"] }
 security-framework = "3.7.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust = { version = "4.19.0", default-features = false, features = ["z"] }

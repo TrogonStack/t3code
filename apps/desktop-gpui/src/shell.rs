@@ -2,6 +2,7 @@
 //! `packages/client-runtime/src/state/shellReducer.ts` for what this client shows.
 
 use crate::projects;
+use crate::settings_projects::Script;
 use crate::status::{LastError, PrBadge, PrState, Section, ShellView, ThreadRow, TopStatus};
 use crate::thread_card;
 use crate::wire::generated::{
@@ -187,6 +188,25 @@ fn is_snoozed(thread: &Thread, now_ms: i64) -> bool {
     ms(thread.snoozed_until.as_deref()).is_some_and(|wake| wake > now_ms) && !raised_hand(thread)
 }
 
+/// `isSnoozedForNotification` from the web coordinator: a completion that landed during a
+/// snooze stays quiet even when its update is processed after the wake.
+pub(crate) fn snoozed_for_notification(
+    thread: &Thread,
+    completed_at_ms: Option<i64>,
+    now_ms: i64,
+) -> bool {
+    if is_snoozed(thread, now_ms) {
+        return true;
+    }
+    let Some(completed_at_ms) = completed_at_ms else {
+        return false;
+    };
+    if ms(thread.snoozed_at.as_deref()).is_some_and(|snoozed| completed_at_ms < snoozed) {
+        return false;
+    }
+    is_snoozed(thread, completed_at_ms)
+}
+
 /// Same precedence as `resolveSidebarThreadSection`, then the Working shelf split.
 fn section_of(thread: &Thread, now_ms: i64) -> Section {
     if is_snoozed(thread, now_ms) {
@@ -205,7 +225,7 @@ fn section_of(thread: &Thread, now_ms: i64) -> Section {
 /// `isListedThreadLineage` in `packages/contracts/src/orchestrationV2.ts`: subagents and side
 /// chats live inside their parent's view, never in the sidebar. The web also hides tasks linked
 /// environments run for a listed thread (`delegatedUnderParent`); this client does not track them.
-fn is_listed(thread: &Thread) -> bool {
+pub(crate) fn is_listed(thread: &Thread) -> bool {
     thread.lineage.relationship_to_parent != Some(LineageRelationship::Subagent)
         && thread.lineage.side_chat != Some(true)
 }
@@ -404,6 +424,11 @@ impl ShellState {
         for thread in self.threads.values().filter(|thread| is_listed(thread)) {
             sections[section_of(thread, now_ms) as usize].push(thread);
         }
+        let notification_activities = self
+            .threads
+            .values()
+            .filter_map(|thread| crate::thread_notifications::select_activity(thread, now_ms))
+            .collect();
         let [pinned, active, working, snoozed, settled] = &mut sections;
         sort_pinned(pinned);
         sort_inbox(active);
@@ -467,6 +492,7 @@ impl ShellState {
         ShellView {
             projects: self.project_count(),
             threads: self.thread_count(),
+            notification_activities,
             thread_titles: self.thread_titles.clone(),
             project_entries: projects::build_entries(
                 self.projects.values(),
@@ -483,6 +509,23 @@ impl ShellState {
                 threads.into()
             },
             rows,
+            project_scripts: self
+                .projects
+                .iter()
+                .map(|(id, project)| {
+                    let scripts = project
+                        .scripts
+                        .iter()
+                        .filter_map(|script| {
+                            serde_json::to_value(script)
+                                .ok()
+                                .as_ref()
+                                .and_then(Script::decode)
+                        })
+                        .collect();
+                    (id.clone(), scripts)
+                })
+                .collect(),
         }
     }
 
@@ -1148,6 +1191,30 @@ mod tests {
             .collect();
         assert_eq!(titles, ["Project"]);
         assert!(view.rows.iter().all(|row| row.project == "Project"));
+    }
+
+    #[test]
+    fn a_projects_scripts_stay_with_its_id() {
+        let mut state = seeded();
+        state.apply(with(PROJECT_UPDATED, |value| {
+            value["project"]["scripts"] = serde_json::json!([{
+                "id": "build",
+                "name": "Build",
+                "command": "bun run build",
+                "icon": "build",
+                "runOnWorktreeCreate": false,
+                "closeOnSuccess": true
+            }]);
+        }));
+        let scripts = state
+            .view()
+            .project_scripts
+            .get("project-v2")
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(scripts.len(), 1);
+        assert_eq!(scripts[0].command, "bun run build");
+        assert!(scripts[0].close_on_success);
     }
 
     #[test]

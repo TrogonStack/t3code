@@ -14,6 +14,7 @@
 
 use crate::settings::{SearchItem, Section};
 use crate::settings_devices::{self as devices, Layer, LayerKind, State};
+use crate::settings_projects::{self, LegacyScripts, Script};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 
@@ -351,6 +352,10 @@ pub struct SourceControlConfig {
     overrides: HashMap<String, Map<String, Value>>,
     /// `sourceControlHosts`: each provider's token and host settings.
     hosts: Map<String, Value>,
+    /// `projectSettingsFolded`: every project uses `defaultProjectScripts`.
+    project_settings_folded: bool,
+    /// `projectScriptOverrides`. `None` is JSON null, which means the environment default.
+    project_script_overrides: HashMap<String, Option<Vec<Script>>>,
     secret_sources: Vec<crate::secret_source::SecretSource>,
     worktree_layout_denial: Option<String>,
     /// `environment.capabilities.projectCoordinator` from the same config payload. Instructions
@@ -359,6 +364,31 @@ pub struct SourceControlConfig {
 }
 
 const TEXT_GENERATION: &str = "textGenerationModelSelection";
+
+fn legacy_project_scripts(value: Option<&Value>) -> HashMap<String, Option<Vec<Script>>> {
+    let Some(Value::Object(entries)) = value else {
+        return HashMap::new();
+    };
+    entries
+        .iter()
+        .filter_map(|(id, entry)| {
+            if entry.is_null() {
+                return Some((id.clone(), None));
+            }
+            entry.as_array().map(|scripts| {
+                (
+                    id.clone(),
+                    Some(
+                        scripts
+                            .iter()
+                            .filter_map(Script::decode)
+                            .collect::<Vec<_>>(),
+                    ),
+                )
+            })
+        })
+        .collect()
+}
 
 /// `createModelSelection`: the instance, the model and the options when there are any.
 fn selection_of(value: &Value) -> Option<Value> {
@@ -535,10 +565,46 @@ impl SourceControlConfig {
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default(),
+            project_settings_folded: settings
+                .get("projectSettingsFolded")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            project_script_overrides: legacy_project_scripts(
+                settings.get("projectScriptOverrides"),
+            ),
             secret_sources: Vec::new(),
             worktree_layout_denial: None,
             project_coordinator: false,
         }
+    }
+
+    /// `resolveProjectScripts` for one project, including its own `scripts` from the shell.
+    pub fn resolved_project_scripts(
+        &self,
+        project_id: &str,
+        project_scripts: &[Script],
+    ) -> Vec<Script> {
+        let defaults =
+            crate::settings_projects::decode_scripts(&self.environment_value(Field::Scripts));
+        let override_scripts = self.overrides.get(project_id).and_then(|entry| {
+            entry.contains_key(Field::Scripts.wire()).then(|| {
+                crate::settings_projects::decode_scripts(
+                    entry.get(Field::Scripts.wire()).unwrap_or(&Value::Null),
+                )
+            })
+        });
+        let legacy = match self.project_script_overrides.get(project_id) {
+            None => LegacyScripts::Absent,
+            Some(None) => LegacyScripts::Cleared,
+            Some(Some(scripts)) => LegacyScripts::List(scripts),
+        };
+        settings_projects::resolve_scripts(settings_projects::ScriptSources {
+            defaults: &defaults,
+            folded: self.project_settings_folded,
+            override_scripts: override_scripts.as_deref(),
+            legacy,
+            project_scripts,
+        })
     }
 
     /// The secret providers a setting can read from, once the environment reads references.
@@ -1793,5 +1859,64 @@ mod tests {
             }
         }
         assert_eq!(shown, redacted("ada-lovelace@x.io"));
+    }
+
+    #[test]
+    fn project_actions_keep_overrides_folds_legacy_lists_and_sibling_fields() {
+        let project = vec![Script {
+            id: "file".to_owned(),
+            name: "File".to_owned(),
+            command: "echo file".to_owned(),
+            close_on_success: true,
+            ..Script::blank()
+        }];
+        let config = SourceControlConfig::from_settings(&json!({
+            "defaultProjectScripts": [{
+                "id": "def", "name": "Default", "command": "echo def", "icon": "play"
+            }],
+            "projectSettingsFolded": false,
+            "projectSettingsOverrides": {
+                "overridden": {
+                    "projectInstructions": "Ship it.",
+                    "defaultProjectScripts": [{
+                        "id": "over",
+                        "name": "Over",
+                        "command": "echo over",
+                        "icon": "debug",
+                        "closeOnSuccess": true,
+                        "runOnWorktreeCreate": false
+                    }]
+                }
+            },
+            "projectScriptOverrides": {
+                "legacy": [{
+                    "id": "leg", "name": "Legacy", "command": "echo leg", "icon": "play"
+                }],
+                "cleared": null
+            }
+        }));
+        let ids = |id: &str| {
+            config
+                .resolved_project_scripts(id, &project)
+                .into_iter()
+                .map(|script| script.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("overridden"), ["over"]);
+        assert!(config.resolved_project_scripts("overridden", &project)[0].close_on_success);
+        assert_eq!(config.project_instructions("overridden"), "Ship it.");
+        assert_eq!(ids("legacy"), ["leg"]);
+        assert_eq!(ids("cleared"), ["def"]);
+        assert_eq!(ids("file-project"), ["file"]);
+        let folded = SourceControlConfig::from_settings(&json!({
+            "defaultProjectScripts": [{
+                "id": "def", "name": "Default", "command": "echo def", "icon": "play"
+            }],
+            "projectSettingsFolded": true
+        }));
+        assert_eq!(
+            folded.resolved_project_scripts("file-project", &project)[0].id,
+            "def"
+        );
     }
 }

@@ -5,12 +5,14 @@ use crate::permissions::PermissionState;
 use crate::projects::{EnvironmentProjects, MachineKind, ProjectEntry, ThreadTitles};
 use crate::providers::Catalog;
 use crate::settings_access::AccessMutationResult;
+use crate::settings_projects::Script;
 use crate::slow_requests::SlowRequest;
 use crate::strip::Branch;
 use crate::terminal;
 use crate::thread::Entry;
 use crate::thread_card::PrLine;
 use crate::wire::generated::{ThreadsEntryLastErrorClass, ThreadsEntryStatus};
+use std::collections::HashMap;
 use std::fmt;
 
 /// What the window shows about the managed server and its socket.
@@ -143,6 +145,8 @@ pub enum Section {
 pub struct ShellView {
     pub projects: usize,
     pub threads: usize,
+    /// The native notification selector's activity for every listed thread.
+    pub notification_activities: Vec<crate::thread_notifications::ThreadNotificationActivity>,
     /// The quiet title index, shared across shell views until a thread is added, renamed or removed.
     pub thread_titles: ThreadTitles,
     /// Unarchived projects in picker order, scratch included.
@@ -152,6 +156,8 @@ pub struct ShellView {
     /// Active threads with the fields the archived-thread visibility filter reads.
     pub archive_threads: std::sync::Arc<[crate::settings_archive::Thread]>,
     pub rows: Vec<ThreadRow>,
+    /// Each project's own `scripts`, keyed by project id. Settings overrides are applied later.
+    pub project_scripts: HashMap<String, Vec<Script>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

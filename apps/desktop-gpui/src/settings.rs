@@ -53,6 +53,16 @@ choice! {
     }
 }
 
+impl NotificationMode {
+    pub fn has_desktop_notifications(self) -> bool {
+        matches!(self, Self::Notifications | Self::NotificationsAndSound)
+    }
+
+    pub fn has_notification_sound(self) -> bool {
+        matches!(self, Self::Sound | Self::NotificationsAndSound)
+    }
+}
+
 /// The optional links `SidebarNavigationSettings` offers. A link only applies to a client that
 /// has the matching destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
