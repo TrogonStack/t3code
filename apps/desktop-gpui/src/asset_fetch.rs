@@ -2,6 +2,7 @@
 //! bytes come back through `Status::Call`, as the web's `<img src>` fetches a favicon.
 
 use crate::favicon::MAX_IMAGE_BYTES;
+use crate::html_source::Source;
 use crate::status::{CallEvent, Status, StatusSender, publish};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -9,6 +10,7 @@ use serde_json::json;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_SOURCE_BYTES: usize = 16 * 1024;
 
 /// Fetches assets of one environment.
 pub struct Fetcher {
@@ -42,6 +44,86 @@ impl Fetcher {
             publish(&status, Status::Call { token, event });
         });
     }
+
+    pub fn html_source(&self, relative_url: &str) -> impl Future<Output = Option<Source>> + use<> {
+        let client = self.client.clone();
+        let url = resolve_html_source(&self.base, relative_url);
+        async move {
+            tokio::time::timeout(TIMEOUT, read_html_source(&client, url?))
+                .await
+                .ok()
+                .flatten()
+        }
+    }
+}
+
+fn resolve_html_source(base: &str, relative_url: &str) -> Option<reqwest::Url> {
+    // Only the signed route may be fetched. URL resolution can normalize path traversal.
+    if relative_url.len() > 4096 {
+        return None;
+    }
+    let (ticket, name) = relative_url.strip_prefix("/api/assets/")?.split_once('/')?;
+    let url = resolve(base, relative_url).ok()?;
+    (!ticket.is_empty()
+        && ticket
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+        && !name.is_empty()
+        && !name.contains(['/', '\\'])
+        && url.path() == relative_url
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some(url)
+}
+
+async fn read_html_source(client: &reqwest::Client, url: reqwest::Url) -> Option<Source> {
+    use reqwest::header::{CONTENT_RANGE, CONTENT_TYPE, RANGE};
+    let mut response = client
+        .get(url)
+        .header(RANGE, format!("bytes=0-{MAX_SOURCE_BYTES}"))
+        .send()
+        .await
+        .ok()?;
+    match response.status() {
+        reqwest::StatusCode::OK => {}
+        reqwest::StatusCode::PARTIAL_CONTENT
+            if response
+                .headers()
+                .get(CONTENT_RANGE)?
+                .as_bytes()
+                .starts_with(b"bytes 0-") => {}
+        _ => return None,
+    }
+    let mime = response.headers().get(CONTENT_TYPE)?.to_str().ok()?;
+    if !mime
+        .split(';')
+        .next()?
+        .trim()
+        .eq_ignore_ascii_case("text/html")
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        let remaining = MAX_SOURCE_BYTES - bytes.len();
+        bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if chunk.len() > remaining {
+            return Some(source(&bytes, true));
+        }
+    }
+    Some(source(&bytes, false))
+}
+
+fn source(bytes: &[u8], truncated: bool) -> Source {
+    let text = String::from_utf8_lossy(bytes)
+        .chars()
+        .filter(|character| {
+            matches!(character, '\n' | '\t')
+                || (!character.is_control()
+                    && !matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        })
+        .collect();
+    Source { text, truncated }
 }
 
 /// `resolveAssetUrl`: the relative URL against the HTTP base.
@@ -95,5 +177,75 @@ mod tests {
         assert_eq!(url.as_str(), "http://127.0.0.1:3773/api/assets/x?token=1");
         assert!(resolve("not a url", "/x").is_err());
         assert!(resolve("http://127.0.0.1:3773/", "//other.invalid/api/assets/x").is_err());
+    }
+
+    #[test]
+    fn html_source_only_resolves_a_relative_signed_asset() {
+        let base = "https://linked.example.invalid/";
+        assert!(resolve_html_source(base, "/api/assets/signed.id/page.html").is_some());
+        for invalid in [
+            "//other.invalid/api/assets/signed/page.html",
+            "https://linked.example.invalid/api/assets/signed/page.html",
+            "/api/assets/../session",
+            "/api/assets/signed/%2e%2e",
+            "/api/assets/signed/page.html?extra=1",
+            "/api/assets/signed/sub/page.html",
+            "/api/assets//page.html",
+        ] {
+            assert!(resolve_html_source(base, invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[tokio::test]
+    async fn html_source_bounds_the_response_and_requires_html() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (status, content_type, extra, success) in [
+            ("200 OK", "text/html; charset=utf-8", "", true),
+            (
+                "206 Partial Content",
+                "text/html",
+                "Content-Range: bytes 0-16384/22000\r\n",
+                true,
+            ),
+            ("200 OK", "application/pdf", "", false),
+            ("302 Found", "text/html", "Location: /unexpected\r\n", false),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let fetcher = Fetcher::new(&format!("http://{}", listener.local_addr().unwrap()));
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+                assert!(request.starts_with("get /api/assets/test/page.html http/1.1\r\n"));
+                assert!(request.contains(&format!("\r\nrange: bytes=0-{MAX_SOURCE_BYTES}\r\n")));
+                assert!(!request.contains("\r\nauthorization:"));
+                assert!(!request.contains("\r\ncookie:"));
+                let mut body = b"<script>noop()</script><img src='unloaded'>".to_vec();
+                body.resize(MAX_SOURCE_BYTES + 1, b'a');
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                let _ = socket.write_all(&body).await;
+            });
+            let source = fetcher.html_source("/api/assets/test/page.html").await;
+            server.await.unwrap();
+            if success {
+                let source = source.unwrap();
+                assert!(source.truncated);
+                assert_eq!(source.text.len(), MAX_SOURCE_BYTES);
+                assert!(
+                    source
+                        .text
+                        .starts_with("<script>noop()</script><img src='unloaded'>")
+                );
+            } else {
+                assert!(source.is_none());
+            }
+        }
     }
 }

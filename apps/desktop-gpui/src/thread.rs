@@ -1,17 +1,18 @@
 //! The transcript read model built from `orchestration.subscribeThread`, mirroring
 //! `packages/client-runtime/src/state/orchestrationV2Projection.ts` for what this client shows:
-//! messages and a one-line summary of tool work. The success type is opaque in the wire schema,
+//! messages, summaries of tool work, and HTML render attachments. The success type is opaque,
 //! so items are read straight from the JSON and anything unreadable is skipped.
 
 use serde_json::Value;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     User,
     Assistant,
     /// A command, file change or search, shown as one muted line.
     Work,
+    HtmlRender(Arc<str>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,7 +43,18 @@ fn first_line(text: &str) -> &str {
 /// The row an item shows as; `None` for the item types this client does not draw.
 fn entry_of(item: &Value) -> Option<Entry> {
     let text = |key: &str| item.get(key).and_then(Value::as_str);
-    let (kind, text) = match item.get("type")?.as_str()? {
+    let id = text("id")?.to_owned();
+    let kind = item.get("type")?.as_str()?;
+    if kind == "dynamic_tool" && text("status") == Some("completed") {
+        let (attachment, title) =
+            crate::html_source::reference(text("toolName")?, &item["output"])?;
+        return Some(Entry {
+            id,
+            kind: Kind::HtmlRender(attachment.into()),
+            text: title.into(),
+        });
+    }
+    let (kind, text) = match kind {
         "user_message" => (Kind::User, text("text")?.to_owned()),
         "assistant_message" => (Kind::Assistant, text("text")?.to_owned()),
         "command_execution" => (Kind::Work, format!("$ {}", first_line(text("input")?))),
@@ -52,7 +64,7 @@ fn entry_of(item: &Value) -> Option<Entry> {
         _ => return None,
     };
     Some(Entry {
-        id: item.get("id")?.as_str()?.to_owned(),
+        id,
         kind,
         text: text.into(),
     })
@@ -115,10 +127,24 @@ impl ThreadState {
                 if event.get("type").and_then(Value::as_str) != Some("turn-item.updated") {
                     return false;
                 }
-                event
-                    .get("payload")
-                    .and_then(|payload| row_of(payload, true))
-                    .is_some_and(|row| self.upsert(row))
+                let payload = &event["payload"];
+                if let Some(row) = row_of(payload, true) {
+                    return self.upsert(row);
+                }
+                let Some(id) = payload
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|_| payload["type"].as_str() == Some("dynamic_tool"))
+                else {
+                    return false;
+                };
+                if let Some(index) = self.rows.iter().rposition(|row| {
+                    row.local && row.entry.id == id && matches!(row.entry.kind, Kind::HtmlRender(_))
+                }) {
+                    self.rows.remove(index);
+                    return true;
+                }
+                false
             }
             Some("unknown-event") => {
                 if let Some(sequence) = item.get("sequence").and_then(Value::as_i64) {
@@ -217,9 +243,85 @@ mod tests {
     fn snapshot_seeds_messages_and_skips_items_it_does_not_draw() {
         let state = seeded();
         assert!(state.is_seeded());
-        let kinds: Vec<_> = state.entries().iter().map(|e| e.kind).collect();
+        let kinds: Vec<_> = state.entries().into_iter().map(|e| e.kind).collect();
         assert_eq!(kinds, vec![Kind::User, Kind::Assistant]);
         assert_eq!(texts(&state), vec!["hi", "hello"]);
+    }
+
+    #[test]
+    fn html_source_is_projected_from_inherited_snapshot_and_live_completion() {
+        let page = |attachment: &str| {
+            json!({
+                "htmlRender": { "attachmentId": attachment, "title": " Report ", "height": 360 },
+            })
+        };
+        let tool = |id: &str, ordinal: u64, name: &str, status: &str, output: Value| {
+            json!({
+                "id": id, "ordinal": ordinal, "type": "dynamic_tool", "toolName": name,
+                "status": status, "output": output,
+            })
+        };
+        let mut state = ThreadState::default();
+        assert!(state.apply(&snapshot(
+            10,
+            vec![
+                (
+                    "inherited",
+                    tool(
+                        "source",
+                        20,
+                        "t3-code.html_render",
+                        "completed",
+                        page("fork-html")
+                    )
+                ),
+                (
+                    "local",
+                    tool("live", 1, "html_render", "in_progress", page("live-html"))
+                ),
+            ]
+        )));
+        assert_eq!(
+            state.entries()[0].kind,
+            Kind::HtmlRender("fork-html".into())
+        );
+        let blocks = json!([{ "type": "text", "text": page("live-html").to_string() }]);
+        assert!(state.apply(&updated(
+            11,
+            tool("live", 1, "mcp__t3-code__html_render", "completed", blocks)
+        )));
+        let entries = state.entries();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].id, "live");
+        assert_eq!(entries[1].text.as_ref(), "Report");
+        assert_eq!(entries[1].kind, Kind::HtmlRender("live-html".into()));
+
+        let failed = json!({ "structuredContent": page("live-html"), "isError": true });
+        assert!(state.apply(&updated(
+            12,
+            tool("live", 1, "html_render", "completed", failed)
+        )));
+        assert_eq!(state.entries().len(), 1);
+        assert!(!state.apply(&updated(
+            13,
+            tool(
+                "other",
+                2,
+                "mcp__other__html_render",
+                "completed",
+                page("other-html")
+            )
+        )));
+        assert!(!state.apply(&updated(
+            14,
+            tool(
+                "other",
+                2,
+                "html_render",
+                "completed",
+                json!("a".repeat(16_385))
+            )
+        )));
     }
 
     #[test]

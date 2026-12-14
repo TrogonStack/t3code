@@ -27,6 +27,7 @@ mod git_actions;
 #[cfg(all(test, feature = "headless-screenshots"))]
 mod headless_screenshots;
 mod history;
+mod html_source;
 mod keybinding_rules;
 mod keybindings;
 mod mac_keys;

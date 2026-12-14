@@ -83,6 +83,7 @@ mod add_to_machine;
 pub(crate) mod blurred_text;
 mod composer_menu;
 mod floating_preview;
+mod html_source;
 mod keymap;
 mod model_popover;
 mod project_icon;
@@ -342,6 +343,7 @@ pub struct MainView {
     selected_thread: Option<String>,
     transcript: Option<Transcript>,
     transcript_list: ListState,
+    html_source: Option<html_source::Preview>,
     /// A linked environment's thread, open in this window without changing the attached
     /// environment's selection or route.
     linked_thread: Option<LinkedThread>,
@@ -766,6 +768,7 @@ impl MainView {
             model_keys: None,
             selected_thread: None,
             transcript: None,
+            html_source: None,
             // Overdraw keeps a screenful of rows measured beyond each edge.
             transcript_list: ListState::new(0, ListAlignment::Top, px(600.)),
             linked_thread: None,
@@ -1759,6 +1762,7 @@ impl MainView {
         self.settings
             .update(cx, |settings, cx| settings.close(window, cx));
         self.pull_requests_open = false;
+        self.clear_html_source();
         self.linked_thread = Some(LinkedThread {
             environment: environment.to_owned(),
             thread_id: thread_id.to_owned(),
@@ -1784,10 +1788,11 @@ impl MainView {
 
     /// Closes the linked view and stops its subscription on the owning environment.
     fn close_linked_thread(&mut self) {
-        if let Some(linked) = self.linked_thread.take()
-            && let Some(sender) = crate::environments::sender(&linked.environment)
-        {
-            let _ = sender.try_send(Action::SelectThread(None));
+        if let Some(linked) = self.linked_thread.take() {
+            self.html_source = None;
+            if let Some(sender) = crate::environments::sender(&linked.environment) {
+                let _ = sender.try_send(Action::SelectThread(None));
+            }
         }
     }
 
@@ -1859,6 +1864,9 @@ impl MainView {
             if state.denied_scope(ScopeRequirement::OrchestrationRead) {
                 self.update_previews(&environment_id, crate::preview::Update::BrowserReset, cx);
                 self.update_previews(&environment_id, crate::preview::Update::DeviceReset, cx);
+            }
+            if !state.grants(ScopeRequirement::OrchestrationRead) {
+                self.clear_html_source_on(&environment_id);
             }
             if !state.grants(ScopeRequirement::OrchestrationRead)
                 && self
@@ -2279,9 +2287,10 @@ impl MainView {
             return;
         }
         if matches!(status, Status::Connecting | Status::Failed(_)) {
-            if let Some(environment_id) = &self.primary_environment_id {
-                crate::server_maintenance::set_connected(environment_id, false);
-                self.session_permissions.remove(environment_id);
+            if let Some(environment_id) = self.primary_environment_id.clone() {
+                crate::server_maintenance::set_connected(&environment_id, false);
+                self.session_permissions.remove(&environment_id);
+                self.clear_html_source_on(&environment_id);
             }
             self.settings.update(cx, |settings, cx| {
                 settings.set_environment_connected("primary", false, cx);
@@ -2352,6 +2361,10 @@ impl MainView {
             && !matches!(self.status, Status::Connected { shell: Some(_), .. });
         if let Status::Connected { environment_id, .. } = &status {
             if self.primary_environment_id.as_deref() != Some(environment_id.as_str()) {
+                if let Some(previous) = self.primary_environment_id.clone() {
+                    self.clear_html_source_on(&previous);
+                    self.transcript = None;
+                }
                 self.pending_project_actions.clear();
                 self.draft_group = None;
                 self.collapsed_groups.clear();
@@ -2367,6 +2380,7 @@ impl MainView {
             self.pending_project_actions.clear();
         }
         self.status = status;
+        self.reconcile_html_source();
         self.refresh_welcome_access(cx);
         if project_source_connection_changed {
             self.refresh_project_sources(cx);
@@ -3076,6 +3090,7 @@ impl MainView {
             .map_or_else(|_| Vec::new(), |entries| minimap::items(entries));
         self.minimap_hover = None;
         self.transcript = Some(Transcript { id, result });
+        self.reconcile_html_source();
     }
 
     /// A linked connection's transcript lands only when its environment and thread are the
@@ -3097,12 +3112,14 @@ impl MainView {
             return;
         };
         reconcile_transcript(&mut self.linked_transcript_list, previous.as_ref(), current);
+        self.reconcile_html_source();
     }
 
     /// Points the connection's thread subscription at the selection.
     fn sync_thread(&mut self) {
         if self.transcript.as_ref().map(|t| &t.id) != self.selected_thread.as_ref() {
             self.transcript = None;
+            self.html_source = None;
         }
         let action = Action::SelectThread(self.selected_thread.clone());
         if self.actions.try_send(action).is_err() {
@@ -5884,7 +5901,7 @@ impl MainView {
 
     /// One row in the web's chat content column: the user's words in a bubble on the right, the
     /// assistant's plain, tool work as a muted line.
-    fn transcript_item(&self, ix: usize, cx: &App) -> AnyElement {
+    fn transcript_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(entries) = self
             .transcript
             .as_ref()
@@ -5898,7 +5915,7 @@ impl MainView {
         self.transcript_entry_row(entry, ix + 1 == entries.len(), true, cx)
     }
 
-    fn linked_transcript_item(&self, ix: usize, cx: &App) -> AnyElement {
+    fn linked_transcript_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(entries) = self
             .linked_thread
             .as_ref()
@@ -5918,11 +5935,11 @@ impl MainView {
         entry: &Entry,
         last: bool,
         composer_reserve: bool,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let text: gpui::SharedString = entry.text.to_string().into();
-        let body = match entry.kind {
+        let body = match &entry.kind {
             Kind::User => h_flex().justify_end().child(
                 div()
                     .max_w(px(560.))
@@ -5952,6 +5969,9 @@ impl MainView {
                     .text_color(theme.muted_foreground)
                     .child(text),
             ),
+            Kind::HtmlRender(attachment) => {
+                h_flex().child(self.html_source_row(entry, attachment, cx))
+            }
         };
         h_flex()
             .w_full()
@@ -9283,7 +9303,7 @@ mod tests {
         draw(cx);
     }
 
-    fn view<'a>(
+    pub(super) fn view<'a>(
         cx: &'a mut gpui::TestAppContext,
         status: Status,
     ) -> (
@@ -9300,7 +9320,7 @@ mod tests {
         (view, calls, cx)
     }
 
-    fn connected(shell: ShellView) -> Status {
+    pub(super) fn connected(shell: ShellView) -> Status {
         Status::Connected {
             label: "Primary".to_owned(),
             machine: MachineKind::Desktop,

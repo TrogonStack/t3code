@@ -1,0 +1,379 @@
+use super::*;
+use crate::html_source::{Reply, Source};
+use gpui_component::Disableable as _;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Target {
+    environment: String,
+    thread: String,
+    item: String,
+    attachment: Arc<str>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn html_source_stays_on_its_owning_environment_and_cancels_on_replacement(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, primary_calls, cx) =
+            super::super::tests::view(cx, super::super::tests::connected(ShellView::default()));
+        let (sender, linked_calls) = async_channel::unbounded();
+        let linked = "linked-html-source";
+        crate::environments::set_sender_for_test(linked, Some(sender));
+        let entry = Entry {
+            id: "same-item".to_owned(),
+            kind: Kind::HtmlRender("same-attachment-html".into()),
+            text: "Report".into(),
+        };
+        let primary_target = Target {
+            environment: "primary-real".to_owned(),
+            thread: "same-thread".to_owned(),
+            item: entry.id.clone(),
+            attachment: "same-attachment-html".into(),
+        };
+        let linked_target = Target {
+            environment: linked.to_owned(),
+            ..primary_target.clone()
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.selected_thread = Some(primary_target.thread.clone());
+                this.set_transcript(primary_target.thread.clone(), Ok(vec![entry.clone()]));
+                this.toggle_html_source(primary_target.clone(), cx);
+                assert!(this.html_source.is_none());
+                this.session_permissions.insert(
+                    primary_target.environment.clone(),
+                    PermissionState::granted(ScopeRequirement::OrchestrationRead),
+                );
+                this.toggle_html_source(primary_target.clone(), cx);
+            })
+        });
+        let take_source = |calls: &async_channel::Receiver<Action>| {
+            std::iter::from_fn(|| calls.try_recv().ok())
+                .find_map(|action| match action {
+                    Action::FetchHtmlSource {
+                        environment_id,
+                        thread_id,
+                        attachment_id,
+                        reply,
+                    } => Some((environment_id, thread_id, attachment_id, reply)),
+                    _ => None,
+                })
+                .expect("asset request")
+        };
+        let (environment, thread, attachment, primary_reply) = take_source(&primary_calls);
+        assert_eq!(
+            (environment, thread, attachment),
+            (
+                primary_target.environment.clone(),
+                primary_target.thread.clone(),
+                primary_target.attachment.clone()
+            )
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.session_permissions.insert(
+                    linked_target.environment.clone(),
+                    PermissionState::granted(ScopeRequirement::OrchestrationRead),
+                );
+                assert!(this.open_linked_thread(linked, &linked_target.thread, window, cx));
+                this.set_linked_transcript(linked, &linked_target.thread, Ok(vec![entry.clone()]));
+                this.toggle_html_source(primary_target.clone(), cx);
+                this.toggle_html_source(linked_target.clone(), cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(primary_reply.is_closed());
+        assert!(
+            std::iter::from_fn(|| primary_calls.try_recv().ok())
+                .all(|action| !matches!(action, Action::FetchHtmlSource { .. }))
+        );
+        let (environment, thread, attachment, linked_reply) = take_source(&linked_calls);
+        assert_eq!(
+            (environment, thread, attachment),
+            (
+                linked_target.environment.clone(),
+                linked_target.thread.clone(),
+                linked_target.attachment.clone()
+            )
+        );
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.set_linked_transcript(
+                    linked,
+                    &linked_target.thread,
+                    Ok(vec![Entry {
+                        kind: Kind::HtmlRender("replacement-html".into()),
+                        ..entry
+                    }]),
+                );
+            })
+        });
+        cx.run_until_parked();
+        assert!(linked_reply.is_closed());
+        assert!(cx.update(|_, cx| view.read(cx).html_source.is_none()));
+
+        let replacement = Target {
+            attachment: "replacement-html".into(),
+            ..linked_target
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.toggle_html_source(replacement.clone(), cx)
+            });
+        });
+        let (_, _, attachment, reply) = take_source(&linked_calls);
+        assert_eq!(attachment, replacement.attachment);
+        reply.finish(Some(Source {
+            text: "<p>Raw source</p>".to_owned(),
+            truncated: false,
+        }));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let preview = view.read(cx).html_source.as_ref().expect("loaded preview");
+            assert!(
+                matches!(&preview.view, View::Ready(source) if source.text == "<p>Raw source</p>")
+            );
+        });
+        crate::environments::set_sender_for_test(linked, None);
+    }
+}
+
+enum View {
+    Loading { _task: gpui::Task<()> },
+    Ready(Source),
+    Failed,
+}
+
+pub(super) struct Preview {
+    target: Target,
+    view: View,
+}
+
+impl MainView {
+    fn html_source_thread(&self) -> Option<(&str, &str, &[Entry], &ListState)> {
+        if let Some(linked) = &self.linked_thread {
+            return Some((
+                &linked.environment,
+                &linked.thread_id,
+                linked.transcript.as_ref()?.as_ref().ok()?,
+                &self.linked_transcript_list,
+            ));
+        }
+        let Status::Connected { environment_id, .. } = &self.status else {
+            return None;
+        };
+        let transcript = self.transcript.as_ref()?;
+        (self.selected_thread.as_ref() == Some(&transcript.id)).then_some((
+            environment_id,
+            &transcript.id,
+            transcript.result.as_ref().ok()?,
+            &self.transcript_list,
+        ))
+    }
+
+    fn html_source_row_index(&self, target: &Target) -> Option<(&ListState, usize)> {
+        let (environment, thread, entries, list) = self.html_source_thread()?;
+        if environment != target.environment || thread != target.thread {
+            return None;
+        }
+        let index = entries.iter().position(|entry| {
+            entry.id == target.item
+                && matches!(&entry.kind, Kind::HtmlRender(attachment) if attachment == &target.attachment)
+        })?;
+        Some((list, index))
+    }
+
+    pub(super) fn reconcile_html_source(&mut self) {
+        if self
+            .html_source
+            .as_ref()
+            .is_some_and(|preview| self.html_source_row_index(&preview.target).is_none())
+        {
+            self.html_source = None;
+        }
+    }
+
+    pub(super) fn clear_html_source(&mut self) {
+        if let Some(previous) = self.html_source.take()
+            && let Some((list, index)) = self.html_source_row_index(&previous.target)
+        {
+            list.remeasure_items(index..index + 1);
+        }
+    }
+
+    pub(super) fn clear_html_source_on(&mut self, environment: &str) {
+        if self
+            .html_source
+            .as_ref()
+            .is_some_and(|preview| preview.target.environment == environment)
+        {
+            self.clear_html_source();
+        }
+    }
+
+    fn can_view_html_source(&self, environment: &str) -> bool {
+        self.session_permissions
+            .get(environment)
+            .is_some_and(|permission| permission.grants(ScopeRequirement::OrchestrationRead))
+    }
+
+    fn toggle_html_source(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.html_source.as_ref().is_some_and(|preview| {
+            preview.target == target && !matches!(preview.view, View::Failed)
+        }) {
+            self.clear_html_source();
+            return cx.notify();
+        }
+        if !self.can_view_html_source(&target.environment)
+            || self.html_source_row_index(&target).is_none()
+        {
+            return;
+        }
+        self.clear_html_source();
+        let sender = if self.linked_thread.is_some() {
+            crate::environments::sender(&target.environment)
+        } else {
+            Some(self.actions.clone())
+        };
+        let (reply, receiver) = Reply::channel();
+        let sent = sender.is_some_and(|sender| {
+            sender
+                .try_send(Action::FetchHtmlSource {
+                    environment_id: target.environment.clone(),
+                    thread_id: target.thread.clone(),
+                    attachment_id: target.attachment.clone(),
+                    reply,
+                })
+                .is_ok()
+        });
+        let view = if sent {
+            let target = target.clone();
+            View::Loading {
+                _task: cx.spawn(async move |view, cx| {
+                    let source = receiver.recv().await.ok().flatten();
+                    view.update(cx, |this, cx| this.finish_html_source(&target, source, cx))
+                        .ok();
+                }),
+            }
+        } else {
+            View::Failed
+        };
+        self.html_source = Some(Preview { target, view });
+        self.remeasure_html_source(cx);
+    }
+
+    fn finish_html_source(
+        &mut self,
+        target: &Target,
+        source: Option<Source>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(preview) = self
+            .html_source
+            .as_mut()
+            .filter(|preview| &preview.target == target)
+        {
+            preview.view = source.map_or(View::Failed, View::Ready);
+            self.remeasure_html_source(cx);
+        }
+    }
+
+    fn remeasure_html_source(&self, cx: &mut Context<Self>) {
+        if let Some(preview) = &self.html_source
+            && let Some((list, index)) = self.html_source_row_index(&preview.target)
+        {
+            list.remeasure_items(index..index + 1);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn html_source_row(
+        &self,
+        entry: &Entry,
+        attachment: &Arc<str>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let title = entry.text.to_string();
+        let target = self
+            .html_source_thread()
+            .map(|(environment, thread, _, _)| Target {
+                environment: environment.to_owned(),
+                thread: thread.to_owned(),
+                item: entry.id.clone(),
+                attachment: attachment.clone(),
+            });
+        let shown = target.as_ref().and_then(|target| {
+            self.html_source
+                .as_ref()
+                .filter(|preview| &preview.target == target)
+                .map(|preview| &preview.view)
+        });
+        let (label, detail) = match shown {
+            Some(View::Loading { .. }) => ("Cancel", Some("Loading HTML source…")),
+            Some(View::Ready(source)) => (
+                "Hide source",
+                source
+                    .truncated
+                    .then_some("Showing the first 16 KiB of the HTML source."),
+            ),
+            Some(View::Failed) => (
+                "Retry",
+                Some("Could not load HTML source from this environment."),
+            ),
+            None => ("View HTML source", None),
+        };
+        let theme = cx.theme();
+        let (border, muted, mono) = (
+            theme.border,
+            theme.muted_foreground,
+            theme.mono_font_family.clone(),
+        );
+        let item_id = gpui::ElementId::from(SharedString::from(entry.id.clone()));
+        let toggle = target.map(|target| {
+            Button::new((item_id.clone(), "html-source-toggle"))
+                .small()
+                .ghost()
+                .label(label)
+                .disabled(!self.can_view_html_source(&target.environment))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.toggle_html_source(target.clone(), cx)),
+                )
+        });
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_1()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .px_3()
+            .py_2()
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .gap_2()
+                    .child(div().min_w_0().truncate().text_sm().child(title))
+                    .children(toggle),
+            )
+            .children(detail.map(|detail| div().text_xs().text_color(muted).child(detail)))
+            .when_some(shown, |row, view| match view {
+                View::Ready(source) => row.child(
+                    div()
+                        .id((item_id, "html-source-text"))
+                        .w_full()
+                        .max_h(px(240.))
+                        .overflow_y_scroll()
+                        .text_xs()
+                        .font_family(mono)
+                        .child(source.text.clone()),
+                ),
+                _ => row,
+            })
+    }
+}
