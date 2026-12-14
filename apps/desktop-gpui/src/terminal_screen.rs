@@ -284,7 +284,7 @@ impl Screen {
     }
 
     #[cfg(test)]
-    fn text(&self) -> Vec<String> {
+    pub(crate) fn text(&self) -> Vec<String> {
         let palette = Palette::dark(rgb(0xffffff), rgb(0));
         let (rows, _) = self.rows(&palette);
         rows.into_iter()

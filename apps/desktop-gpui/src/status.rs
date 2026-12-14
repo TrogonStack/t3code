@@ -99,6 +99,14 @@ pub enum Status {
         terminal_id: String,
         event: terminal::Event,
     },
+    /// One element of a linked environment's terminal attach stream. The environment is part of
+    /// the identity because two environments can list threads and terminals with the same ids.
+    EnvironmentTerminal {
+        environment: String,
+        thread_id: String,
+        terminal_id: String,
+        event: terminal::Event,
+    },
     Preview {
         environment: String,
         update: Box<crate::preview::Update>,
@@ -369,6 +377,12 @@ impl fmt::Display for Status {
                 terminal_id,
                 ..
             } => write!(f, "Terminal {terminal_id} of {thread_id}"),
+            Self::EnvironmentTerminal {
+                environment,
+                thread_id,
+                terminal_id,
+                ..
+            } => write!(f, "Terminal {terminal_id} of {thread_id} on {environment}"),
             Self::Preview { .. } => f.write_str("Preview"),
             Self::Diff { cwd, .. } => write!(f, "Diff of {cwd}"),
             Self::Call { token, .. } => write!(f, "Call {token}"),
