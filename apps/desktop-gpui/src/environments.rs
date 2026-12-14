@@ -135,6 +135,7 @@ pub fn attach(credential: StoredCredential) {
 pub fn detach(environment_id: &str) {
     environment_prefs::forget(environment_id);
     environment_state::remove(environment_id);
+    crate::server_maintenance::remove(environment_id);
     if let Ok(mut ids) = followed().lock() {
         ids.remove(environment_id);
     }
@@ -494,17 +495,36 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 generation, state, ..
             } = &update
             {
+                let accepted = environment_state::get(&id)
+                    .is_none_or(|current| *generation >= current.permission_generation);
                 environment_state::update(&id, |current| {
                     if *generation >= current.permission_generation {
                         current.permission_generation = *generation;
                         current.permission = state.clone();
                     }
                 });
+                if accepted {
+                    crate::server_maintenance::set_maintain(
+                        &id,
+                        state.grants(crate::permissions::ScopeRequirement::EnvironmentMaintain),
+                    );
+                }
                 publish(&status, update);
                 continue;
             }
             let (projects, thread_titles, connected) = match update {
                 Status::Providers(catalog) => {
+                    let label = catalog
+                        .environment_label()
+                        .map(str::to_owned)
+                        .or_else(|| environment_state::get(&id).map(|state| state.label))
+                        .unwrap_or_else(|| id.clone());
+                    crate::server_maintenance::upsert_descriptor(
+                        &id,
+                        &label,
+                        true,
+                        catalog.server_maintenance().clone(),
+                    );
                     environment_state::update(&id, |state| {
                         state.offers_peer_links = catalog.offers_peer_links();
                         if let Some(label) = catalog.environment_label() {
@@ -575,6 +595,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 Status::Connected {
                     shell: Some(shell), ..
                 } => {
+                    crate::server_maintenance::set_connected(&id, true);
                     if shell.archive_threads != archive_live {
                         archive_live = shell.archive_threads.clone();
                         publish_archive_visibility(&status, &id, &archive_hidden, &archive_live);
@@ -583,6 +604,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 }
                 Status::Connected { .. } => continue,
                 Status::Failed(message) => {
+                    crate::server_maintenance::set_connected(&id, false);
                     if !archive_live.is_empty() {
                         archive_live = Arc::default();
                         publish_archive_visibility(&status, &id, &archive_hidden, &archive_live);
@@ -604,6 +626,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     (Vec::new(), Default::default(), false)
                 }
                 Status::NotConnected | Status::Starting | Status::Connecting => {
+                    crate::server_maintenance::set_connected(&id, false);
                     if !archive_live.is_empty() {
                         archive_live = Arc::default();
                         publish_archive_visibility(&status, &id, &archive_hidden, &archive_live);
@@ -678,6 +701,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     state.attempt = 0;
                     state.retry_at_ms = None;
                 });
+                crate::server_maintenance::set_connected(&id, false);
                 // Off: drop the badges until it is switched on again.
                 publish(
                     &status,

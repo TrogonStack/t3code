@@ -1777,6 +1777,10 @@ impl MainView {
                 self.close_linked_thread();
                 cx.notify();
             }
+            crate::server_maintenance::set_maintain(
+                &environment_id,
+                state.grants(crate::permissions::ScopeRequirement::EnvironmentMaintain),
+            );
             let scope_id =
                 if self.primary_environment_id.as_deref() == Some(environment_id.as_str()) {
                     "primary".to_owned()
@@ -1870,6 +1874,19 @@ impl MainView {
             return;
         }
         if let Status::Providers(catalog) = status {
+            if let Status::Connected {
+                environment_id,
+                label,
+                ..
+            } = &self.status
+            {
+                crate::server_maintenance::upsert_descriptor(
+                    environment_id,
+                    catalog.environment_label().unwrap_or(label),
+                    true,
+                    catalog.server_maintenance().clone(),
+                );
+            }
             self.usage
                 .update(cx, |usage, cx| usage.set_providers(&catalog, cx));
             self.settings.update(cx, |settings, cx| {
@@ -1968,6 +1985,10 @@ impl MainView {
             return;
         }
         if let Status::Call { token, event } = status {
+            if crate::server_maintenance::owns(token) {
+                crate::server_maintenance::on_call(token, event);
+                return;
+            }
             if crate::settings_tools::owns(token) {
                 self.settings
                     .update(cx, |settings, cx| settings.on_tools_call(token, event, cx));
@@ -2138,6 +2159,7 @@ impl MainView {
         }
         if matches!(status, Status::Connecting | Status::Failed(_)) {
             if let Some(environment_id) = &self.primary_environment_id {
+                crate::server_maintenance::set_connected(environment_id, false);
                 self.session_permissions.remove(environment_id);
             }
             self.settings.update(cx, |settings, cx| {

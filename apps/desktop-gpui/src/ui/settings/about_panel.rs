@@ -1,7 +1,11 @@
 use super::components::{group, outline_button, row, section, tab_stop};
+use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
+use super::devices_panel::widgets::{Variant, xs_button};
 use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::tokens::Tokens;
 use super::*;
+use crate::connection::ActionSender;
+use crate::server_maintenance::{self, NpmRelease, ReleaseLookup, UpdateChannel, UpdatePlan};
 use crate::ui::add_to_machine::Notice;
 use gpui::{Anchor, ClipboardItem, ElementId, img};
 
@@ -57,6 +61,16 @@ pub struct AboutPanel {
     managed_policy: Option<crate::providers::ManagedPolicy>,
     store: Option<&'static str>,
     wide: bool,
+    actions: ActionSender,
+    primary_environment_id: Option<String>,
+    channel: UpdateChannel,
+    review: Option<Review>,
+}
+
+#[derive(Clone, Debug)]
+struct Review {
+    channel: UpdateChannel,
+    error: Option<String>,
 }
 
 impl gpui::EventEmitter<Notice> for AboutPanel {}
@@ -64,11 +78,33 @@ impl gpui::EventEmitter<Notice> for AboutPanel {}
 impl gpui::EventEmitter<AboutEvent> for AboutPanel {}
 
 impl AboutPanel {
-    pub fn new() -> Self {
+    pub fn new(actions: ActionSender, cx: &mut Context<Self>) -> Self {
+        let mut maintenance = server_maintenance::subscribe();
+        if !cfg!(test) {
+            cx.spawn(async move |this, cx| {
+                while maintenance.changed().await.is_ok() {
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         Self {
             managed_policy: None,
             store: None,
             wide: true,
+            actions,
+            primary_environment_id: None,
+            channel: UpdateChannel::Latest,
+            review: None,
+        }
+    }
+
+    pub fn set_primary_environment_id(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.primary_environment_id.as_deref() != Some(id.as_str()) {
+            self.primary_environment_id = Some(id);
+            cx.notify();
         }
     }
 
@@ -179,11 +215,267 @@ impl AboutPanel {
     }
 
     pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        let closed = self.store.take().is_some();
+        let closed = self.store.take().is_some() | self.review.take().is_some();
         if closed {
             cx.notify();
         }
         closed
+    }
+
+    fn sender_for(&self, environment_id: &str) -> Option<ActionSender> {
+        if self.primary_environment_id.as_deref() == Some(environment_id) {
+            Some(self.actions.clone())
+        } else {
+            crate::environments::sender(environment_id)
+        }
+    }
+
+    fn open_review(&mut self, channel: UpdateChannel, cx: &mut Context<Self>) {
+        self.channel = channel;
+        self.review = Some(Review {
+            channel,
+            error: None,
+        });
+        if matches!(
+            server_maintenance::release(channel.spec()),
+            None | Some(ReleaseLookup::Failed(_) | ReleaseLookup::Found(None))
+        ) {
+            let candidate = server_maintenance::snapshot().into_iter().find(|machine| {
+                machine.connected
+                    && machine.descriptor.npm_release_lookup
+                    && self.sender_for(&machine.id).is_some()
+            });
+            match candidate.and_then(|machine| {
+                self.sender_for(&machine.id)
+                    .map(|sender| (machine.id, sender))
+            }) {
+                Some((environment_id, sender)) => {
+                    server_maintenance::lookup_release(&environment_id, channel.spec(), sender);
+                }
+                None => {
+                    if let Some(review) = self.review.as_mut() {
+                        review.error = Some(
+                            "Connect a server that supports registry lookups to check releases."
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn review_plan(&self, release: &NpmRelease) -> UpdatePlan {
+        let primary = self.primary_environment_id.as_deref();
+        let machines: Vec<_> = server_maintenance::snapshot()
+            .into_iter()
+            .filter(|machine| Some(machine.id.as_str()) != primary)
+            .collect();
+        server_maintenance::plan_track_switch(&machines, release, self.channel)
+    }
+
+    fn execute_review(&mut self, release: NpmRelease, cx: &mut Context<Self>) {
+        let plan = self.review_plan(&release);
+        let mut started = 0;
+        for update in plan.updates {
+            let Some(sender) = self.sender_for(&update.environment_id) else {
+                continue;
+            };
+            if server_maintenance::start_update(
+                server_maintenance::UpdateRequest {
+                    environment_id: update.environment_id,
+                    target_version: update.target_version,
+                    channel: update.channel,
+                    target_database_migration: update.target_database_migration,
+                    allow_track_crossing: update.allow_track_crossing,
+                },
+                sender,
+            )
+            .is_ok()
+            {
+                started += 1;
+            }
+        }
+        self.review = None;
+        cx.emit(Notice {
+            title: if started == 1 {
+                "Updating 1 machine".to_owned()
+            } else {
+                format!("Updating {started} machines")
+            },
+            description: Some("Progress stays on each machine's row.".to_owned()),
+            error: false,
+        });
+        cx.notify();
+    }
+
+    fn review_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let review = self.review.clone()?;
+        let channel = review.channel;
+        let mut description: String;
+        let mut extra = Vec::new();
+        let mut confirm_enabled = false;
+        if let Some(error) = review.error {
+            description = error;
+        } else {
+            match server_maintenance::release(channel.spec()) {
+                None | Some(ReleaseLookup::Loading) => {
+                    description = "Checking releases\u{2026}".to_owned();
+                }
+                Some(ReleaseLookup::Failed(message)) => description = message,
+                Some(ReleaseLookup::Found(None)) => {
+                    description = format!(
+                        "Could not find the latest {} release in this environment's npm registry.",
+                        channel.label()
+                    );
+                }
+                Some(ReleaseLookup::Found(Some(release))) => {
+                    let plan = self.review_plan(&release);
+                    description = format!("Release {}.", release.version);
+                    confirm_enabled = !plan.updates.is_empty();
+                    if plan.rows.is_empty() {
+                        description =
+                            format!("Every connected machine is already on {}.", channel.label());
+                    }
+                    let theme = Tokens::of(cx);
+                    let mut rows = v_flex().gap_1();
+                    for row in plan.rows {
+                        rows = rows.child(
+                            h_flex()
+                                .justify_between()
+                                .gap_4()
+                                .child(div().text_sm().child(row.label))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(if row.skipped {
+                                            theme.muted_foreground
+                                        } else {
+                                            theme.foreground
+                                        })
+                                        .child(row.note),
+                                ),
+                        );
+                    }
+                    extra.push(
+                        div()
+                            .id("about-review-rows")
+                            .max_h(px(240.))
+                            .overflow_y_scroll()
+                            .child(rows)
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        let view = cx.entity();
+        let (accept, dismiss) = (view.clone(), view.clone());
+        let release = match server_maintenance::release(channel.spec()) {
+            Some(ReleaseLookup::Found(Some(release))) => Some(release),
+            _ => None,
+        };
+        Some(confirm_dialog(
+            ConfirmSpec::titled(
+                "machine-track-review",
+                format!("Switch to {}?", channel.label()),
+                description,
+            )
+            .confirm_label(format!("Switch to {}", channel.label()))
+            .confirm_enabled(confirm_enabled)
+            .extra(extra),
+            move |_, cx| {
+                if let Some(release) = release.clone() {
+                    accept.update(cx, |this, cx| this.execute_review(release, cx));
+                }
+            },
+            move |_, cx| {
+                dismiss.update(cx, |this, cx| {
+                    this.review = None;
+                    cx.notify();
+                })
+            },
+            window,
+            cx,
+        ))
+    }
+
+    pub(super) fn overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.review_dialog(window, cx)
+    }
+
+    fn update_track_section(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let primary = self.primary_environment_id.as_deref();
+        let has_machines = server_maintenance::snapshot().iter().any(|machine| {
+            Some(machine.id.as_str()) != primary && machine.descriptor.server_version.is_some()
+        });
+        if !has_machines {
+            return None;
+        }
+        let view = cx.entity();
+        let channel = self.channel;
+        let channel_button = |target: UpdateChannel, cx: &mut Context<Self>| {
+            let view = view.clone();
+            xs_button(
+                format!("about-track-{}", target.spec()),
+                if target == channel {
+                    Variant::Primary
+                } else {
+                    Variant::Outline
+                },
+                true,
+                cx,
+            )
+            .debug_selector({
+                let id = format!("about-track-{}", target.spec());
+                move || id.clone()
+            })
+            .child(target.label())
+            .on_click(move |_, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.channel = target;
+                    cx.notify();
+                })
+            })
+            .into_any_element()
+        };
+        let review = {
+            let view = view.clone();
+            xs_button("about-review-machines", Variant::Outline, true, cx)
+                .debug_selector(|| "about-review-machines".to_owned())
+                .child("Review")
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.open_review(channel, cx));
+                })
+                .into_any_element()
+        };
+        let controls = h_flex()
+            .gap_2()
+            .child(channel_button(UpdateChannel::Latest, cx))
+            .child(channel_button(UpdateChannel::Nightly, cx))
+            .child(review)
+            .into_any_element();
+        Some(
+            section(
+                "Machines",
+                group(
+                    vec![row(
+                        "Update track",
+                        "Review and switch connected machines between Stable and Nightly. This app updates separately.",
+                        None,
+                        controls,
+                        self.wide,
+                        cx,
+                    )
+                    .into_any_element()],
+                    cx,
+                ),
+            )
+            .into_any_element(),
+        )
     }
 
     fn mobile_store(
@@ -358,10 +650,12 @@ impl Render for AboutPanel {
             cx,
         );
         let legal = row("Privacy policy", privacy, None, policy_button, wide, cx);
+        let machines = self.update_track_section(cx);
         v_flex()
             .w_full()
             .gap_8()
             .child(section(FORK_NAME, group(rows, cx)))
+            .children(machines)
             .child(section("Legal", group(vec![legal.into_any_element()], cx)))
     }
 }
@@ -372,10 +666,36 @@ mod tests {
     use super::*;
     use async_channel::Receiver;
 
+    struct AboutHost {
+        panel: Entity<AboutPanel>,
+    }
+
+    impl Render for AboutHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let panel = self.panel.clone().into_any_element();
+            let overlay = self.panel.update(cx, |panel, cx| panel.overlay(window, cx));
+            div().size_full().child(panel).children(overlay)
+        }
+    }
+
+    fn next_action(
+        calls: &async_channel::Receiver<crate::connection::Action>,
+    ) -> (u64, crate::connection::Call, serde_json::Value) {
+        match calls.try_recv().expect("an action") {
+            crate::connection::Action::Call {
+                token,
+                call,
+                payload,
+            } => (token, call, payload),
+            other => panic!("expected a call, got {other:?}"),
+        }
+    }
+
     #[gpui::test]
     fn each_store_button_opens_its_own_qr_and_store_link(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
-        let (panel, cx) = cx.add_window_view(|_, _| AboutPanel::new());
+        let (actions, _calls) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|_, cx| AboutPanel::new(actions, cx));
         for store in &MOBILE_STORES {
             click(cx, store.id);
             assert!(cx.debug_bounds(store.code).is_some());
@@ -391,7 +711,8 @@ mod tests {
     #[gpui::test]
     fn welcome_row_emits_open_welcome(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
-        let (panel, cx) = cx.add_window_view(|_, _| AboutPanel::new());
+        let (actions, _) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|_, cx| AboutPanel::new(actions, cx));
         let (events, received): (async_channel::Sender<AboutEvent>, Receiver<AboutEvent>) =
             async_channel::unbounded();
         cx.update(|_, cx| {
@@ -410,10 +731,11 @@ mod tests {
         let Some(output) = crate::headless_screenshots::output_dir() else {
             return;
         };
+        let (actions, _calls) = async_channel::unbounded();
         let mut harness = crate::headless_screenshots::HeadlessHarness::new(
             output,
             gpui::size(px(800.), px(600.)),
-            |_, cx| cx.new(|_| AboutPanel::new()),
+            |_, cx| cx.new(|cx| AboutPanel::new(actions, cx)),
         );
         let (mut cx, mut capture) = harness.visual_and_capture();
         for store in &MOBILE_STORES {
@@ -422,5 +744,68 @@ mod tests {
             capture.capture(store.id);
             click(&mut cx, store.id);
         }
+    }
+
+    #[gpui::test]
+    fn review_checks_the_registry_and_updates_each_machine_on_its_own_connection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, _primary_calls) = async_channel::unbounded();
+        let (a_sender, a_calls) = async_channel::unbounded();
+        let (b_sender, b_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("review-a", Some(a_sender));
+        crate::environments::set_sender_for_test("review-b", Some(b_sender));
+        let descriptor = server_maintenance::Descriptor {
+            server_version: Some("1.0.0".into()),
+            database_migration: Some(4),
+            self_update: Some(server_maintenance::SelfUpdateCapability::BootService),
+            self_update_progress: true,
+            npm_release_lookup: true,
+            ..Default::default()
+        };
+        server_maintenance::upsert_descriptor("review-a", "A", true, descriptor.clone());
+        server_maintenance::upsert_descriptor("review-b", "B", true, descriptor);
+        server_maintenance::set_maintain("review-a", true);
+        server_maintenance::set_maintain("review-b", true);
+
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let panel = cx.new(|cx| AboutPanel::new(actions, cx));
+            AboutHost { panel }
+        });
+        host.update(cx, |host, cx| {
+            host.panel.update(cx, |panel, cx| {
+                panel.set_primary_environment_id("primary-real".to_owned(), cx)
+            });
+        });
+        draw(cx);
+        click(cx, "about-track-nightly");
+        click(cx, "about-review-machines");
+
+        let (lookup_token, lookup, payload) = next_action(&a_calls);
+        assert_eq!(lookup, crate::connection::Call::GetNpmRelease);
+        assert_eq!(payload["spec"], "nightly");
+        server_maintenance::on_call(
+            lookup_token,
+            crate::status::CallEvent::Done(serde_json::json!({
+                "version": "2.0.0-nightly.20261202.1",
+                "databaseMigration": 5,
+            })),
+        );
+        host.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        assert!(cx.debug_bounds("machine-track-review-confirm").is_some());
+        click(cx, "machine-track-review-confirm");
+
+        for calls in [&a_calls, &b_calls] {
+            let (_, call, payload) = next_action(calls);
+            assert_eq!(call, crate::connection::Call::UpdateServerWithProgress);
+            assert_eq!(payload["targetVersion"], "2.0.0-nightly.20261202.1");
+            assert_eq!(payload["targetDatabaseMigration"], 5);
+            assert!(payload.get("channel").is_none());
+        }
+        assert!(cx.update(|_, cx| host.read(cx).panel.read(cx).review.is_none()));
+        crate::environments::set_sender_for_test("review-a", None);
+        crate::environments::set_sender_for_test("review-b", None);
     }
 }

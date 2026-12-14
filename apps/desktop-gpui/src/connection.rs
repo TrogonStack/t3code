@@ -26,12 +26,13 @@ use crate::rpc::{
     ReviewGetDiffPreview, SandboxesCreate, SandboxesList, SandboxesListConversations,
     SandboxesStartConversation, ServerAcceptAcpRegistryUrlAuth, ServerCheckOtlpEndpoint,
     ServerCheckSecretSource, ServerDiscoverSourceControl, ServerGetConfig,
-    ServerGetDatabaseStorage, ServerGetResourceTelemetryHistory, ServerGetStorageCleanupReport,
-    ServerGetUsageSummary, ServerListOnePasswordAccounts, ServerListTextGeneratorModels,
-    ServerPrepareAcpRegistryAgent, ServerReclaimDatabaseSpace, ServerRefreshProviders,
-    ServerRefreshUsageRates, ServerRetryResourceTelemetry, ServerRunStorageCleanup,
-    ServerSearchAcpRegistry, ServerSignalProcess, ServerUpdateProvider, ServerUpdateSettings,
-    Session, ShellOpenInEditor, SubscribeDeviceState, SubscribeResourceTelemetry, SubscribeShell,
+    ServerGetDatabaseStorage, ServerGetNpmRelease, ServerGetResourceTelemetryHistory,
+    ServerGetStorageCleanupReport, ServerGetUsageSummary, ServerListOnePasswordAccounts,
+    ServerListTextGeneratorModels, ServerPrepareAcpRegistryAgent, ServerReclaimDatabaseSpace,
+    ServerRefreshProviders, ServerRefreshUsageRates, ServerRetryResourceTelemetry,
+    ServerRunStorageCleanup, ServerSearchAcpRegistry, ServerSignalProcess, ServerUpdateProvider,
+    ServerUpdateServer, ServerUpdateServerWithProgress, ServerUpdateSettings, Session,
+    ShellOpenInEditor, SubscribeDeviceState, SubscribeResourceTelemetry, SubscribeShell,
     SubscribeThread, SubscribeVcsStatus, TerminalAttach, TerminalClose, TerminalResize,
     TerminalWrite, ToolsAgentMcpServers, VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus,
     VcsSwitchRef,
@@ -237,6 +238,9 @@ pub enum Call {
     /// `orchestration.openProjectCoordinator` for one checkout.
     OpenProjectCoordinator,
     UpdateSettings,
+    GetNpmRelease,
+    UpdateServer,
+    UpdateServerWithProgress,
     CheckOtlpEndpoint,
     McpGatewayServers,
     McpGatewaySignInStart,
@@ -403,6 +407,9 @@ impl Call {
             Self::DispatchCommand => "send the command",
             Self::OpenProjectCoordinator => "open the project conversation",
             Self::UpdateSettings => "update the settings",
+            Self::GetNpmRelease => "check releases",
+            Self::UpdateServer => "update the server",
+            Self::UpdateServerWithProgress => "update the server",
             Self::McpGatewayServers => "load the MCP servers",
             Self::McpGatewaySignInStart => "start the MCP sign-in",
             Self::McpGatewaySignOut => "sign out of the MCP server",
@@ -528,6 +535,11 @@ impl Call {
                 session.request::<OrchestrationOpenProjectCoordinator>(payload)
             }
             Self::UpdateSettings => session.request::<ServerUpdateSettings>(payload),
+            Self::GetNpmRelease => session.request::<ServerGetNpmRelease>(payload),
+            Self::UpdateServer => session.request::<ServerUpdateServer>(payload),
+            Self::UpdateServerWithProgress => {
+                session.request::<ServerUpdateServerWithProgress>(payload)
+            }
             Self::CheckOtlpEndpoint => {
                 let payload =
                     serde_json::from_value(payload.clone()).map_err(|error| error.to_string())?;
@@ -981,6 +993,7 @@ pub async fn run(
                 } else {
                     socket.await
                 };
+                crate::server_maintenance::on_transport_loss(&environment.id, &failure);
                 // The requests died with the socket.
                 publish(
                     status,
@@ -1626,6 +1639,14 @@ async fn serve(
             None
         }
     };
+    let mut lifecycle_stream =
+        match session.request::<crate::rpc::SubscribeServerLifecycle>(&serde_json::json!({})) {
+            Ok((id, frame)) => match sink.send(Message::text(frame)).await {
+                Ok(()) => Some(id),
+                Err(error) => return error.to_string(),
+            },
+            Err(_) => None,
+        };
     let mut streamed_config = None;
     let mut keybindings_path: Option<String> = None;
     // Whatever was clicked while disconnected is stale by now, except which thread is open.
@@ -1953,6 +1974,14 @@ async fn serve(
                             } else {
                                 calls.insert(id, token);
                             }
+                            if matches!(&action, Action::Call {
+                                call: Call::UpdateServer | Call::UpdateServerWithProgress, ..
+                            }) {
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(Duration::from_secs(32 * 60)).await;
+                                    crate::server_maintenance::on_update_timeout(token);
+                                });
+                            }
                             if let Err(error) = sink.send(Message::text(frame)).await {
                                 return error.to_string();
                             }
@@ -2183,6 +2212,16 @@ async fn serve(
                         let Some(event) = terminals.route(event, status) else {
                             continue;
                         };
+                        if lifecycle_stream.as_ref().is_some_and(|id| owns(&event, id)) {
+                            match event {
+                                Event::Item { value, .. } => {
+                                    crate::server_maintenance::on_lifecycle_event(&environment.id, &value);
+                                }
+                                Event::Done { .. } | Event::Failed { .. } => lifecycle_stream = None,
+                                _ => {}
+                            }
+                            continue;
+                        }
                         if let Some(id) = &config_stream {
                             match &event {
                                 Event::Item { request_id, value } if request_id == id => {
@@ -2618,6 +2657,10 @@ fn route_call(
     };
     if !matches!(answer, CallEvent::Progress(_)) {
         calls.remove(&id);
+    }
+    if crate::server_maintenance::owns(token) {
+        crate::server_maintenance::on_call(token, answer);
+        return None;
     }
     publish(
         status,

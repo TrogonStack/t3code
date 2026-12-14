@@ -396,7 +396,7 @@ impl SettingsDialog {
             panel
         });
         let connections = cx.new(|cx| ConnectionsPanel::new(sandboxes.clone(), cx));
-        let about = cx.new(|_| about_panel::AboutPanel::new());
+        let about = cx.new(|cx| about_panel::AboutPanel::new(actions.clone(), cx));
         cx.subscribe(&about, |_, _, notice: &Notice, cx| {
             cx.emit(Notice {
                 title: notice.title.clone(),
@@ -777,6 +777,9 @@ impl SettingsDialog {
 
     pub fn set_primary_environment_id(&mut self, id: String, cx: &mut Context<Self>) {
         self.access.update(cx, |panel, cx| {
+            panel.set_primary_environment_id(id.clone(), cx)
+        });
+        self.about.update(cx, |panel, cx| {
             panel.set_primary_environment_id(id.clone(), cx)
         });
         self.connections
@@ -2034,6 +2037,7 @@ impl Render for SettingsDialog {
         let access = self
             .access
             .update(cx, |panel, cx| panel.overlay(window, cx));
+        let about = self.about.update(cx, |panel, cx| panel.overlay(window, cx));
         let appearance = self
             .appearance
             .update(cx, |panel, cx| panel.overlay(window, cx));
@@ -2111,6 +2115,7 @@ impl Render for SettingsDialog {
             .children(tools)
             .children(sandboxes)
             .children(access)
+            .children(about)
             .children(appearance)
             .into_any_element()
     }
