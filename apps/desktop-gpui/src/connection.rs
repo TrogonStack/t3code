@@ -6,6 +6,7 @@ use crate::details::VcsStatus;
 use crate::diff;
 use crate::keybindings::Keybindings;
 use crate::permissions::{self, PermissionState};
+use crate::preview::{self, BrowserEvent, BrowserList, DeviceSnapshot};
 use crate::projects::MachineKind;
 use crate::providers::Catalog;
 use crate::rpc::{
@@ -986,7 +987,7 @@ pub async fn run(
                     (&uploader, &fetcher),
                     actions,
                     (&mut selected, &mut watched, &mut terminal),
-                    environment_http,
+                    (environment_http, route.is_none()),
                     status,
                 );
                 let failure = if let Some(auth) = auth {
@@ -1613,7 +1614,7 @@ async fn serve(
         &mut Option<String>,
         &mut Vec<Target>,
     ),
-    environment_http: Option<EnvironmentHttp>,
+    (environment_http, theme_owner): (Option<EnvironmentHttp>, bool),
     status: &StatusSender,
 ) -> String {
     let (mut sink, mut stream) = socket.split();
@@ -1636,7 +1637,13 @@ async fn serve(
             None
         }
     };
-    let mut config_stream = match session.request::<SubscribeServerConfig>(&serde_json::json!({})) {
+    // Appearance uses the attached server's published themes, as the web uses its theme environment.
+    let config_input = if theme_owner {
+        serde_json::json!({ "environmentThemes": true })
+    } else {
+        serde_json::json!({})
+    };
+    let mut config_stream = match session.request::<SubscribeServerConfig>(&config_input) {
         Ok((id, frame)) => match sink.send(Message::text(frame)).await {
             Ok(()) => Some(id),
             Err(error) => return error.to_string(),
@@ -1654,6 +1661,7 @@ async fn serve(
             },
             Err(_) => None,
         };
+    let mut preview_watches = PreviewWatches::default();
     let mut streamed_config = None;
     let mut keybindings_path: Option<String> = None;
     // Whatever was clicked while disconnected is stale by now, except which thread is open.
@@ -2045,9 +2053,16 @@ async fn serve(
                         continue;
                     }
                     Action::SelectThread(id) => {
+                        let changed = *selected != *id;
                         *selected = id.clone();
                         if let Err(error) =
                             threads.select(id.as_deref(), &mut session, &mut sink).await
+                        {
+                            return error;
+                        }
+                        if changed
+                            && let Err(error) = preview_watches
+                                .list(id.as_deref(), &mut session, &mut sink).await
                         {
                             return error;
                         }
@@ -2221,6 +2236,9 @@ async fn serve(
                         let Some(event) = terminals.route(event, status) else {
                             continue;
                         };
+                        if preview_watches.route(&event, &environment.id, status) {
+                            continue;
+                        }
                         if lifecycle_stream.as_ref().is_some_and(|id| owns(&event, id)) {
                             match event {
                                 Event::Item { value, .. } => {
@@ -2241,8 +2259,20 @@ async fn serve(
                                         keybindings_path = found.path.clone();
                                         publish(status, Status::Keybindings(Box::new(found)));
                                     }
+                                    if theme_owner && let Some(themes) = environment_themes_from_config(value) {
+                                        publish(status, Status::EnvironmentThemes {
+                                            environment: environment.id.clone(),
+                                            themes,
+                                        });
+                                    }
                                     if let Some(config) = project_server_config(&mut streamed_config, value) {
                                         publish_catalog(config.clone(), status);
+                                        if let Err(error) = preview_watches.configure(
+                                            config, selected.as_deref(), &mut session, &mut sink,
+                                            &environment.id, status,
+                                        ).await {
+                                            return error;
+                                        }
                                     }
                                     continue;
                                 }
@@ -2266,6 +2296,12 @@ async fn serve(
                             config_request = None;
                             match event {
                                 Event::Done { value, .. } if streamed_config.is_none() => {
+                                    if let Err(error) = preview_watches.configure(
+                                        &value, selected.as_deref(), &mut session, &mut sink,
+                                        &environment.id, status,
+                                    ).await {
+                                        return error;
+                                    }
                                     publish_catalog(value, status);
                                 }
                                 Event::Failed { message, .. } => {
@@ -2320,6 +2356,216 @@ async fn serve(
 }
 
 type Sink = SplitSink<Socket, Message>;
+
+#[derive(Default)]
+struct PreviewWatches {
+    browser_stream: Option<String>,
+    device_stream: Option<String>,
+    browser_enabled: Option<bool>,
+    device_enabled: Option<bool>,
+    lists: HashMap<String, PendingBrowserList>,
+    listed_threads: HashSet<String>,
+    last_devices: Option<DeviceSnapshot>,
+}
+
+struct PendingBrowserList {
+    thread_id: String,
+    events: Vec<BrowserEvent>,
+}
+
+impl PreviewWatches {
+    async fn configure(
+        &mut self,
+        config: &serde_json::Value,
+        selected: Option<&str>,
+        session: &mut Session,
+        sink: &mut Sink,
+        environment: &str,
+        status: &StatusSender,
+    ) -> Result<(), String> {
+        let browser =
+            config["environment"]["capabilities"]["serverBrowser"].as_bool() == Some(true);
+        if self.browser_enabled != Some(browser) {
+            self.browser_enabled = Some(browser);
+            Self::publish(environment, preview::Update::BrowserReset, status);
+            if browser {
+                self.browser_stream =
+                    Some(Self::subscribe::<preview::SubscribeBrowser>(session, sink).await?);
+                self.list(selected, session, sink).await?;
+            } else {
+                self.lists.clear();
+                self.listed_threads.clear();
+                Self::stop(self.browser_stream.take(), session, sink).await?;
+            }
+        }
+        let settings = &config["settings"];
+        let device = settings["enableDeviceSupport"].as_bool() == Some(true)
+            && settings["enableAgentDeviceAccess"].as_bool() == Some(true);
+        if self.device_enabled != Some(device) {
+            self.device_enabled = Some(device);
+            self.last_devices = None;
+            Self::publish(environment, preview::Update::DeviceReset, status);
+            if device {
+                self.device_stream =
+                    Some(Self::subscribe::<SubscribeDeviceState>(session, sink).await?);
+            } else {
+                Self::stop(self.device_stream.take(), session, sink).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn subscribe<M: crate::rpc::Method<Payload = serde_json::Value>>(
+        session: &mut Session,
+        sink: &mut Sink,
+    ) -> Result<String, String> {
+        let (id, frame) = session.request::<M>(&serde_json::json!({}))?;
+        sink.send(Message::text(frame))
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(id)
+    }
+
+    async fn stop(
+        id: Option<String>,
+        session: &mut Session,
+        sink: &mut Sink,
+    ) -> Result<(), String> {
+        if let Some(id) = id {
+            sink.send(Message::text(session.interrupt(&id)))
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    async fn list(
+        &mut self,
+        thread_id: Option<&str>,
+        session: &mut Session,
+        sink: &mut Sink,
+    ) -> Result<(), String> {
+        let Some(thread_id) = thread_id.filter(|_| self.browser_stream.is_some()) else {
+            return Ok(());
+        };
+        if self.listed_threads.contains(thread_id)
+            || self.lists.values().any(|list| list.thread_id == thread_id)
+        {
+            return Ok(());
+        }
+        let (id, frame) = session
+            .request::<preview::ListBrowsers>(&serde_json::json!({"threadId": thread_id}))?;
+        sink.send(Message::text(frame))
+            .await
+            .map_err(|error| error.to_string())?;
+        self.lists.insert(
+            id,
+            PendingBrowserList {
+                thread_id: thread_id.to_owned(),
+                events: Vec::new(),
+            },
+        );
+        Ok(())
+    }
+
+    fn route(&mut self, event: &Event, environment: &str, status: &StatusSender) -> bool {
+        let stream_id = match event {
+            Event::Item { request_id, .. } => Some(request_id.as_str()),
+            _ => request_id(event),
+        };
+        if self
+            .browser_stream
+            .as_deref()
+            .is_some_and(|id| stream_id == Some(id))
+        {
+            match event {
+                Event::Item { value, .. } => {
+                    if let Ok(event) = serde_json::from_value::<BrowserEvent>(value.clone()) {
+                        if let Some(list) = self
+                            .lists
+                            .values_mut()
+                            .find(|list| list.thread_id == event.thread_id)
+                        {
+                            list.events.push(event);
+                        } else {
+                            Self::publish(
+                                environment,
+                                preview::Update::BrowserEvent(event),
+                                status,
+                            );
+                        }
+                    }
+                }
+                Event::Failed { .. } | Event::Done { .. } => {
+                    self.browser_stream = None;
+                    self.lists.clear();
+                    self.listed_threads.clear();
+                    Self::publish(environment, preview::Update::BrowserReset, status);
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if self
+            .device_stream
+            .as_deref()
+            .is_some_and(|id| stream_id == Some(id))
+        {
+            match event {
+                Event::Item { value, .. } => {
+                    if let Ok(snapshot) = serde_json::from_value::<DeviceSnapshot>(value.clone())
+                        && self.last_devices.as_ref() != Some(&snapshot)
+                    {
+                        self.last_devices = Some(snapshot.clone());
+                        Self::publish(environment, preview::Update::Devices(snapshot), status);
+                    }
+                }
+                Event::Failed { .. } | Event::Done { .. } => {
+                    self.device_stream = None;
+                    self.last_devices = None;
+                    Self::publish(environment, preview::Update::DeviceReset, status);
+                }
+                _ => {}
+            }
+            return true;
+        }
+        let Some(pending) = request_id(event).and_then(|id| self.lists.remove(id)) else {
+            return false;
+        };
+        let mut events = pending.events;
+        if let Event::Done { value, .. } = event
+            && let Ok(list) = serde_json::from_value::<BrowserList>(value.clone())
+        {
+            self.listed_threads.insert(pending.thread_id.clone());
+            // The list already represents earlier events, including tabs dismissed before reconnect.
+            events.retain(|event| {
+                event.server_epoch == list.server_epoch && event.revision > list.revision
+            });
+            Self::publish(
+                environment,
+                preview::Update::BrowserList {
+                    thread_id: pending.thread_id,
+                    list,
+                },
+                status,
+            );
+        }
+        for event in events {
+            Self::publish(environment, preview::Update::BrowserEvent(event), status);
+        }
+        true
+    }
+
+    fn publish(environment: &str, update: preview::Update, status: &StatusSender) {
+        publish(
+            status,
+            Status::Preview {
+                environment: environment.to_owned(),
+                update: Box::new(update),
+            },
+        );
+    }
+}
 
 /// The open thread subscription, and the interrupted ones whose last frames still arrive.
 #[derive(Default)]
@@ -2781,6 +3027,35 @@ fn publish_diff(cwd: String, event: Event, status: &StatusSender) {
     publish(status, Status::Diff { cwd, diff });
 }
 
+fn environment_themes_from_config(
+    event: &serde_json::Value,
+) -> Option<Vec<crate::settings_themes::ThemeDefinition>> {
+    let themes = match event["type"].as_str()? {
+        "environmentThemesUpdated" => event["payload"]["themes"].as_array()?,
+        "snapshot" => {
+            let config = event["config"].as_object()?;
+            if let Some(themes) = config
+                .get("environmentThemes")
+                .and_then(|value| value.as_array())
+            {
+                themes
+            } else if event["config"]["environment"]["capabilities"]["environmentThemes"] == true {
+                // A capable server delivers its authoritative catalog after the snapshot.
+                return None;
+            } else {
+                return Some(Vec::new());
+            }
+        }
+        _ => return None,
+    };
+    Some(
+        themes
+            .iter()
+            .filter_map(|theme| crate::settings_themes::parse_environment_theme(theme).ok())
+            .collect(),
+    )
+}
+
 fn project_server_config<'a>(
     current: &'a mut Option<serde_json::Value>,
     event: &serde_json::Value,
@@ -2894,6 +3169,97 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn preview_watches_route_rpc_frames_and_reconcile_the_first_browser_list() {
+        let mut session = Session::new();
+        let (browser_stream, frame) = session
+            .request::<preview::SubscribeBrowser>(&json!({}))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&frame).unwrap()["tag"],
+            "subscribePreviewEvents"
+        );
+        let (request_id, frame) = session
+            .request::<preview::ListBrowsers>(&json!({"threadId": "thread-1"}))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&frame).unwrap()["tag"],
+            "preview.list"
+        );
+        let (device_stream, frame) = session.request::<SubscribeDeviceState>(&json!({})).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&frame).unwrap()["tag"],
+            "subscribeDeviceState"
+        );
+        let mut watches = PreviewWatches {
+            browser_stream: Some(browser_stream.clone()),
+            device_stream: Some(device_stream.clone()),
+            lists: HashMap::from([(
+                request_id.clone(),
+                PendingBrowserList {
+                    thread_id: "thread-1".into(),
+                    events: Vec::new(),
+                },
+            )]),
+            ..PreviewWatches::default()
+        };
+        let (sender, updates) = async_channel::unbounded();
+        let chunk = |revision| {
+            json!({
+                "_tag": "Chunk", "requestId": browser_stream,
+                "values": [{
+                    "type": "closed", "threadId": "thread-1", "tabId": "tab-1", "revision": revision, "serverEpoch": "epoch"
+                }],
+            })
+        };
+        let route =
+            |session: &mut Session, watches: &mut PreviewWatches, frame: serde_json::Value| {
+                for event in session.react(&frame.to_string()).events {
+                    assert!(watches.route(&event, "linked", &sender));
+                }
+            };
+        route(&mut session, &mut watches, chunk(3));
+        route(&mut session, &mut watches, chunk(4));
+        assert!(updates.is_empty());
+        route(
+            &mut session,
+            &mut watches,
+            json!({
+                "_tag": "Exit", "requestId": request_id, "exit": { "_tag": "Success",
+                    "value": {"serverEpoch": "epoch", "revision": 3, "sessions": []}
+                },
+            }),
+        );
+        let Status::Preview {
+            environment,
+            update,
+        } = updates.try_recv().unwrap()
+        else {
+            panic!("preview list status");
+        };
+        assert_eq!(environment, "linked");
+        assert!(
+            matches!(*update, preview::Update::BrowserList { ref thread_id, ref list }
+            if thread_id == "thread-1" && list.revision == 3)
+        );
+        let Status::Preview { update, .. } = updates.try_recv().unwrap() else {
+            panic!("browser event status");
+        };
+        assert!(matches!(*update, preview::Update::BrowserEvent(ref event) if event.revision == 4));
+        assert!(updates.is_empty());
+
+        let device_snapshot = json!({
+            "_tag": "Chunk", "requestId": device_stream, "values": [{"devices": [], "sessions": []}],
+        });
+        route(&mut session, &mut watches, device_snapshot.clone());
+        route(&mut session, &mut watches, device_snapshot);
+        assert!(
+            matches!(updates.try_recv().unwrap(), Status::Preview { update, .. }
+            if matches!(*update, preview::Update::Devices(_)))
+        );
+        assert!(updates.is_empty());
+    }
 
     async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
         let mut data = Vec::new();
@@ -3223,6 +3589,35 @@ mod tests {
                 ..
             } if environment_id == "linked"
         ));
+    }
+
+    #[test]
+    fn config_stream_publishes_authoritative_theme_catalogs() {
+        let capable = serde_json::json!({
+            "type": "snapshot",
+            "config": { "environment": { "capabilities": { "environmentThemes": true } } }
+        });
+        assert!(environment_themes_from_config(&capable).is_none());
+        let legacy = serde_json::json!({ "type": "snapshot", "config": {} });
+        assert_eq!(environment_themes_from_config(&legacy), Some(Vec::new()));
+        let update = serde_json::json!({
+            "type": "environmentThemesUpdated",
+            "payload": { "themes": [
+                {"id": "iris", "name": "Shadowed", "appearance": "dark", "colors": {"canvas": "#112"}},
+                {"id": "midnight", "name": "Midnight", "appearance": "dark", "colors": {"canvas": "#123"}}
+            ]}
+        });
+        let themes = environment_themes_from_config(&update).unwrap();
+        assert_eq!(
+            themes
+                .iter()
+                .map(|theme| theme.id.as_str())
+                .collect::<Vec<_>>(),
+            ["midnight"]
+        );
+        let clear =
+            serde_json::json!({ "type": "environmentThemesUpdated", "payload": { "themes": [] } });
+        assert_eq!(environment_themes_from_config(&clear), Some(Vec::new()));
     }
 
     #[test]

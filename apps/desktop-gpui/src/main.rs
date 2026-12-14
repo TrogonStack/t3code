@@ -32,8 +32,10 @@ mod mac_permissions;
 mod minimap;
 mod model_picker;
 mod notification_sound;
+mod open_vsx_themes;
 mod pairing;
 mod permissions;
+mod preview;
 mod projects;
 mod providers;
 mod pull_request;
@@ -91,6 +93,7 @@ mod terminal;
 mod terminal_screen;
 mod terminal_state;
 mod terminal_view;
+mod theme_runtime;
 mod thread;
 mod thread_card;
 mod thread_notifications;
@@ -101,6 +104,7 @@ mod usage;
 mod usage_data;
 mod usage_limits;
 mod usage_prices;
+mod vscode_theme;
 mod wire;
 mod workspace;
 
@@ -173,6 +177,7 @@ fn main() {
         }
     });
     cloud::bind_runtime(runtime.handle().clone());
+    open_vsx_themes::bind_runtime(runtime.handle().clone());
     runtime.spawn(cloud::service().restore());
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);

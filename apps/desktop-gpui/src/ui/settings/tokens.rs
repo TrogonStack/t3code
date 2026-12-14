@@ -1,8 +1,4 @@
-//! The web's CSS color tokens for the Settings route, resolved for the default theme.
-//!
-//! The route sits outside `[data-app-sidebar]`, so the `:root` blocks of `index.css` apply
-//! (light 1113-1183, dark 1189-1228), not the sidebar overrides at 1231-1275. gpui-component's
-//! theme fields differ from these, so the route reads this table instead.
+//! Settings colors come from the running palette. Isolated views can render with stock tokens.
 
 use gpui::{App, Hsla, rgb, white};
 use gpui_component::ActiveTheme as _;
@@ -40,6 +36,29 @@ fn mix(a: u32, b: u32, share_of_a: f32) -> Hsla {
 
 impl Tokens {
     pub(crate) fn of(cx: &App) -> Self {
+        if let Some(palette) = crate::theme_runtime::Palette::current(cx) {
+            let c = |role| palette.color(role);
+            return Self {
+                dark: cx.theme().is_dark(),
+                background: c("canvas"),
+                foreground: c("text"),
+                card: c("surface"),
+                popover: c("surfaceOverlay"),
+                primary: c("accent"),
+                muted: c("muted"),
+                muted_foreground: c("mutedForeground"),
+                accent: c("accentSurface"),
+                accent_foreground: c("accentSurfaceForeground"),
+                border: c("border"),
+                input: c("input"),
+                ring: c("focus"),
+                destructive: c("error"),
+                sidebar: c("sidebar"),
+                sidebar_row_hover: c("sidebarRowHover"),
+                sidebar_row_selected: c("sidebarRowSelected"),
+                sidebar_icon: c("sidebarMutedForeground"),
+            };
+        }
         if cx.theme().is_dark() {
             Self::dark()
         } else {

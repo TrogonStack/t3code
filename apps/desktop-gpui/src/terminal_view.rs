@@ -256,8 +256,10 @@ impl Render for TerminalView {
             .try_global::<crate::settings_typography::RenderedTypography>()
             .map(|fonts| (fonts.terminal.family.clone(), fonts.terminal.size))
             .unwrap_or_else(|| (theme.mono_font_family.clone(), theme.mono_font_size));
-        let background = theme.background;
-        let palette = Palette::dark(rgb_of(theme.foreground), rgb_of(background));
+        let background = crate::theme_runtime::color(cx, "terminalBackground", theme.background);
+        let foreground = crate::theme_runtime::color(cx, "terminalForeground", theme.foreground);
+        let cursor_color = crate::theme_runtime::color(cx, "terminalCursor", foreground);
+        let palette = Palette::dark(rgb_of(foreground), rgb_of(background));
         let font = gpui::font(family.clone());
         let line_height = (f32::from(size) * LINE_HEIGHT_RATIO).round();
         let cell_width = {
@@ -272,7 +274,7 @@ impl Render for TerminalView {
         let focused = self.focus.is_focused(window);
         let (rows, cursor) = self.screen.rows(&palette);
         let cursor_colors = if focused {
-            (palette.background, palette.foreground)
+            (palette.background, rgb_of(cursor_color))
         } else {
             (palette.foreground, palette.foreground)
         };
@@ -319,7 +321,7 @@ impl Render for TerminalView {
             .font_family(family)
             .text_size(size)
             .line_height(px(line_height))
-            .text_color(theme.foreground)
+            .text_color(foreground)
             .px(px(PADDING_X))
             .py(px(PADDING_Y))
             .cursor_text()

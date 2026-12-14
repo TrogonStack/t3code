@@ -486,7 +486,10 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
         while let Ok(update) = own_rx.recv().await {
             if matches!(
                 &update,
-                Status::Call { .. } | Status::AccessMutation { .. } | Status::PeerLinkCall { .. }
+                Status::Call { .. }
+                    | Status::AccessMutation { .. }
+                    | Status::PeerLinkCall { .. }
+                    | Status::Preview { .. }
             ) {
                 publish(&status, update);
                 continue;

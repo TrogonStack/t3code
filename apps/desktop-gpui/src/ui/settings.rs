@@ -605,7 +605,7 @@ impl SettingsDialog {
             advanced_open: false,
             about,
             diffs: cx.new(DiffsPanel::new),
-            appearance: cx.new(AppearancePanel::new),
+            appearance: cx.new(|cx| AppearancePanel::new_in_window(window, cx)),
             typography: cx.new(|cx| AppearanceTypography::new(window, cx)),
             labs,
             maintenance,
@@ -773,6 +773,15 @@ impl SettingsDialog {
     ) {
         self.scope.update(cx, |bar, cx| bar.set_data(data, cx));
         self.labs.update(cx, |panel, cx| panel.set_flags(flags, cx));
+    }
+
+    pub fn set_environment_themes(
+        &mut self,
+        themes: Vec<crate::settings_themes::ThemeDefinition>,
+        cx: &mut Context<Self>,
+    ) {
+        self.appearance
+            .update(cx, |panel, cx| panel.set_environment_themes(themes, cx));
     }
 
     pub fn set_primary_environment_id(&mut self, id: String, cx: &mut Context<Self>) {
@@ -1248,6 +1257,20 @@ impl SettingsDialog {
     ) {
         self.voice
             .update(cx, |panel, cx| panel.on_call(token, event, cx));
+    }
+
+    pub(super) fn browser_auto_show(&self, cx: &App) -> bool {
+        self.browser.read(cx).browser_auto_show()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_browser_settings_for_test(
+        &mut self,
+        settings: crate::settings_browser::BrowserSettings,
+        cx: &mut Context<Self>,
+    ) {
+        self.browser
+            .update(cx, |panel, _| panel.set_browser_settings_for_test(settings));
     }
 
     pub fn set_browser_data(
