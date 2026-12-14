@@ -1853,11 +1853,10 @@ impl AccessPanel {
         ) else {
             return;
         };
-        if !machine.descriptor.can_self_update()
+        if !machine.descriptor.supports_client_update()
             || machine
                 .descriptor
-                .managed
-                .denial(Some(&mismatch.client_version))
+                .client_update_denial(&mismatch.client_version)
                 .is_some()
             || server_maintenance::crosses_release_track(
                 &mismatch.server_version,
@@ -1936,14 +1935,17 @@ impl AccessPanel {
         );
         let managed_denial = mismatch
             .as_ref()
-            .and_then(|mismatch| descriptor.managed.denial(Some(&mismatch.client_version)));
+            .and_then(|mismatch| descriptor.client_update_denial(&mismatch.client_version));
+        let cross_track = mismatch.as_ref().is_some_and(|mismatch| {
+            server_maintenance::crosses_release_track(
+                &mismatch.server_version,
+                &mismatch.client_version,
+            )
+        });
         let can_update = mismatch.is_some()
-            && descriptor.can_self_update()
+            && descriptor.supports_client_update()
             && managed_denial.is_none()
-            && !server_maintenance::crosses_release_track(
-                mismatch.as_ref().unwrap().server_version.as_str(),
-                &mismatch.as_ref().unwrap().client_version,
-            );
+            && !cross_track;
         let view = cx.entity();
         let environment = environment.clone();
         let control = if update.is_running() {
@@ -1983,8 +1985,15 @@ impl AccessPanel {
                 .text_color(theme.muted_foreground)
                 .child(if managed_denial.is_some() {
                     "Managed".to_owned()
+                } else if descriptor.self_update
+                    == Some(server_maintenance::SelfUpdateCapability::DesktopManaged)
+                    && !descriptor.desktop_app_update
+                {
+                    "Update the desktop app on this machine".to_owned()
                 } else if descriptor.self_update.is_none() {
                     "Update on this machine".to_owned()
+                } else if cross_track {
+                    "Switch tracks in About".to_owned()
                 } else {
                     "Unavailable".to_owned()
                 })
@@ -5993,6 +6002,82 @@ mod tests {
         let (_, retry, _) = next_action(&calls);
         assert_eq!(retry, Call::UpdateServerWithProgress);
         crate::environments::set_sender_for_test(id, None);
+    }
+
+    #[gpui::test]
+    fn desktop_managed_version_row_updates_and_retries(cx: &mut gpui::TestAppContext) {
+        let id = "access-version-desktop";
+        let (sender, calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(id, Some(sender));
+        server_maintenance::upsert_descriptor(
+            id,
+            "Desktop",
+            true,
+            server_maintenance::Descriptor {
+                server_version: Some("0.0.1".into()),
+                self_update: Some(server_maintenance::SelfUpdateCapability::DesktopManaged),
+                self_update_progress: true,
+                desktop_app_update: true,
+                ..Default::default()
+            },
+        );
+        server_maintenance::set_maintain(id, true);
+        let linked = environment(
+            id,
+            true,
+            PermissionState::granted(ScopeRequirement::EnvironmentMaintain),
+        );
+        let (panel, _scope, _calls, cx) = open_panel(cx, scope_data(vec![linked]));
+        draw(cx);
+        assert!(cx.debug_bounds("settings-access-version").is_some());
+        click(cx, "settings-access-version-update");
+        let (token, call, payload) = next_action(&calls);
+        assert_eq!(call, Call::UpdateServerWithProgress);
+        assert_eq!(
+            payload["targetVersion"],
+            server_maintenance::client_server_version()
+        );
+
+        server_maintenance::on_call(
+            token,
+            crate::status::CallEvent::Failed("Desktop app update failed.".into()),
+        );
+        panel.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        assert!(matches!(
+            server_maintenance::get(id).unwrap().update,
+            UpdateState::Failed { .. }
+        ));
+        click(cx, "settings-access-version-update");
+        let (_, retry, _) = next_action(&calls);
+        assert_eq!(retry, Call::UpdateServerWithProgress);
+        crate::environments::set_sender_for_test(id, None);
+    }
+
+    #[gpui::test]
+    fn desktop_managed_version_row_needs_the_desktop_control(cx: &mut gpui::TestAppContext) {
+        let id = "access-version-desktop-manual";
+        server_maintenance::upsert_descriptor(
+            id,
+            "Desktop",
+            true,
+            server_maintenance::Descriptor {
+                server_version: Some("0.0.1".into()),
+                self_update: Some(server_maintenance::SelfUpdateCapability::DesktopManaged),
+                desktop_app_update: false,
+                ..Default::default()
+            },
+        );
+        server_maintenance::set_maintain(id, true);
+        let linked = environment(
+            id,
+            true,
+            PermissionState::granted(ScopeRequirement::EnvironmentMaintain),
+        );
+        let (_panel, _scope, _calls, cx) = open_panel(cx, scope_data(vec![linked]));
+        draw(cx);
+        assert!(cx.debug_bounds("settings-access-version").is_some());
+        assert!(cx.debug_bounds("settings-access-version-update").is_none());
     }
 
     #[gpui::test]
