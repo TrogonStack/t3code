@@ -122,6 +122,43 @@ impl Method for ServerUpdateSettings {
     type Success = Value;
 }
 
+/// `server.getNpmRelease`, the configured registry's release for a dist-tag or version.
+pub struct ServerGetNpmRelease;
+
+impl Method for ServerGetNpmRelease {
+    const TAG: &'static str = "server.getNpmRelease";
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `server.updateServer`, a unary self-update.
+pub struct ServerUpdateServer;
+
+impl Method for ServerUpdateServer {
+    const TAG: &'static str = "server.updateServer";
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `server.updateServerWithProgress`, the same update with download/install progress.
+pub struct ServerUpdateServerWithProgress;
+
+impl Method for ServerUpdateServerWithProgress {
+    const TAG: &'static str = "server.updateServerWithProgress";
+    const STREAMING: bool = true;
+    type Payload = Value;
+    type Success = Value;
+}
+
+pub struct SubscribeServerLifecycle;
+
+impl Method for SubscribeServerLifecycle {
+    const TAG: &'static str = "subscribeServerLifecycle";
+    const STREAMING: bool = true;
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `server.checkOtlpEndpoint`, a unary connectivity check for one OTLP signal.
 pub struct ServerCheckOtlpEndpoint;
 

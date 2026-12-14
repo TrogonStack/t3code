@@ -25,6 +25,7 @@ use crate::environment_presentation::{self as presentation, Tone};
 use crate::environment_state::{self, EnvState, Phase};
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::projects::MachineKind;
+use crate::server_maintenance::{self, PlannedUpdate, UpdateRequest, UpdateState};
 use crate::settings_broker_sandboxes::EnvironmentSummary as BrokerEnvironmentSummary;
 use crate::settings_links::LinkList;
 use crate::settings_load_balancing::{LoadBalancing, Preference, summarize};
@@ -100,6 +101,7 @@ enum Confirm {
         environment: String,
         label: String,
     },
+    UpdateAll(Vec<PlannedUpdate>),
     RemoveRoute {
         environment: String,
         route: String,
@@ -222,6 +224,15 @@ impl ConnectionsPanel {
         }
         let mut envs = environment_state::subscribe();
         if !cfg!(test) {
+            let mut maintenance = server_maintenance::subscribe();
+            cx.spawn(async move |this, cx| {
+                while maintenance.changed().await.is_ok() {
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
             cx.spawn(async move |this, cx| {
                 while envs.changed().await.is_ok() {
                     if this.update(cx, |panel, cx| panel.refresh(cx)).is_err() {
@@ -325,6 +336,181 @@ impl ConnectionsPanel {
             description,
             error,
         });
+    }
+
+    fn start_environment_update(&mut self, environment_id: &str, cx: &mut Context<Self>) {
+        let Some(env) = self
+            .envs
+            .iter()
+            .find(|env| env.id == environment_id)
+            .cloned()
+        else {
+            return;
+        };
+        if env.phase != Phase::Connected
+            || !env.permission.grants(ScopeRequirement::EnvironmentMaintain)
+        {
+            return;
+        }
+        let Some(machine) = server_maintenance::get(environment_id) else {
+            return;
+        };
+        let Some(mismatch) = server_maintenance::resolve_version_mismatch(
+            machine.descriptor.server_version.as_deref(),
+            server_maintenance::client_server_version(),
+        ) else {
+            return;
+        };
+        if !machine.descriptor.can_self_update()
+            || machine
+                .descriptor
+                .managed
+                .denial(Some(&mismatch.client_version))
+                .is_some()
+            || server_maintenance::crosses_release_track(
+                &mismatch.server_version,
+                &mismatch.client_version,
+            )
+        {
+            return;
+        }
+        let Some(sender) = crate::environments::sender(environment_id) else {
+            return;
+        };
+        let _ = server_maintenance::start_update(
+            UpdateRequest {
+                environment_id: environment_id.to_owned(),
+                target_version: mismatch.client_version,
+                channel: None,
+                target_database_migration: None,
+                allow_track_crossing: false,
+            },
+            sender,
+        );
+        cx.notify();
+    }
+
+    fn update_action(&self, env: &EnvState, view: &Entity<Self>, cx: &App) -> Option<AnyElement> {
+        if env.phase != Phase::Connected
+            || !env.permission.grants(ScopeRequirement::EnvironmentMaintain)
+        {
+            return None;
+        }
+        let machine = server_maintenance::get(&env.id)?;
+        let mismatch = server_maintenance::resolve_version_mismatch(
+            machine.descriptor.server_version.as_deref(),
+            server_maintenance::client_server_version(),
+        )?;
+        if machine.update.is_running()
+            || !machine.descriptor.can_self_update()
+            || machine
+                .descriptor
+                .managed
+                .denial(Some(&mismatch.client_version))
+                .is_some()
+            || server_maintenance::crosses_release_track(
+                &mismatch.server_version,
+                &mismatch.client_version,
+            )
+        {
+            return None;
+        }
+        let label = if machine.update.is_failed() {
+            "Retry update"
+        } else {
+            "Update"
+        };
+        let (view, id) = (view.clone(), env.id.clone());
+        Some(
+            xs_button(eid("env-update", &env.id), Variant::Outline, true, cx)
+                .debug_selector({
+                    let id = env.id.clone();
+                    move || format!("env-update-{id}")
+                })
+                .child(label)
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.start_environment_update(&id, cx));
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn update_progress(state: &UpdateState, cx: &App) -> Option<AnyElement> {
+        let theme = Tokens::of(cx);
+        match state {
+            UpdateState::Idle => None,
+            UpdateState::Running { stage, .. } => Some(
+                div()
+                    .debug_selector(|| "env-update-progress".to_owned())
+                    .text_xs()
+                    .line_height(px(16.))
+                    .text_color(theme.muted_foreground)
+                    .child(stage.label())
+                    .into_any_element(),
+            ),
+            UpdateState::Failed { message, .. } => Some(
+                div()
+                    .debug_selector(|| "env-update-failed".to_owned())
+                    .text_xs()
+                    .line_height(px(16.))
+                    .text_color(theme.destructive)
+                    .child(message.clone())
+                    .into_any_element(),
+            ),
+        }
+    }
+
+    fn update_all_button(&self, view: &Entity<Self>, cx: &App) -> Option<AnyElement> {
+        let machines: Vec<_> = self
+            .envs
+            .iter()
+            .filter_map(|env| server_maintenance::get(&env.id))
+            .collect();
+        let updates = server_maintenance::plan_updates(
+            &machines,
+            server_maintenance::client_server_version(),
+        )
+        .updates;
+        if updates.is_empty() {
+            return None;
+        }
+        let count = updates.len();
+        let view = view.clone();
+        Some(
+            xs_button("update-all-environments", Variant::GhostMuted, true, cx)
+                .child(if count == 1 {
+                    "Update 1 machine".to_owned()
+                } else {
+                    format!("Update all {count}")
+                })
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.confirm = Some(Confirm::UpdateAll(updates.clone()));
+                        cx.notify();
+                    });
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn execute_update_all(&mut self, updates: Vec<PlannedUpdate>, cx: &mut Context<Self>) {
+        for update in updates {
+            let Some(sender) = crate::environments::sender(&update.environment_id) else {
+                continue;
+            };
+            let _ = server_maintenance::start_update(
+                UpdateRequest {
+                    environment_id: update.environment_id,
+                    target_version: update.target_version,
+                    channel: update.channel,
+                    target_database_migration: update.target_database_migration,
+                    allow_track_crossing: update.allow_track_crossing,
+                },
+                sender,
+            );
+        }
+        self.confirm = None;
+        cx.notify();
     }
 
     fn open_menu(&mut self, menu: Option<Menu>, cx: &mut Context<Self>) {
@@ -761,7 +947,13 @@ impl Render for ConnectionsPanel {
                 })
                 .into_any_element()
         };
-        let environments = section_with_action("Environments", Some(add_button), group(rows, cx));
+        let update_all = self.update_all_button(&view, cx);
+        let actions = h_flex()
+            .gap_1()
+            .children(update_all)
+            .child(add_button)
+            .into_any_element();
+        let environments = section_with_action("Environments", Some(actions), group(rows, cx));
 
         let linked = self.linked_sections(&view, window, cx);
         let balancing = self.balancing_card(&envs, &view, window, cx);
@@ -882,7 +1074,7 @@ impl ConnectionsPanel {
                 attempt: env.attempt,
                 retry_at_ms: env.retry_at_ms,
                 via: env.via.unwrap_or(Via::Direct),
-                client_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+                client_version: Some(server_maintenance::client_server_version().to_owned()),
                 server_version: env.server_version.clone(),
             })
         } else {
@@ -891,6 +1083,13 @@ impl ConnectionsPanel {
         let (status, tone) = presentation::status(env, enabled_pref);
         let routes = presentation::routes_with_prefs(env, &self.prefs);
         let subtitle = presentation::subtitle(env, enabled_pref, diag.is_some());
+        let maintenance = server_maintenance::get(&env.id);
+        let mismatch = maintenance.as_ref().and_then(|machine| {
+            server_maintenance::resolve_version_mismatch(
+                machine.descriptor.server_version.as_deref(),
+                server_maintenance::client_server_version(),
+            )
+        });
 
         let title = h_flex().items_center().gap_2().min_w_0().child(
             div()
@@ -913,6 +1112,11 @@ impl ConnectionsPanel {
                 theme.muted_foreground
             })
             .child(div().min_w_0().truncate().child(subtitle));
+        if enabled && let Some(mismatch) = &mismatch {
+            line = line
+                .child("\u{b7}")
+                .child(div().child(mismatch.server_version.clone()));
+        }
         if !routes.is_empty() {
             let click = {
                 let (view, id) = (view.clone(), id.clone());
@@ -1040,6 +1244,7 @@ impl ConnectionsPanel {
             })
             .child(Icon::new(Icons::Ellipsis).size(px(16.)));
         let menu = self.row_menu(env, menu_trigger, view);
+        let update = self.update_action(env, view, cx);
 
         let top = h_flex()
             .items_start()
@@ -1065,12 +1270,16 @@ impl ConnectionsPanel {
                     .items_center()
                     .gap_1()
                     .children(connect)
+                    .children(update)
                     .child(pin)
                     .child(toggle)
                     .child(menu),
             );
         let summary = self.sandbox_summary(&id, cx);
         let _ = status;
+        let update_progress = maintenance
+            .as_ref()
+            .and_then(|machine| Self::update_progress(&machine.update, cx));
         v_flex()
             .debug_selector({
                 let id = id.clone();
@@ -1079,6 +1288,7 @@ impl ConnectionsPanel {
             .px_3()
             .py(px(10.))
             .child(top)
+            .children(update_progress.map(|progress| div().ml(px(ICON_SIZE + 12.)).child(progress)))
             .children(summary)
             .when(
                 expanded.details || expanded.routes || expanded.permissions,
@@ -2252,6 +2462,52 @@ impl ConnectionsPanel {
         if let Some(confirm) = self.confirm.clone() {
             return Some(match confirm {
                 Confirm::Local => self.local_confirm(&view, window, cx),
+                Confirm::UpdateAll(updates) => {
+                    let count = updates.len();
+                    let mut rows = v_flex().gap_1();
+                    for update in &updates {
+                        rows = rows.child(
+                            h_flex()
+                                .justify_between()
+                                .gap_4()
+                                .child(div().text_sm().child(update.label.clone()))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(Tokens::of(cx).muted_foreground)
+                                        .child(format!("update to {}", update.target_version)),
+                                ),
+                        );
+                    }
+                    let (accept, dismiss) = (view.clone(), view.clone());
+                    confirm_dialog(
+                        ConfirmSpec::titled(
+                            "update-all-environments-confirm",
+                            if count == 1 {
+                                "Update 1 machine?".to_owned()
+                            } else {
+                                format!("Update {count} machines?")
+                            },
+                            "Each server restarts and reconnects. Running threads may be interrupted.",
+                        )
+                        .confirm_label("Update")
+                        .extra(vec![rows.into_any_element()]),
+                        move |_, cx| {
+                            let updates = updates.clone();
+                            accept.update(cx, |this, cx| {
+                                this.execute_update_all(updates, cx)
+                            });
+                        },
+                        move |_, cx| {
+                            dismiss.update(cx, |this, cx| {
+                                this.confirm = None;
+                                cx.notify();
+                            })
+                        },
+                        window,
+                        cx,
+                    )
+                }
                 Confirm::Remove(id) => {
                     let label = self
                         .envs
@@ -3127,5 +3383,54 @@ mod tests {
             }
             self.runtime.take();
         }
+    }
+
+    #[gpui::test]
+    fn server_update_button_routes_to_the_owning_environment(cx: &mut gpui::TestAppContext) {
+        let mut env = remote("maint-env", "Maint Env");
+        env.permission = PermissionState::granted(ScopeRequirement::EnvironmentMaintain);
+        let (sender, calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("maint-env", Some(sender));
+        server_maintenance::upsert_descriptor(
+            "maint-env",
+            "Maint Env",
+            true,
+            server_maintenance::Descriptor {
+                server_version: Some("0.0.1".into()),
+                self_update: Some(server_maintenance::SelfUpdateCapability::BootService),
+                self_update_progress: true,
+                ..Default::default()
+            },
+        );
+        server_maintenance::set_maintain("maint-env", true);
+        let (panel, cx) = open(cx, vec![env]);
+        click(cx, "env-update-maint-env");
+        let (token, payload) = expect_call(&calls, Call::UpdateServerWithProgress);
+        assert_eq!(
+            payload["targetVersion"],
+            server_maintenance::client_server_version()
+        );
+
+        server_maintenance::on_call(
+            token,
+            crate::status::CallEvent::Progress(
+                serde_json::json!({"type": "progress", "stage": "installing"}),
+            ),
+        );
+        panel.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        assert!(cx.debug_bounds("env-update-progress").is_some());
+
+        server_maintenance::on_call(
+            token,
+            crate::status::CallEvent::Failed("Server update failed: disk full".into()),
+        );
+        panel.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        assert!(cx.debug_bounds("env-update-failed").is_some());
+        assert!(cx.debug_bounds("env-update-maint-env").is_some());
+
+        crate::environments::set_sender_for_test("maint-env", None);
+        environment_state::remove("maint-env");
     }
 }

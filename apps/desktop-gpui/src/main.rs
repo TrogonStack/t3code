@@ -46,6 +46,7 @@ mod secret_source;
 mod secret_store;
 mod send;
 mod server;
+mod server_maintenance;
 mod settings;
 mod settings_access;
 mod settings_access_devices;

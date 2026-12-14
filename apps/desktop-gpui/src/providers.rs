@@ -534,9 +534,20 @@ struct ManagedPolicyLimits {
     #[serde(default)]
     preview_tunnel: Option<bool>,
     #[serde(default)]
+    updates: Option<ManagedUpdatesPolicy>,
+    #[serde(default)]
     providers: Option<ManagedProviderLimits>,
     #[serde(default, rename = "maxRuntimeMode")]
     max_runtime_mode: Option<crate::strip::RuntimeMode>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedUpdatesPolicy {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub allow_nightly: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -586,6 +597,23 @@ impl ManagedPolicy {
         self.limits
             .as_ref()
             .and_then(|limits| limits.preview_tunnel)
+            == Some(false)
+    }
+
+    /// `managedUpdatesDenial`: `updates.mode: "off"` turns off server updates.
+    pub fn updates_off(&self) -> bool {
+        self.limits
+            .as_ref()
+            .and_then(|limits| limits.updates.as_ref())
+            .is_some_and(|updates| updates.mode == "off")
+    }
+
+    /// `managedNightlyDeniedMessage`: only Stable releases may be installed.
+    pub fn nightly_updates_denied(&self) -> bool {
+        self.limits
+            .as_ref()
+            .and_then(|limits| limits.updates.as_ref())
+            .and_then(|updates| updates.allow_nightly)
             == Some(false)
     }
 
@@ -708,6 +736,8 @@ pub struct Catalog {
     secrets: crate::settings_secrets::Config,
     /// The Tools tab's settings.
     tools: crate::settings_tools::ToolsConfig,
+    /// `environment` and `managedPolicy` fields the server update controls read.
+    server_maintenance: crate::server_maintenance::Descriptor,
 }
 
 /// One row of the Providers tab's list.
@@ -1356,6 +1386,8 @@ impl Catalog {
             .pointer("/environment/capabilities/peerLinks")
             .and_then(Value::as_bool)
             == Some(true);
+        let mut maintenance_descriptor =
+            crate::server_maintenance::Descriptor::decode(&value, None);
         let scratch_workspace_root = value
             .get("scratchWorkspaceRoot")
             .and_then(Value::as_str)
@@ -1392,6 +1424,8 @@ impl Catalog {
             environment,
             managed_policy,
         } = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        maintenance_descriptor.managed =
+            crate::server_maintenance::ManagedUpdates::from_policy(managed_policy.as_ref());
         let managed_issue_trackers = managed_policy.as_ref().is_some_and(|policy| {
             policy.locks("issueTrackers") || policy.locks("issueTrackerAccounts")
         });
@@ -1423,6 +1457,7 @@ impl Catalog {
             tools,
             managed_policy,
             maintenance,
+            server_maintenance: maintenance_descriptor,
             usage_model_aliases: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.usage_model_aliases),
@@ -1466,6 +1501,11 @@ impl Catalog {
                 .map(|files| files.max_upload_bytes),
             scratch_workspace_root,
         })
+    }
+
+    /// The server's version, update capabilities and policy for update controls.
+    pub fn server_maintenance(&self) -> &crate::server_maintenance::Descriptor {
+        &self.server_maintenance
     }
 
     /// The managed scratch workspace (`scratchWorkspaceRoot`), when this server publishes one.

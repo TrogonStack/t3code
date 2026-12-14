@@ -17,6 +17,7 @@ use crate::connection::{Action, ActionSender, Call};
 use crate::environment_prefs;
 use crate::environment_state;
 use crate::projects::MachineKind;
+use crate::server_maintenance::{self, UpdateRequest, UpdateState};
 use crate::settings_access::{
     self, AccessMutation, AccessMutationResult, AccessSnapshot, ClientSession, PRIMARY_ENVIRONMENT,
     PairingCredential, PairingLink,
@@ -272,6 +273,17 @@ impl AccessPanel {
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search environments"));
         let devices = cx.new(|_| AccessDevicesPanel::new(actions.clone()));
+        if !cfg!(test) {
+            let mut maintenance = server_maintenance::subscribe();
+            cx.spawn(async move |this, cx| {
+                while maintenance.changed().await.is_ok() {
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         let observed_scope = cx.observe(&scope, |this, _, cx| this.scope_changed(cx));
         let observed_devices = cx.observe(&devices, |_, _, cx| cx.notify());
         let search_changes = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
@@ -1784,6 +1796,9 @@ impl AccessPanel {
         if let Some(notice) = self.managed_notice(&facts, cx) {
             rows.push(notice);
         }
+        if let Some(version) = self.maintenance_row(environment, cx) {
+            rows.push(version);
+        }
         rows.extend(self.advertised_endpoint_rows(environment, cx));
         if let Some(publish) = self.publish_activity_row(environment, window, cx) {
             rows.push(publish);
@@ -1810,6 +1825,185 @@ impl AccessPanel {
             group(rows, cx),
         )
         .into_any_element()
+    }
+
+    fn maintenance_sender(&self, environment: &Environment) -> Option<ActionSender> {
+        if environment.id == PRIMARY_ENVIRONMENT {
+            Some(self.actions.clone())
+        } else {
+            crate::environments::sender(&self.action_id(environment))
+        }
+    }
+
+    fn start_environment_update(&mut self, environment: &Environment, cx: &mut Context<Self>) {
+        if !environment.connected
+            || !environment
+                .permission
+                .grants(crate::permissions::ScopeRequirement::EnvironmentMaintain)
+        {
+            return;
+        }
+        let id = self.action_id(environment);
+        let Some(machine) = server_maintenance::get(&id) else {
+            return;
+        };
+        let Some(mismatch) = server_maintenance::resolve_version_mismatch(
+            machine.descriptor.server_version.as_deref(),
+            server_maintenance::client_server_version(),
+        ) else {
+            return;
+        };
+        if !machine.descriptor.can_self_update()
+            || machine
+                .descriptor
+                .managed
+                .denial(Some(&mismatch.client_version))
+                .is_some()
+            || server_maintenance::crosses_release_track(
+                &mismatch.server_version,
+                &mismatch.client_version,
+            )
+        {
+            return;
+        }
+        let Some(sender) = self.maintenance_sender(environment) else {
+            return;
+        };
+        let _ = server_maintenance::start_update(
+            UpdateRequest {
+                environment_id: id,
+                target_version: mismatch.client_version,
+                channel: None,
+                target_database_migration: None,
+                allow_track_crossing: false,
+            },
+            sender,
+        );
+        cx.notify();
+    }
+
+    /// `Version` row of the web's Sharing & access page: the selected environment's version,
+    /// update progress, failure and retry.
+    fn maintenance_row(
+        &self,
+        environment: &Environment,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !environment.connected
+            || !environment
+                .permission
+                .grants(crate::permissions::ScopeRequirement::EnvironmentMaintain)
+        {
+            return None;
+        }
+        let id = self.action_id(environment);
+        let machine = server_maintenance::get(&id);
+        let descriptor = machine
+            .as_ref()
+            .map(|machine| machine.descriptor.clone())
+            .unwrap_or_default();
+        let update = machine
+            .map(|machine| machine.update)
+            .unwrap_or(UpdateState::Idle);
+        let theme = Tokens::of(cx);
+        let mut description = v_flex().gap_1();
+        if let Some(version) = descriptor.server_version.as_deref() {
+            let address = if environment.display_url.is_empty() {
+                version.to_owned()
+            } else {
+                format!("{version} \u{b7} {}", environment.display_url)
+            };
+            description = description.child(div().child(address));
+        } else {
+            description = description.child(div().child("Loading\u{2026}"));
+        }
+        if let Some(denial) = descriptor.managed.denial(None) {
+            description = description.child(div().text_color(theme.muted_foreground).child(denial));
+        }
+        match &update {
+            UpdateState::Idle => {}
+            UpdateState::Running { stage, .. } => {
+                description = description.child(div().child(stage.label()));
+            }
+            UpdateState::Failed { message, .. } => {
+                description =
+                    description.child(div().text_color(theme.destructive).child(message.clone()));
+            }
+        }
+        let mismatch = server_maintenance::resolve_version_mismatch(
+            descriptor.server_version.as_deref(),
+            server_maintenance::client_server_version(),
+        );
+        let managed_denial = mismatch
+            .as_ref()
+            .and_then(|mismatch| descriptor.managed.denial(Some(&mismatch.client_version)));
+        let can_update = mismatch.is_some()
+            && descriptor.can_self_update()
+            && managed_denial.is_none()
+            && !server_maintenance::crosses_release_track(
+                mismatch.as_ref().unwrap().server_version.as_str(),
+                &mismatch.as_ref().unwrap().client_version,
+            );
+        let view = cx.entity();
+        let environment = environment.clone();
+        let control = if update.is_running() {
+            xs_button(
+                "settings-access-version-updating",
+                Variant::Outline,
+                false,
+                cx,
+            )
+            .debug_selector(|| "settings-access-version-updating".to_owned())
+            .child("Updating\u{2026}")
+            .into_any_element()
+        } else if can_update {
+            let label = if update.is_failed() {
+                "Retry update".to_owned()
+            } else {
+                format!(
+                    "Update to {}",
+                    mismatch
+                        .as_ref()
+                        .map(|mismatch| mismatch.client_version.as_str())
+                        .unwrap_or_default()
+                )
+            };
+            xs_button("settings-access-version-update", Variant::Outline, true, cx)
+                .debug_selector(|| "settings-access-version-update".to_owned())
+                .child(label)
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.start_environment_update(&environment, cx)
+                    });
+                })
+                .into_any_element()
+        } else if mismatch.is_some() {
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(if managed_denial.is_some() {
+                    "Managed".to_owned()
+                } else if descriptor.self_update.is_none() {
+                    "Update on this machine".to_owned()
+                } else {
+                    "Unavailable".to_owned()
+                })
+                .into_any_element()
+        } else if descriptor.server_version.is_some() {
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Up to date")
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        Some(
+            row("Version", description, None, control, true, cx)
+                .id("settings-access-version")
+                .debug_selector(|| "settings-access-version".to_owned())
+                .into_any_element(),
+        )
     }
 
     fn advertised_endpoint_rows(
@@ -5749,5 +5943,76 @@ mod tests {
             cx.debug_bounds("settings-access-publish-agent-activity")
                 .is_none()
         );
+    }
+
+    #[gpui::test]
+    fn version_row_updates_the_selected_environment_and_retries(cx: &mut gpui::TestAppContext) {
+        let id = "access-version-maint";
+        let (sender, calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(id, Some(sender));
+        server_maintenance::upsert_descriptor(
+            id,
+            "Linked",
+            true,
+            server_maintenance::Descriptor {
+                server_version: Some("0.0.1".into()),
+                self_update: Some(server_maintenance::SelfUpdateCapability::BootService),
+                self_update_progress: true,
+                ..Default::default()
+            },
+        );
+        server_maintenance::set_maintain(id, true);
+        let mut linked = environment(
+            id,
+            true,
+            PermissionState::granted(ScopeRequirement::EnvironmentMaintain),
+        );
+        linked.display_url = "http://linked.example:3773".to_owned();
+        let (panel, _scope, _calls, cx) = open_panel(cx, scope_data(vec![linked]));
+        draw(cx);
+        assert!(cx.debug_bounds("settings-access-version").is_some());
+        click(cx, "settings-access-version-update");
+        let (token, call, payload) = next_action(&calls);
+        assert_eq!(call, Call::UpdateServerWithProgress);
+        assert_eq!(
+            payload["targetVersion"],
+            server_maintenance::client_server_version()
+        );
+
+        server_maintenance::on_call(
+            token,
+            crate::status::CallEvent::Failed("Server update failed: disk full".into()),
+        );
+        panel.update(cx, |_, cx| cx.notify());
+        draw(cx);
+        assert!(matches!(
+            server_maintenance::get(id).unwrap().update,
+            UpdateState::Failed { .. }
+        ));
+        click(cx, "settings-access-version-update");
+        let (_, retry, _) = next_action(&calls);
+        assert_eq!(retry, Call::UpdateServerWithProgress);
+        crate::environments::set_sender_for_test(id, None);
+    }
+
+    #[gpui::test]
+    fn version_row_is_hidden_without_maintain_permission(cx: &mut gpui::TestAppContext) {
+        let id = "access-version-readonly";
+        server_maintenance::upsert_descriptor(
+            id,
+            "Read only",
+            true,
+            server_maintenance::Descriptor {
+                server_version: Some("0.0.1".into()),
+                self_update: Some(server_maintenance::SelfUpdateCapability::BootService),
+                ..Default::default()
+            },
+        );
+        let (_panel, _scope, _calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment(id, true, PermissionState::denied())]),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("settings-access-version").is_none());
     }
 }
