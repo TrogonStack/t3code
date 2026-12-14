@@ -28,6 +28,7 @@ mod git_actions;
 mod headless_screenshots;
 mod history;
 mod html_source;
+mod issue;
 mod keybinding_rules;
 mod keybindings;
 mod mac_keys;

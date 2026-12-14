@@ -19,7 +19,7 @@ use crate::rpc::{
     AssetsCreateUrl, AttachmentsCreateUploadUrl, AttachmentsDelete, DeviceConfigure,
     DeviceEasAccount, DeviceList, DeviceSimlockIdentity, DeviceTestHost, Event,
     GitRunStackedAction, IssueTrackersBindProject, IssueTrackersConnect, IssueTrackersList,
-    McpGatewayServerInput, McpGatewayServers, McpGatewaySignInComplete,
+    IssuesDetail, IssuesList, McpGatewayServerInput, McpGatewayServers, McpGatewaySignInComplete,
     McpGatewaySignInCompleteInput, McpGatewaySignInStart, McpGatewaySignOut,
     OrchestrationDispatchCommand, OrchestrationLaunchThread, OrchestrationOpenProjectCoordinator,
     PING_FRAME, PreviewClearProfile, ProjectsMutate, ProviderAuthCancel, ProviderAuthComplete,
@@ -406,6 +406,8 @@ pub enum Call {
     PullRequestsRunAction,
     PullRequestsComment,
     GetArchivedShellSnapshot,
+    IssuesDetail,
+    IssuesList,
     /// `agentSessions.scan`, the web onboarding scan of per-project candidates.
     AgentSessionsScan,
     /// `agentSessions.import`, importing one candidate's sessions.
@@ -557,6 +559,8 @@ impl Call {
             Self::CloudEnvironmentLink => "link the environment to T3 Connect",
             Self::CloudEnvironmentUnlink => "unlink the environment from T3 Connect",
             Self::PullRequestsList => "list the pull requests",
+            Self::IssuesList => "list the issues",
+            Self::IssuesDetail => "load the issue",
             Self::PullRequestsListStats => "count the pull requests",
             Self::PullRequestsFilterOptions => "load the list filters",
             Self::PullRequestsSummary => "load the pull request",
@@ -772,6 +776,8 @@ impl Call {
                 Err("environment linking is an HTTP and relay request".to_owned())
             }
             Self::PullRequestsList => session.request::<PullRequestsList>(payload),
+            Self::IssuesList => session.request::<IssuesList>(payload),
+            Self::IssuesDetail => session.request::<IssuesDetail>(payload),
             Self::PullRequestsListStats => session.request::<PullRequestsListStats>(payload),
             Self::PullRequestsFilterOptions => {
                 session.request::<PullRequestsFilterOptions>(payload)

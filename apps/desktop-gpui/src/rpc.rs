@@ -923,6 +923,16 @@ untyped_method!(
     "pullRequests.list"
 );
 untyped_method!(
+    /// `issues.list`: the issues of the projects on the environment.
+    IssuesList,
+    "issues.list"
+);
+untyped_method!(
+    /// `issues.detail`: one issue, read through the project that serves its scope.
+    IssuesDetail,
+    "issues.detail"
+);
+untyped_method!(
     /// `pullRequests.listStats`: the list's counts per state.
     PullRequestsListStats,
     "pullRequests.listStats"

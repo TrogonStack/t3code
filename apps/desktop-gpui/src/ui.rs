@@ -84,6 +84,7 @@ pub(crate) mod blurred_text;
 mod composer_menu;
 mod floating_preview;
 mod html_source;
+mod issues_page;
 mod keymap;
 mod model_popover;
 mod project_icon;
@@ -404,6 +405,12 @@ pub struct MainView {
     /// The pull requests page, in place of the thread area while open.
     pull_requests_open: bool,
     pull_requests_page: Entity<pull_requests_page::PullRequestsPage>,
+    /// The issues page, in place of the thread area while open.
+    issues_open: bool,
+    issues_page: Entity<issues_page::IssuesPage>,
+    /// `environment.capabilities.issues` by server environment id, from each environment's
+    /// provider catalog. `primary` is keyed by the id `Status::Connected` reports.
+    issue_capabilities: HashMap<String, bool>,
     /// The terminal (thread key and id) a close confirmation asks about.
     close_confirm: Option<(String, String)>,
     /// Threads (and drafts, by project) whose terminal drawer is open; it starts closed.
@@ -813,6 +820,9 @@ impl MainView {
                 let actions = actions.clone();
                 move |_| pull_requests_page::PullRequestsPage::new(actions, pull_request_panel)
             }),
+            issues_open: false,
+            issues_page: cx.new(|_| issues_page::IssuesPage::new()),
+            issue_capabilities: HashMap::new(),
             close_confirm: None,
             terminal_open: HashSet::new(),
             terminal_heights: HashMap::new(),
@@ -931,6 +941,82 @@ impl MainView {
         }
         self.navigation_entries = entries;
         cx.notify();
+    }
+
+    /// The environments the Issues page can read. A target names its own connection: an issue is
+    /// always opened through the environment that owns the project the row came from.
+    fn issue_targets(&self) -> Vec<issues_page::Target> {
+        use issues_page::Access;
+        let access = |permission: Option<&PermissionState>| match permission {
+            Some(state) if state.grants(ScopeRequirement::OrchestrationRead) => Access::Ready,
+            Some(_) => Access::Denied,
+            None => Access::Unknown,
+        };
+        let mut targets = Vec::new();
+        if let Status::Connected {
+            environment_id,
+            label,
+            ..
+        } = &self.status
+            && self
+                .issue_capabilities
+                .get(environment_id)
+                .copied()
+                .unwrap_or(false)
+        {
+            targets.push(issues_page::Target {
+                environment: environment_id.clone(),
+                label: if label.is_empty() {
+                    "Primary".to_owned()
+                } else {
+                    label.clone()
+                },
+                access: access(self.session_permissions.get(environment_id)),
+                sender: Some(self.actions.clone()),
+            });
+        }
+        for other in &self.environments {
+            if !self
+                .issue_capabilities
+                .get(&other.id)
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let sender = other
+                .connected
+                .then(|| crate::environments::sender(&other.id))
+                .flatten();
+            let access = if !other.connected || sender.is_none() {
+                Access::Offline
+            } else {
+                access(self.session_permissions.get(&other.id))
+            };
+            targets.push(issues_page::Target {
+                environment: other.id.clone(),
+                label: other.label.clone(),
+                access,
+                sender,
+            });
+        }
+        targets
+    }
+
+    fn issues_supported_somewhere(&self) -> bool {
+        self.issue_capabilities.values().any(|supported| *supported)
+    }
+
+    fn open_issues(&mut self, cx: &mut Context<Self>) {
+        let targets = self.issue_targets();
+        self.issues_page
+            .update(cx, |page, cx| page.open(targets, cx));
+    }
+
+    fn refresh_issues_access(&mut self, cx: &mut Context<Self>) {
+        let targets = self.issue_targets();
+        self.issues_page
+            .update(cx, |page, cx| page.set_targets(targets, cx));
     }
 
     fn set_notification_preferences(
@@ -1762,6 +1848,7 @@ impl MainView {
         self.settings
             .update(cx, |settings, cx| settings.close(window, cx));
         self.pull_requests_open = false;
+        self.issues_open = false;
         self.clear_html_source();
         self.linked_thread = Some(LinkedThread {
             environment: environment.to_owned(),
@@ -1890,6 +1977,9 @@ impl MainView {
             self.settings.update(cx, |settings, cx| {
                 settings.set_environment_permission(&scope_id, state, cx)
             });
+            if self.issues_open {
+                self.refresh_issues_access(cx);
+            }
             self.refresh_welcome_access(cx);
             self.refresh_project_sources(cx);
             cx.notify();
@@ -1935,9 +2025,14 @@ impl MainView {
             catalog,
         } = status
         {
+            self.issue_capabilities
+                .insert(environment.clone(), catalog.issues_supported());
             self.settings.update(cx, |settings, cx| {
                 settings.set_environment_provider_catalog(environment, *catalog, cx)
             });
+            if self.issues_open {
+                self.refresh_issues_access(cx);
+            }
             return;
         }
         if let Status::ArchiveVisibility {
@@ -1964,6 +2059,10 @@ impl MainView {
                 crate::favicon::reset(Some(&other.id), cx);
                 self.session_permissions.remove(&other.id);
                 self.session_permission_generations.remove(&other.id);
+                self.issue_capabilities.insert(other.id.clone(), false);
+                if self.issues_open {
+                    self.refresh_issues_access(cx);
+                }
                 if self
                     .linked_thread
                     .as_ref()
@@ -1993,6 +2092,7 @@ impl MainView {
             return;
         }
         if let Status::Providers(catalog) = status {
+            let issues = catalog.issues_supported();
             if let Status::Connected {
                 environment_id,
                 label,
@@ -2005,6 +2105,8 @@ impl MainView {
                     true,
                     catalog.server_maintenance().clone(),
                 );
+                self.issue_capabilities
+                    .insert(environment_id.clone(), issues);
             }
             self.usage
                 .update(cx, |usage, cx| usage.set_providers(&catalog, cx));
@@ -2017,6 +2119,9 @@ impl MainView {
                 });
             }
             self.providers = Some(*catalog);
+            if self.issues_open {
+                self.refresh_issues_access(cx);
+            }
             self.sync_labs(cx);
             return cx.notify();
         }
@@ -2282,6 +2387,11 @@ impl MainView {
                 });
                 return;
             }
+            if token >= issues_page::TOKEN_BASE {
+                self.issues_page
+                    .update(cx, |page, cx| page.on_call(token, event, cx));
+                return;
+            }
             self.card
                 .update(cx, |card, cx| card.on_call(token, event, cx));
             return;
@@ -2291,6 +2401,10 @@ impl MainView {
                 crate::server_maintenance::set_connected(&environment_id, false);
                 self.session_permissions.remove(&environment_id);
                 self.clear_html_source_on(&environment_id);
+                self.issue_capabilities.insert(environment_id, false);
+                if self.issues_open {
+                    self.refresh_issues_access(cx);
+                }
             }
             self.settings.update(cx, |settings, cx| {
                 settings.set_environment_connected("primary", false, cx);
@@ -2316,6 +2430,11 @@ impl MainView {
                     .update(cx, |page, cx| page.reset(cx));
             } else {
                 self.pull_requests_page.update(cx, |page, _| page.forget());
+            }
+            if self.issues_open {
+                self.issues_page.update(cx, |page, cx| page.reset(cx));
+            } else {
+                self.issues_page.update(cx, |page, _| page.forget());
             }
         }
         let access = match &status {
@@ -3131,6 +3250,7 @@ impl MainView {
         self.draft_group = None;
         self.sidebar_overlay_open = false;
         self.pull_requests_open = false;
+        self.issues_open = false;
         self.close_linked_thread();
         // A thread the scope hides widens it to all projects, like the web's route reveal.
         let hidden = self
@@ -4843,11 +4963,29 @@ impl MainView {
                         .debug_selector(|| "sidebar-pull-requests".to_owned())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.pull_requests_open = true;
+                            this.issues_open = false;
                             this.close_linked_thread();
                             this.sidebar_overlay_open = false;
                             this.pull_requests_page.update(cx, |page, cx| page.open(cx));
                             cx.notify();
                         })),
+                    )
+                },
+            )
+            .when(
+                navigation.is_visible(NavigationEntry::Issues) && self.issues_supported_somewhere(),
+                |footer| {
+                    footer.child(
+                        footer_button("issues", Icon::new(Icons::CircleDot), "Issues", cx)
+                            .debug_selector(|| "sidebar-issues".to_owned())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.issues_open = true;
+                                this.pull_requests_open = false;
+                                this.close_linked_thread();
+                                this.sidebar_overlay_open = false;
+                                this.open_issues(cx);
+                                cx.notify();
+                            })),
                     )
                 },
             )
@@ -5095,6 +5233,9 @@ impl MainView {
     fn main_area(&self, viewport_height: f32, cx: &mut Context<Self>) -> AnyElement {
         if self.pull_requests_open {
             return self.pull_requests_page.clone().into_any_element();
+        }
+        if self.issues_open {
+            return self.issues_page.clone().into_any_element();
         }
         let drawer = self.terminal_drawer(viewport_height, cx);
         let drawer_height = if self.terminal_visible() {
@@ -10418,12 +10559,22 @@ mod tests {
         assert!(cx.debug_bounds("sidebar-settings").is_some());
         assert!(cx.debug_bounds("sidebar-pull-requests").is_some());
         assert!(cx.debug_bounds("sidebar-usage").is_some());
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.issue_capabilities
+                    .insert("primary-real".to_owned(), true);
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("sidebar-issues").is_some());
 
         cx.update(|window, cx| view.update(cx, |this, cx| this.open_settings(window, cx)));
         click(cx, "settings-navigation-entries");
         click(cx, "settings-navigation-entry-pullRequests");
+        click(cx, "settings-navigation-entry-issues");
         let navigation = cx.update(|_, cx| view.read(cx).navigation_entries);
         assert!(navigation.is_hidden(NavigationEntry::PullRequests));
+        assert!(navigation.is_hidden(NavigationEntry::Issues));
         assert!(navigation.is_visible(NavigationEntry::Usage));
 
         let settings = cx.update(|_, cx| view.read(cx).settings.clone());
@@ -10431,14 +10582,17 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("sidebar-settings").is_some());
         assert!(cx.debug_bounds("sidebar-pull-requests").is_none());
+        assert!(cx.debug_bounds("sidebar-issues").is_none());
         assert!(cx.debug_bounds("sidebar-usage").is_some());
 
         let mut hidden = navigation;
+        hidden.set_hidden(NavigationEntry::Issues, true);
         hidden.set_hidden(NavigationEntry::Usage, true);
         cx.update(|_, cx| view.update(cx, |this, cx| this.set_navigation_entries(hidden, cx)));
         draw(cx);
         assert!(cx.debug_bounds("sidebar-settings").is_some());
         assert!(cx.debug_bounds("sidebar-pull-requests").is_none());
+        assert!(cx.debug_bounds("sidebar-issues").is_none());
         assert!(cx.debug_bounds("sidebar-usage").is_none());
 
         cx.update(|_, cx| {
@@ -10448,7 +10602,260 @@ mod tests {
         });
         draw(cx);
         assert!(cx.debug_bounds("sidebar-pull-requests").is_some());
+        assert!(cx.debug_bounds("sidebar-issues").is_some());
         assert!(cx.debug_bounds("sidebar-usage").is_some());
+    }
+
+    fn issue_list_value() -> serde_json::Value {
+        serde_json::json!({
+            "viewers": {},
+            "trackers": [{
+                "tracker": "github", "host": "github.com", "projectCount": 1,
+                "capabilities": null, "configured": true, "detail": null
+            }],
+            "entries": [{
+                "tracker": "github", "host": "github.com", "scope": "owner/repo", "key": "7",
+                "displayKey": "#7", "title": "A native bug", "url": "https://github.com/owner/repo/issues/7",
+                "author": {"login": "octocat", "name": null, "avatarUrl": null},
+                "state": {"category": "open", "name": "Open"},
+                "createdAt": "2026-12-14T10:00:00.000Z",
+                "updatedAt": "2026-12-14T11:00:00.000Z", "closedAt": null,
+                "assignees": [], "labels": [], "commentCount": 0,
+                "projectId": "project-1", "projectTitle": "Native"
+            }],
+            "errors": [], "nextCursors": {},
+            "scopes": [{"projectId": "project-1", "tracker": "github", "host": "github.com", "scope": "owner/repo"}]
+        })
+    }
+
+    fn issue_detail_value() -> serde_json::Value {
+        serde_json::json!({
+            "tracker": "github", "host": "github.com", "scope": "owner/repo", "key": "7",
+            "displayKey": "#7", "title": "A native bug",
+            "url": "https://github.com/owner/repo/issues/7", "author": null,
+            "state": {"category": "open", "name": "Open"},
+            "createdAt": "2026-12-14T10:00:00.000Z",
+            "updatedAt": "2026-12-14T11:00:00.000Z", "closedAt": null,
+            "assignees": [], "labels": [], "commentCount": 0,
+            "projectId": "project-1", "projectTitle": "Native", "writable": false,
+            "capabilities": {"create": false}, "viewerPermissions": {}, "states": [],
+            "viewer": null, "body": "Reproduce it", "comments": [], "events": [],
+            "linkedPullRequests": []
+        })
+    }
+
+    fn issue_call(
+        calls: &async_channel::Receiver<Action>,
+        wanted: Call,
+    ) -> (u64, serde_json::Value) {
+        while let Ok(action) = calls.try_recv() {
+            if let Action::Call {
+                token,
+                call,
+                payload,
+            } = action
+                && call == wanted
+            {
+                return (token, payload);
+            }
+        }
+        panic!("No {wanted:?} call");
+    }
+
+    fn issue_reply(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        token: u64,
+        event: CallEvent,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(Status::Call { token, event }, cx);
+            })
+        });
+        draw(cx);
+    }
+
+    fn issue_access(view: &Entity<MainView>, cx: &mut gpui::VisualTestContext, connected: bool) {
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.issue_capabilities
+                    .insert("primary-real".to_owned(), true);
+                this.session_permissions.insert(
+                    "primary-real".to_owned(),
+                    if connected {
+                        PermissionState::granted(ScopeRequirement::OrchestrationRead)
+                    } else {
+                        PermissionState::denied()
+                    },
+                );
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn issues_destination_lists_detail_and_retries(cx: &mut gpui::TestAppContext) {
+        let (view, calls, cx) = view(cx, connected(ShellView::default()));
+        issue_access(&view, cx, true);
+        draw(cx);
+        assert!(cx.debug_bounds("sidebar-issues").is_some());
+        click(cx, "sidebar-issues");
+        assert!(cx.update(|_, cx| view.read(cx).issues_open));
+        let (list_token, payload) = issue_call(&calls, Call::IssuesList);
+        assert_eq!(payload, serde_json::json!({"state": "open", "limit": 100}));
+        issue_reply(&view, cx, list_token, CallEvent::Done(issue_list_value()));
+        assert!(cx.debug_bounds("issue-row-0").is_some());
+
+        click(cx, "issue-row-0");
+        let (detail_token, payload) = issue_call(&calls, Call::IssuesDetail);
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "projectId": "project-1", "tracker": "github", "host": "github.com",
+                "scope": "owner/repo", "key": "7"
+            })
+        );
+        issue_reply(
+            &view,
+            cx,
+            detail_token,
+            CallEvent::Done(issue_detail_value()),
+        );
+        assert!(cx.debug_bounds("issues-detail-open").is_some());
+
+        click(cx, "refresh-issues");
+        let (retry_token, _) = issue_call(&calls, Call::IssuesList);
+        issue_reply(
+            &view,
+            cx,
+            retry_token,
+            CallEvent::Failed("tracker offline".to_owned()),
+        );
+        assert!(cx.debug_bounds("issues-retry").is_some());
+        click(cx, "issues-retry");
+        let (empty_token, payload) = issue_call(&calls, Call::IssuesList);
+        assert_eq!(payload["state"], "open");
+        issue_reply(
+            &view,
+            cx,
+            empty_token,
+            CallEvent::Done(serde_json::json!({
+                "viewers": {},
+                "trackers": [{
+                    "tracker": "linear", "host": "linear.app", "projectCount": 1,
+                    "capabilities": null, "configured": true, "detail": null
+                }],
+                "entries": [], "errors": [], "nextCursors": {},
+                "scopes": [{"projectId": "project-1", "tracker": "linear", "scope": "ENG"}]
+            })),
+        );
+        assert!(cx.debug_bounds("issues-group-empty").is_some());
+
+        click(cx, "refresh-issues");
+        let (empty_token, _) = issue_call(&calls, Call::IssuesList);
+        issue_reply(
+            &view,
+            cx,
+            empty_token,
+            CallEvent::Done(serde_json::json!({
+                "viewers": {}, "trackers": [], "entries": [], "errors": [], "nextCursors": {}
+            })),
+        );
+        assert!(cx.debug_bounds("issues-empty").is_some());
+    }
+
+    #[gpui::test]
+    fn issues_permission_denial_sends_nothing_and_a_grant_retries(cx: &mut gpui::TestAppContext) {
+        let (view, calls, cx) = view(cx, connected(ShellView::default()));
+        issue_access(&view, cx, false);
+        draw(cx);
+        click(cx, "sidebar-issues");
+        assert!(cx.debug_bounds("issues-permission").is_some());
+        assert!(
+            std::iter::from_fn(|| calls.try_recv().ok()).all(|action| !matches!(
+                action,
+                Action::Call {
+                    call: Call::IssuesList,
+                    ..
+                }
+            ))
+        );
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Permissions {
+                        environment_id: "primary-real".to_owned(),
+                        generation: 1,
+                        state: PermissionState::Unknown,
+                    },
+                    cx,
+                );
+                this.set_status(
+                    Status::Permissions {
+                        environment_id: "primary-real".to_owned(),
+                        generation: 1,
+                        state: PermissionState::granted(ScopeRequirement::OrchestrationRead),
+                    },
+                    cx,
+                );
+            })
+        });
+        draw(cx);
+        let (_, payload) = issue_call(&calls, Call::IssuesList);
+        assert_eq!(payload["state"], "open");
+    }
+
+    #[gpui::test]
+    fn issues_open_through_the_environment_that_owns_the_project(cx: &mut gpui::TestAppContext) {
+        let environment = "issues-linked-test";
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(environment, Some(linked_actions));
+        let (view, primary_calls, cx) = view(cx, connected(ShellView::default()));
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.issue_capabilities
+                    .insert("primary-real".to_owned(), true);
+                this.issue_capabilities.insert(environment.to_owned(), true);
+                this.session_permissions.insert(
+                    "primary-real".to_owned(),
+                    PermissionState::granted(ScopeRequirement::OrchestrationRead),
+                );
+                this.session_permissions.insert(
+                    environment.to_owned(),
+                    PermissionState::granted(ScopeRequirement::OrchestrationRead),
+                );
+                this.environments.push(EnvironmentProjects {
+                    id: environment.to_owned(),
+                    label: "Linked".to_owned(),
+                    url: "https://linked.example.invalid".to_owned(),
+                    connected: true,
+                    machine: MachineKind::Server,
+                    projects: Vec::new(),
+                    thread_titles: Default::default(),
+                });
+            })
+        });
+        draw(cx);
+        click(cx, "sidebar-issues");
+        let (primary_token, _) = issue_call(&primary_calls, Call::IssuesList);
+        let (linked_token, _) = issue_call(&linked_calls, Call::IssuesList);
+        let mut linked_list = issue_list_value();
+        linked_list["entries"][0]["projectId"] = serde_json::json!("linked-project");
+        linked_list["entries"][0]["projectTitle"] = serde_json::json!("Linked project");
+        issue_reply(
+            &view,
+            cx,
+            primary_token,
+            CallEvent::Done(serde_json::json!({
+                "viewers": {}, "trackers": [], "entries": [], "errors": [], "nextCursors": {}
+            })),
+        );
+        issue_reply(&view, cx, linked_token, CallEvent::Done(linked_list));
+        click(cx, "issue-row-0");
+        let (_, payload) = issue_call(&linked_calls, Call::IssuesDetail);
+        assert_eq!(payload["projectId"], "linked-project");
+        crate::environments::set_sender_for_test(environment, None);
     }
 
     #[test]
