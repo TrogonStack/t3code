@@ -584,6 +584,64 @@ pub fn decode_scripts(value: &Value) -> Vec<Script> {
         .unwrap_or_default()
 }
 
+/// `projectScriptOverrides[projectId]`: absent, JSON null (use the defaults), or a saved list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegacyScripts<'a> {
+    Absent,
+    Cleared,
+    List(&'a [Script]),
+}
+
+/// The inputs of `resolveProjectScripts`, in the order that function checks them.
+#[derive(Clone, Copy)]
+pub struct ScriptSources<'a> {
+    pub defaults: &'a [Script],
+    pub folded: bool,
+    /// `Some` when `projectSettingsOverrides[id].defaultProjectScripts` is present, even if empty.
+    pub override_scripts: Option<&'a [Script]>,
+    pub legacy: LegacyScripts<'a>,
+    pub project_scripts: &'a [Script],
+}
+
+/// `resolveProjectScripts`: a project override, else the folded environment default, else a legacy
+/// override (null meaning the default), else the project's own scripts, else the default.
+pub fn resolve_scripts(sources: ScriptSources<'_>) -> Vec<Script> {
+    if let Some(scripts) = sources.override_scripts {
+        return scripts.to_vec();
+    }
+    if sources.folded {
+        return sources.defaults.to_vec();
+    }
+    match sources.legacy {
+        LegacyScripts::List(scripts) => scripts.to_vec(),
+        LegacyScripts::Cleared => sources.defaults.to_vec(),
+        LegacyScripts::Absent if !sources.project_scripts.is_empty() => {
+            sources.project_scripts.to_vec()
+        }
+        LegacyScripts::Absent => sources.defaults.to_vec(),
+    }
+}
+
+/// The action the toolbar runs: a normal one, else a setup action, never a settle-only one.
+pub fn primary_script(scripts: &[Script]) -> Option<&Script> {
+    scripts
+        .iter()
+        .find(|script| !script.run_on_worktree_create && !script.run_on_settle)
+        .or_else(|| scripts.iter().find(|script| !script.run_on_settle))
+}
+
+/// A successful command exits the shell. The terminal closes when that shell exits, and a failed
+/// command never reaches `exit`, so its terminal stays open. A trailing `;` would make `&&` invalid.
+pub fn project_script_terminal_input(command: &str, close_on_success: bool) -> String {
+    let command = if close_on_success {
+        let command = command.trim_end_matches(|c: char| c.is_whitespace() || c == ';');
+        format!("{command} && exit")
+    } else {
+        command.to_owned()
+    };
+    format!(" {command}\r")
+}
+
 pub fn project_file_is_invalid(result: &Value) -> bool {
     if result["exists"].as_bool() == Some(false) || result["truncated"].as_bool() == Some(true) {
         return false;
@@ -1428,5 +1486,117 @@ mod tests {
         assert!(importable_scripts(&scripts, &[]).len() == 3);
         assert!(project_file_scripts(&json!({"exists": false, "contents": "{}"})).is_none());
         assert!(project_file_scripts(&json!({"truncated": true, "contents": "{}"})).is_none());
+    }
+
+    fn script(id: &str) -> Script {
+        Script {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            command: id.to_owned(),
+            ..Script::blank()
+        }
+    }
+
+    #[test]
+    fn resolution_prefers_an_override_then_a_fold_then_legacy_then_the_project() {
+        let defaults = vec![script("default")];
+        let project = vec![script("project")];
+        let legacy = vec![script("legacy")];
+        let override_scripts = vec![script("override")];
+        let resolved = |sources: ScriptSources<'_>| {
+            resolve_scripts(sources)
+                .into_iter()
+                .map(|script| script.id)
+                .collect::<Vec<_>>()
+        };
+        let base = ScriptSources {
+            defaults: &defaults,
+            folded: false,
+            override_scripts: None,
+            legacy: LegacyScripts::Absent,
+            project_scripts: &project,
+        };
+        assert_eq!(
+            resolved(ScriptSources {
+                override_scripts: Some(&override_scripts),
+                ..base
+            }),
+            ["override"]
+        );
+        assert_eq!(
+            resolved(ScriptSources {
+                override_scripts: Some(&[]),
+                ..base
+            }),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            resolved(ScriptSources {
+                folded: true,
+                ..base
+            }),
+            ["default"]
+        );
+        assert_eq!(
+            resolved(ScriptSources {
+                legacy: LegacyScripts::List(&legacy),
+                ..base
+            }),
+            ["legacy"]
+        );
+        assert_eq!(
+            resolved(ScriptSources {
+                legacy: LegacyScripts::Cleared,
+                ..base
+            }),
+            ["default"]
+        );
+        assert_eq!(resolved(base), ["project"]);
+        assert_eq!(
+            resolved(ScriptSources {
+                project_scripts: &[],
+                ..base
+            }),
+            ["default"]
+        );
+    }
+
+    #[test]
+    fn the_primary_action_skips_setup_and_settle_roles() {
+        let settle = Script {
+            run_on_settle: true,
+            ..script("settle")
+        };
+        let setup = Script {
+            run_on_worktree_create: true,
+            ..script("setup")
+        };
+        let run = script("run");
+        assert_eq!(
+            primary_script(&[settle.clone(), setup.clone(), run.clone()])
+                .map(|script| script.id.as_str()),
+            Some("run")
+        );
+        assert_eq!(
+            primary_script(&[settle, setup.clone()]).map(|script| script.id.as_str()),
+            Some("setup")
+        );
+        assert!(primary_script(&[]).is_none());
+    }
+
+    #[test]
+    fn a_successful_command_exits_and_a_failure_can_keep_the_shell() {
+        assert_eq!(
+            project_script_terminal_input("bun run build", false),
+            " bun run build\r"
+        );
+        assert_eq!(
+            project_script_terminal_input("bun run build", true),
+            " bun run build && exit\r"
+        );
+        assert_eq!(
+            project_script_terminal_input("echo ok; ", true),
+            " echo ok && exit\r"
+        );
     }
 }

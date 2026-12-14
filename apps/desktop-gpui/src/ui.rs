@@ -15,6 +15,7 @@ use crate::providers::{self, Catalog, Mark, Pick, Trigger};
 use crate::send::{self, Primary};
 use crate::settings::{NavigationEntries, NavigationEntry};
 use crate::settings_appearance::{self, EnvironmentIdentification, Stage, StageArtwork};
+use crate::settings_projects::{self, Script};
 use crate::sidebar_row_layout::{
     self, Form as RowForm, ItemId as RowItem, Line as RowLine, Token as RowToken,
 };
@@ -31,7 +32,13 @@ use crate::terminal_state::{self, Placement, Terminals};
 use crate::terminal_view::TerminalView;
 use crate::thread::{Entry, Kind};
 use crate::thread_card::{self, ChainKind, PrLine};
-use crate::toast::{Kind as ToastKind, Toast, ToastHost, ToastId};
+use crate::thread_notifications::{
+    self, CoordinatorOutput, DesktopNotification, NotificationActivation,
+    NotificationActivationSender, NotificationDelivery, NotificationPermission,
+    NotificationSettingsSnapshot, NotificationTone, SharedThreadNotificationPlatform,
+    ThreadNotificationCoordinator,
+};
+use crate::toast::{Action as ToastAction, Kind as ToastKind, Toast, ToastHost, ToastId};
 use crate::ui::project_icon::project_icon;
 use crate::ui::settings::confirm_dialog::{ConfirmSpec, confirm_dialog};
 use crate::workspace::{self, Choice, Draft};
@@ -59,6 +66,10 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -98,6 +109,13 @@ const CHAT_CONTENT_WIDTH: f32 = 736.;
 const SIDEBAR_RAIL_WIDTH: f32 = 16.;
 /// The web's `--workspace-topbar-height` on macOS desktop.
 const TOPBAR_HEIGHT: f32 = 52.;
+
+fn unix_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as i64)
+}
+
 /// Clears the traffic lights, like `--workspace-controls-left` from `titlebar-area-x`.
 const TITLEBAR_CONTENT_LEFT: f32 = 84.;
 /// `SidebarStageBackdrop`'s `h-20`.
@@ -237,6 +255,36 @@ const PICKER_SEARCH_HEIGHT: f32 = 43.;
 /// The popover's 4px offset from the trigger plus the positioner's 4px viewport margin.
 const PICKER_GAP: f32 = 8.;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NotificationDeliveryFence {
+    generation: u64,
+    environment_id: String,
+    settings: NotificationSettingsSnapshot,
+}
+
+#[derive(Default)]
+struct NotificationBadge {
+    requested: AtomicUsize,
+    updates: Mutex<()>,
+}
+
+struct NotificationPermissionResult {
+    fence: NotificationDeliveryFence,
+    events: Vec<thread_notifications::ObservedNotification>,
+    permission: Result<NotificationPermission, String>,
+}
+
+struct NotificationDeliveryResult {
+    fence: NotificationDeliveryFence,
+    notification: DesktopNotification,
+    result: Result<(), String>,
+}
+
+enum NotificationDeliveryEvent {
+    Permission(NotificationPermissionResult),
+    Delivered(NotificationDeliveryResult),
+}
+
 pub struct MainView {
     status: Status,
     search: Entity<InputState>,
@@ -352,6 +400,9 @@ pub struct MainView {
     terminal_views: HashMap<(String, String), Entity<TerminalView>>,
     /// The terminals the connection was last asked to attach.
     terminal_attached: Vec<Target>,
+    /// A manual project action waiting on the terminal it opened. The key is the thread and
+    /// terminal captured at launch, so a later selection change cannot retarget the write.
+    pending_project_actions: HashMap<(String, String), PendingProjectAction>,
     card: Entity<DetailsCard>,
     toasts: Entity<ToastHost>,
     usage: Entity<usage_dialog::UsageDialog>,
@@ -361,6 +412,19 @@ pub struct MainView {
     navigation_entries: NavigationEntries,
     /// The slow requests toast; kept after the user dismisses it, like the web coordinator.
     slow_toast: Option<ToastId>,
+    notification_mode: crate::settings::NotificationMode,
+    in_app_notifications: bool,
+    notification_platform: SharedThreadNotificationPlatform,
+    notification_coordinator: ThreadNotificationCoordinator,
+    notification_wake_at_ms: Option<i64>,
+    notification_wake_generation: u64,
+    notification_delivery_generation: Arc<AtomicU64>,
+    notification_pending: HashMap<String, DesktopNotification>,
+    notification_badge: Arc<NotificationBadge>,
+    notification_activation_tx: NotificationActivationSender,
+    notification_delivery_tx: async_channel::Sender<NotificationDeliveryEvent>,
+    _notification_activation: gpui::Subscription,
+    notification_window: gpui::AnyWindowHandle,
     /// The main area's width at the last render, for fitting the details card.
     main_width: Cell<f32>,
     /// The send on its way to the server, which keeps the composer's text until it answers.
@@ -381,6 +445,30 @@ pub struct MainView {
 struct AttachmentCall {
     item: String,
     minted: Option<String>,
+}
+
+/// A project action launched by hand, held until its command is typed and, when it should close
+/// on success, until that terminal's shell exits.
+struct PendingProjectAction {
+    target: Target,
+    project_id: String,
+    environment_id: String,
+    input: String,
+    close_on_success: bool,
+    written: bool,
+}
+
+/// What the top bar can offer for the project action under the current thread.
+enum ProjectActionOffer {
+    Hidden,
+    Ready {
+        script_id: String,
+        name: String,
+        close_on_success: bool,
+    },
+    Disabled(&'static str),
+    Unavailable(&'static str),
+    OutOfScope(&'static str),
 }
 
 /// What a successful send changes in the window.
@@ -407,6 +495,22 @@ impl MainView {
     pub fn new(
         status: Status,
         actions: ActionSender,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_notification_platform(
+            status,
+            actions,
+            thread_notifications::platform(),
+            window,
+            cx,
+        )
+    }
+
+    pub fn new_with_notification_platform(
+        status: Status,
+        actions: ActionSender,
+        notification_platform: SharedThreadNotificationPlatform,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -484,7 +588,14 @@ impl MainView {
             },
         )
         .detach();
-        let settings = cx.new(|cx| settings::SettingsDialog::new(actions.clone(), window, cx));
+        let settings = cx.new(|cx| {
+            settings::SettingsDialog::new_with_notification_platform(
+                actions.clone(),
+                notification_platform.clone(),
+                window,
+                cx,
+            )
+        });
         cx.subscribe(&settings, |this, _, notice: &add_to_machine::Notice, cx| {
             this.toast_notice(notice, cx)
         })
@@ -497,6 +608,12 @@ impl MainView {
                     environment,
                     thread_id,
                 } => this.open_thread_target(environment, thread_id, window, cx),
+                settings::SettingsEvent::NotificationsChanged { mode, in_app } => {
+                    this.set_notification_preferences(*mode, *in_app, cx)
+                }
+                settings::SettingsEvent::NotificationPermissionChanged => {
+                    this.invalidate_notification_delivery();
+                }
                 settings::SettingsEvent::NavigationEntriesChanged(entries) => {
                     this.set_navigation_entries(*entries, cx)
                 }
@@ -509,6 +626,50 @@ impl MainView {
         let pull_request_panel = cx.new({
             let actions = actions.clone();
             move |_| pull_request_panel::PullRequestPanel::new(actions)
+        });
+        let device_settings = crate::settings::DeviceSettings::load();
+        let notification_settings = NotificationSettingsSnapshot {
+            mode: device_settings.notification_mode,
+            in_app: device_settings.in_app_notifications,
+        };
+        let (notification_activation_tx, notification_activation_rx) =
+            async_channel::unbounded::<NotificationActivation>();
+        let (notification_delivery_tx, notification_delivery_rx) =
+            async_channel::unbounded::<NotificationDeliveryEvent>();
+        cx.spawn(async move |this, cx| {
+            while let Ok(activation) = notification_activation_rx.recv().await {
+                if this
+                    .update(cx, |this, cx| this.activate_notification(activation, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            while let Ok(event) = notification_delivery_rx.recv().await {
+                if this
+                    .update(cx, |this, cx| match event {
+                        NotificationDeliveryEvent::Permission(result) => {
+                            this.apply_notification_permission(result, cx)
+                        }
+                        NotificationDeliveryEvent::Delivered(result) => {
+                            this.apply_notification_delivery(result, cx)
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let notification_activation = cx.observe_window_activation(window, |this, window, cx| {
+            this.invalidate_notification_delivery();
+            if window.is_window_active() {
+                this.clear_pending_notifications(cx);
+            }
         });
         Self {
             status,
@@ -589,13 +750,27 @@ impl MainView {
             terminals: HashMap::new(),
             terminal_views: HashMap::new(),
             terminal_attached: Vec::new(),
+            pending_project_actions: HashMap::new(),
             card,
             toasts: cx.new(|cx| ToastHost::new(TOPBAR_HEIGHT, window, cx)),
             usage: cx.new(|cx| usage_dialog::UsageDialog::new(actions.clone(), cx)),
             add_to_machine,
             settings,
-            navigation_entries: crate::settings::DeviceSettings::load().navigation_entries,
+            navigation_entries: device_settings.navigation_entries,
             slow_toast: None,
+            notification_mode: notification_settings.mode,
+            in_app_notifications: notification_settings.in_app,
+            notification_platform,
+            notification_coordinator: ThreadNotificationCoordinator::new(notification_settings),
+            notification_wake_at_ms: None,
+            notification_wake_generation: 0,
+            notification_delivery_generation: Arc::default(),
+            notification_pending: HashMap::new(),
+            notification_badge: Arc::default(),
+            notification_activation_tx,
+            notification_delivery_tx,
+            _notification_activation: notification_activation,
+            notification_window: window.window_handle(),
             main_width: Cell::new(0.),
             sending: None,
             clear_composer: false,
@@ -636,7 +811,15 @@ impl MainView {
             return;
         }
         let actions = self.actions.clone();
-        self.settings = cx.new(|cx| settings::SettingsDialog::new(actions, window, cx));
+        let notification_platform = self.notification_platform.clone();
+        self.settings = cx.new(|cx| {
+            settings::SettingsDialog::new_with_notification_platform(
+                actions,
+                notification_platform,
+                window,
+                cx,
+            )
+        });
         cx.subscribe(
             &self.settings,
             |this, _, notice: &add_to_machine::Notice, cx| this.toast_notice(notice, cx),
@@ -650,6 +833,12 @@ impl MainView {
                     environment,
                     thread_id,
                 } => this.open_thread_target(environment, thread_id, window, cx),
+                settings::SettingsEvent::NotificationsChanged { mode, in_app } => {
+                    this.set_notification_preferences(*mode, *in_app, cx)
+                }
+                settings::SettingsEvent::NotificationPermissionChanged => {
+                    this.invalidate_notification_delivery();
+                }
                 settings::SettingsEvent::NavigationEntriesChanged(entries) => {
                     this.set_navigation_entries(*entries, cx)
                 }
@@ -668,6 +857,406 @@ impl MainView {
         }
         self.navigation_entries = entries;
         cx.notify();
+    }
+
+    fn set_notification_preferences(
+        &mut self,
+        mode: crate::settings::NotificationMode,
+        in_app: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.invalidate_notification_delivery();
+        self.notification_mode = mode;
+        self.in_app_notifications = in_app;
+        self.notification_coordinator
+            .set_settings(NotificationSettingsSnapshot { mode, in_app });
+        if !mode.has_desktop_notifications() {
+            self.clear_pending_notifications(cx);
+        }
+        self.sync_notifications_from_status(cx);
+    }
+
+    fn invalidate_notification_delivery(&self) {
+        self.notification_delivery_generation
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn sync_notifications_from_status(&mut self, cx: &mut Context<Self>) {
+        let connected = match &self.status {
+            Status::Connected {
+                environment_id,
+                shell: Some(shell),
+                ..
+            } => Some((
+                environment_id.clone(),
+                shell.notification_activities.clone(),
+            )),
+            _ => None,
+        };
+        let Some((environment_id, activities)) = connected else {
+            self.invalidate_notification_delivery();
+            self.notification_coordinator.disconnect();
+            self.clear_pending_notifications(cx);
+            self.schedule_notification_wake(None, cx);
+            return;
+        };
+        let pending = self.notification_pending.len();
+        self.notification_pending
+            .retain(|_, notification| notification.environment_id == environment_id);
+        if self.notification_pending.len() != pending {
+            self.sync_notification_badge(cx);
+        }
+        let output =
+            self.notification_coordinator
+                .observe(&environment_id, &activities, unix_now_ms());
+        self.apply_notification_output(output, cx);
+    }
+
+    fn notification_app_active(&self, cx: &mut Context<Self>) -> bool {
+        cx.active_window()
+            .and_then(|window| {
+                window
+                    .update(cx, |_, window, _| window.is_window_active())
+                    .ok()
+            })
+            .unwrap_or(false)
+    }
+
+    fn apply_notification_output(&mut self, output: CoordinatorOutput, cx: &mut Context<Self>) {
+        if !output.events.is_empty() {
+            let settings = NotificationSettingsSnapshot {
+                mode: self.notification_mode,
+                in_app: self.in_app_notifications,
+            };
+            let app_active = self.notification_app_active(cx);
+            let sound_supported = settings.mode.has_notification_sound()
+                && self.notification_platform.sound_supported();
+            let mut played_sounds = HashSet::new();
+            for event in &output.events {
+                for delivery in thread_notifications::plan_delivery(
+                    event,
+                    settings,
+                    app_active,
+                    self.selected_thread.as_deref(),
+                    false,
+                    NotificationPermission::NotDetermined,
+                    sound_supported,
+                ) {
+                    if let NotificationDelivery::Sound(kind) = &delivery
+                        && !played_sounds.insert(*kind)
+                    {
+                        continue;
+                    }
+                    self.deliver_notification(delivery, cx);
+                }
+            }
+            if !app_active && settings.mode.has_desktop_notifications() {
+                self.schedule_notification_permission(output.events, settings, cx);
+            }
+        }
+        self.schedule_notification_wake(output.wake_at_ms, cx);
+    }
+
+    fn schedule_notification_permission(
+        &mut self,
+        events: Vec<thread_notifications::ObservedNotification>,
+        settings: NotificationSettingsSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(environment_id) = self.notification_environment_id().map(str::to_owned) else {
+            return;
+        };
+        let fence = NotificationDeliveryFence {
+            generation: self
+                .notification_delivery_generation
+                .load(Ordering::Relaxed),
+            environment_id,
+            settings,
+        };
+        let platform = self.notification_platform.clone();
+        let events_tx = self.notification_delivery_tx.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let permission = match platform.capability() {
+                    Ok(()) => match platform.permission() {
+                        Ok(NotificationPermission::Granted) => platform.permission(),
+                        other => other,
+                    },
+                    Err(error) => Err(error),
+                };
+                let _ = events_tx
+                    .send(NotificationDeliveryEvent::Permission(
+                        NotificationPermissionResult {
+                            fence,
+                            events,
+                            permission,
+                        },
+                    ))
+                    .await;
+            })
+            .detach();
+    }
+
+    fn notification_environment_id(&self) -> Option<&str> {
+        match &self.status {
+            Status::Connected { environment_id, .. } => Some(environment_id),
+            _ => None,
+        }
+    }
+
+    fn notification_fence_is_current(
+        &self,
+        fence: &NotificationDeliveryFence,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.notification_delivery_generation
+            .load(Ordering::Relaxed)
+            == fence.generation
+            && self.notification_environment_id() == Some(fence.environment_id.as_str())
+            && NotificationSettingsSnapshot {
+                mode: self.notification_mode,
+                in_app: self.in_app_notifications,
+            } == fence.settings
+            && !self.notification_app_active(cx)
+    }
+
+    fn apply_notification_permission(
+        &mut self,
+        result: NotificationPermissionResult,
+        cx: &mut Context<Self>,
+    ) {
+        let NotificationPermissionResult {
+            fence,
+            events,
+            permission,
+        } = result;
+        if !self.notification_fence_is_current(&fence, cx) {
+            return;
+        }
+        let permission = match permission {
+            Ok(permission) => permission,
+            Err(error) => {
+                eprintln!("[notifications] could not read permission: {error}");
+                return;
+            }
+        };
+        if permission != NotificationPermission::Granted {
+            return;
+        }
+        for event in &events {
+            for delivery in thread_notifications::plan_delivery(
+                event,
+                fence.settings,
+                false,
+                self.selected_thread.as_deref(),
+                true,
+                permission,
+                false,
+            ) {
+                if let NotificationDelivery::Desktop(notification) = delivery {
+                    self.deliver_desktop_notification(notification, fence.clone(), cx);
+                }
+            }
+        }
+    }
+
+    fn deliver_desktop_notification(
+        &mut self,
+        notification: DesktopNotification,
+        fence: NotificationDeliveryFence,
+        cx: &mut Context<Self>,
+    ) {
+        let platform = self.notification_platform.clone();
+        let activation = self.notification_activation_tx.clone();
+        let delivery_tx = self.notification_delivery_tx.clone();
+        let generation = self.notification_delivery_generation.clone();
+        let delivered = notification.clone();
+        cx.background_executor()
+            .spawn(async move {
+                if generation.load(Ordering::Relaxed) != fence.generation {
+                    return;
+                }
+                let result = platform.deliver(&notification, activation);
+                let _ = delivery_tx
+                    .send(NotificationDeliveryEvent::Delivered(
+                        NotificationDeliveryResult {
+                            fence,
+                            notification: delivered,
+                            result,
+                        },
+                    ))
+                    .await;
+            })
+            .detach();
+    }
+
+    fn apply_notification_delivery(
+        &mut self,
+        delivery: NotificationDeliveryResult,
+        cx: &mut Context<Self>,
+    ) {
+        let NotificationDeliveryResult {
+            fence,
+            notification,
+            result,
+        } = delivery;
+        if !self.notification_fence_is_current(&fence, cx) {
+            return;
+        }
+        if let Err(error) = result {
+            eprintln!("[notifications] could not deliver: {error}");
+            return;
+        }
+        self.notification_pending
+            .insert(notification.id.clone(), notification);
+        self.sync_notification_badge(cx);
+    }
+
+    fn sync_notification_badge(&mut self, cx: &mut Context<Self>) {
+        let count = self.notification_pending.len();
+        if self
+            .notification_badge
+            .requested
+            .swap(count, Ordering::Relaxed)
+            == count
+        {
+            return;
+        }
+        if !self.notification_platform.badge_supported() {
+            return;
+        }
+        let badge = self.notification_badge.clone();
+        let platform = self.notification_platform.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let Ok(_update) = badge.updates.lock() else {
+                    return;
+                };
+                if badge.requested.load(Ordering::Relaxed) != count {
+                    return;
+                }
+                if let Err(error) = platform.set_badge(count) {
+                    eprintln!("[notifications] could not set the dock badge: {error}");
+                }
+            })
+            .detach();
+    }
+
+    fn clear_pending_notifications(&mut self, cx: &mut Context<Self>) {
+        self.notification_pending.clear();
+        self.sync_notification_badge(cx);
+    }
+
+    fn notification_route_environment<'a>(&'a self, environment: &'a str) -> &'a str {
+        if self.primary_environment_id.as_deref() == Some(environment) {
+            "primary"
+        } else {
+            environment
+        }
+    }
+
+    fn open_notification_target(
+        &mut self,
+        environment: &str,
+        thread_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let environment = environment.to_owned();
+        let thread_id = thread_id.to_owned();
+        let window = self.notification_window;
+        let view = cx.entity();
+        cx.spawn(async move |_, cx| {
+            cx.update(|cx| {
+                cx.activate(true);
+                window
+                    .update(cx, |_, window, cx| {
+                        window.activate_window();
+                        view.update(cx, |this, cx| {
+                            this.open_thread_target(&environment, &thread_id, window, cx)
+                        });
+                    })
+                    .ok();
+            });
+        })
+        .detach();
+    }
+
+    fn activate_notification(
+        &mut self,
+        activation: NotificationActivation,
+        cx: &mut Context<Self>,
+    ) {
+        self.notification_pending
+            .remove(&activation.notification_id);
+        self.sync_notification_badge(cx);
+        let environment = self
+            .notification_route_environment(&activation.environment_id)
+            .to_owned();
+        self.open_notification_target(&environment, &activation.thread_id, cx);
+    }
+
+    fn deliver_notification(&mut self, delivery: NotificationDelivery, cx: &mut Context<Self>) {
+        match delivery {
+            NotificationDelivery::Sound(kind) => {
+                let _ = self.notification_platform.play_sound(kind);
+            }
+            NotificationDelivery::Toast(notification) => {
+                let kind = match notification.tone {
+                    NotificationTone::Success => ToastKind::Success,
+                    NotificationTone::Warning => ToastKind::Warning,
+                    NotificationTone::Error => ToastKind::Error,
+                };
+                let view = cx.entity();
+                let environment_id = notification.environment_id;
+                let thread_id = notification.thread_id;
+                let toast = Toast::new(notification.title)
+                    .kind(kind)
+                    .description(notification.body)
+                    .hide_copy()
+                    .action(ToastAction::new("Open thread", move |_, cx| {
+                        let environment_id = environment_id.clone();
+                        let thread_id = thread_id.clone();
+                        view.update(cx, |this, cx| {
+                            let environment = this
+                                .notification_route_environment(&environment_id)
+                                .to_owned();
+                            this.open_notification_target(&environment, &thread_id, cx);
+                        });
+                    }));
+                self.toasts.update(cx, |toasts, cx| {
+                    toasts.add(toast, cx);
+                });
+            }
+            NotificationDelivery::Desktop(_) => {}
+        }
+    }
+
+    fn schedule_notification_wake(&mut self, wake_at_ms: Option<i64>, cx: &mut Context<Self>) {
+        if self.notification_wake_at_ms == wake_at_ms {
+            return;
+        }
+        self.notification_wake_at_ms = wake_at_ms;
+        self.notification_wake_generation = self.notification_wake_generation.wrapping_add(1);
+        let Some(wake_at_ms) = wake_at_ms else {
+            return;
+        };
+        let generation = self.notification_wake_generation;
+        let wait = wake_at_ms.saturating_sub(unix_now_ms()).max(0) as u64;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(wait))
+                .await;
+            this.update(cx, |this, cx| {
+                if this.notification_wake_generation != generation {
+                    return;
+                }
+                this.notification_wake_at_ms = None;
+                let output = this.notification_coordinator.poll(unix_now_ms());
+                this.apply_notification_output(output, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn toast_notice(&mut self, notice: &add_to_machine::Notice, cx: &mut Context<Self>) {
@@ -1241,17 +1830,32 @@ impl MainView {
         {
             // The web closes a terminal whose session exited, without asking.
             let exited = matches!(
-                event,
+                &event,
                 TerminalEvent::Exited | TerminalEvent::Snapshot { exited: true, .. }
             );
+            let opened = matches!(
+                &event,
+                TerminalEvent::Snapshot { exited: false, .. } | TerminalEvent::Restarted { .. }
+            );
+            let unavailable = matches!(&event, TerminalEvent::Closed | TerminalEvent::Error(_));
             if let Some(view) = self
                 .terminal_views
                 .get(&(thread_id.clone(), terminal_id.clone()))
             {
                 view.update(cx, |view, cx| view.apply(event, cx));
             }
+            if opened {
+                self.write_pending_project_action(&thread_id, &terminal_id, cx);
+            }
             if exited {
                 self.close_terminal(&thread_id, &terminal_id, cx);
+            } else if unavailable
+                && self
+                    .pending_project_actions
+                    .remove(&(thread_id, terminal_id))
+                    .is_some()
+            {
+                self.sync_terminal(cx);
             }
             return;
         }
@@ -1497,9 +2101,16 @@ impl MainView {
         let archive_reconnected = matches!(status, Status::Connected { shell: Some(_), .. })
             && !matches!(self.status, Status::Connected { shell: Some(_), .. });
         if let Status::Connected { environment_id, .. } = &status {
+            if self.primary_environment_id.as_deref() != Some(environment_id.as_str()) {
+                self.pending_project_actions.clear();
+                self.invalidate_notification_delivery();
+            }
             self.primary_environment_id = Some(environment_id.clone());
+        } else {
+            self.pending_project_actions.clear();
         }
         self.status = status;
+        self.sync_notifications_from_status(cx);
         if connected {
             self.sync_archive_visibility(cx);
         }
@@ -2536,19 +3147,41 @@ impl MainView {
         }
     }
 
-    /// The terminals the open drawer shows: the visible group.
+    /// The terminals the open drawer shows, plus any project action still waiting on its own
+    /// terminal. That terminal stays attached after the selection moves, until its command is
+    /// typed and, when it closes on success, until the shell exits.
     fn wanted_terminals(&self) -> Vec<Target> {
-        if !self.terminal_visible() {
-            return Vec::new();
+        let mut wanted = Vec::new();
+        if self.terminal_visible()
+            && let Some(base) = self.terminal_target()
+        {
+            wanted.extend(
+                self.terminals
+                    .get(&base.thread_id)
+                    .and_then(Terminals::visible)
+                    .map(|group| {
+                        group
+                            .ids
+                            .iter()
+                            .map(|id| base.for_terminal(id))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+            );
         }
-        let Some(base) = self.terminal_target() else {
-            return Vec::new();
-        };
-        self.terminals
-            .get(&base.thread_id)
-            .and_then(Terminals::visible)
-            .map(|group| group.ids.iter().map(|id| base.for_terminal(id)).collect())
-            .unwrap_or_default()
+        for pending in self.pending_project_actions.values() {
+            if pending.written && !pending.close_on_success {
+                continue;
+            }
+            let covered = wanted.iter().any(|target| {
+                target.thread_id == pending.target.thread_id
+                    && target.terminal_id == pending.target.terminal_id
+            });
+            if !covered {
+                wanted.push(pending.target.clone());
+            }
+        }
+        wanted
     }
 
     /// Attaches the visible group's terminals to the connection, and detaches the rest.
@@ -2663,6 +3296,8 @@ impl MainView {
 
     /// `closeThreadTerminal`: ends the shell, and closes the drawer with the last terminal.
     fn close_terminal(&mut self, thread_id: &str, terminal_id: &str, cx: &mut Context<Self>) {
+        self.pending_project_actions
+            .remove(&(thread_id.to_owned(), terminal_id.to_owned()));
         let Some(terminals) = self.terminals.get_mut(thread_id) else {
             return;
         };
@@ -2683,6 +3318,278 @@ impl MainView {
         }
         self.sync_terminal(cx);
         cx.notify();
+    }
+
+    fn project_scripts_of(&self, shell: &ShellView, project_id: &str) -> Vec<Script> {
+        shell
+            .project_scripts
+            .get(project_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn resolved_project_scripts(
+        &self,
+        project_id: &str,
+        project_scripts: &[Script],
+    ) -> Vec<Script> {
+        match &self.providers {
+            Some(catalog) => catalog
+                .source_control()
+                .resolved_project_scripts(project_id, project_scripts),
+            None => settings_projects::resolve_scripts(settings_projects::ScriptSources {
+                defaults: &[],
+                folded: false,
+                override_scripts: None,
+                legacy: settings_projects::LegacyScripts::Absent,
+                project_scripts,
+            }),
+        }
+    }
+
+    /// `None` while the session has not answered. A known denial is `Some(false)`.
+    fn terminal_permission(&self) -> Option<bool> {
+        let environment_id = self.primary_environment_id.as_deref()?;
+        match self.session_permissions.get(environment_id) {
+            None | Some(PermissionState::Unknown) => None,
+            Some(state) => Some(state.grants(ScopeRequirement::TerminalOperate)),
+        }
+    }
+
+    fn environment_can_operate_terminal(&self, environment_id: &str) -> bool {
+        self.session_permissions
+            .get(environment_id)
+            .is_some_and(|state| state.grants(ScopeRequirement::TerminalOperate))
+    }
+
+    /// The manual project action for the open thread. A linked transcript has no terminal stream
+    /// in this window, so the control says so instead of running against the attached environment.
+    fn project_action_offer(&self) -> ProjectActionOffer {
+        if self.linked_thread.is_some() {
+            return ProjectActionOffer::Unavailable(
+                "Terminal is unavailable for this linked conversation.",
+            );
+        }
+        let Some(shell) = self.shell() else {
+            return ProjectActionOffer::Hidden;
+        };
+        let Some(thread_id) = self.selected_thread.as_deref() else {
+            return ProjectActionOffer::Hidden;
+        };
+        let Some(row) = shell.rows.iter().find(|row| row.id == thread_id) else {
+            return ProjectActionOffer::Hidden;
+        };
+        let project_scripts = self.project_scripts_of(shell, &row.project_id);
+        let resolved = self.resolved_project_scripts(&row.project_id, &project_scripts);
+        let Some(script) = settings_projects::primary_script(&resolved) else {
+            return ProjectActionOffer::Hidden;
+        };
+        if self.terminal_target().is_none() {
+            return ProjectActionOffer::OutOfScope(
+                "This thread has no folder to run the action in.",
+            );
+        }
+        match self.terminal_permission() {
+            None => ProjectActionOffer::Disabled("Terminal permission is still loading."),
+            Some(false) => ProjectActionOffer::Disabled(
+                "Pair this client again with permission to run terminal commands.",
+            ),
+            Some(true) => ProjectActionOffer::Ready {
+                script_id: script.id.clone(),
+                name: script.name.clone(),
+                close_on_success: script.close_on_success,
+            },
+        }
+    }
+
+    /// Runs one resolved action in a new terminal. The project, thread and terminal are the ones
+    /// selected now; the pending write keeps those ids if the selection changes before the
+    /// session opens.
+    fn launch_project_action(
+        &mut self,
+        script_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.linked_thread.is_some() || self.terminal_permission() != Some(true) {
+            return false;
+        }
+        let Some(base) = self.terminal_target() else {
+            return false;
+        };
+        let Some(shell) = self.shell() else {
+            return false;
+        };
+        let Some(thread_id) = self.selected_thread.clone() else {
+            return false;
+        };
+        let Some(project_id) = shell
+            .rows
+            .iter()
+            .find(|row| row.id == thread_id)
+            .map(|row| row.project_id.clone())
+        else {
+            return false;
+        };
+        let project_scripts = self.project_scripts_of(shell, &project_id);
+        let resolved = self.resolved_project_scripts(&project_id, &project_scripts);
+        let Some(script) = resolved.iter().find(|script| script.id == script_id) else {
+            return false;
+        };
+        let environment_id = self.primary_environment_id.clone().unwrap_or_default();
+        let input = settings_projects::project_script_terminal_input(
+            &script.command,
+            script.close_on_success,
+        );
+        let close_on_success = script.close_on_success;
+        let terminal_id = self
+            .terminals
+            .entry(thread_id.clone())
+            .or_default()
+            .next_id(&terminal_state::uuid_suffix());
+        let target = base.for_terminal(&terminal_id);
+        if !self
+            .terminals
+            .entry(thread_id.clone())
+            .or_default()
+            .add(&terminal_id, Placement::New)
+        {
+            return false;
+        }
+        self.terminal_open.insert(thread_id);
+        self.pending_project_actions.insert(
+            (target.thread_id.clone(), target.terminal_id.clone()),
+            PendingProjectAction {
+                target,
+                project_id,
+                environment_id,
+                input,
+                close_on_success,
+                written: false,
+            },
+        );
+        self.sync_terminal(cx);
+        self.focus_terminal(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Types the captured command once that terminal's session is open.
+    fn write_pending_project_action(
+        &mut self,
+        thread_id: &str,
+        terminal_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let key = (thread_id.to_owned(), terminal_id.to_owned());
+        let Some(pending) = self.pending_project_actions.get(&key) else {
+            return;
+        };
+        if pending.written {
+            return;
+        }
+        let current_environment = match &self.status {
+            Status::Connected { environment_id, .. } => Some(environment_id),
+            _ => None,
+        };
+        if current_environment != Some(&pending.environment_id)
+            || !self.environment_can_operate_terminal(&pending.environment_id)
+        {
+            self.pending_project_actions.remove(&key);
+            self.sync_terminal(cx);
+            return;
+        }
+        let project_id = pending.project_id.clone();
+        let write = Action::TerminalWrite {
+            thread_id: pending.target.thread_id.clone(),
+            terminal_id: pending.target.terminal_id.clone(),
+            data: pending.input.clone(),
+        };
+        let close_on_success = pending.close_on_success;
+        if self.actions.try_send(write).is_err() {
+            eprintln!("[ui] could not run the project action for {project_id}");
+            self.pending_project_actions.remove(&key);
+            self.sync_terminal(cx);
+        } else if close_on_success {
+            let pending = self
+                .pending_project_actions
+                .get_mut(&key)
+                .expect("pending project action");
+            pending.written = true;
+        } else {
+            self.pending_project_actions.remove(&key);
+            self.sync_terminal(cx);
+        }
+    }
+
+    fn project_action_control(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (id, label, tip, script_id) = match self.project_action_offer() {
+            ProjectActionOffer::Hidden => return None,
+            ProjectActionOffer::Ready {
+                script_id,
+                name,
+                close_on_success,
+            } => (
+                "project-action-run",
+                format!("Run {name}"),
+                if close_on_success {
+                    format!("Run {name}. Closes the terminal when the command succeeds.")
+                } else {
+                    format!("Run {name}")
+                },
+                Some(script_id),
+            ),
+            ProjectActionOffer::Disabled(reason) => (
+                "project-action-disabled",
+                "Run action".to_owned(),
+                reason.to_owned(),
+                None,
+            ),
+            ProjectActionOffer::Unavailable(reason) => (
+                "project-action-unavailable",
+                "Actions".to_owned(),
+                reason.to_owned(),
+                None,
+            ),
+            ProjectActionOffer::OutOfScope(reason) => (
+                "project-action-out-of-scope",
+                "Run action".to_owned(),
+                reason.to_owned(),
+                None,
+            ),
+        };
+        let enabled = script_id.is_some();
+        let foreground = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        Some(
+            div()
+                .id(id)
+                .debug_selector(|| id.to_owned())
+                .flex_shrink_0()
+                .h(px(28.))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(6.))
+                .text_xs()
+                .text_color(if enabled { foreground } else { muted })
+                .when(!enabled, |button| button.opacity(0.64))
+                .when(enabled, |button| {
+                    button
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(foreground.opacity(0.06)))
+                })
+                .tooltip(tooltip(tip))
+                .child(Icon::new(Icons::SquareTerminal).size(px(14.)))
+                .child(div().max_w(px(140.)).truncate().child(label))
+                .when_some(script_id, |button, script_id| {
+                    button.on_click(cx.listener(move |this, _, window, cx| {
+                        this.launch_project_action(&script_id, window, cx);
+                    }))
+                })
+                .into_any_element(),
+        )
     }
 
     /// The drawer's height: as dragged, within what the window and chat column leave.
@@ -2845,6 +3752,9 @@ impl MainView {
                             .when(linked.is_none() && self.details_cwd().is_some(), |row| {
                                 row.child(self.details_toggle(cx))
                                     .child(self.terminal_toggle(cx))
+                            })
+                            .when_some(self.project_action_control(cx), |row, control| {
+                                row.child(control)
                             })
                             .when(linked.is_none() && self.right_panel_available(), |row| {
                                 row.child(self.right_panel_toggle(cx))
@@ -8277,6 +9187,384 @@ mod tests {
         assert!(sandbox_thread_url("file:///workspace", "linked", "thread").is_none());
     }
 
+    fn rooted(id: &str) -> ProjectEntry {
+        ProjectEntry {
+            root: "/work/app".into(),
+            ..entry(id, false)
+        }
+    }
+
+    fn action_thread() -> ThreadRow {
+        let mut row = row("project");
+        row.id = "thread-1".into();
+        row
+    }
+
+    fn build_action(close_on_success: bool) -> Script {
+        Script {
+            id: "build".to_owned(),
+            name: "Build".to_owned(),
+            command: "bun run build".to_owned(),
+            close_on_success,
+            ..Script::blank()
+        }
+    }
+
+    fn action_shell(close_on_success: bool, root: bool) -> ShellView {
+        let mut project = if root {
+            rooted("project")
+        } else {
+            entry("project", false)
+        };
+        if !root {
+            project.root.clear();
+        }
+        ShellView {
+            project_entries: vec![project],
+            rows: vec![action_thread()],
+            project_scripts: HashMap::from([(
+                "project".to_owned(),
+                vec![build_action(close_on_success)],
+            )]),
+            ..ShellView::default()
+        }
+    }
+
+    fn open_action_shell<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        shell: ShellView,
+    ) -> (
+        Entity<MainView>,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (view, calls, cx) = view(cx, Status::NotConnected);
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(connected(shell), cx);
+                this.selected_thread = Some("thread-1".to_owned());
+            });
+        });
+        (view, calls, cx)
+    }
+
+    fn grant_terminal(view: &Entity<MainView>, cx: &mut gpui::VisualTestContext, allow: bool) {
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                let environment_id = this
+                    .primary_environment_id
+                    .clone()
+                    .expect("primary environment");
+                let state = if allow {
+                    PermissionState::granted(ScopeRequirement::TerminalOperate)
+                } else {
+                    PermissionState::denied()
+                };
+                this.set_status(
+                    Status::Permissions {
+                        environment_id: environment_id.clone(),
+                        generation: 1,
+                        state: PermissionState::Unknown,
+                    },
+                    cx,
+                );
+                this.set_status(
+                    Status::Permissions {
+                        environment_id,
+                        generation: 1,
+                        state,
+                    },
+                    cx,
+                );
+            });
+        });
+    }
+
+    fn taken(receiver: &async_channel::Receiver<Action>) -> Vec<Action> {
+        std::iter::from_fn(|| receiver.try_recv().ok()).collect()
+    }
+
+    fn attached_terminal(actions: &[Action]) -> (String, String) {
+        actions
+            .iter()
+            .find_map(|action| match action {
+                Action::AttachTerminals(targets) => targets
+                    .last()
+                    .map(|target| (target.thread_id.clone(), target.terminal_id.clone())),
+                _ => None,
+            })
+            .expect("terminal attach")
+    }
+
+    fn publish_terminal(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        thread_id: &str,
+        terminal_id: &str,
+        event: TerminalEvent,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Terminal {
+                        thread_id: thread_id.to_owned(),
+                        terminal_id: terminal_id.to_owned(),
+                        event,
+                    },
+                    cx,
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn a_successful_project_action_closes_the_terminal_it_opened(cx: &mut gpui::TestAppContext) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        grant_terminal(&view, cx, true);
+        drain(&calls);
+        click(cx, "project-action-run");
+        let launched = taken(&calls);
+        let (thread_id, terminal_id) = attached_terminal(&launched);
+        assert_eq!(thread_id, "thread-1");
+        assert!(launched.iter().any(|action| matches!(
+            action,
+            Action::AttachTerminals(targets)
+                if targets.iter().any(|target| target.project_root == "/work/app"
+                    && target.thread_id == "thread-1")
+        )));
+        publish_terminal(
+            &view,
+            cx,
+            &thread_id,
+            &terminal_id,
+            TerminalEvent::Snapshot {
+                history: String::new(),
+                grid: None,
+                exited: false,
+            },
+        );
+        let writes = taken(&calls);
+        assert!(writes.iter().any(|action| matches!(
+            action,
+            Action::TerminalWrite { thread_id, terminal_id: id, data }
+                if thread_id == "thread-1"
+                    && id == &terminal_id
+                    && data == " bun run build && exit\r"
+        )));
+        publish_terminal(&view, cx, &thread_id, &terminal_id, TerminalEvent::Exited);
+        let closed = taken(&calls);
+        assert!(closed.iter().any(|action| matches!(
+            action,
+            Action::TerminalClose { thread_id, terminal_id: id }
+                if thread_id == "thread-1" && id == &terminal_id
+        )));
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .terminals
+                .get("thread-1")
+                .is_none_or(|terminals| !terminals.ids().any(|id| id == terminal_id))
+        }));
+    }
+
+    #[gpui::test]
+    fn a_failing_project_action_keeps_its_terminal(cx: &mut gpui::TestAppContext) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        grant_terminal(&view, cx, true);
+        drain(&calls);
+        click(cx, "project-action-run");
+        let (thread_id, terminal_id) = attached_terminal(&taken(&calls));
+        publish_terminal(
+            &view,
+            cx,
+            &thread_id,
+            &terminal_id,
+            TerminalEvent::Snapshot {
+                history: String::new(),
+                grid: None,
+                exited: false,
+            },
+        );
+        drain(&calls);
+        publish_terminal(
+            &view,
+            cx,
+            &thread_id,
+            &terminal_id,
+            TerminalEvent::Output("error: build failed\r\n".to_owned()),
+        );
+        assert!(
+            taken(&calls)
+                .iter()
+                .all(|action| !matches!(action, Action::TerminalClose { .. }))
+        );
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .terminals
+                .get("thread-1")
+                .is_some_and(|terminals| terminals.ids().any(|id| id == terminal_id))
+        }));
+    }
+
+    #[gpui::test]
+    fn a_pending_project_action_keeps_the_terminal_it_captured(cx: &mut gpui::TestAppContext) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(false, true));
+        grant_terminal(&view, cx, true);
+        drain(&calls);
+        click(cx, "project-action-run");
+        let (thread_id, terminal_id) = attached_terminal(&taken(&calls));
+        let project_id = cx.update(|_, cx| {
+            view.read(cx).pending_project_actions[&(thread_id.clone(), terminal_id.clone())]
+                .project_id
+                .clone()
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.selected_thread = Some("thread-other".to_owned());
+                this.selected_project = Some("other-project".to_owned());
+            });
+        });
+        publish_terminal(
+            &view,
+            cx,
+            &thread_id,
+            &terminal_id,
+            TerminalEvent::Snapshot {
+                history: String::new(),
+                grid: None,
+                exited: false,
+            },
+        );
+        let writes = taken(&calls);
+        assert!(writes.iter().any(|action| matches!(
+            action,
+            Action::TerminalWrite { thread_id, terminal_id: id, data }
+                if thread_id == "thread-1"
+                    && id == &terminal_id
+                    && data == " bun run build\r"
+        )));
+        assert_eq!(project_id, "project");
+        assert!(
+            cx.update(|_, cx| { view.read(cx).selected_thread.as_deref() == Some("thread-other") })
+        );
+    }
+
+    #[gpui::test]
+    fn a_pending_project_action_does_not_follow_a_replaced_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        grant_terminal(&view, cx, true);
+        drain(&calls);
+        click(cx, "project-action-run");
+        let (thread_id, terminal_id) = attached_terminal(&taken(&calls));
+        let mut replacement = connected(action_shell(true, true));
+        if let Status::Connected { environment_id, .. } = &mut replacement {
+            *environment_id = "replacement".to_owned();
+        }
+        cx.update(|_, cx| view.update(cx, |this, cx| this.set_status(replacement, cx)));
+        grant_terminal(&view, cx, true);
+        publish_terminal(
+            &view,
+            cx,
+            &thread_id,
+            &terminal_id,
+            TerminalEvent::Snapshot {
+                history: String::new(),
+                grid: None,
+                exited: false,
+            },
+        );
+        assert!(
+            taken(&calls)
+                .iter()
+                .all(|action| !matches!(action, Action::TerminalWrite { .. }))
+        );
+        assert!(cx.update(|_, cx| view.read(cx).pending_project_actions.is_empty()));
+    }
+
+    #[gpui::test]
+    fn a_project_action_stays_disabled_without_terminal_permission(cx: &mut gpui::TestAppContext) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        grant_terminal(&view, cx, false);
+        drain(&calls);
+        draw(cx);
+        assert!(cx.debug_bounds("project-action-disabled").is_some());
+        assert!(cx.debug_bounds("project-action-run").is_none());
+        click(cx, "project-action-disabled");
+        assert!(taken(&calls).iter().all(|action| {
+            !matches!(
+                action,
+                Action::AttachTerminals(_) | Action::TerminalWrite { .. }
+            )
+        }));
+        let launched = cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.launch_project_action("build", window, cx)
+            })
+        });
+        assert!(!launched);
+    }
+
+    #[gpui::test]
+    fn a_project_action_outside_the_thread_scope_does_not_run(cx: &mut gpui::TestAppContext) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, false));
+        grant_terminal(&view, cx, true);
+        drain(&calls);
+        draw(cx);
+        assert!(cx.debug_bounds("project-action-out-of-scope").is_some());
+        click(cx, "project-action-out-of-scope");
+        assert!(taken(&calls).is_empty());
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        grant_terminal(&view, cx, true);
+        drain(&calls);
+        let launched = cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.launch_project_action("not-this-project", window, cx)
+            })
+        });
+        assert!(!launched);
+        assert!(taken(&calls).iter().all(|action| !matches!(
+            action,
+            Action::AttachTerminals(_) | Action::TerminalWrite { .. }
+        )));
+    }
+
+    #[gpui::test]
+    fn a_linked_transcript_without_a_terminal_runtime_is_unavailable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        grant_terminal(&view, cx, true);
+        let (linked_sender, _linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-actions", Some(linked_sender));
+        synthetic_linked(
+            &view,
+            cx,
+            "linked-actions",
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        drain(&calls);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-actions", "thread-linked", window, cx);
+            });
+        });
+        assert!(cx.update(|_, cx| view.read(cx).linked_thread.is_some()));
+        drain(&calls);
+        draw(cx);
+        assert!(cx.debug_bounds("project-action-unavailable").is_some());
+        assert!(cx.debug_bounds("project-action-run").is_none());
+        click(cx, "project-action-unavailable");
+        assert!(taken(&calls).iter().all(|action| {
+            !matches!(
+                action,
+                Action::AttachTerminals(_) | Action::TerminalWrite { .. }
+            )
+        }));
+        crate::environments::set_sender_for_test("linked-actions", None);
+    }
+
     #[test]
     fn the_sidebar_overlays_at_the_webs_breakpoint() {
         assert!(is_narrow(767.));
@@ -8435,6 +9723,293 @@ mod tests {
             ProjectTrigger::new("alpha", false, Rc::default()).name,
             "alpha"
         );
+    }
+
+    fn notification_activity(thread_id: &str) -> thread_notifications::ThreadNotificationActivity {
+        thread_notifications::ThreadNotificationActivity {
+            thread_id: thread_id.to_owned(),
+            title: format!("Thread {thread_id}"),
+            attention: None,
+            settled: false,
+            completed_at_ms: None,
+            background_wake: false,
+            stop_requested: false,
+            archived: false,
+            snoozed: false,
+            last_visited_at_ms: None,
+        }
+    }
+
+    fn completed_activity(thread_id: &str) -> thread_notifications::ThreadNotificationActivity {
+        thread_notifications::ThreadNotificationActivity {
+            settled: true,
+            completed_at_ms: Some(100),
+            ..notification_activity(thread_id)
+        }
+    }
+
+    fn notification_status(
+        environment_id: &str,
+        activities: Vec<thread_notifications::ThreadNotificationActivity>,
+    ) -> Status {
+        Status::Connected {
+            label: "Primary".to_owned(),
+            machine: MachineKind::Desktop,
+            can_pin: true,
+            environment_id: environment_id.to_owned(),
+            shell: Some(ShellView {
+                notification_activities: activities,
+                ..ShellView::default()
+            }),
+        }
+    }
+
+    fn notification_view(
+        cx: &mut gpui::TestAppContext,
+        platform: std::sync::Arc<thread_notifications::testing::MockNotificationPlatform>,
+    ) -> (
+        Entity<MainView>,
+        async_channel::Receiver<Action>,
+        &mut gpui::VisualTestContext,
+    ) {
+        cx.update(gpui_component::init);
+        let (actions, calls) = async_channel::unbounded();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            window.resize(gpui::size(px(1100.), px(780.)));
+            MainView::new_with_notification_platform(
+                Status::NotConnected,
+                actions,
+                platform,
+                window,
+                cx,
+            )
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_notification_preferences(
+                    crate::settings::NotificationMode::Notifications,
+                    false,
+                    cx,
+                )
+            })
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    notification_status("primary-real", vec![notification_activity("thread-1")]),
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        cx.deactivate_window();
+        (view, calls, cx)
+    }
+
+    #[gpui::test]
+    fn desktop_delivery_waits_for_background_permission_and_badges_the_dock(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let platform =
+            std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
+        platform.set_permission_script([Ok(NotificationPermission::Granted)]);
+        let (view, _calls, cx) = notification_view(cx, platform.clone());
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    notification_status("primary-real", vec![completed_activity("thread-1")]),
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+
+        let deliveries = platform.deliveries();
+        assert_eq!(deliveries.len(), 1);
+        assert_eq!(deliveries[0].environment_id, "primary-real");
+        assert_eq!(deliveries[0].thread_id, "thread-1");
+        assert_eq!(platform.badges(), [1]);
+        assert_eq!(platform.permission_calls(), 2, "the grant is confirmed");
+    }
+
+    #[gpui::test]
+    fn denied_permission_does_not_deliver_or_badge(cx: &mut gpui::TestAppContext) {
+        let platform =
+            std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
+        platform.set_permission_script([Ok(NotificationPermission::Denied)]);
+        let (view, _calls, cx) = notification_view(cx, platform.clone());
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    notification_status("primary-real", vec![completed_activity("thread-1")]),
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+
+        assert!(platform.deliveries().is_empty());
+        assert!(platform.badges().is_empty());
+        assert_eq!(platform.permission_calls(), 1);
+    }
+
+    #[gpui::test]
+    fn revocation_between_permission_reads_does_not_deliver(cx: &mut gpui::TestAppContext) {
+        let platform =
+            std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
+        platform.set_permission_script([
+            Ok(NotificationPermission::Granted),
+            Ok(NotificationPermission::Denied),
+        ]);
+        let (view, _calls, cx) = notification_view(cx, platform.clone());
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    notification_status("primary-real", vec![completed_activity("thread-1")]),
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+
+        assert!(platform.deliveries().is_empty());
+        assert!(platform.badges().is_empty());
+        assert_eq!(platform.permission_calls(), 2);
+    }
+
+    #[gpui::test]
+    fn late_permission_replies_are_fenced_by_focus_mode_and_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let platform =
+            std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
+        let (view, _calls, cx) = notification_view(cx, platform.clone());
+        let event = || thread_notifications::ObservedNotification {
+            environment_id: "primary-real".to_owned(),
+            activity: completed_activity("thread-1"),
+            kind: thread_notifications::ThreadNotificationKind::Completion,
+        };
+        let fence = |view: &Entity<MainView>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let view = view.read(cx);
+                NotificationDeliveryFence {
+                    generation: view
+                        .notification_delivery_generation
+                        .load(Ordering::Relaxed),
+                    environment_id: "primary-real".to_owned(),
+                    settings: NotificationSettingsSnapshot {
+                        mode: view.notification_mode,
+                        in_app: view.in_app_notifications,
+                    },
+                }
+            })
+        };
+
+        let focused = fence(&view, cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.apply_notification_permission(
+                    NotificationPermissionResult {
+                        fence: focused,
+                        events: vec![event()],
+                        permission: Ok(NotificationPermission::Granted),
+                    },
+                    cx,
+                )
+            })
+        });
+        assert!(platform.deliveries().is_empty(), "focus changed");
+
+        cx.deactivate_window();
+        let changed_mode = fence(&view, cx);
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_notification_preferences(crate::settings::NotificationMode::Off, false, cx)
+            })
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.apply_notification_permission(
+                    NotificationPermissionResult {
+                        fence: changed_mode,
+                        events: vec![event()],
+                        permission: Ok(NotificationPermission::Granted),
+                    },
+                    cx,
+                )
+            })
+        });
+        assert!(platform.deliveries().is_empty(), "mode changed");
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_notification_preferences(
+                    crate::settings::NotificationMode::Notifications,
+                    false,
+                    cx,
+                )
+            })
+        });
+        let changed_environment = fence(&view, cx);
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    notification_status(
+                        "other-environment",
+                        vec![notification_activity("thread-1")],
+                    ),
+                    cx,
+                )
+            })
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.apply_notification_permission(
+                    NotificationPermissionResult {
+                        fence: changed_environment,
+                        events: vec![event()],
+                        permission: Ok(NotificationPermission::Granted),
+                    },
+                    cx,
+                )
+            })
+        });
+        assert!(platform.deliveries().is_empty(), "environment changed");
+    }
+
+    #[gpui::test]
+    fn clicking_a_native_notification_uses_common_thread_navigation(cx: &mut gpui::TestAppContext) {
+        let platform =
+            std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
+        platform.set_permission_script([Ok(NotificationPermission::Granted)]);
+        let (view, calls, cx) = notification_view(cx, platform.clone());
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    notification_status("primary-real", vec![completed_activity("thread-1")]),
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        let notification = platform.deliveries().pop().expect("delivered");
+        while calls.try_recv().is_ok() {}
+
+        platform.activate(&notification.id);
+        cx.run_until_parked();
+
+        let actions = std::iter::from_fn(|| calls.try_recv().ok()).collect::<Vec<_>>();
+        assert!(
+            actions.contains(&Action::SelectThread(Some("thread-1".to_owned()))),
+            "{actions:?}"
+        );
+        assert_eq!(platform.badges(), [1, 0]);
     }
 
     #[test]

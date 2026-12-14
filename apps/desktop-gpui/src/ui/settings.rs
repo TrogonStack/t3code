@@ -48,6 +48,10 @@ use crate::settings::{
     self as model, DeviceSettings, FollowUp, GroupingMode, Language, NAV_GROUPS, NavigationEntry,
     NotificationMode, QuitMode, SearchItem, Section, SendShortcut, SortOrder, TimeFormat,
 };
+use crate::thread_notifications::{
+    DEFAULT_NOTIFICATION_DESCRIPTION, NotificationModeChoice, NotificationPermissionUi,
+    SharedThreadNotificationPlatform,
+};
 use access_panel::AccessPanel;
 use appearance_panel::AppearancePanel;
 use appearance_typography::AppearanceTypography;
@@ -252,6 +256,8 @@ pub struct SettingsDialog {
     swallow_slash: bool,
     menu: Option<(Pick, usize)>,
     triggers: [FocusHandle; Pick::ALL.len()],
+    notification_platform: SharedThreadNotificationPlatform,
+    notification_ui: NotificationPermissionUi,
     /// `AdvancedSettings`' local `open` state: not persisted, closed again on leaving the tab.
     advanced_open: bool,
     about: Entity<about_panel::AboutPanel>,
@@ -299,6 +305,11 @@ pub struct SettingsDialog {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SettingsEvent {
     NavigationEntriesChanged(model::NavigationEntries),
+    NotificationsChanged {
+        mode: NotificationMode,
+        in_app: bool,
+    },
+    NotificationPermissionChanged,
     OpenThread {
         environment: String,
         thread_id: String,
@@ -308,8 +319,23 @@ pub(super) enum SettingsEvent {
 impl gpui::EventEmitter<SettingsEvent> for SettingsDialog {}
 
 impl SettingsDialog {
+    #[cfg(test)]
     pub fn new(
         actions: crate::connection::ActionSender,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_notification_platform(
+            actions,
+            crate::thread_notifications::platform(),
+            window,
+            cx,
+        )
+    }
+
+    pub fn new_with_notification_platform(
+        actions: crate::connection::ActionSender,
+        notification_platform: SharedThreadNotificationPlatform,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -557,6 +583,8 @@ impl SettingsDialog {
             swallow_slash: false,
             menu: None,
             triggers: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            notification_platform,
+            notification_ui: NotificationPermissionUi::default(),
             advanced_open: false,
             about,
             diffs: cx.new(DiffsPanel::new),
@@ -640,6 +668,7 @@ impl SettingsDialog {
         });
         self.previous_focus = window.focused(cx);
         self.settings = DeviceSettings::load();
+        self.refresh_notification_permission(cx);
         self.diffs.update(cx, |panel, cx| panel.reload(cx));
         self.appearance.update(cx, |panel, cx| panel.reload(cx));
         self.typography.update(cx, |panel, cx| panel.reload(cx));
@@ -1675,6 +1704,9 @@ impl SettingsDialog {
     }
 
     fn open_menu(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        if pick == Pick::Notifications && self.notification_ui.requesting() {
+            return;
+        }
         self.menu = Some((pick, pick.selected(&self.settings)));
         cx.notify();
     }
@@ -1687,7 +1719,51 @@ impl SettingsDialog {
         }
     }
 
+    fn pick_notifications(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mode) = NotificationMode::ALL.get(index).copied() else {
+            return;
+        };
+        match self
+            .notification_ui
+            .choose(mode, self.notification_platform.capability())
+        {
+            NotificationModeChoice::Apply(mode) => {
+                self.update(|settings| settings.notification_mode = mode, cx);
+                self.close_menu(window, cx);
+            }
+            NotificationModeChoice::Request { generation, mode } => {
+                self.close_menu(window, cx);
+                let platform = self.notification_platform.clone();
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { platform.request_permission() })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        if let Some(mode) = this
+                            .notification_ui
+                            .finish_request(generation, mode, result)
+                        {
+                            this.update(|settings| settings.notification_mode = mode, cx);
+                        }
+                        cx.emit(SettingsEvent::NotificationPermissionChanged);
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            NotificationModeChoice::Blocked => {
+                self.close_menu(window, cx);
+                cx.notify();
+            }
+        }
+    }
+
     fn pick(&mut self, pick: Pick, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if pick == Pick::Notifications {
+            return self.pick_notifications(index, window, cx);
+        }
         self.update(|settings| pick.apply(settings, index), cx);
         if pick == Pick::Navigation {
             // The web's checkbox menu stays open while several entries are toggled.
@@ -1700,14 +1776,67 @@ impl SettingsDialog {
 
     fn update(&mut self, change: impl FnOnce(&mut DeviceSettings), cx: &mut Context<Self>) {
         let navigation = self.settings.navigation_entries;
+        let previous_mode = self.settings.notification_mode;
+        let notifications = (previous_mode, self.settings.in_app_notifications);
         change(&mut self.settings);
         self.settings.save();
+        let next_notifications = (
+            self.settings.notification_mode,
+            self.settings.in_app_notifications,
+        );
+        if previous_mode != self.settings.notification_mode {
+            self.notification_ui.settings_changed();
+        }
+        if notifications != next_notifications {
+            cx.emit(SettingsEvent::NotificationsChanged {
+                mode: self.settings.notification_mode,
+                in_app: self.settings.in_app_notifications,
+            });
+        }
         if self.settings.navigation_entries != navigation {
             cx.emit(SettingsEvent::NavigationEntriesChanged(
                 self.settings.navigation_entries,
             ));
         }
         cx.notify();
+    }
+
+    fn refresh_notification_permission(&mut self, cx: &mut Context<Self>) {
+        self.notification_ui.reset();
+        if !self.settings.notification_mode.has_desktop_notifications() {
+            return;
+        }
+        if let Err(reason) = self.notification_platform.capability() {
+            self.notification_ui.set_unsupported(reason);
+            return;
+        }
+        let generation = self.notification_ui.begin_status_refresh();
+        let platform = self.notification_platform.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { platform.permission() })
+                .await;
+            this.update(cx, |this, cx| {
+                if this
+                    .notification_ui
+                    .set_permission_result_at(generation, result)
+                {
+                    cx.emit(SettingsEvent::NotificationPermissionChanged);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn notification_description(&self) -> String {
+        self.notification_ui.description(
+            self.settings.notification_mode,
+            DEFAULT_NOTIFICATION_DESCRIPTION,
+            self.notification_platform.sound_supported(),
+        )
     }
 
     fn restore_defaults(&mut self, cx: &mut Context<Self>) {
@@ -1720,6 +1849,7 @@ impl SettingsDialog {
         self.typography
             .update(cx, |panel, cx| panel.restore_defaults(cx));
         self.update(|settings| *settings = DeviceSettings::default(), cx);
+        self.notification_ui.reset();
     }
 
     fn toggle_grouping(&mut self, cx: &mut Context<Self>) {
@@ -2907,7 +3037,7 @@ impl SettingsDialog {
             rows(vec![
                 row(
                     "Thread notifications",
-                    "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while T3 Code is open.",
+                    self.notification_description(),
                     self.reset(
                         "settings-reset-thread-notifications",
                         s.notification_mode != d.notification_mode,
