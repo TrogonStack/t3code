@@ -98,6 +98,9 @@ struct ProjectFileRead {
     pending: Option<u64>,
     invalid: bool,
     scripts: Vec<model::T3ProjectFileScript>,
+    /// `defaultThreadEnvMode` from this root's own file. `None` is a missing, invalid, failed,
+    /// or still-pending read, which has no file tier.
+    workspace: Option<String>,
 }
 
 /// One environment's project group, as the scope selects it.
@@ -226,6 +229,9 @@ pub struct ProjectsPanel {
     /// The checkouts the removal confirmation asks about.
     confirm: Option<Vec<Checkout>>,
     project_file: Option<ProjectFileRead>,
+    /// `t3.json` reads for checkout roots other than the representative import file, keyed by
+    /// environment id and that checkout's own root.
+    workspace_files: HashMap<(String, String), ProjectFileRead>,
     /// Per-checkout repository and worktree-layout reads.
     repositories: HashMap<CheckoutKey, RepositoryState>,
     worktree_layouts: HashMap<CheckoutKey, WorktreeLayoutState>,
@@ -398,6 +404,7 @@ impl ProjectsPanel {
             error: None,
             confirm: None,
             project_file: None,
+            workspace_files: HashMap::new(),
             repositories: HashMap::new(),
             worktree_layouts: HashMap::new(),
             workspace_tokens: std::collections::HashSet::new(),
@@ -487,6 +494,7 @@ impl ProjectsPanel {
         let _ = self.chips.close();
         self.error = None;
         self.project_file = None;
+        self.workspace_files.clear();
         self.folder_dialog = None;
         self.icon_picker = None;
         self.file_picker = None;
@@ -775,6 +783,9 @@ impl ProjectsPanel {
         {
             self.project_file = None;
         }
+        self.workspace_files.retain(|(environment_id, _), _| {
+            environment_id == "primary" || can_read(environment_id)
+        });
         self.saves
             .retain(|_, save| save.environment_id == "primary" || can_read(&save.environment_id));
         let instruction_visible =
@@ -903,7 +914,107 @@ impl ProjectsPanel {
             pending,
             invalid: false,
             scripts: Vec::new(),
+            workspace: None,
         });
+    }
+
+    /// Checkout roots in scope, in scope order, one entry per environment and root.
+    fn workspace_roots(&self, cx: &App) -> Vec<(String, String)> {
+        let mut roots = Vec::new();
+        for target in self.configured_targets(cx) {
+            for member in &target.entry.members {
+                let key = (target.environment_id.clone(), member.root.clone());
+                if !roots.contains(&key) {
+                    roots.push(key);
+                }
+            }
+        }
+        roots
+    }
+
+    /// Reads each in-scope checkout root's own `t3.json`. The representative read stays the
+    /// import source and also covers that root, so it is not requested again.
+    fn sync_workspace_files(&mut self, cx: &App) {
+        let wanted = self.workspace_roots(cx);
+        self.workspace_files
+            .retain(|key, _| wanted.iter().any(|candidate| candidate == key));
+        let covered = self
+            .project_file
+            .as_ref()
+            .map(|read| (read.environment_id.clone(), read.root.clone()));
+        for (environment_id, root) in wanted {
+            if covered.as_ref() == Some(&(environment_id.clone(), root.clone()))
+                || self
+                    .workspace_files
+                    .contains_key(&(environment_id.clone(), root.clone()))
+            {
+                continue;
+            }
+            self.start_workspace_file(environment_id, root);
+        }
+    }
+
+    fn start_workspace_file(&mut self, environment_id: String, root: String) {
+        let token = model::next_token();
+        let action = Action::Call {
+            token,
+            call: Call::ReadFile,
+            payload: json!({"cwd": root, "relativePath": "t3.json", "allowMissing": true}),
+        };
+        let pending = self
+            .sender_for(&environment_id)
+            .and_then(|sender| sender.try_send(action).ok())
+            .is_some()
+            .then_some(token);
+        self.workspace_files.insert(
+            (environment_id.clone(), root.clone()),
+            ProjectFileRead {
+                environment_id,
+                root,
+                pending,
+                invalid: false,
+                scripts: Vec::new(),
+                workspace: None,
+            },
+        );
+    }
+
+    /// The settled workspace mode from this environment and root's own file. A pending, failed,
+    /// invalid, or foreign file contributes no tier.
+    fn file_workspace(&self, environment_id: &str, root: &str) -> Option<String> {
+        let read = if self
+            .project_file
+            .as_ref()
+            .is_some_and(|read| read.environment_id == environment_id && read.root == root)
+        {
+            self.project_file.as_ref()
+        } else {
+            self.workspace_files
+                .get(&(environment_id.to_owned(), root.to_owned()))
+        }?;
+        if read.pending.is_some() || read.invalid {
+            return None;
+        }
+        read.workspace.clone()
+    }
+
+    fn settle_project_file(read: &mut ProjectFileRead, event: &CallEvent) {
+        if matches!(event, CallEvent::Progress(_)) {
+            return;
+        }
+        read.pending = None;
+        read.invalid =
+            matches!(event, CallEvent::Done(value) if model::project_file_is_invalid(value));
+        read.scripts = match event {
+            CallEvent::Done(value) if !read.invalid => {
+                model::project_file_scripts(value).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        read.workspace = match event {
+            CallEvent::Done(value) if !read.invalid => model::project_file_workspace(value),
+            _ => None,
+        };
     }
 
     /// The selected representative checkout's actions, which decide what the import offers.
@@ -1028,6 +1139,25 @@ impl ProjectsPanel {
             }
             return;
         }
+        let workspace_key = self
+            .workspace_files
+            .iter()
+            .find_map(|(key, read)| (read.pending == Some(token)).then(|| key.clone()));
+        if let Some(key) = workspace_key {
+            if matches!(event, CallEvent::Progress(_)) {
+                return;
+            }
+            let wanted = self.workspace_roots(cx);
+            if !wanted.iter().any(|candidate| candidate == &key) {
+                self.workspace_files.remove(&key);
+                return;
+            }
+            if let Some(read) = self.workspace_files.get_mut(&key) {
+                Self::settle_project_file(read, &event);
+            }
+            cx.notify();
+            return;
+        }
         let current_file = self
             .representative_target(cx)
             .map(|target| (target.environment_id, target.entry.root));
@@ -1037,15 +1167,8 @@ impl ProjectsPanel {
             if current_file.as_ref() != Some(&(read.environment_id.clone(), read.root.clone())) {
                 return;
             }
+            Self::settle_project_file(read, &event);
             if !matches!(event, CallEvent::Progress(_)) {
-                read.pending = None;
-                read.invalid = matches!(&event, CallEvent::Done(value) if model::project_file_is_invalid(value));
-                read.scripts = match &event {
-                    CallEvent::Done(value) if !read.invalid => {
-                        model::project_file_scripts(value).unwrap_or_default()
-                    }
-                    _ => Vec::new(),
-                };
                 cx.notify();
             }
             return;
@@ -2398,10 +2521,12 @@ impl Render for ProjectsPanel {
         let scope = self.scope.read(cx);
         if let Scope::Unavailable(message) = resolve(scope.search(), scope.data()) {
             self.project_file = None;
+            self.workspace_files.clear();
             return self.unavailable(message, cx);
         }
         if scope.search().project.is_none() {
             self.project_file = None;
+            self.workspace_files.clear();
             let theme = Tokens::of(cx);
             let rows: Vec<AnyElement> = self
                 .groups()
@@ -2432,12 +2557,14 @@ impl Render for ProjectsPanel {
         }
         let Some(entry) = self.selected(cx).cloned() else {
             self.project_file = None;
+            self.workspace_files.clear();
             return div()
                 .px_4()
                 .child(note("This project is no longer available.", cx))
                 .into_any_element();
         };
         self.read_project_file(&entry, cx);
+        self.sync_workspace_files(cx);
         self.sync_workspace_reads(cx);
         let editable = self.can_edit_group(cx)
             && self
@@ -2874,6 +3001,8 @@ mod tests {
         let (panel, calls, cx) = panel(cx);
         let (_, initial) = expect_call(&calls, Call::ReadFile);
         assert_eq!(initial["cwd"], "/work/target");
+        let (_, sibling) = expect_call(&calls, Call::ReadFile);
+        assert_eq!(sibling["cwd"], "/work/other");
         let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
         cx.update(|_, cx| {
             scope.update(cx, |scope, cx| {
@@ -2923,6 +3052,8 @@ mod tests {
             payload,
             json!({"cwd": "/work/target", "relativePath": "t3.json", "allowMissing": true})
         );
+        let (_, sibling) = expect_call(&calls, Call::ReadFile);
+        assert_eq!(sibling["cwd"], "/work/other");
 
         let contents = r#"{
             // The first Build is already in the target checkout, and the second shares a command.
@@ -3009,6 +3140,8 @@ mod tests {
             payload,
             json!({"cwd": "/srv/repo", "relativePath": "t3.json", "allowMissing": true})
         );
+        let (_, sibling) = expect_call(linked_calls, Call::ReadFile);
+        assert_eq!(sibling["cwd"], "/srv/other");
         answer(
             panel,
             cx,
@@ -3181,6 +3314,8 @@ mod tests {
             payload,
             json!({"cwd": "/work/target", "relativePath": "t3.json", "allowMissing": true})
         );
+        let (_, sibling) = expect_call(&primary_calls, Call::ReadFile);
+        assert_eq!(sibling["cwd"], "/work/other");
         answer(
             &panel,
             cx,
@@ -3193,6 +3328,10 @@ mod tests {
         click(cx, "project-action-import");
         click(cx, "project-action-import-item-0");
 
+        let (_, linked_repo) = expect_call(&linked_calls, Call::ReadFile);
+        assert_eq!(linked_repo["cwd"], "/srv/repo");
+        let (_, linked_other) = expect_call(&linked_calls, Call::ReadFile);
+        assert_eq!(linked_other["cwd"], "/srv/other");
         let (_, primary_payload) = expect_call(&primary_calls, Call::UpdateSettings);
         let (_, linked_payload) = expect_call(&linked_calls, Call::UpdateSettings);
         let primary_overrides = primary_payload["patch"]["projectSettingsOverrides"]
@@ -3384,6 +3523,8 @@ mod tests {
         );
         draw(cx);
         let (read_token, _) = expect_call(&linked_calls, Call::ReadFile);
+        let (_, sibling) = expect_call(&linked_calls, Call::ReadFile);
+        assert_eq!(sibling["cwd"], "/srv/other");
         answer(
             &panel,
             cx,
@@ -3435,6 +3576,8 @@ mod tests {
         );
         draw(cx);
         let (read_token, _) = expect_call(&linked_calls, Call::ReadFile);
+        let (_, sibling) = expect_call(&linked_calls, Call::ReadFile);
+        assert_eq!(sibling["cwd"], "/srv/other");
         answer(
             &panel,
             cx,
@@ -3466,6 +3609,341 @@ mod tests {
             !read.invalid && read.scripts.is_empty()
         }));
         assert!(cx.debug_bounds("project-t3-invalid").is_none());
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    fn next_settings(calls: &async_channel::Receiver<Action>) -> (u64, Value) {
+        loop {
+            match calls.try_recv() {
+                Ok(Action::Call {
+                    call: Call::ReadFile,
+                    ..
+                }) => {}
+                Ok(Action::Call {
+                    token,
+                    call: Call::UpdateSettings,
+                    payload,
+                }) => return (token, payload),
+                other => panic!("expected settings update, got {other:?}"),
+            }
+        }
+    }
+
+    fn take_root(calls: &async_channel::Receiver<Action>, cwd: &str) -> u64 {
+        let (token, payload) = expect_call(calls, Call::ReadFile);
+        assert_eq!(
+            payload,
+            json!({"cwd": cwd, "relativePath": "t3.json", "allowMissing": true})
+        );
+        token
+    }
+
+    fn file_mode(mode: &str) -> Value {
+        json!({"exists": true, "contents": format!(r#"{{"defaultThreadEnvMode":"{mode}"}}"#)})
+    }
+
+    #[gpui::test]
+    fn workspace_select_uses_each_checkouts_own_file_and_keeps_precedence(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = panel(cx);
+        let target = take_root(&calls, "/work/target");
+        let other = take_root(&calls, "/work/other");
+        answer(&panel, cx, target, file_mode("worktree"));
+        let partial = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(partial.label, "Mixed");
+
+        answer(&panel, cx, other, file_mode("local"));
+        draw(cx);
+        let mixed = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(mixed.label, "Mixed");
+        assert_eq!(mixed.summary, "Mixed across selected environments");
+        assert!(!mixed.reset);
+        assert!(cx.debug_bounds("project-workspace-reset").is_none());
+
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.reload(cx)));
+        draw(cx);
+        let target = take_root(&calls, "/work/target");
+        let other = take_root(&calls, "/work/other");
+        answer(&panel, cx, target, file_mode("worktree"));
+        answer(&panel, cx, other, file_mode("worktree"));
+        draw(cx);
+        let from_file = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(from_file.label, "New worktree");
+        assert_eq!(from_file.summary, "Inherited from the repository's t3.json");
+        assert!(!from_file.reset);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .config
+                    .apply(&[(Field::ThreadEnvMode, Some(json!("local")))], None);
+                cx.notify();
+            });
+        });
+        let from_environment = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(from_environment.label, "Local");
+        assert_eq!(from_environment.summary, "Inherited from Primary");
+        assert!(!from_environment.reset);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.config.apply(
+                    &[(Field::ThreadEnvMode, Some(json!("worktree")))],
+                    Some(&[TARGET_ID.to_owned(), OTHER_ID.to_owned()]),
+                );
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let from_project = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(from_project.label, "New worktree");
+        assert_eq!(from_project.summary, "Overridden for this project");
+        assert!(from_project.reset);
+        assert!(cx.debug_bounds("project-workspace-reset").is_some());
+
+        click(cx, "project-workspace-reset");
+        let (_, payload) = expect_call(&calls, Call::UpdateSettings);
+        let overrides = &payload["patch"]["projectSettingsOverrides"];
+        assert!(overrides[TARGET_ID].get("defaultThreadEnvMode").is_none());
+        assert_eq!(
+            overrides[TARGET_ID]["defaultProjectScripts"][0]["id"],
+            "build"
+        );
+        assert!(overrides[OTHER_ID].get("defaultThreadEnvMode").is_none());
+        assert_eq!(
+            overrides[OTHER_ID]["defaultProjectScripts"][0]["id"],
+            "lint"
+        );
+        let reset = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(reset.label, "Local");
+        assert!(!reset.reset);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.config.apply(&[(Field::ThreadEnvMode, None)], None);
+                cx.notify();
+            });
+        });
+        let file_again = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(file_again.label, "New worktree");
+        assert_eq!(
+            file_again.summary,
+            "Inherited from the repository's t3.json"
+        );
+
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.reload(cx)));
+        draw(cx);
+        let target = take_root(&calls, "/work/target");
+        let other = take_root(&calls, "/work/other");
+        answer(&panel, cx, target, json!({"exists": true, "contents": "{"}));
+        answer(&panel, cx, other, json!({"exists": true, "contents": "{"}));
+        draw(cx);
+        assert!(cx.debug_bounds("project-t3-invalid").is_some());
+        let invalid = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(invalid.label, "Local");
+        assert_eq!(invalid.summary, "Inherited from Primary");
+
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.reload(cx)));
+        draw(cx);
+        let target = take_root(&calls, "/work/target");
+        let other = take_root(&calls, "/work/other");
+        answer(&panel, cx, target, json!({"exists": false}));
+        answer(&panel, cx, other, json!({"exists": false}));
+        draw(cx);
+        assert!(cx.debug_bounds("project-t3-invalid").is_none());
+        let missing = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(missing.label, "Local");
+        assert_eq!(missing.summary, "Inherited from Primary");
+    }
+
+    #[gpui::test]
+    fn workspace_select_fans_out_to_each_scoped_checkout_and_keeps_sibling_overrides(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let environment_id = "linked-workspace-fanout";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read", "settings:write"]),
+            true,
+        );
+        draw(cx);
+        let (config_token, _) = expect_call(&linked_calls, Call::GetConfig);
+        answer(
+            &panel,
+            cx,
+            config_token,
+            json!({"settings": linked_config_json()}),
+        );
+        draw(cx);
+        let repo = take_root(&linked_calls, "/srv/repo");
+        let other = take_root(&linked_calls, "/srv/other");
+        answer(&panel, cx, repo, json!({"exists": false}));
+        answer(&panel, cx, other, json!({"exists": false}));
+        draw(cx);
+        click(cx, "project-workspace");
+        click(cx, "project-workspace-item-1");
+        assert!(primary_calls.try_recv().is_err());
+        let (linked_only, payload) = next_settings(&linked_calls);
+        let overrides = &payload["patch"]["projectSettingsOverrides"];
+        assert_eq!(
+            overrides[LINKED_TARGET_ID]["defaultThreadEnvMode"],
+            "worktree"
+        );
+        assert_eq!(
+            overrides[LINKED_TARGET_ID]["defaultProjectScripts"][0]["id"],
+            "linked-build"
+        );
+        assert_eq!(
+            overrides[LINKED_OTHER_ID]["defaultThreadEnvMode"],
+            "worktree"
+        );
+        assert_eq!(
+            overrides[LINKED_OTHER_ID]["defaultProjectScripts"][0]["id"],
+            "linked-lint"
+        );
+        assert!(overrides.get(TARGET_ID).is_none());
+        answer(&panel, cx, linked_only, json!({}));
+
+        set_search(
+            &panel,
+            cx,
+            ScopeSearch {
+                project: Some("repo".to_owned()),
+                machine: None,
+            },
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.config.apply(
+                    &[(Field::ThreadEnvMode, Some(json!("local")))],
+                    Some(&[TARGET_ID.to_owned(), OTHER_ID.to_owned()]),
+                );
+                cx.notify();
+            });
+        });
+        draw(cx);
+        let target = take_root(&primary_calls, "/work/target");
+        let other = take_root(&primary_calls, "/work/other");
+        answer(&panel, cx, target, json!({"exists": false}));
+        answer(&panel, cx, other, json!({"exists": false}));
+        draw(cx);
+        let mixed = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(mixed.label, "Mixed");
+        assert!(mixed.reset && mixed.writable);
+
+        click(cx, "project-workspace");
+        click(cx, "project-workspace-item-1");
+        let (primary_token, primary_payload) = next_settings(&primary_calls);
+        let (linked_token, linked_payload) = next_settings(&linked_calls);
+        let primary_overrides = &primary_payload["patch"]["projectSettingsOverrides"];
+        let linked_overrides = &linked_payload["patch"]["projectSettingsOverrides"];
+        assert_eq!(
+            primary_overrides[TARGET_ID]["defaultThreadEnvMode"],
+            "worktree"
+        );
+        assert_eq!(
+            primary_overrides[TARGET_ID]["defaultProjectScripts"][0]["id"],
+            "build"
+        );
+        assert_eq!(
+            primary_overrides[OTHER_ID]["defaultThreadEnvMode"],
+            "worktree"
+        );
+        assert_eq!(
+            primary_overrides[OTHER_ID]["defaultProjectScripts"][0]["id"],
+            "lint"
+        );
+        assert_eq!(
+            linked_overrides[LINKED_TARGET_ID]["defaultThreadEnvMode"],
+            "worktree"
+        );
+        assert_eq!(
+            linked_overrides[LINKED_TARGET_ID]["defaultProjectScripts"][0]["id"],
+            "linked-build"
+        );
+        assert_eq!(
+            linked_overrides[LINKED_OTHER_ID]["defaultThreadEnvMode"],
+            "worktree"
+        );
+        assert_eq!(
+            linked_overrides[LINKED_OTHER_ID]["defaultProjectScripts"][0]["id"],
+            "linked-lint"
+        );
+        fail(&panel, cx, primary_token);
+        answer(&panel, cx, linked_token, json!({}));
+        let rolled_back = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(rolled_back.label, "Mixed");
+        crate::environments::set_sender_for_test(environment_id, None);
+    }
+
+    #[gpui::test]
+    fn workspace_select_ignores_stale_and_failed_reads_and_blocks_read_only_and_offline(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = panel(cx);
+        let stale_target = take_root(&calls, "/work/target");
+        let stale_other = take_root(&calls, "/work/other");
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.reload(cx)));
+        draw(cx);
+        let target = take_root(&calls, "/work/target");
+        let other = take_root(&calls, "/work/other");
+        answer(&panel, cx, stale_other, file_mode("worktree"));
+        let ignored = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(ignored.label, "Local");
+        answer(&panel, cx, target, file_mode("worktree"));
+        fail(&panel, cx, other);
+        let failed = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(failed.label, "Mixed");
+        assert_ne!(failed.summary, "Inherited from the repository's t3.json");
+        let _ = stale_target;
+
+        let environment_id = "linked-workspace-readonly";
+        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read"]),
+            true,
+        );
+        draw(cx);
+        let (config_token, _) = expect_call(&linked_calls, Call::GetConfig);
+        answer(
+            &panel,
+            cx,
+            config_token,
+            json!({"settings": linked_config_json()}),
+        );
+        draw(cx);
+        let repo = take_root(&linked_calls, "/srv/repo");
+        let other = take_root(&linked_calls, "/srv/other");
+        answer(&panel, cx, repo, file_mode("worktree"));
+        answer(&panel, cx, other, file_mode("worktree"));
+        draw(cx);
+        let view = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(view.label, "New worktree");
+        assert!(!view.writable);
+        click(cx, "project-workspace");
+        click(cx, "project-workspace-item-0");
+        assert!(!has_call(&linked_calls, Call::UpdateSettings));
+        assert!(primary_calls.try_recv().is_err());
+        crate::environments::set_sender_for_test(environment_id, None);
+
+        let environment_id = "linked-workspace-offline";
+        let (panel, _primary_calls, linked_calls, cx) = linked_panel(
+            cx,
+            environment_id,
+            "repo",
+            grants(&["orchestration:read", "settings:write"]),
+            false,
+        );
+        draw(cx);
+        let offline = cx.update(|_, cx| panel.read(cx).workspace_state(cx));
+        assert_eq!(offline.label, "Unavailable");
+        assert!(!offline.writable);
+        assert!(linked_calls.try_recv().is_err());
         crate::environments::set_sender_for_test(environment_id, None);
     }
 

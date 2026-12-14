@@ -2,12 +2,14 @@
 
 use super::model_chips::Slot;
 use super::*;
+use crate::projects::MachineKind;
+use crate::settings_devices::{Layer, LayerKind, State};
 use crate::settings_source_control as sc;
 use crate::ui::settings::components::{
     HoverHandler, KeyHandler, Menu, PickHandler, SelectTrigger, popup_shell, row_with_preview,
     select_menu,
 };
-use crate::ui::settings::scope_inheritance::{Marker, marker_row_with};
+use crate::ui::settings::scope_inheritance::{Marker, MarkerGroup, marker_row_with};
 use gpui::{Anchor, ElementId, KeyDownEvent};
 use gpui_component::Selectable;
 use gpui_component::input::Textarea;
@@ -34,6 +36,80 @@ fn marker_id(row: &'static str) -> &'static str {
         "project-default-model" => "settings-project-default-model-marker",
         _ => "settings-project-workspace-marker",
     }
+}
+
+struct CheckoutWorkspace {
+    environment_id: String,
+    machine: MachineKind,
+    label: String,
+    resolution: model::WorkspaceResolution,
+    environment_mode: Option<&'static str>,
+}
+
+/// What the Workspace select and its marker show for the checkouts in scope.
+pub(super) struct WorkspaceState {
+    pub label: &'static str,
+    pub summary: String,
+    pub mixed: bool,
+    pub reset: bool,
+    pub writable: bool,
+    mode: Option<&'static str>,
+    inheritance: State,
+    layers: Vec<Layer>,
+    groups: Vec<MarkerGroup>,
+    machine: MachineKind,
+    environment: String,
+}
+
+fn workspace_layers(choice: &CheckoutWorkspace) -> Vec<Layer> {
+    let mode_label = sc::env_mode_label(choice.resolution.mode).to_owned();
+    let project = choice.resolution.source == model::WorkspaceSource::Project;
+    let file = choice.resolution.source == model::WorkspaceSource::File;
+    let environment_set = choice.environment_mode.is_some();
+    vec![
+        Layer {
+            kind: LayerKind::Project,
+            label: "Project".to_owned(),
+            value: if project {
+                mode_label.clone()
+            } else {
+                "Inherits".to_owned()
+            },
+            effective: project,
+            set: project,
+        },
+        Layer {
+            kind: LayerKind::Environment,
+            label: choice.label.clone(),
+            value: choice
+                .environment_mode
+                .map(sc::env_mode_label)
+                .unwrap_or("Inherits")
+                .to_owned(),
+            effective: choice.resolution.source == model::WorkspaceSource::Environment
+                && environment_set,
+            set: environment_set,
+        },
+        Layer {
+            kind: LayerKind::File,
+            label: "t3.json".to_owned(),
+            value: if file {
+                mode_label
+            } else {
+                "Inherits".to_owned()
+            },
+            effective: file,
+            set: file,
+        },
+        Layer {
+            kind: LayerKind::Default,
+            label: "Default".to_owned(),
+            value: "Local".to_owned(),
+            effective: choice.resolution.source == model::WorkspaceSource::Environment
+                && !environment_set,
+            set: true,
+        },
+    ]
 }
 
 fn action_icon(icon: &str) -> Icon {
@@ -613,6 +689,8 @@ impl ProjectsPanel {
         labels: Vec<&'static str>,
         selected: usize,
         width: f32,
+        shown: Option<&'static str>,
+        debug: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -633,7 +711,11 @@ impl ProjectsPanel {
                 }
             })
         };
-        let trigger = SelectTrigger::new(id.clone(), labels[selected], width, handle, on_key);
+        let label = shown.unwrap_or_else(|| labels.get(selected).copied().unwrap_or("Mixed"));
+        let mut trigger = SelectTrigger::new(id.clone(), label, width, handle, on_key);
+        if let Some(debug) = debug {
+            trigger = trigger.debug_id(debug);
+        }
         let open = self.menu.is_some_and(|(current, _)| current == kind);
         let highlighted = self
             .menu
@@ -700,18 +782,10 @@ impl ProjectsPanel {
         match kind {
             MenuKind::ImportScripts => {}
             MenuKind::Workspace => {
-                let Some(entry) = self.selected_primary(cx).cloned() else {
-                    return;
-                };
                 let Some((mode, _)) = WORKSPACES.get(index) else {
                     return;
                 };
-                self.write_settings(
-                    &entry,
-                    vec![(Field::ThreadEnvMode, Some(json!(mode)))],
-                    "Failed to update workspace",
-                    cx,
-                );
+                self.write_workspace(Some(mode), "Failed to update workspace", cx);
             }
             MenuKind::Grouping(member) => {
                 let checkouts = self.checkouts(cx);
@@ -728,6 +802,224 @@ impl ProjectsPanel {
             }
         }
         cx.notify();
+    }
+
+    fn workspace_choices(&self, cx: &App) -> Vec<CheckoutWorkspace> {
+        let mut choices = Vec::new();
+        for checkout in self.checkouts(cx) {
+            if !self
+                .environment(&checkout.environment, cx)
+                .is_some_and(|environment| environment.connected)
+            {
+                continue;
+            }
+            let Some(config) = self.config_for(&checkout.environment) else {
+                continue;
+            };
+            let environment = config.environment_value(Field::ThreadEnvMode);
+            let environment_mode = match environment.as_str() {
+                Some("local") => Some("local"),
+                Some("worktree") => Some("worktree"),
+                _ => None,
+            };
+            let stored = config.project_override(
+                Field::ThreadEnvMode,
+                std::slice::from_ref(&checkout.member.id),
+            );
+            let file = self.file_workspace(&checkout.environment, &checkout.member.root);
+            let machine = self
+                .environment(&checkout.environment, cx)
+                .map(|environment| environment.machine)
+                .unwrap_or(self.machine);
+            choices.push(CheckoutWorkspace {
+                environment_id: checkout.environment,
+                machine,
+                label: checkout.label,
+                resolution: model::resolve_workspace(
+                    stored.as_ref(),
+                    Some(&environment),
+                    file.as_deref(),
+                ),
+                environment_mode,
+            });
+        }
+        choices
+    }
+
+    pub(super) fn workspace_state(&self, cx: &App) -> WorkspaceState {
+        let choices = self.workspace_choices(cx);
+        let mixed = choices.first().is_some_and(|first| {
+            choices
+                .iter()
+                .any(|choice| choice.resolution.mode != first.resolution.mode)
+        });
+        let representative = choices
+            .iter()
+            .find(|choice| choice.environment_id == "primary")
+            .or(choices.first());
+        let mode = (representative.is_some() && !mixed).then(|| {
+            representative
+                .map(|choice| choice.resolution.mode)
+                .unwrap_or("local")
+        });
+        let label = if choices.is_empty() {
+            "Unavailable"
+        } else if mixed {
+            "Mixed"
+        } else {
+            sc::env_mode_label(mode.unwrap_or("local"))
+        };
+        let all_file = !choices.is_empty()
+            && choices
+                .iter()
+                .all(|choice| choice.resolution.source == model::WorkspaceSource::File);
+        let all_project = !choices.is_empty()
+            && choices
+                .iter()
+                .all(|choice| choice.resolution.source == model::WorkspaceSource::Project);
+        let (inheritance, summary) = if choices.is_empty() {
+            (
+                State::Inherited,
+                "Inherited from the environment".to_owned(),
+            )
+        } else if mixed {
+            (
+                State::Mixed,
+                "Mixed across selected environments".to_owned(),
+            )
+        } else if all_file {
+            (
+                State::Inherited,
+                "Inherited from the repository's t3.json".to_owned(),
+            )
+        } else if all_project {
+            (State::Overridden, "Overridden for this project".to_owned())
+        } else if let Some(choice) = representative {
+            sc::inheritance(
+                Field::ThreadEnvMode,
+                true,
+                choice.resolution.source == model::WorkspaceSource::Project,
+                choice.environment_mode.is_some(),
+                &choice.label,
+            )
+        } else {
+            (
+                State::Inherited,
+                format!("Inherited from {}", self.environment),
+            )
+        };
+        let layers = representative.map(workspace_layers).unwrap_or_else(|| {
+            workspace_layers(&CheckoutWorkspace {
+                environment_id: "primary".to_owned(),
+                machine: self.machine,
+                label: self.environment.clone(),
+                resolution: model::resolve_workspace(None, None, None),
+                environment_mode: None,
+            })
+        });
+        let mut groups: Vec<MarkerGroup> = Vec::new();
+        if mixed {
+            for choice in &choices {
+                let layers = workspace_layers(choice);
+                let signature: Vec<_> = layers
+                    .iter()
+                    .map(|layer| (layer.kind, layer.value.clone()))
+                    .collect();
+                if let Some(group) = groups.iter_mut().find(|group| {
+                    group
+                        .layers
+                        .iter()
+                        .map(|layer| (layer.kind, layer.value.clone()))
+                        .collect::<Vec<_>>()
+                        == signature
+                }) {
+                    if !group
+                        .machines
+                        .iter()
+                        .any(|(_, label)| label == &choice.label)
+                    {
+                        group.machines.push((choice.machine, choice.label.clone()));
+                    }
+                } else {
+                    groups.push(MarkerGroup {
+                        machines: vec![(choice.machine, choice.label.clone())],
+                        layers,
+                    });
+                }
+            }
+        }
+        WorkspaceState {
+            label,
+            summary,
+            mixed,
+            reset: choices
+                .iter()
+                .any(|choice| choice.resolution.source == model::WorkspaceSource::Project),
+            writable: self.workspace_can_write(cx),
+            mode,
+            inheritance,
+            layers,
+            groups,
+            machine: representative
+                .map(|choice| choice.machine)
+                .unwrap_or(self.machine),
+            environment: representative
+                .map(|choice| choice.label.clone())
+                .unwrap_or_else(|| self.environment.clone()),
+        }
+    }
+
+    fn workspace_can_write(&self, cx: &App) -> bool {
+        if !self.saves.is_empty() {
+            return false;
+        }
+        let targets = self.configured_targets(cx);
+        !targets.is_empty()
+            && targets.iter().all(|target| {
+                !target.entry.members.is_empty()
+                    && self.can_write_settings(&target.environment_id, cx)
+                    && self.sender_for(&target.environment_id).is_some()
+            })
+    }
+
+    fn write_workspace(
+        &mut self,
+        mode: Option<&str>,
+        failure: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.workspace_can_write(cx) {
+            return;
+        }
+        let changes = [(Field::ThreadEnvMode, mode.map(|mode| json!(mode)))];
+        for target in self.configured_targets(cx) {
+            let members: Vec<String> = target
+                .entry
+                .members
+                .iter()
+                .map(|member| member.id.clone())
+                .collect();
+            let Some(previous) = self.config_for(&target.environment_id).cloned() else {
+                continue;
+            };
+            let patch = previous.patch(&changes, Some(&members));
+            if let Some(config) = self.config_for_mut(&target.environment_id) {
+                config.apply(&changes, Some(&members));
+            }
+            self.send_settings_patch_to(&target.environment_id, patch, previous, failure, cx);
+        }
+    }
+
+    fn workspace_marker(&self, state: &WorkspaceState, _cx: &App) -> Marker {
+        Marker {
+            id: marker_id("project-workspace"),
+            state: state.inheritance,
+            summary: state.summary.clone(),
+            layers: state.layers.clone(),
+            machine: state.machine,
+            environment: state.environment.clone(),
+            groups: state.groups.clone(),
+        }
     }
 
     pub(super) fn new_threads(
@@ -768,12 +1060,13 @@ impl ProjectsPanel {
         )
         .into_any_element();
 
-        let mode = self.config.effective(Field::ThreadEnvMode, &members, true);
-        let selected = WORKSPACES
-            .iter()
-            .position(|(wire, _)| Some(*wire) == mode.as_str())
-            .unwrap_or(0);
+        let workspace = self.workspace_state(cx);
+        let selected = workspace
+            .mode
+            .and_then(|mode| WORKSPACES.iter().position(|(wire, _)| *wire == mode))
+            .unwrap_or(usize::MAX);
         let labels = WORKSPACES.iter().map(|(_, label)| *label).collect();
+        let shown = (workspace.mixed || workspace.mode.is_none()).then_some(workspace.label);
         let select = self.pick(
             MenuKind::Workspace,
             "project-workspace".into(),
@@ -781,27 +1074,31 @@ impl ProjectsPanel {
             labels,
             selected,
             176.,
+            shown,
+            Some("project-workspace"),
             window,
             cx,
         );
-        let control = if editable {
+        let control = if workspace.writable {
             select
         } else {
             div().opacity(0.64).child(select).into_any_element()
         };
-        let workspace_reset = editable
-            .then(|| {
-                self.reset_for(
-                    "project-workspace-reset",
-                    "Reset to default workspace",
-                    Field::ThreadEnvMode,
-                    entry,
-                    window,
-                    cx,
-                )
-            })
-            .flatten();
-        let workspace_marker = self.marker("project-workspace", Field::ThreadEnvMode, &members);
+        let workspace_reset = (workspace.writable && workspace.reset).then(|| {
+            let view = cx.entity();
+            reset_button_labeled(
+                "project-workspace-reset",
+                "Reset to default workspace",
+                move |_, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.write_workspace(None, "Failed to reset", cx);
+                    });
+                },
+                window,
+                cx,
+            )
+        });
+        let workspace_marker = self.workspace_marker(&workspace, cx);
         let workspace_row = marker_row_with(
             "project-workspace",
             "Workspace",
@@ -1399,6 +1696,8 @@ impl ProjectsPanel {
             labels,
             selected,
             224.,
+            None,
+            None,
             window,
             cx,
         );

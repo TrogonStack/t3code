@@ -101,6 +101,7 @@ enum Pending {
     },
     List {
         versions: Option<Versions>,
+        environment: String,
     },
     Hosts {
         previous: DeviceConfig,
@@ -117,6 +118,10 @@ enum Pending {
     },
     EnvironmentConfig {
         environment: String,
+    },
+    DeviceState {
+        environment: String,
+        generation: u64,
     },
     SimlockIdentity {
         environment: String,
@@ -137,6 +142,12 @@ struct SimlockSaveBatch {
     title: &'static str,
 }
 
+struct DeviceStateRequest {
+    token: u64,
+    generation: u64,
+    sender: ActionSender,
+}
+
 /// A failure or a test result, shown under the sources card in place of the web's toast.
 struct Notice {
     title: String,
@@ -147,6 +158,7 @@ struct Notice {
 pub struct DevicesPanel {
     actions: ActionSender,
     scope: Entity<ScopeBar>,
+    active: bool,
     wide: bool,
     config: DeviceConfig,
     projects: devices::ProjectIds,
@@ -165,6 +177,12 @@ pub struct DevicesPanel {
     retry_token: Option<u64>,
     environment_configs: HashMap<String, DeviceConfig>,
     config_attempted: HashSet<String>,
+    device_states: HashMap<String, DeviceState>,
+    state_requests: HashMap<String, DeviceStateRequest>,
+    state_errors: HashMap<String, String>,
+    state_generations: HashMap<String, u64>,
+    state_retry: HashSet<String>,
+    state_selection: Vec<String>,
     simlock_save: Option<SimlockSaveBatch>,
     #[cfg(test)]
     test_senders: HashMap<String, ActionSender>,
@@ -192,6 +210,7 @@ impl DevicesPanel {
         Self {
             actions,
             scope,
+            active: false,
             wide: true,
             config: DeviceConfig::default(),
             projects: devices::ProjectIds::new(),
@@ -210,6 +229,12 @@ impl DevicesPanel {
             retry_token: None,
             environment_configs: HashMap::new(),
             config_attempted: HashSet::new(),
+            device_states: HashMap::new(),
+            state_requests: HashMap::new(),
+            state_errors: HashMap::new(),
+            state_generations: HashMap::new(),
+            state_retry: HashSet::new(),
+            state_selection: Vec::new(),
             simlock_save: None,
             #[cfg(test)]
             test_senders: HashMap::new(),
@@ -222,6 +247,166 @@ impl DevicesPanel {
             self.wide = wide;
             cx.notify();
         }
+    }
+
+    /// The tab only reads the environments' live device state while it is on screen.
+    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        if active {
+            self.state_retry
+                .extend(self.state_selection.iter().cloned());
+            self.sync_device_states(cx);
+        } else {
+            self.stop_all_device_states();
+        }
+        cx.notify();
+    }
+
+    fn stop_device_state(&mut self, environment: &str) {
+        let Some(request) = self.state_requests.remove(environment) else {
+            return;
+        };
+        let _ = request.sender.try_send(Action::EndCall {
+            token: request.token,
+        });
+        self.pending.remove(&request.token);
+    }
+
+    fn stop_all_device_states(&mut self) {
+        let environments: Vec<String> = self.state_requests.keys().cloned().collect();
+        for environment in environments {
+            self.stop_device_state(&environment);
+        }
+    }
+
+    fn start_device_state(&mut self, environment: &crate::settings_labs::Environment) -> bool {
+        let id = environment.id.clone();
+        let Some(sender) = self.action_sender(&id) else {
+            self.state_errors.insert(
+                id,
+                "The environment's connection is unavailable.".to_owned(),
+            );
+            return false;
+        };
+        let generation = self.state_generations.get(&id).copied().unwrap_or(0) + 1;
+        let token = self.next_token;
+        self.next_token += 1;
+        let action = Action::Call {
+            token,
+            call: Call::SubscribeDeviceState,
+            payload: json!({}),
+        };
+        if sender.try_send(action).is_err() {
+            self.state_errors.insert(
+                id,
+                "The environment's connection is unavailable.".to_owned(),
+            );
+            return false;
+        }
+        self.state_generations.insert(id.clone(), generation);
+        self.state_requests.insert(
+            id.clone(),
+            DeviceStateRequest {
+                token,
+                generation,
+                sender,
+            },
+        );
+        self.pending.insert(
+            token,
+            Pending::DeviceState {
+                environment: id.clone(),
+                generation,
+            },
+        );
+        self.state_errors.remove(&id);
+        self.state_retry.remove(&id);
+        true
+    }
+
+    fn selected_environments(&self, cx: &App) -> Vec<crate::settings_labs::Environment> {
+        let (search, data) = {
+            let scope = self.scope.read(cx);
+            (scope.search().clone(), scope.data().clone())
+        };
+        match resolve(&search, &data) {
+            Scope::All => data.environments.clone(),
+            Scope::Environment(id) => data
+                .environments
+                .iter()
+                .filter(|environment| environment.id == id)
+                .cloned()
+                .collect(),
+            Scope::Project(ids) => data
+                .environments
+                .iter()
+                .filter(|environment| ids.contains(&environment.id))
+                .cloned()
+                .collect(),
+            Scope::Unavailable(_) => Vec::new(),
+        }
+    }
+
+    fn can_read_device_state(environment: &crate::settings_labs::Environment) -> bool {
+        environment.connected
+            && environment
+                .permission
+                .grants(crate::permissions::ScopeRequirement::OrchestrationRead)
+    }
+
+    /// Subscribes to the selected environments' own device state. Attached state never stands in
+    /// for a linked environment: each row reads the snapshot its environment's stream sent.
+    fn sync_device_states(&mut self, cx: &App) {
+        if !self.active {
+            return;
+        }
+        let selected = self.selected_environments(cx);
+        let ids: Vec<String> = selected
+            .iter()
+            .map(|environment| environment.id.clone())
+            .collect();
+        if ids != self.state_selection {
+            self.state_selection = ids.clone();
+            for id in &ids {
+                self.state_retry.insert(id.clone());
+                self.state_errors.remove(id);
+            }
+        }
+        let selected_ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let known: HashSet<String> = self
+            .state_requests
+            .keys()
+            .chain(self.device_states.keys())
+            .chain(self.state_errors.keys())
+            .cloned()
+            .collect();
+        for id in known {
+            if !selected_ids.contains(id.as_str()) {
+                self.stop_device_state(&id);
+                self.device_states.remove(&id);
+                self.state_errors.remove(&id);
+                self.state_retry.remove(&id);
+            }
+        }
+        for environment in &selected {
+            if !Self::can_read_device_state(environment) {
+                self.stop_device_state(&environment.id);
+                self.device_states.remove(&environment.id);
+                self.state_errors.remove(&environment.id);
+                self.state_retry.insert(environment.id.clone());
+                continue;
+            }
+            if self.state_requests.contains_key(&environment.id)
+                || !self.state_retry.contains(&environment.id)
+            {
+                continue;
+            }
+            self.start_device_state(environment);
+        }
+        self.refresh_selected_configs(cx);
     }
 
     /// The attached environment's device settings and the projects that hold the overrides.
@@ -240,7 +425,16 @@ impl DevicesPanel {
             }
         }
         self.projects = projects;
-        if self.pending.is_empty() && self.config != config {
+        let saving = self.pending.values().any(|pending| {
+            matches!(
+                pending,
+                Pending::Configure { .. }
+                    | Pending::Override { .. }
+                    | Pending::Hosts { .. }
+                    | Pending::SimlockSave { .. }
+            )
+        });
+        if !saving && self.config != config {
             self.config = config;
             changed = true;
         }
@@ -263,7 +457,13 @@ impl DevicesPanel {
         self.environment_configs
             .retain(|environment, _| environment == "primary");
         self.config_attempted.clear();
+        self.stop_all_device_states();
+        self.device_states.clear();
+        self.state_errors.clear();
+        self.state_retry.clear();
+        self.state_selection.clear();
         self.list(json!({}), None, cx);
+        self.sync_device_states(cx);
         cx.notify();
     }
 
@@ -323,7 +523,26 @@ impl DevicesPanel {
     }
 
     fn list(&mut self, payload: Value, versions: Option<Versions>, cx: &mut Context<Self>) {
-        if self.send(Call::DeviceList, payload, Pending::List { versions }) {
+        self.list_to("primary", payload, versions, cx);
+    }
+
+    fn list_to(
+        &mut self,
+        environment: &str,
+        payload: Value,
+        versions: Option<Versions>,
+        cx: &mut Context<Self>,
+    ) {
+        let sent = self.send_to(
+            environment,
+            Call::DeviceList,
+            payload,
+            Pending::List {
+                versions,
+                environment: environment.to_owned(),
+            },
+        );
+        if environment == "primary" && sent {
             self.versions = versions;
         }
         cx.notify();
@@ -334,7 +553,10 @@ impl DevicesPanel {
         if !self.send(
             Call::DeviceList,
             json!({ "retryHostId": host }),
-            Pending::List { versions: None },
+            Pending::List {
+                versions: None,
+                environment: "primary".to_owned(),
+            },
         ) {
             self.retrying = None;
             self.retry_token = None;
@@ -384,9 +606,18 @@ impl DevicesPanel {
     /// Reads linked environments' configs so a shared Simlock host keeps each environment's own
     /// token. Only connected environments that grant read access are asked.
     fn refresh_simlock_configs(&mut self, cx: &mut Context<Self>) {
+        self.refresh_configs(cx, false);
+    }
+
+    fn refresh_selected_configs(&mut self, cx: &App) {
+        self.refresh_configs(cx, true);
+    }
+
+    fn refresh_configs(&mut self, cx: &App, selected_only: bool) {
         let data = self.scope.read(cx).data().clone();
         for environment in &data.environments {
             if environment.id == "primary"
+                || (selected_only && !self.state_selection.contains(&environment.id))
                 || !environment.connected
                 || !environment
                     .permission
@@ -624,12 +855,56 @@ impl DevicesPanel {
 
     /// The outcome of a request.
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
-        if matches!(event, CallEvent::Progress(_)) {
+        if matches!(event, CallEvent::Progress(_))
+            && !matches!(self.pending.get(&token), Some(Pending::DeviceState { .. }))
+        {
             return;
         }
         let Some(pending) = self.pending.remove(&token) else {
             return;
         };
+        if let Pending::DeviceState {
+            environment,
+            generation,
+        } = pending
+        {
+            let current = self
+                .state_requests
+                .get(&environment)
+                .is_some_and(|request| request.token == token && request.generation == generation);
+            if !current {
+                return;
+            }
+            match event {
+                CallEvent::Progress(value) => {
+                    self.device_states
+                        .insert(environment.clone(), DeviceState::parse(&value));
+                    self.state_errors.remove(&environment);
+                    self.pending.insert(
+                        token,
+                        Pending::DeviceState {
+                            environment,
+                            generation,
+                        },
+                    );
+                }
+                CallEvent::Done(_) => {
+                    self.state_requests.remove(&environment);
+                    self.device_states.remove(&environment);
+                    self.state_errors.insert(
+                        environment,
+                        "Device status is no longer available.".to_owned(),
+                    );
+                }
+                CallEvent::Failed(message) => {
+                    self.state_requests.remove(&environment);
+                    self.device_states.remove(&environment);
+                    self.state_errors.insert(environment, message);
+                }
+            }
+            cx.notify();
+            return;
+        }
         if let Pending::Secret { field } = pending {
             use super::secret_field::Check;
             let state = match event {
@@ -652,7 +927,9 @@ impl DevicesPanel {
                 self.busy = None;
                 match event {
                     CallEvent::Done(value) if is_state(&value) => {
-                        self.state = Some(DeviceState::parse(&value));
+                        let state = DeviceState::parse(&value);
+                        self.state = Some(state.clone());
+                        self.device_states.insert("primary".to_owned(), state);
                     }
                     CallEvent::Failed(_) => {
                         self.config = previous;
@@ -671,21 +948,39 @@ impl DevicesPanel {
                     format!("Could not update {label}."),
                 );
             }
-            (Pending::List { versions }, event) => {
-                if self.retry_token == Some(token) {
-                    self.retrying = None;
-                    self.retry_token = None;
-                }
-                if self.versions == versions {
-                    self.versions = None;
+            (
+                Pending::List {
+                    versions,
+                    environment,
+                },
+                event,
+            ) => {
+                if environment == "primary" {
+                    if self.retry_token == Some(token) {
+                        self.retrying = None;
+                        self.retry_token = None;
+                    }
+                    if self.versions == versions {
+                        self.versions = None;
+                    }
                 }
                 match event {
                     CallEvent::Done(value) => {
-                        self.state = Some(DeviceState::parse(&value));
-                        self.update_error = None;
+                        let state = DeviceState::parse(&value);
+                        if environment == "primary" {
+                            self.state = Some(state.clone());
+                            self.update_error = None;
+                        }
+                        if self.state_selection.contains(&environment)
+                            && !self.device_states.contains_key(&environment)
+                        {
+                            self.device_states.insert(environment, state);
+                        }
                     }
                     CallEvent::Failed(message) => match versions {
-                        Some(Versions::Update(tool)) => self.update_error = Some((tool, message)),
+                        Some(Versions::Update(tool)) if environment == "primary" => {
+                            self.update_error = Some((tool, message));
+                        }
                         _ => self.notify_failure("Could not load devices", message),
                     },
                     CallEvent::Progress(_) => {}
@@ -1323,28 +1618,77 @@ impl DevicesPanel {
             .into_any_element()
     }
 
+    fn platform_icons(
+        &self,
+        row: &Row,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let known: Vec<&devices::RowEnvironment> = row
+            .environments
+            .iter()
+            .filter(|environment| environment.added && environment.platforms.is_some())
+            .collect();
+        [devices::Platform::Ios, devices::Platform::Android]
+            .into_iter()
+            .filter(|platform| {
+                known.iter().any(|environment| {
+                    environment.platforms.as_ref().is_some_and(|platforms| {
+                        platforms
+                            .iter()
+                            .any(|availability| availability.platform == *platform)
+                    })
+                })
+            })
+            .map(|platform| self.platform_icon(row, platform, &known, window, cx))
+            .collect()
+    }
+
     fn platform_icon(
         &self,
-        row_key: &str,
-        availability: &devices::Availability,
+        row: &Row,
+        platform: devices::Platform,
+        known: &[&devices::RowEnvironment],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Tokens::of(cx);
-        let text_color = if availability.available {
+        let (name, icon) = match platform {
+            devices::Platform::Ios => ("iOS", Icons::Apple),
+            devices::Platform::Android => ("Android", Icons::Bot),
+        };
+        let entries: Vec<(&devices::RowEnvironment, &devices::Availability)> = known
+            .iter()
+            .filter_map(|environment| {
+                environment
+                    .platforms
+                    .as_ref()?
+                    .iter()
+                    .find(|availability| availability.platform == platform)
+                    .map(|availability| (*environment, availability))
+            })
+            .collect();
+        let available_on: Vec<&devices::RowEnvironment> = entries
+            .iter()
+            .filter(|(_, availability)| availability.available)
+            .map(|(environment, _)| *environment)
+            .collect();
+        let available = !available_on.is_empty();
+        let partial = available && available_on.len() < entries.len();
+        let uniform = entries.first().is_none_or(|(_, first)| {
+            entries.iter().all(|(_, availability)| {
+                availability.available == first.available && availability.reason == first.reason
+            })
+        });
+        let shared_reason = entries
+            .first()
+            .and_then(|(_, availability)| availability.reason.clone());
+        let text_color = if available {
             theme.foreground
         } else {
             theme.muted_foreground.opacity(0.45)
         };
-        let (name, icon) = match availability.platform {
-            devices::Platform::Ios => ("iOS", Icons::Apple),
-            devices::Platform::Android => ("Android", Icons::Bot),
-        };
-        let available = availability.available;
-        let reason = availability
-            .reason
-            .clone()
-            .unwrap_or_else(|| "Not set up on this machine.".to_owned());
+        let row_key = row.key.clone();
         let id = |part| SharedString::from(format!("settings-device-{part}-{row_key}-{name}"));
         let content_id = ElementId::from(id("platform-content"));
         let hover = window.use_keyed_state(ElementId::from(id("platform-hover")), cx, |_, _| {
@@ -1353,9 +1697,10 @@ impl DevicesPanel {
         let opened = hover.read(cx).open;
         let toggled = hover.clone();
         let trigger_hover = hover.clone();
-        let trigger = div()
+        let mut trigger = div()
             .id(id("platform-trigger"))
             .debug_selector(|| format!("platform-trigger-{row_key}-{name}"))
+            .relative()
             .size(px(24.))
             .flex()
             .flex_shrink_0()
@@ -1369,8 +1714,56 @@ impl DevicesPanel {
                 platform_hover(&trigger_hover, *entered, true, window, cx)
             })
             .child(Icon::new(icon).size(px(16.)));
+        if partial {
+            trigger = trigger.child(
+                div()
+                    .absolute()
+                    .top(px(1.))
+                    .right(px(1.))
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(warning(&theme)),
+            );
+        }
         let content_hover = hover.clone();
         let popover_debug = format!("platform-popover-{row_key}-{name}");
+        let shared = row.shared;
+        let several = row.environments.len() > 1;
+        let environments = row.environments.clone();
+        let entries: Vec<(String, String, bool, Option<String>)> = entries
+            .iter()
+            .map(|(environment, availability)| {
+                (
+                    environment.id.clone(),
+                    environment.label.clone(),
+                    availability.available,
+                    availability.reason.clone(),
+                )
+            })
+            .collect();
+        let environment_row = |row_key: &str,
+                               name: &str,
+                               environment: &devices::RowEnvironment,
+                               detail: Option<String>,
+                               cx: &App| {
+            let theme = Tokens::of(cx);
+            let row_key = row_key.to_owned();
+            let name = name.to_owned();
+            let environment_id = environment.id.clone();
+            div()
+                .debug_selector(move || {
+                    format!("platform-environment-{row_key}-{name}-{environment_id}")
+                })
+                .child(div().truncate().text_xs().child(environment.label.clone()))
+                .when_some(detail, |row, detail| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(detail),
+                    )
+                })
+        };
         Popover::new(ElementId::from(id("platform-popover")))
             .anchor(Anchor::TopRight)
             .offset(px(4.))
@@ -1391,7 +1784,11 @@ impl DevicesPanel {
             .content(move |_, _, cx| {
                 let theme = Tokens::of(cx);
                 let heading = if available {
-                    format!("{name} available")
+                    if partial {
+                        format!("{name} available on some")
+                    } else {
+                        format!("{name} available")
+                    }
                 } else {
                     format!("{name} not available")
                 };
@@ -1401,13 +1798,132 @@ impl DevicesPanel {
                         .font_weight(FontWeight::MEDIUM)
                         .child(heading),
                 );
-                if !available {
+                if shared {
+                    if uniform
+                        && !available
+                        && let Some(reason) = shared_reason.clone()
+                    {
+                        body = body.child(
+                            div()
+                                .mt_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(reason),
+                        );
+                    }
+                    if several {
+                        let connected: Vec<&devices::RowEnvironment> = environments
+                            .iter()
+                            .filter(|environment| environment.added)
+                            .collect();
+                        let not_added: Vec<&devices::RowEnvironment> = environments
+                            .iter()
+                            .filter(|environment| !environment.added)
+                            .collect();
+                        let mut groups = v_flex().mt_2().gap_1p5().text_xs();
+                        let group = |groups: gpui::Div, heading: &str, rows: Vec<gpui::Div>| {
+                            if rows.is_empty() {
+                                return groups;
+                            }
+                            groups
+                                .child(
+                                    div()
+                                        .text_color(theme.muted_foreground)
+                                        .child(heading.to_owned()),
+                                )
+                                .children(rows)
+                        };
+                        if uniform {
+                            groups = group(
+                                groups,
+                                "Connected",
+                                connected
+                                    .into_iter()
+                                    .map(|environment| {
+                                        environment_row(&row_key, name, environment, None, cx)
+                                    })
+                                    .collect(),
+                            );
+                        } else {
+                            groups = group(
+                                groups,
+                                "Available",
+                                entries
+                                    .iter()
+                                    .filter(|(_, _, available, _)| *available)
+                                    .filter_map(|(id, _, _, _)| {
+                                        environments
+                                            .iter()
+                                            .find(|environment| &environment.id == id)
+                                    })
+                                    .map(|environment| {
+                                        environment_row(&row_key, name, environment, None, cx)
+                                    })
+                                    .collect(),
+                            );
+                            groups = group(
+                                groups,
+                                "Not available",
+                                entries
+                                    .iter()
+                                    .filter(|(_, _, available, _)| !*available)
+                                    .filter_map(|(id, _, _, reason)| {
+                                        environments
+                                            .iter()
+                                            .find(|environment| &environment.id == id)
+                                            .map(|environment| (environment, reason.clone()))
+                                    })
+                                    .map(|(environment, reason)| {
+                                        environment_row(&row_key, name, environment, reason, cx)
+                                    })
+                                    .collect(),
+                            );
+                        }
+                        groups = group(
+                            groups,
+                            "Not added",
+                            not_added
+                                .into_iter()
+                                .map(|environment| {
+                                    environment_row(&row_key, name, environment, None, cx)
+                                })
+                                .collect(),
+                        );
+                        body = body.child(groups);
+                    }
+                } else if several {
+                    let mut rows = v_flex().mt_2().gap_1().text_xs();
+                    for (id, _, available, reason) in &entries {
+                        if let Some(environment) = environments
+                            .iter()
+                            .find(|environment| &environment.id == id)
+                        {
+                            let detail = if *available {
+                                None
+                            } else {
+                                Some(reason.clone().unwrap_or_else(|| "Not available".to_owned()))
+                            };
+                            rows = rows.child(environment_row(
+                                &row_key,
+                                name,
+                                environment,
+                                detail,
+                                cx,
+                            ));
+                        }
+                    }
+                    body = body.child(rows);
+                } else if !available {
+                    let reason = entries
+                        .first()
+                        .and_then(|(_, _, _, reason)| reason.clone())
+                        .unwrap_or_else(|| "Not set up on this machine.".to_owned());
                     body = body.child(
                         div()
                             .mt_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(reason.clone()),
+                            .child(reason),
                     );
                 }
                 let hover = content_hover.clone();
@@ -1429,7 +1945,9 @@ impl DevicesPanel {
     ) -> Vec<AnyElement> {
         let view = cx.entity();
         let mut actions = Vec::new();
-        let status_action = row.status.as_ref().and_then(|s| s.action.clone());
+        let status_action = (row.environments.len() <= 1)
+            .then(|| row.status.as_ref().and_then(|status| status.action.clone()))
+            .flatten();
         if let Some(action) = status_action {
             let (label, payload) = match action {
                 StatusAction::Refresh => ("Refresh", json!({})),
@@ -1437,6 +1955,11 @@ impl DevicesPanel {
             };
             let enabled = self.versions.is_none();
             let view = view.clone();
+            let environment = row
+                .environments
+                .first()
+                .map(|environment| environment.id.clone())
+                .unwrap_or_else(|| "primary".to_owned());
             actions.push(
                 button(
                     ("settings-device-status-action", index),
@@ -1447,7 +1970,9 @@ impl DevicesPanel {
                 .child(label)
                 .when(enabled, |b| {
                     b.on_click(move |_, _, cx| {
-                        view.update(cx, |this, cx| this.list(payload.clone(), None, cx))
+                        view.update(cx, |this, cx| {
+                            this.list_to(&environment, payload.clone(), None, cx)
+                        })
                     })
                 })
                 .into_any_element(),
@@ -1545,6 +2070,136 @@ impl DevicesPanel {
         actions
     }
 
+    fn source_status_line(
+        &self,
+        row: &Row,
+        environment: &devices::RowEnvironment,
+        status: &devices::SourceStatus,
+        several: bool,
+        first: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let warn = warning(&theme);
+        let muted = theme.muted_foreground;
+        let multiple = row.environments.len() > 1;
+        let color = match status.tone {
+            Tone::Pending => muted,
+            Tone::Warning => warn,
+            Tone::Error => theme.destructive,
+        };
+        let text = match status.tone {
+            Tone::Error if !several => status
+                .detail
+                .clone()
+                .unwrap_or_else(|| status.label.clone()),
+            _ => status.label.clone(),
+        };
+        let mut line = h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .text_xs()
+            .text_color(color);
+        if status.tone == Tone::Pending {
+            line = line.child(spinner(12., color));
+        }
+        if multiple {
+            line = line.child(
+                div()
+                    .flex_shrink_0()
+                    .child(format!("{}: ", environment.label)),
+            );
+        }
+        line = line.child(div().min_w_0().child(text));
+        let detail_popover =
+            status.tone == Tone::Warning || (status.tone == Tone::Error && several);
+        if detail_popover && let Some(detail) = status.detail.clone() {
+            let row_key = row.key.clone();
+            let environment_id = environment.id.clone();
+            let id = |part| {
+                SharedString::from(format!(
+                    "settings-device-details-{part}-{row_key}-{environment_id}"
+                ))
+            };
+            let open = window.use_keyed_state(ElementId::from(id("open")), cx, |_, _| false);
+            let opened = *open.read(cx);
+            let toggled = open.clone();
+            let trigger_debug = format!("details-trigger-{row_key}-{environment_id}");
+            let mut trigger = div().child(
+                xs_button(id("trigger"), Variant::Ghost, true, cx)
+                    .debug_selector(move || trigger_debug.clone())
+                    .child("Details"),
+            );
+            if first {
+                let trigger_debug = row_key.clone();
+                trigger =
+                    trigger.debug_selector(move || format!("details-trigger-{trigger_debug}"));
+            }
+            let popover_debug = format!("details-popover-{row_key}-{environment_id}");
+            let base_debug = first.then(|| format!("details-popover-{row_key}"));
+            line = line.child(
+                Popover::new(ElementId::from(id("popover")))
+                    .anchor(Anchor::TopRight)
+                    .offset(px(4.))
+                    .open(opened)
+                    .p_0()
+                    .appearance(false)
+                    .on_open_change(move |next, _, cx| toggled.update(cx, |open, _| *open = *next))
+                    .trigger(PopTrigger::new(trigger))
+                    .content(move |_, _, cx| {
+                        let theme = Tokens::of(cx);
+                        let mono = cx.theme().mono_font_family.clone();
+                        let mut detail_body = div()
+                            .max_w(px(320.))
+                            .font_family(mono)
+                            .text_xs()
+                            .line_height(px(16.))
+                            .text_color(theme.muted_foreground)
+                            .child(detail.clone());
+                        if let Some(base_debug) = base_debug.clone() {
+                            detail_body = detail_body.debug_selector(move || base_debug.clone());
+                        }
+                        let popover_debug = popover_debug.clone();
+                        div()
+                            .debug_selector(move || popover_debug.clone())
+                            .child(detail_body)
+                    })
+                    .into_any_element(),
+            );
+        }
+        if multiple && let Some(action) = status.action.clone() {
+            let (label, payload) = match action {
+                StatusAction::Refresh => ("Refresh", json!({})),
+                StatusAction::Retry(id) => ("Retry", json!({"retryHostId": id})),
+            };
+            let enabled = self.versions.is_none();
+            let environment = environment.id.clone();
+            let view = cx.entity();
+            line = line.child(
+                xs_button(
+                    SharedString::from(format!(
+                        "settings-device-status-action-{}-{}",
+                        row.key, environment
+                    )),
+                    Variant::Outline,
+                    enabled,
+                    cx,
+                )
+                .child(label)
+                .when(enabled, |button| {
+                    button.on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.list_to(&environment, payload.clone(), None, cx)
+                        })
+                    })
+                }),
+            );
+        }
+        line.into_any_element()
+    }
+
     fn source_row(
         &self,
         index: usize,
@@ -1555,15 +2210,7 @@ impl DevicesPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Tokens::of(cx);
-        let row_key = row.key.clone();
-        let warn = warning(&theme);
-        let (foreground, muted, destructive, border) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.destructive,
-            theme.border,
-        );
-        let _ = foreground;
+        let (muted, border) = (theme.muted_foreground, theme.border);
         let badge = row.kind.map(|kind| {
             div()
                 .flex_shrink_0()
@@ -1576,80 +2223,25 @@ impl DevicesPanel {
                 .text_color(muted)
                 .child(kind.to_uppercase())
         });
-        let status = row.status.as_ref().map(|status| {
-            let color = match status.tone {
-                Tone::Pending => muted,
-                Tone::Warning => warn,
-                Tone::Error => destructive,
-            };
-            let text = match status.tone {
-                Tone::Error => status
-                    .detail
-                    .clone()
-                    .unwrap_or_else(|| status.label.clone()),
-                _ => status.label.clone(),
-            };
-            let mut line = h_flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1()
-                .text_xs()
-                .text_color(color);
-            if status.tone == Tone::Pending {
-                line = line.child(spinner(12., color));
-            }
-            line = line.child(div().min_w_0().child(text));
-            let detail_popover =
-                status.tone == Tone::Warning || (status.tone == Tone::Error && several);
-            if detail_popover && let Some(detail) = status.detail.clone() {
-                let id =
-                    |part| SharedString::from(format!("settings-device-details-{part}-{row_key}"));
-                let open = window.use_keyed_state(ElementId::from(id("open")), cx, |_, _| false);
-                let opened = *open.read(cx);
-                let toggled = open.clone();
-                let trigger_debug = row_key.clone();
-                let trigger = xs_button(id("trigger"), Variant::Ghost, true, cx)
-                    .child("Details")
-                    .debug_selector(move || format!("details-trigger-{trigger_debug}"));
-                let popover_debug = row_key.clone();
-                line = line.child(
-                    Popover::new(ElementId::from(id("popover")))
-                        .anchor(Anchor::TopRight)
-                        .offset(px(4.))
-                        .open(opened)
-                        .p_0()
-                        .appearance(false)
-                        .on_open_change(move |next, _, cx| {
-                            toggled.update(cx, |open, _| *open = *next)
-                        })
-                        .trigger(PopTrigger::new(trigger))
-                        .content(move |_, _, cx| {
-                            let theme = Tokens::of(cx);
-                            let mono = cx.theme().mono_font_family.clone();
-                            popup_shell(cx).p_3().child(
-                                div()
-                                    .max_w(px(320.))
-                                    .font_family(mono)
-                                    .text_xs()
-                                    .line_height(px(16.))
-                                    .text_color(theme.muted_foreground)
-                                    .debug_selector({
-                                        let popover_debug = popover_debug.clone();
-                                        move || format!("details-popover-{popover_debug}")
-                                    })
-                                    .child(detail.clone()),
-                            )
-                        })
-                        .into_any_element(),
-                );
-            }
-            line
-        });
-        let icons: Vec<AnyElement> = row
-            .platforms
+        let statuses: Vec<AnyElement> = row
+            .environments
             .iter()
-            .map(|availability| self.platform_icon(&row.key, availability, window, cx))
+            .enumerate()
+            .filter_map(|(index, environment)| {
+                environment.status.as_ref().map(|status| {
+                    self.source_status_line(
+                        row,
+                        environment,
+                        status,
+                        several,
+                        index == 0,
+                        window,
+                        cx,
+                    )
+                })
+            })
             .collect();
+        let icons = self.platform_icons(row, window, cx);
         h_flex()
             .items_center()
             .gap_3()
@@ -1682,7 +2274,7 @@ impl DevicesPanel {
                             .text_color(muted)
                             .child(row.description.clone()),
                     )
-                    .children(status),
+                    .children(statuses),
             )
             .child(h_flex().items_center().gap_1().children(icons))
             .child(
@@ -1750,9 +2342,47 @@ impl DevicesPanel {
         )
     }
 
-    fn sources_section(&self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let active = self.config.enable_device_support;
-        let rows = devices::rows(&self.config, self.state.as_ref(), 1, active);
+    fn sources_section(
+        &mut self,
+        ctx: &Ctx,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        self.sync_device_states(cx);
+        let selected = self.selected_environments(cx);
+        let default_config = DeviceConfig::default();
+        let environments: Vec<devices::EnvironmentDevice<'_>> = selected
+            .iter()
+            .map(|environment| {
+                let can_read = Self::can_read_device_state(environment);
+                let config = if environment.id == "primary" {
+                    &self.config
+                } else if can_read {
+                    self.environment_configs
+                        .get(&environment.id)
+                        .unwrap_or(&default_config)
+                } else {
+                    &default_config
+                };
+                let state = if !can_read {
+                    None
+                } else if environment.id == "primary" {
+                    self.device_states
+                        .get(&environment.id)
+                        .or(self.state.as_ref())
+                } else {
+                    self.device_states.get(&environment.id)
+                };
+                devices::EnvironmentDevice {
+                    id: &environment.id,
+                    label: &environment.label,
+                    config,
+                    state,
+                    active: config.enable_device_support,
+                }
+            })
+            .collect();
+        let rows = devices::rows_for_environments(&environments);
         let locked = devices::sources_disabled(ctx.in_project, self.hosts_busy(), ctx.connected);
         let several = self.scope.read(cx).data().environments.len() > 1;
         let cards: Vec<AnyElement> = rows
@@ -1776,6 +2406,16 @@ impl DevicesPanel {
             .gap(px(10.))
             .child(header)
             .child(group(cards, cx))
+            .children(selected.iter().filter_map(|environment| {
+                let error = self.state_errors.get(&environment.id)?;
+                Some(
+                    div()
+                        .px_4()
+                        .text_xs()
+                        .text_color(Tokens::of(cx).muted_foreground)
+                        .child(format!("{}: {error}", environment.label)),
+                )
+            }))
             .children(self.notice_row(cx))
     }
 
@@ -2516,5 +3156,287 @@ mod tests {
                 ("linked".to_owned(), "Linked".to_owned()),
             ]
         );
+    }
+
+    fn activate(
+        cx: &mut gpui::VisualTestContext,
+        panel: &Entity<DevicesPanel>,
+        search: ScopeSearch,
+    ) {
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .scope
+                    .update(cx, |scope, cx| scope.set_search_for_test(search, cx));
+                panel.set_active(true, cx);
+            });
+        });
+        draw(cx);
+    }
+
+    fn device_state_value(platforms: Value, status: Value) -> Value {
+        json!({
+            "supportsHostRetry": true,
+            "supportsSimlockHosts": true,
+            "hostStatus": "ready",
+            "hostStatuses": {"local": status},
+            "hosts": [{
+                "id": "local",
+                "kind": "local",
+                "label": "This machine",
+                "platforms": platforms,
+            }]
+        })
+    }
+
+    #[gpui::test]
+    fn linked_platform_popovers_and_details_use_their_own_state(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open_panel(
+            cx,
+            config(json!({"enableDeviceSupport": true})),
+            Some(host_state("ready", None)),
+            vec![
+                environment("primary", "Primary", true),
+                environment("linked", "Linked", true),
+            ],
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .test_senders
+                    .insert("linked".to_owned(), linked_actions);
+                cx.notify();
+            });
+        });
+        activate(cx, &panel, ScopeSearch::default());
+
+        let (primary_token, primary_call) =
+            super::super::test_support::expect_call(&calls, Call::SubscribeDeviceState);
+        assert_eq!(primary_call, json!({}));
+        let (linked_token, linked_call) =
+            super::super::test_support::expect_call(&linked_calls, Call::SubscribeDeviceState);
+        assert_eq!(linked_call, json!({}));
+        let (linked_config_token, _) =
+            super::super::test_support::expect_call(&linked_calls, Call::GetConfig);
+
+        let primary_value = device_state_value(
+            json!([
+                {"platform": "ios", "available": true},
+                {"platform": "android", "available": false, "reason": "No SDK"}
+            ]),
+            json!({"status": "failed", "detail": "primary down"}),
+        );
+        let linked_value = device_state_value(
+            json!([
+                {"platform": "ios", "available": false, "reason": "No Xcode"},
+                {"platform": "android", "available": true}
+            ]),
+            json!({"status": "failed", "detail": "linked down"}),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    linked_config_token,
+                    CallEvent::Done(json!({"settings": {"enableDeviceSupport": true}})),
+                    cx,
+                );
+                panel.on_call(primary_token, CallEvent::Progress(primary_value), cx);
+                panel.on_call(linked_token, CallEvent::Progress(linked_value), cx);
+                panel.set_data(
+                    config(json!({"enableDeviceSupport": true, "enableAgentDeviceAccess": true})),
+                    devices::ProjectIds::new(),
+                    Vec::new(),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+
+        let states = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert!(panel.config.enable_agent_device_access);
+            (
+                panel.device_states["primary"].clone(),
+                panel.device_states["linked"].clone(),
+            )
+        });
+        assert!(states.0.local().unwrap().platforms[0].available);
+        assert!(!states.1.local().unwrap().platforms[0].available);
+        assert_eq!(
+            states.1.local().unwrap().platforms[0].reason.as_deref(),
+            Some("No Xcode")
+        );
+
+        assert!(cx.debug_bounds("platform-trigger-local-iOS").is_some());
+        let point = cx
+            .debug_bounds("platform-trigger-local-iOS")
+            .unwrap()
+            .center();
+        cx.simulate_mouse_move(point, None, Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.debug_bounds("platform-popover-local-iOS").is_some());
+        assert!(
+            cx.debug_bounds("platform-environment-local-iOS-primary")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("platform-environment-local-iOS-linked")
+                .is_some()
+        );
+
+        click(cx, "details-trigger-local-primary");
+        assert!(cx.debug_bounds("details-popover-local-primary").is_some());
+        let viewport = cx.update(|window, _| window.viewport_size());
+        cx.simulate_click(
+            gpui::point(viewport.width - px(20.), viewport.height - px(20.)),
+            Modifiers::default(),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("details-popover-local-primary").is_none());
+        click(cx, "details-trigger-local-linked");
+        assert!(cx.debug_bounds("details-popover-local-linked").is_some());
+    }
+
+    #[gpui::test]
+    fn device_state_subscriptions_drop_stale_responses_and_follow_scope(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = open_panel(
+            cx,
+            config(json!({"enableDeviceSupport": true})),
+            Some(host_state("ready", None)),
+            vec![
+                environment("primary", "Primary", true),
+                environment("linked", "Linked", true),
+            ],
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .test_senders
+                    .insert("linked".to_owned(), linked_actions);
+                cx.notify();
+            });
+        });
+        activate(cx, &panel, ScopeSearch::default());
+        let (primary_token, _) =
+            super::super::test_support::expect_call(&calls, Call::SubscribeDeviceState);
+        let (linked_token, _) =
+            super::super::test_support::expect_call(&linked_calls, Call::SubscribeDeviceState);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    primary_token,
+                    CallEvent::Progress(json!({
+                        "hostStatus": "ready",
+                        "hostStatuses": {"local": {"status": "ready"}},
+                        "hosts": [{"id": "local", "kind": "local", "label": "Primary",
+                            "platforms": [{"platform": "ios", "available": true}]}]
+                    })),
+                    cx,
+                );
+                panel.on_call(
+                    linked_token,
+                    CallEvent::Progress(json!({
+                        "hostStatus": "ready",
+                        "hostStatuses": {"local": {"status": "ready"}},
+                        "hosts": [{"id": "local", "kind": "local", "label": "Linked",
+                            "platforms": [{"platform": "android", "available": true}]}]
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+
+        // Selecting one environment ends the other's stream; its late snapshot is ignored.
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_search_for_test(
+                        ScopeSearch::default().select_environment("linked"),
+                        cx,
+                    )
+                });
+            });
+        });
+        draw(cx);
+        match calls.try_recv().unwrap() {
+            Action::EndCall { token } => assert_eq!(token, primary_token),
+            other => panic!("expected EndCall, got {other:?}"),
+        }
+        assert!(cx.update(|_, cx| !panel.read(cx).device_states.contains_key("primary")));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    primary_token,
+                    CallEvent::Progress(json!({
+                        "hostStatus": "ready",
+                        "hostStatuses": {"local": {"status": "ready"}},
+                        "hosts": [{"id": "local", "kind": "local", "label": "Primary",
+                            "platforms": [{"platform": "android", "available": true}]}]
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| !panel.read(cx).device_states.contains_key("primary")));
+
+        // Back in scope, a fresh subscription replaces the cancelled token.
+        activate(cx, &panel, ScopeSearch::default());
+        let (fresh_token, _) =
+            super::super::test_support::expect_call(&calls, Call::SubscribeDeviceState);
+        assert_ne!(fresh_token, primary_token);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    fresh_token,
+                    CallEvent::Progress(json!({
+                        "hostStatus": "ready",
+                        "hostStatuses": {"local": {"status": "ready"}},
+                        "hosts": [{"id": "local", "kind": "local", "label": "Primary",
+                            "platforms": [{"platform": "ios", "available": true}]}]
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| panel.read(cx).device_states.contains_key("primary")));
+    }
+
+    #[gpui::test]
+    fn offline_and_unreadable_environments_do_not_subscribe(cx: &mut gpui::TestAppContext) {
+        let mut offline = environment("linked", "Linked", true);
+        offline.connected = false;
+        let mut denied = environment("denied", "Denied", false);
+        denied.writable = false;
+        let (panel, calls, cx) = open_panel(
+            cx,
+            config(json!({"enableDeviceSupport": true})),
+            Some(host_state("ready", None)),
+            vec![environment("primary", "Primary", true), offline, denied],
+        );
+        let (offline_actions, offline_calls) = async_channel::unbounded();
+        let (denied_actions, denied_calls) = async_channel::unbounded();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel
+                    .test_senders
+                    .insert("linked".to_owned(), offline_actions);
+                panel
+                    .test_senders
+                    .insert("denied".to_owned(), denied_actions);
+                cx.notify();
+            });
+        });
+        activate(cx, &panel, ScopeSearch::default());
+        let (_, _) = super::super::test_support::expect_call(&calls, Call::SubscribeDeviceState);
+        assert!(offline_calls.try_recv().is_err());
+        assert!(denied_calls.try_recv().is_err());
     }
 }

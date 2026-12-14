@@ -288,6 +288,9 @@ fn indicator(marker: &Marker, window: &mut Window, cx: &mut App) -> AnyElement {
         theme.primary,
     );
     let overridden = marker.state == State::Overridden;
+    let mixed = marker.state == State::Mixed;
+    // `text-warning` on the web's mixed marker. Amber-600, since this route has no warning token.
+    let warning = gpui::rgb(0xd97706);
     let summary = marker.summary.clone();
     let button = div()
         .id(key)
@@ -297,12 +300,22 @@ fn indicator(marker: &Marker, window: &mut Window, cx: &mut App) -> AnyElement {
         .items_center()
         .justify_center()
         .rounded(px(4.))
-        .text_color(if overridden { primary } else { muted })
+        .text_color(if overridden {
+            primary
+        } else if mixed {
+            warning.into()
+        } else {
+            muted
+        })
         .cursor_pointer()
         .hover(move |style| {
-            style
-                .bg(accent)
-                .text_color(if overridden { primary } else { foreground })
+            style.bg(accent).text_color(if overridden {
+                primary
+            } else if mixed {
+                warning.into()
+            } else {
+                foreground
+            })
         })
         .tooltip(tooltip(summary))
         .child(Icon::new(Icons::Layers).size(px(12.)));

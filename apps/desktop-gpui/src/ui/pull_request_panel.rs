@@ -30,8 +30,20 @@ enum Load {
 
 enum DiffLoad {
     Loading,
-    Failed { message: String, refreshing: bool },
-    Loaded(Rc<PullRequestDiff>),
+    Failed {
+        message: String,
+        refreshing: bool,
+    },
+    Loaded {
+        diff: Rc<PullRequestDiff>,
+        more: DiffPage,
+    },
+}
+
+enum DiffPage {
+    Ready,
+    Loading,
+    Failed(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,9 +188,6 @@ impl PullRequestPanel {
     fn request_diff(&mut self, reference: &Reference) {
         let key = reference.key();
         self.diff_tokens.retain(|_, pending| *pending != key);
-        self.next_token += 1;
-        let token = self.next_token;
-        self.diff_tokens.insert(token, key.clone());
         let previous = self.diff_loads.remove(&key);
         self.diff_loads.insert(
             key.clone(),
@@ -187,26 +196,56 @@ impl PullRequestPanel {
                     message,
                     refreshing: true,
                 },
-                Some(loaded @ DiffLoad::Loaded(_)) => loaded,
                 _ => DiffLoad::Loading,
             },
         );
-        let action = Action::Call {
-            token,
-            call: Call::PullRequestsDiff,
-            payload: reference.payload(),
-        };
-        if self.actions.try_send(action).is_err() {
-            self.diff_tokens.remove(&token);
+        if let Err(message) = self.send_diff(reference, None) {
             self.diff_loads.insert(
                 key,
                 DiffLoad::Failed {
-                    message: "Could not send the request".to_owned(),
+                    message,
                     refreshing: false,
                 },
             );
-            eprintln!("[pull-request] could not send the diff request");
         }
+    }
+
+    fn send_diff(&mut self, reference: &Reference, cursor: Option<String>) -> Result<(), String> {
+        self.next_token += 1;
+        let token = self.next_token;
+        let mut payload = reference.payload();
+        if let Some(cursor) = cursor {
+            payload["cursor"] = Value::String(cursor);
+        }
+        self.actions
+            .try_send(Action::Call {
+                token,
+                call: Call::PullRequestsDiff,
+                payload,
+            })
+            .map_err(|_| "Could not send the request".to_owned())?;
+        self.diff_tokens.insert(token, reference.key());
+        Ok(())
+    }
+
+    fn load_more_diff(&mut self, reference: &Reference, cx: &mut Context<Self>) {
+        let key = reference.key();
+        let Some(DiffLoad::Loaded { diff, more }) = self.diff_loads.get_mut(&key) else {
+            return;
+        };
+        if matches!(more, DiffPage::Loading) {
+            return;
+        }
+        let Some(cursor) = diff.next_cursor.clone() else {
+            return;
+        };
+        *more = DiffPage::Loading;
+        if let Err(message) = self.send_diff(reference, Some(cursor))
+            && let Some(DiffLoad::Loaded { more, .. }) = self.diff_loads.get_mut(&key)
+        {
+            *more = DiffPage::Failed(message);
+        }
+        cx.notify();
     }
 
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
@@ -224,19 +263,32 @@ impl PullRequestPanel {
             };
             self.loads.insert(key, load);
         } else if let Some(key) = self.diff_tokens.remove(&token) {
-            let load = match event {
-                CallEvent::Done(value) => match PullRequestDiff::decode(&value) {
-                    Some(diff) => DiffLoad::Loaded(Rc::new(diff)),
-                    None => DiffLoad::Failed {
-                        message: "The server sent a diff this app cannot read.".to_owned(),
-                        refreshing: false,
-                    },
+            let result = match event {
+                CallEvent::Done(value) => PullRequestDiff::decode(&value)
+                    .ok_or_else(|| "The server sent a diff this app cannot read.".to_owned()),
+                CallEvent::Failed(message) => Err(message),
+                CallEvent::Progress(_) => return,
+            };
+            let load = match (self.diff_loads.remove(&key), result) {
+                (Some(DiffLoad::Loaded { mut diff, .. }), Ok(page)) => {
+                    Rc::make_mut(&mut diff).append_page(page);
+                    DiffLoad::Loaded {
+                        diff,
+                        more: DiffPage::Ready,
+                    }
+                }
+                (Some(DiffLoad::Loaded { diff, .. }), Err(message)) => DiffLoad::Loaded {
+                    diff,
+                    more: DiffPage::Failed(message),
                 },
-                CallEvent::Failed(message) => DiffLoad::Failed {
+                (_, Ok(diff)) => DiffLoad::Loaded {
+                    diff: Rc::new(diff),
+                    more: DiffPage::Ready,
+                },
+                (_, Err(message)) => DiffLoad::Failed {
                     message,
                     refreshing: false,
                 },
-                CallEvent::Progress(_) => return,
             };
             self.diff_loads.insert(key, load);
         } else {
@@ -270,7 +322,7 @@ impl PullRequestPanel {
     }
 
     /// `PullRequestDetailPanel`'s summary: the header, labels, reviewers, checks and description.
-    /// The web's Timeline, Code and Guide tabs, its actions and its composers are not here.
+    /// The web's Timeline and Guide tabs, its actions and its composers are not here.
     fn detail(detail: &Detail, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, foreground, dark) = (theme.muted_foreground, theme.foreground, theme.is_dark());
@@ -544,9 +596,14 @@ impl PullRequestPanel {
                     )
                     .into_any_element()
             }
-            Some(DiffLoad::Loaded(diff)) => {
+            Some(DiffLoad::Loaded { diff, more }) => {
                 let diff = diff.clone();
-                let more = diff.next_cursor.is_some();
+                let has_more = diff.next_cursor.is_some();
+                let (label, pending, error) = match more {
+                    DiffPage::Ready => ("Load more files", false, None),
+                    DiffPage::Loading => ("Loading more files...", true, None),
+                    DiffPage::Failed(message) => ("Retry", false, Some(message.clone())),
+                };
                 let code_view = self.code_view(cx);
                 let (ordinary, generated) = (
                     self.settings.files_collapsed,
@@ -555,23 +612,39 @@ impl PullRequestPanel {
                 code_view.update(cx, |view, cx| {
                     view.show_pull_request(diff, key, ordinary, generated, cx)
                 });
-                if !more {
+                if !has_more {
                     return code_view.into_any_element();
                 }
                 let open = shown.url.clone();
+                let reference = shown.reference.clone();
                 v_flex()
                     .size_full()
                     .min_h_0()
                     .child(
                         h_flex()
+                            .items_center()
+                            .flex_wrap()
                             .flex_shrink_0()
                             .gap_2()
                             .px_3()
                             .py_1()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("More files are available on the host.")
-                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .debug_selector(|| "pull-request-diff-more".to_owned())
+                                    .child(
+                                        Button::new("pull-request-diff-more-button")
+                                            .label(label)
+                                            .outline()
+                                            .small()
+                                            .disabled(pending)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.load_more_diff(&reference, cx)
+                                            })),
+                                    ),
+                            )
+                            .when_some(error, |row, error| row.child(div().child(error)))
                             .when_some(open, |row, url| {
                                 row.child(
                                     Button::new("pull-request-diff-more-open")
@@ -872,10 +945,13 @@ mod tests {
         assert_eq!(payload["projectId"], "project-1");
         assert_eq!(payload["repository"], "owner/repo");
         assert_eq!(payload["number"], 1);
+        assert!(payload.get("cursor").is_none());
+        let mut first_page = diff_json();
+        first_page["nextCursor"] = json!("page-2");
         cx.update(|_, cx| {
             panel.update(cx, |this, cx| {
                 this.on_call(detail_token, CallEvent::Done(detail_json()), cx);
-                this.on_call(diff_token, CallEvent::Done(diff_json()), cx);
+                this.on_call(diff_token, CallEvent::Done(first_page), cx);
             });
         });
 
@@ -901,6 +977,51 @@ mod tests {
         assert_eq!(
             cx.update(|_, cx| code_view.read(cx).collapsed_for_test(&scope, "gen.ts")),
             Some(false)
+        );
+
+        click(cx, "pull-request-diff-more");
+        let (page_token, payload) = take_call(&calls, Call::PullRequestsDiff);
+        assert_eq!(payload["cursor"], "page-2");
+        click(cx, "pull-request-diff-more");
+        assert!(calls.try_recv().is_err());
+        cx.update(|_, cx| {
+            panel.update(cx, |this, cx| {
+                this.on_call(page_token, CallEvent::Failed("Disconnected".to_owned()), cx);
+            });
+        });
+        assert_eq!(
+            cx.update(|_, cx| code_view.read(cx).collapsed_for_test(&scope, "gen.ts")),
+            Some(false)
+        );
+        click(cx, "pull-request-diff-more");
+        let (retry_token, payload) = take_call(&calls, Call::PullRequestsDiff);
+        assert_eq!(payload["cursor"], "page-2");
+        cx.update(|_, cx| {
+            panel.update(cx, |this, cx| {
+                this.on_call(
+                    retry_token,
+                    CallEvent::Done(json!({
+                        "patch": "",
+                        "nextCursor": null,
+                        "truncated": true,
+                        "omittedFileStats": [{"path": "second.gen.ts", "additions": 3, "deletions": 1}],
+                        "generatedPaths": ["second.gen.ts"]
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("pull-request-diff-more").is_none());
+        assert_eq!(
+            cx.update(|_, cx| code_view.read(cx).collapsed_for_test(&scope, "gen.ts")),
+            Some(false)
+        );
+        assert_eq!(
+            cx.update(|_, cx| code_view
+                .read(cx)
+                .collapsed_for_test(&scope, "second.gen.ts")),
+            Some(true)
         );
 
         let diff = Rc::new(PullRequestDiff::decode(&diff_json()).expect("diff"));

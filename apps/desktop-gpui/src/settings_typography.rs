@@ -5,7 +5,7 @@
 //! the one device file.
 
 use crate::settings::{SearchItem, Section};
-use gpui::{App, px};
+use gpui::{App, Global, Pixels, SharedString, px};
 use gpui_component::Theme;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ pub const CODE_SIZE: SizeRange = SizeRange::new(10, 18, 13);
 pub const TERMINAL_SIZE: SizeRange = SizeRange::new(8, 20, 12);
 
 /// `FontFamilyPreference` is a string of at most 200 characters (settings.ts:294).
-const MAX_FAMILY: usize = 200;
+pub(crate) const MAX_FAMILY: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SizeRange {
@@ -271,16 +271,165 @@ pub fn installed_families(cx: &App) -> &'static [String] {
     NAMES.get_or_init(|| cx.text_system().all_font_names())
 }
 
-/// The first installed family of a CSS-style comma list, as the browser picks it.
+/// The first of `families` that is installed, in the order given.
 fn first_installed<'a>(
     families: impl IntoIterator<Item = &'a str>,
     installed: &[String],
 ) -> Option<String> {
     families
         .into_iter()
-        .map(|raw| raw.trim().trim_matches(|c| c == '"' || c == '\'').trim())
+        .map(str::trim)
         .find(|family| !family.is_empty() && installed.iter().any(|name| name == family))
         .map(str::to_owned)
+}
+
+fn unquote(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return trimmed;
+    };
+    if (first == '"' || first == '\'') && trimmed.ends_with(first) && trimmed.chars().count() >= 2 {
+        return trimmed[first.len_utf8()..trimmed.len() - first.len_utf8()].trim();
+    }
+    trimmed
+}
+
+fn css_families(stack: &str) -> impl Iterator<Item = &str> {
+    stack
+        .split(',')
+        .map(unquote)
+        .filter(|part| !part.is_empty())
+}
+
+/// CSS generic families `isFontFamilyAvailable` accepts without measuring a face.
+fn is_generic(family: &str) -> bool {
+    matches!(
+        family.to_ascii_lowercase().as_str(),
+        "system-ui" | "sans-serif" | "serif" | "monospace" | "ui-monospace"
+    )
+}
+
+fn is_monospace_generic(family: &str) -> bool {
+    let lower = family.to_ascii_lowercase();
+    lower == "monospace" || lower == "ui-monospace"
+}
+
+/// Faces a `monospace` / `ui-monospace` generic may stand in for. Concrete names only:
+/// GPUI panics when a family cannot be found, and a later named family is not a substitute.
+const MONO_GENERIC_CANDIDATES: &[&str] = &[
+    "SF Mono",
+    "SFMono-Regular",
+    "Menlo",
+    "Consolas",
+    "Liberation Mono",
+    "Cascadia Mono",
+    "DejaVu Sans Mono",
+    "Ubuntu Mono",
+    "Noto Sans Mono",
+    "Roboto Mono",
+    "Monaco",
+    "Courier New",
+];
+
+const SANS_GENERIC_CANDIDATES: &[&str] = &[
+    "Segoe UI",
+    "Roboto",
+    "Noto Sans",
+    "Ubuntu",
+    "Cantarell",
+    "DejaVu Sans",
+    "Liberation Sans",
+    "Helvetica Neue",
+    "Arial",
+    "SF Pro",
+];
+
+const SERIF_GENERIC_CANDIDATES: &[&str] = &[
+    "Times New Roman",
+    "Times",
+    "Georgia",
+    "Noto Serif",
+    "Liberation Serif",
+    "DejaVu Serif",
+];
+
+/// The face a stack renders with, and whether a monospace generic won the walk.
+///
+/// Installed names win in stack order. A generic stops the walk: `monospace, Arial` is a
+/// monospace face, never the later Arial.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedFamily {
+    pub face: String,
+    /// The winning token was a CSS generic, so the face is a stand-in.
+    pub generic: bool,
+    /// The winning token was `monospace` or `ui-monospace`.
+    pub monospace_generic: bool,
+}
+
+impl ResolvedFamily {
+    pub(crate) fn fits(&self, slot: Slot, cx: &App) -> bool {
+        if !slot.requires_monospace() {
+            return true;
+        }
+        if self.generic {
+            return self.monospace_generic;
+        }
+        let text = cx.text_system();
+        let id = text.resolve_font(&gpui::font(self.face.clone()));
+        let size = px(16.);
+        match (text.advance(id, size, 'i'), text.advance(id, size, 'W')) {
+            (Ok(narrow), Ok(wide)) => {
+                (f32::from(narrow.width) - f32::from(wide.width)).abs() < 0.01
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct TextFont {
+    pub family: SharedString,
+    pub size: Pixels,
+}
+
+pub(crate) struct RenderedTypography {
+    pub prompt: TextFont,
+    pub terminal: TextFont,
+    default_interface: SharedString,
+    default_code: SharedString,
+}
+
+impl Global for RenderedTypography {}
+
+pub(crate) fn resolve_family(stack: &str, installed: &[String]) -> Option<ResolvedFamily> {
+    for part in css_families(stack) {
+        if is_generic(part) {
+            let monospace_generic = is_monospace_generic(part);
+            let candidates: &[&str] = if monospace_generic {
+                MONO_GENERIC_CANDIDATES
+            } else if part.eq_ignore_ascii_case("serif") {
+                SERIF_GENERIC_CANDIDATES
+            } else {
+                SANS_GENERIC_CANDIDATES
+            };
+            return first_installed(candidates.iter().copied(), installed).map(|face| {
+                ResolvedFamily {
+                    face,
+                    generic: true,
+                    monospace_generic,
+                }
+            });
+        }
+        if installed.iter().any(|name| name == part) {
+            return Some(ResolvedFamily {
+                face: part.to_owned(),
+                generic: false,
+                monospace_generic: false,
+            });
+        }
+    }
+    None
 }
 
 /// What the picker shows for the default family: `resolveDefaultFamilyLabel` over the web's
@@ -302,15 +451,18 @@ pub fn default_family_label(monospace: bool, installed: &[String]) -> String {
 }
 
 impl TypographySettings {
-    /// The family a slot renders with: its custom list's first installed family, else the
-    /// default stack's. `None` keeps the theme's own default, since GPUI panics on a family it
-    /// cannot find.
-    fn rendered_family(&self, slot: Slot, installed: &[String]) -> Option<String> {
-        first_installed(self.family(slot).split(','), installed).or_else(|| {
-            slot.requires_monospace()
-                .then(|| first_installed(CODE_FONT_STACK.iter().copied(), installed))
-                .flatten()
-        })
+    /// The family a slot renders with. The same [`resolve_family`] the picker uses, then the
+    /// default monospace stack. `None` keeps the theme's own default, since GPUI panics on a
+    /// family it cannot find.
+    fn rendered_family(&self, slot: Slot, installed: &[String], cx: &App) -> Option<String> {
+        resolve_family(self.family(slot), installed)
+            .filter(|resolved| resolved.fits(slot, cx))
+            .map(|resolved| resolved.face)
+            .or_else(|| {
+                slot.requires_monospace()
+                    .then(|| first_installed(CODE_FONT_STACK.iter().copied(), installed))
+                    .flatten()
+            })
     }
 
     /// Puts these values on the theme, as the web sets its font variables from the same keys
@@ -318,17 +470,50 @@ impl TypographySettings {
     /// terminal follows unless fonts are separate.
     pub fn apply_to_theme(&self, cx: &mut App) {
         let installed = installed_families(cx);
-        let sans = self.rendered_family(Slot::Interface, installed);
-        let mono = self.rendered_family(Slot::Code, installed);
+        let (default_interface, default_code) = cx
+            .try_global::<RenderedTypography>()
+            .map(|fonts| (fonts.default_interface.clone(), fonts.default_code.clone()))
+            .unwrap_or_else(|| {
+                let theme = Theme::global(cx);
+                (theme.font_family.clone(), theme.mono_font_family.clone())
+            });
+        let sans = self
+            .rendered_family(Slot::Interface, installed, cx)
+            .map_or_else(|| default_interface.clone(), |name| name.into());
+        let mono = self
+            .rendered_family(Slot::Code, installed, cx)
+            .map_or_else(|| default_code.clone(), |name| name.into());
+        let (prompt_slot, prompt_size) = self.prompt_font();
+        let prompt_family = if prompt_slot == Slot::Interface {
+            sans.clone()
+        } else {
+            self.rendered_family(prompt_slot, installed, cx)
+                .map_or_else(|| sans.clone(), SharedString::from)
+        };
+        let terminal_slot = self.terminal_slot();
+        let terminal_family = if terminal_slot == Slot::Code {
+            mono.clone()
+        } else {
+            self.rendered_family(terminal_slot, installed, cx)
+                .map_or_else(|| default_code.clone(), SharedString::from)
+        };
         let theme = Theme::global_mut(cx);
-        if let Some(sans) = sans {
-            theme.font_family = sans.into();
-        }
-        if let Some(mono) = mono {
-            theme.mono_font_family = mono.into();
-        }
+        theme.font_family = sans;
+        theme.mono_font_family = mono;
         theme.font_size = px(self.size(Slot::Interface) as f32);
         theme.mono_font_size = px(self.size(Slot::Code) as f32);
+        cx.set_global(RenderedTypography {
+            prompt: TextFont {
+                family: prompt_family,
+                size: px(prompt_size),
+            },
+            terminal: TextFont {
+                family: terminal_family,
+                size: px(self.size(terminal_slot) as f32),
+            },
+            default_interface,
+            default_code,
+        });
         cx.refresh_windows();
     }
 }
@@ -457,16 +642,65 @@ mod tests {
         let installed = ["Menlo".to_owned(), "Fira Code".to_owned()];
         assert_eq!(default_family_label(true, &installed), "Menlo");
         let mut s = TypographySettings::default();
-        assert_eq!(
-            s.rendered_family(Slot::Code, &installed).as_deref(),
-            Some("Menlo")
-        );
         s.set_family(Slot::Code, "\"Missing Mono\", 'Fira Code'");
         assert_eq!(
-            s.rendered_family(Slot::Code, &installed).as_deref(),
-            Some("Fira Code")
+            resolve_family(s.family(Slot::Code), &installed)
+                .unwrap()
+                .face,
+            "Fira Code"
         );
-        assert_eq!(s.rendered_family(Slot::Interface, &installed), None);
+        assert_eq!(resolve_family(s.family(Slot::Interface), &installed), None);
+    }
+
+    #[test]
+    fn a_leading_monospace_generic_beats_a_later_named_face() {
+        let installed = ["Arial".to_owned(), "Menlo".to_owned()];
+        let resolved = resolve_family("monospace, Arial", &installed).unwrap();
+        assert_eq!(resolved.face, "Menlo");
+        assert!(resolved.monospace_generic);
+        assert_eq!(
+            resolve_family("ui-monospace, Arial", &installed)
+                .unwrap()
+                .face,
+            "Menlo"
+        );
+        assert_eq!(
+            resolve_family("Arial, monospace", &installed).unwrap().face,
+            "Arial"
+        );
+        assert!(
+            !resolve_family("Arial, monospace", &installed)
+                .unwrap()
+                .monospace_generic
+        );
+        assert_eq!(
+            resolve_family("\"Missing\", Menlo", &installed)
+                .unwrap()
+                .face,
+            "Menlo"
+        );
+        assert_eq!(resolve_family("NoSuchFont", &installed), None);
+
+        let mut settings = TypographySettings::default();
+        settings.set_family(Slot::Terminal, "NoSuchFont");
+        settings.set_family(Slot::Prompt, "monospace, Arial");
+        settings.set_size(Slot::Prompt, 18);
+        let parsed = TypographySettings::parse(&settings.to_json(None)).unwrap();
+        assert_eq!(parsed.family(Slot::Terminal), "NoSuchFont");
+        assert_eq!(parsed.family(Slot::Prompt), "monospace, Arial");
+        assert_eq!(
+            resolve_family(parsed.family(Slot::Prompt), &installed)
+                .unwrap()
+                .face,
+            "Menlo"
+        );
+        settings.reset(Slot::Prompt);
+        assert_eq!(settings.family(Slot::Prompt), "");
+        assert_eq!(settings.size(Slot::Prompt), 14);
+        assert_eq!(settings.family(Slot::Terminal), "NoSuchFont");
+        settings.separate = true;
+        assert_eq!(settings.terminal_slot(), Slot::Terminal);
+        assert_eq!(settings.prompt_font(), (Slot::Prompt, 14.));
     }
 
     #[test]

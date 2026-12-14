@@ -644,11 +644,17 @@ impl SettingsDialog {
         self.appearance.update(cx, |panel, cx| panel.reload(cx));
         self.typography.update(cx, |panel, cx| panel.reload(cx));
         self.labs.update(cx, |panel, cx| panel.reload(cx));
-        self.devices.update(cx, |panel, cx| panel.reload(cx));
+        self.devices.update(cx, |panel, cx| {
+            panel.reload(cx);
+            panel.set_active(self.section == Section::Devices, cx);
+        });
         self.source_control.update(cx, |panel, cx| panel.reload(cx));
         self.threads.update(cx, |panel, cx| panel.reload(cx));
         self.worktrees.update(cx, |panel, cx| panel.reload(cx));
-        self.voice.update(cx, |panel, cx| panel.reload(cx));
+        self.voice.update(cx, |panel, cx| {
+            panel.reload(cx);
+            panel.set_voice_active(self.section == Section::Voice);
+        });
         self.browser.update(cx, |panel, cx| panel.reload(cx));
         self.secrets.update(cx, |panel, cx| panel.reload(cx));
         self.scheduled_tasks
@@ -692,6 +698,10 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.set_active(false, cx));
         self.access
             .update(cx, |panel, cx| panel.set_active(false, cx));
+        self.devices
+            .update(cx, |panel, cx| panel.set_active(false, cx));
+        self.voice
+            .update(cx, |panel, _| panel.set_voice_active(false));
         self.clear_search(window, cx);
         if let Some(previous) = self.previous_focus.take() {
             window.focus(&previous, cx);
@@ -1483,6 +1493,18 @@ impl SettingsDialog {
         self.resource_monitor.update(cx, |panel, cx| {
             panel.set_active(section == Section::Diagnostics, cx)
         });
+        self.voice.update(cx, |panel, cx| {
+            if section == Section::Voice {
+                panel.reload(cx);
+            }
+            panel.set_voice_active(section == Section::Voice);
+        });
+        self.devices.update(cx, |panel, cx| {
+            if section == Section::Devices {
+                panel.reload(cx);
+            }
+            panel.set_active(section == Section::Devices, cx);
+        });
         match section {
             Section::Diffs => self.diffs.update(cx, |p, cx| p.reload(cx)),
             Section::Appearance => {
@@ -1490,11 +1512,9 @@ impl SettingsDialog {
                 self.typography.update(cx, |p, cx| p.reload(cx));
             }
             Section::Labs => self.labs.update(cx, |p, cx| p.reload(cx)),
-            Section::Devices => self.devices.update(cx, |p, cx| p.reload(cx)),
             Section::SourceControl => self.source_control.update(cx, |p, cx| p.reload(cx)),
             Section::Threads => self.threads.update(cx, |p, cx| p.reload(cx)),
             Section::Worktrees => self.worktrees.update(cx, |p, cx| p.reload(cx)),
-            Section::Voice => self.voice.update(cx, |p, cx| p.reload(cx)),
             Section::Browser => self.browser.update(cx, |p, cx| p.reload(cx)),
             Section::Secrets => self.secrets.update(cx, |p, cx| p.reload(cx)),
             Section::ScheduledTasks => self.scheduled_tasks.update(cx, |p, cx| p.reload(cx)),

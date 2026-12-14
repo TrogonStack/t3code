@@ -2,8 +2,9 @@
 //! (TypographySettings.tsx:317-349) with its font rows (`FontFamilySettingsRow`, 351-560), the
 //! `FontFamilyPicker` (FontFamilyPicker.tsx) and the three previews (SettingsFontPreviews.tsx).
 //!
-//! The values are device settings (`settings_typography`); nothing here applies them to the rest
-//! of the app yet, so the previews are where a choice shows.
+//! The picker lists installed faces. The field beside it edits a generic, a stack, or a name the
+//! machine does not list. Both the field and the previews resolve a stack through
+//! `settings_typography::resolve_family`.
 
 use super::components::{
     HoverHandler, KeyHandler, Menu, PickHandler, SelectTrigger, Toggle, disclosure, group,
@@ -14,7 +15,7 @@ use super::tokens::Tokens;
 use super::*;
 use crate::settings_labs::{Choice, ChoiceIcon};
 use crate::settings_typography::{
-    Slot, TypographySettings, default_family_label, installed_families,
+    MAX_FAMILY, Slot, TypographySettings, default_family_label, installed_families, resolve_family,
 };
 use gpui::{
     FocusHandle, FontWeight, HighlightStyle, Hsla, KeyDownEvent, Rgba, StyledText, UnderlineStyle,
@@ -48,8 +49,12 @@ const FAMILY_WIDTH: f32 = 176.;
 /// The transcript's height in rows (`TERMINAL_PREVIEW_ROWS`).
 const TERMINAL_ROWS: usize = 12;
 
+/// `FontFamilySettingsRow` waits this long after a keystroke before it saves (`setTimeout` 400).
+const COMMIT_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+
 struct Ids {
     picker: &'static str,
+    fallback: &'static str,
     size: &'static str,
     reset: &'static str,
 }
@@ -58,21 +63,25 @@ fn ids(slot: Slot) -> Ids {
     match slot {
         Slot::Interface => Ids {
             picker: "settings-font-family-interface",
+            fallback: "settings-font-family-interface-fallback",
             size: "settings-font-size-interface",
             reset: "settings-reset-interface-font",
         },
         Slot::Prompt => Ids {
             picker: "settings-font-family-prompt",
+            fallback: "settings-font-family-prompt-fallback",
             size: "settings-font-size-prompt",
             reset: "settings-reset-prompt-font",
         },
         Slot::Code => Ids {
             picker: "settings-font-family-code",
+            fallback: "settings-font-family-code-fallback",
             size: "settings-font-size-code",
             reset: "settings-reset-code-font",
         },
         Slot::Terminal => Ids {
             picker: "settings-font-family-terminal",
+            fallback: "settings-font-family-terminal-fallback",
             size: "settings-font-size-terminal",
             reset: "settings-reset-terminal-font",
         },
@@ -99,20 +108,27 @@ fn title(slot: Slot, separate: bool) -> &'static str {
     }
 }
 
-/// `isMonospaceFamily`: every glyph of a fixed-width face advances the same.
-fn is_monospace(family: &str, cx: &App) -> bool {
-    let text = cx.text_system();
-    let id = text.resolve_font(&gpui::font(family.to_owned()));
-    let size = px(16.);
-    match (text.advance(id, size, 'i'), text.advance(id, size, 'W')) {
-        (Ok(narrow), Ok(wide)) => (f32::from(narrow.width) - f32::from(wide.width)).abs() < 0.01,
-        _ => false,
-    }
+/// The text field beside the installed-font picker (`FontFamilySettingsRow`'s `<Input>`).
+struct FamilyField {
+    input: Entity<InputState>,
+    /// False while a keystroke is waiting out `COMMIT_DELAY`.
+    settled: bool,
+    /// The settled draft differs from the saved family, so the field is `aria-invalid`.
+    invalid: bool,
+    /// Bumped when the saved family changes, so a keystroke from before that never lands.
+    generation: u64,
+    /// Bumped on every keystroke and on Escape, so an older timer does not commit.
+    serial: u64,
+    /// The saved family last copied into the field. A difference is an external edit.
+    shown: String,
 }
 
 pub struct AppearanceTypography {
     settings: TypographySettings,
     families: Vec<Choice>,
+    /// The installed names `resolve_family` walks for this panel. Tests replace it.
+    installed: Vec<String>,
+    fields: [FamilyField; 4],
     font_open: Option<Slot>,
     size_menu: Option<(Slot, usize)>,
     search: Entity<InputState>,
@@ -120,18 +136,44 @@ pub struct AppearanceTypography {
     advanced_open: bool,
     notice: Option<(Slot, String)>,
     wide: bool,
-    _subscription: Subscription,
+    /// Tests skip the device file. Production always writes it.
+    #[cfg(test)]
+    persist: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl AppearanceTypography {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = TypographySettings::load();
+        let installed = installed_families(cx).to_vec();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search fonts\u{2026}"));
-        let subscription = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+        let mut subscriptions = vec![cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
+        })];
+        let fields = std::array::from_fn(|index| {
+            let slot = Slot::ALL[index];
+            let saved = settings.family(slot).to_owned();
+            let input = cx.new(|cx| InputState::new(window, cx));
+            input.update(cx, |input, cx| input.set_value(saved.clone(), window, cx));
+            subscriptions.push(cx.subscribe_in(
+                &input,
+                window,
+                move |this, _, event: &InputEvent, window, cx| {
+                    this.on_family_input(slot, event, window, cx);
+                },
+            ));
+            FamilyField {
+                input,
+                settled: true,
+                invalid: false,
+                generation: 0,
+                serial: 0,
+                shown: saved,
+            }
         });
-        let families = installed_families(cx)
+        let families = installed
             .iter()
             .filter(|name| !name.starts_with('.'))
             .map(|name| Choice {
@@ -143,8 +185,10 @@ impl AppearanceTypography {
             })
             .collect();
         Self {
-            settings: TypographySettings::load(),
+            settings,
             families,
+            installed,
+            fields,
             font_open: None,
             size_menu: None,
             search,
@@ -152,7 +196,9 @@ impl AppearanceTypography {
             advanced_open: false,
             notice: None,
             wide: true,
-            _subscription: subscription,
+            #[cfg(test)]
+            persist: false,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -218,7 +264,13 @@ impl AppearanceTypography {
 
     fn update(&mut self, change: impl FnOnce(&mut TypographySettings), cx: &mut Context<Self>) {
         change(&mut self.settings);
-        self.settings.save();
+        #[cfg(test)]
+        let write = self.persist;
+        #[cfg(not(test))]
+        let write = true;
+        if write {
+            self.settings.save();
+        }
         self.settings.apply_to_theme(cx);
         cx.notify();
     }
@@ -247,7 +299,7 @@ impl AppearanceTypography {
     /// `handlePick`: a non-monospace family is refused for code and terminal.
     fn pick_family(&mut self, slot: Slot, family: &str, cx: &mut Context<Self>) {
         self.font_open = None;
-        if !family.is_empty() && slot.requires_monospace() && !is_monospace(family, cx) {
+        if !family.is_empty() && !self.accepts_family(slot, family, cx) {
             self.notice = Some((
                 slot,
                 format!(
@@ -280,6 +332,15 @@ impl AppearanceTypography {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" {
+            for slot in Slot::ALL {
+                if self.discard_family_draft(slot, window, cx) {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         let Some((slot, highlighted)) = self.size_menu else {
             return;
         };
@@ -296,9 +357,154 @@ impl AppearanceTypography {
         cx.notify();
     }
 
+    fn on_family_input(
+        &mut self,
+        slot: Slot,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => self.family_changed(slot, window, cx),
+            InputEvent::Blur | InputEvent::PressEnter { .. } => self.flush_family(slot, window, cx),
+            InputEvent::Focus => {}
+        }
+    }
+
+    fn family_changed(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+        let index = slot_index(slot);
+        let mut text = self.fields[index].input.read(cx).value().to_string();
+        if text.chars().count() > MAX_FAMILY {
+            text = text.chars().take(MAX_FAMILY).collect();
+            let truncated = text.clone();
+            self.fields[index]
+                .input
+                .update(cx, |input, cx| input.set_value(truncated, window, cx));
+        }
+        self.fields[index].settled = false;
+        self.fields[index].invalid = false;
+        self.fields[index].serial += 1;
+        let serial = self.fields[index].serial;
+        let generation = self.fields[index].generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COMMIT_DELAY).await;
+            this.update(cx, |this, cx| {
+                if this.fields[index].serial != serial
+                    || this.fields[index].generation != generation
+                {
+                    return;
+                }
+                this.commit_family(slot, &text, cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Enter and blur save the text on screen. A rejected family stays so the field can show
+    /// invalid; a timer from before this flush cannot overwrite it.
+    fn flush_family(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+        let index = slot_index(slot);
+        self.fields[index].serial += 1;
+        let draft = self.fields[index].input.read(cx).value().to_string();
+        let saved = self.settings.family(slot).to_owned();
+        let committed = self.commit_family(slot, &draft, cx);
+        if committed || draft.trim() == saved {
+            let trimmed = draft.trim().to_owned();
+            if draft != trimmed {
+                self.fields[index]
+                    .input
+                    .update(cx, |input, cx| input.set_value(trimmed, window, cx));
+            }
+        }
+        self.refresh_invalid(slot, cx);
+        cx.notify();
+    }
+
+    fn commit_family(&mut self, slot: Slot, draft: &str, cx: &mut Context<Self>) -> bool {
+        let index = slot_index(slot);
+        self.fields[index].settled = true;
+        let normalized: String = draft.trim().chars().take(MAX_FAMILY).collect();
+        if !normalized.is_empty() && !self.accepts_family(slot, &normalized, cx) {
+            self.refresh_invalid(slot, cx);
+            cx.notify();
+            return false;
+        }
+        if normalized != self.settings.family(slot) {
+            self.update(|settings| settings.set_family(slot, &normalized), cx);
+        }
+        self.fields[index].shown = self.settings.family(slot).to_owned();
+        self.refresh_invalid(slot, cx);
+        true
+    }
+
+    /// `draftPending`: a settled, non-empty draft that was not saved.
+    fn refresh_invalid(&mut self, slot: Slot, cx: &App) {
+        let index = slot_index(slot);
+        let draft = self.fields[index].input.read(cx).value();
+        let saved = self.settings.family(slot);
+        self.fields[index].invalid =
+            self.fields[index].settled && !draft.trim().is_empty() && draft.trim() != saved;
+    }
+
+    /// Picker validation and preview rendering share [`resolve_family`].
+    fn accepts_family(&self, slot: Slot, family: &str, cx: &App) -> bool {
+        resolve_family(family, &self.installed).is_some_and(|resolved| resolved.fits(slot, cx))
+    }
+
+    /// Escape puts the uncommitted text back and stays in the field, instead of closing Settings.
+    fn discard_family_draft(
+        &mut self,
+        slot: Slot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let index = slot_index(slot);
+        let handle = self.fields[index].input.read(cx).focus_handle(cx);
+        if !handle.is_focused(window) {
+            return false;
+        }
+        let draft = self.fields[index].input.read(cx).value().to_string();
+        let saved = self.settings.family(slot).to_owned();
+        let dirty = draft.trim() != saved.trim() || (!self.fields[index].settled && draft != saved);
+        if !dirty {
+            return false;
+        }
+        self.fields[index].serial += 1;
+        self.fields[index].generation += 1;
+        self.fields[index].settled = true;
+        self.fields[index].invalid = false;
+        self.fields[index]
+            .input
+            .update(cx, |input, cx| input.set_value(saved, window, cx));
+        window.focus(&handle, cx);
+        true
+    }
+
+    /// Copies an external family change into the field once the user is not mid-keystroke.
+    fn adopt_saved_family(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+        let index = slot_index(slot);
+        let saved = self.settings.family(slot).to_owned();
+        if self.fields[index].shown == saved {
+            return;
+        }
+        self.fields[index].shown = saved.clone();
+        self.fields[index].generation += 1;
+        self.fields[index].serial += 1;
+        self.fields[index].settled = true;
+        self.fields[index].invalid = false;
+        let current = self.fields[index].input.read(cx).value().to_string();
+        if current != saved {
+            self.fields[index]
+                .input
+                .update(cx, |input, cx| input.set_value(saved, window, cx));
+        }
+    }
+
     /// The family a slot's picker offers as its default.
-    fn default_label(&self, slot: Slot, cx: &App) -> String {
-        let installed = installed_families(cx);
+    fn default_label(&self, slot: Slot, _cx: &App) -> String {
+        let installed = self.installed.as_slice();
         match slot {
             Slot::Interface => default_family_label(false, installed),
             Slot::Prompt => {
@@ -366,6 +572,104 @@ impl AppearanceTypography {
         picker(spec, window, cx)
     }
 
+    /// The web's free-text family field: `maxLength` 200, the default family as placeholder,
+    /// and a destructive border once a settled draft was refused (`aria-invalid`).
+    fn family_fallback(
+        &mut self,
+        slot: Slot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.adopt_saved_family(slot, window, cx);
+        let placeholder = self.default_label(slot, cx);
+        let index = slot_index(slot);
+        let current = self.fields[index]
+            .input
+            .read(cx)
+            .presentation()
+            .placeholder()
+            .to_string();
+        if current != placeholder {
+            self.fields[index].input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder.clone(), window, cx);
+            });
+        }
+        let theme = Tokens::of(cx);
+        let input = self.fields[index].input.clone();
+        let invalid = self.fields[index].invalid;
+        let focused = input.read(cx).focus_handle(cx).contains_focused(window, cx);
+        let selector = ids(slot).fallback;
+        let label = format!("{} family", title(slot, self.settings.separate));
+        let border = if invalid {
+            theme.destructive.opacity(if focused { 0.64 } else { 0.36 })
+        } else if focused {
+            theme.ring
+        } else {
+            theme.input
+        };
+        let background = if theme.dark {
+            theme.input.opacity(0.32)
+        } else {
+            theme.background
+        };
+        let view = cx.entity();
+        let debug_name = if invalid {
+            format!("{selector}-invalid")
+        } else {
+            selector.to_owned()
+        };
+        div()
+            .id(selector)
+            .debug_selector(move || debug_name)
+            .w(px(FAMILY_WIDTH))
+            .h(px(28.))
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .bg(background)
+            .text_size(px(14.))
+            .child(
+                Input::new(&input)
+                    .appearance(false)
+                    .bordered(false)
+                    .h(px(26.))
+                    .px_0()
+                    .aria_label(label)
+                    .accessibility_id(selector),
+            )
+            .on_click({
+                let view = view.clone();
+                move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        let handle = this.fields[index].input.read(cx).focus_handle(cx);
+                        window.focus(&handle, cx);
+                    });
+                }
+            })
+            .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        view.update(cx, |this, cx| {
+                            if this.discard_family_draft(slot, window, cx) {
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        });
+                    }
+                    "enter" => {
+                        cx.stop_propagation();
+                        view.update(cx, |this, cx| this.flush_family(slot, window, cx));
+                    }
+                    _ => {}
+                }
+            })
+            .into_any_element()
+    }
+
     /// The size `Select` (`w-22`, `{px} px` items without an indicator).
     fn size_select(&self, slot: Slot, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
@@ -397,7 +701,8 @@ impl AppearanceTypography {
             SIZE_WIDTH,
             self.size_triggers[index].clone(),
             on_key,
-        );
+        )
+        .debug_id(id);
         let on_pick: PickHandler = {
             let view = view.clone();
             Rc::new(move |at, window, cx| {
@@ -452,7 +757,7 @@ impl AppearanceTypography {
     }
 
     fn font_row(
-        &self,
+        &mut self,
         slot: Slot,
         preview: Option<AnyElement>,
         window: &mut Window,
@@ -472,12 +777,16 @@ impl AppearanceTypography {
                 cx,
             )
         });
+        let picker = self.family_picker(slot, window, cx);
+        let fallback = self.family_fallback(slot, window, cx);
+        let size = self.size_select(slot, cx);
         let control = h_flex()
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(self.family_picker(slot, window, cx))
-            .child(self.size_select(slot, cx))
+            .child(picker)
+            .child(fallback)
+            .child(size)
             .into_any_element();
         let separate = self.settings.separate;
         let (title, description) = (title(slot, separate), description(slot, separate));
@@ -545,11 +854,13 @@ impl AppearanceTypography {
         })
     }
 
-    /// The family a preview is set in: the stored one, else the theme's.
+    /// The face a preview is set in: [`resolve_family`] of the stored stack, else the theme's.
     fn family_of(&self, slot: Slot, cx: &App) -> SharedString {
         let stored = self.settings.family(slot).trim();
-        if !stored.is_empty() {
-            return SharedString::from(stored.to_owned());
+        if !stored.is_empty()
+            && let Some(resolved) = resolve_family(stored, &self.installed)
+        {
+            return SharedString::from(resolved.face);
         }
         match slot {
             Slot::Interface | Slot::Prompt => cx.theme().font_family.clone(),
@@ -790,8 +1101,17 @@ fn chip(label: &'static str, icon: Icons, color: Hsla, size: f32) -> gpui::Div {
         .child(label)
 }
 
+/// The family and size passed into a preview, so a test can read the render input.
+fn render_selector(kind: &str, family: &str, size: f32) -> String {
+    format!(
+        "settings-font-render-{kind}-{}-{size}",
+        family.replace(' ', "-")
+    )
+}
+
 /// `PromptFontPreview`: the sentence in a `rounded-lg border bg-background px-3 py-2` box.
 fn prompt_preview(family: SharedString, size: f32, cx: &App) -> AnyElement {
+    let mark = render_selector("prompt", &family, size);
     let theme = Tokens::of(cx);
     let words = |text: &'static str| {
         text.split_inclusive(' ')
@@ -799,6 +1119,7 @@ fn prompt_preview(family: SharedString, size: f32, cx: &App) -> AnyElement {
             .collect::<Vec<_>>()
     };
     h_flex()
+        .debug_selector(move || mark)
         .flex_wrap()
         .items_center()
         .mt_1()
@@ -1174,6 +1495,7 @@ fn ansi(dark: bool) -> Ansi {
 /// `TerminalFontPreview`: the transcript on a Ghostty surface (`CONTENT_PADDING` 4, cells
 /// `round(size * 1.35)` tall) in a `rounded-lg border` box that fits its rows.
 fn terminal_preview(family: SharedString, size: f32, cx: &App) -> AnyElement {
+    let mark = render_selector("terminal", &family, size);
     let theme = Tokens::of(cx);
     let c = ansi(theme.dark);
     let fg = theme.foreground;
@@ -1277,6 +1599,7 @@ fn terminal_preview(family: SharedString, size: f32, cx: &App) -> AnyElement {
         .map_or(size * 0.6, |advance| f32::from(advance.width));
     let last = lines.len() - 1;
     v_flex()
+        .debug_selector(move || mark)
         .mt_1()
         .mb_2()
         .h(px(height * TERMINAL_ROWS as f32 + 8. + 2.))
@@ -1336,5 +1659,328 @@ mod tests {
     #[test]
     fn transcript_fills_the_box() {
         assert_eq!(TERMINAL_ROWS, 12);
+    }
+
+    struct Host {
+        panel: Entity<AppearanceTypography>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.panel.clone())
+        }
+    }
+
+    fn open(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<AppearanceTypography>, &mut gpui::VisualTestContext) {
+        cx.update(gpui_component::init);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let panel = cx.new(|cx| AppearanceTypography::new(window, cx));
+            Host { panel }
+        });
+        cx.update(|window, _| window.resize(gpui::size(px(1400.), px(3600.))));
+        let panel = cx.update(|_, cx| host.read(cx).panel.clone());
+        (panel, cx)
+    }
+
+    fn field_text(
+        panel: &Entity<AppearanceTypography>,
+        cx: &mut gpui::VisualTestContext,
+        slot: Slot,
+    ) -> String {
+        cx.update(|_, cx| {
+            panel.read(cx).fields[slot_index(slot)]
+                .input
+                .read(cx)
+                .value()
+                .to_string()
+        })
+    }
+
+    fn saved(
+        panel: &Entity<AppearanceTypography>,
+        cx: &mut gpui::VisualTestContext,
+        slot: Slot,
+    ) -> String {
+        cx.update(|_, cx| panel.read(cx).settings.family(slot).to_owned())
+    }
+
+    fn replace_field(
+        panel: &Entity<AppearanceTypography>,
+        cx: &mut gpui::VisualTestContext,
+        slot: Slot,
+        selector: &'static str,
+        text: &str,
+    ) {
+        super::super::test_support::click(cx, selector);
+        cx.update(|window, cx| {
+            let handle = panel.read(cx).fields[slot_index(slot)]
+                .input
+                .read(cx)
+                .focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        cx.background_executor.advance_clock(COMMIT_DELAY);
+        cx.run_until_parked();
+        super::super::test_support::draw(cx);
+    }
+
+    #[gpui::test]
+    fn font_fields_keep_preexisting_families_and_commit_custom_text(cx: &mut gpui::TestAppContext) {
+        let (panel, cx) = open(cx);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.installed = vec!["Arial".to_owned(), "Menlo".to_owned()];
+                panel.settings.separate = true;
+                panel
+                    .settings
+                    .set_family(Slot::Interface, "Iosevka Custom, monospace");
+                panel.settings.set_family(Slot::Prompt, "Preview Prompt");
+                panel
+                    .settings
+                    .set_family(Slot::Code, "Preview Code, monospace");
+                panel
+                    .settings
+                    .set_family(Slot::Terminal, "Preview Terminal");
+            });
+        });
+        super::super::test_support::draw(cx);
+        assert_eq!(
+            field_text(&panel, cx, Slot::Interface),
+            "Iosevka Custom, monospace"
+        );
+        assert_eq!(field_text(&panel, cx, Slot::Prompt), "Preview Prompt");
+        assert_eq!(
+            field_text(&panel, cx, Slot::Code),
+            "Preview Code, monospace"
+        );
+        assert_eq!(field_text(&panel, cx, Slot::Terminal), "Preview Terminal");
+        for selector in [
+            "settings-font-family-interface-fallback",
+            "settings-font-family-prompt-fallback",
+            "settings-font-family-code-fallback",
+            "settings-font-family-terminal-fallback",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector} is painted");
+        }
+
+        replace_field(
+            &panel,
+            cx,
+            Slot::Interface,
+            "settings-font-family-interface-fallback",
+            "  monospace  ",
+        );
+        assert_eq!(saved(&panel, cx, Slot::Interface), "monospace");
+        assert_eq!(field_text(&panel, cx, Slot::Interface), "monospace");
+        assert_eq!(saved(&panel, cx, Slot::Code), "Preview Code, monospace");
+
+        cx.simulate_input(" ");
+        cx.background_executor.advance_clock(COMMIT_DELAY);
+        cx.run_until_parked();
+        super::super::test_support::draw(cx);
+        assert_eq!(saved(&panel, cx, Slot::Interface), "monospace");
+        assert_eq!(field_text(&panel, cx, Slot::Interface), "monospace ");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(field_text(&panel, cx, Slot::Interface), "monospace ");
+
+        replace_field(
+            &panel,
+            cx,
+            Slot::Code,
+            "settings-font-family-code-fallback",
+            "sans-serif",
+        );
+        assert_eq!(saved(&panel, cx, Slot::Code), "Preview Code, monospace");
+        assert_eq!(field_text(&panel, cx, Slot::Code), "sans-serif");
+        let refused = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let field = &panel.fields[slot_index(Slot::Code)];
+            (field.invalid, field.settled)
+        });
+        assert_eq!(
+            refused,
+            (true, true),
+            "a proportional family stays uncommitted"
+        );
+        assert!(
+            cx.debug_bounds("settings-font-family-code-fallback-invalid")
+                .is_some()
+        );
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            field_text(&panel, cx, Slot::Code),
+            "Preview Code, monospace"
+        );
+        super::super::test_support::draw(cx);
+        assert!(
+            cx.debug_bounds("settings-font-family-code-fallback-invalid")
+                .is_none()
+        );
+
+        replace_field(
+            &panel,
+            cx,
+            Slot::Prompt,
+            "settings-font-family-prompt-fallback",
+            "monospace",
+        );
+        replace_field(
+            &panel,
+            cx,
+            Slot::Terminal,
+            "settings-font-family-terminal-fallback",
+            "ui-monospace",
+        );
+        assert_eq!(saved(&panel, cx, Slot::Prompt), "monospace");
+        assert_eq!(saved(&panel, cx, Slot::Terminal), "ui-monospace");
+        assert_eq!(saved(&panel, cx, Slot::Interface), "monospace");
+        assert_eq!(saved(&panel, cx, Slot::Code), "Preview Code, monospace");
+        assert!(
+            cx.debug_bounds("settings-font-render-prompt-Menlo-14")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-font-render-terminal-Menlo-12")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-font-render-prompt-Arial-14")
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds("settings-font-render-terminal-Arial-12")
+                .is_none()
+        );
+
+        super::super::test_support::click(cx, "settings-font-family-terminal-fallback");
+        cx.simulate_input("!");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(field_text(&panel, cx, Slot::Terminal), "ui-monospace");
+        assert_eq!(saved(&panel, cx, Slot::Terminal), "ui-monospace");
+    }
+
+    #[gpui::test]
+    fn monospace_generic_renders_on_prompt_and_terminal_not_the_later_face(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, cx) = open(cx);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.installed = vec!["Arial".to_owned(), "Menlo".to_owned()];
+                panel.settings.separate = true;
+            });
+        });
+        super::super::test_support::draw(cx);
+        replace_field(
+            &panel,
+            cx,
+            Slot::Prompt,
+            "settings-font-family-prompt-fallback",
+            "monospace, Arial",
+        );
+        replace_field(
+            &panel,
+            cx,
+            Slot::Terminal,
+            "settings-font-family-terminal-fallback",
+            "monospace, Arial",
+        );
+        super::super::test_support::click(cx, "settings-font-size-prompt");
+        super::super::test_support::click(cx, "settings-font-size-prompt-6");
+        super::super::test_support::click(cx, "settings-font-size-terminal");
+        super::super::test_support::click(cx, "settings-font-size-terminal-1");
+        assert_eq!(saved(&panel, cx, Slot::Prompt), "monospace, Arial");
+        assert_eq!(saved(&panel, cx, Slot::Terminal), "monospace, Arial");
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).settings.size(Slot::Prompt)),
+            18
+        );
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).settings.size(Slot::Terminal)),
+            9
+        );
+        super::super::test_support::draw(cx);
+        assert!(
+            cx.debug_bounds("settings-font-render-prompt-Menlo-18")
+                .is_some(),
+            "prompt renders the monospace face"
+        );
+        assert!(
+            cx.debug_bounds("settings-font-render-terminal-Menlo-9")
+                .is_some(),
+            "terminal renders the monospace face"
+        );
+        assert!(
+            cx.debug_bounds("settings-font-render-prompt-Arial-18")
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds("settings-font-render-terminal-Arial-9")
+                .is_none()
+        );
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.settings.separate = false;
+                panel
+                    .settings
+                    .set_family(Slot::Interface, "Arial, monospace");
+                panel.settings.set_size(Slot::Interface, 16);
+                panel.settings.set_family(Slot::Code, "Menlo");
+                panel.settings.set_size(Slot::Code, 13);
+            });
+        });
+        super::super::test_support::draw(cx);
+        assert!(
+            cx.debug_bounds("settings-font-render-prompt-Arial-14")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-font-render-terminal-Menlo-13")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-font-render-terminal-Menlo-9")
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn installed_font_size_and_reset_still_follow_the_picker(cx: &mut gpui::TestAppContext) {
+        let (panel, cx) = open(cx);
+        super::super::test_support::draw(cx);
+        let installed = cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .families
+                .first()
+                .map(|choice| choice.value.clone())
+        });
+        if let Some(family) = installed {
+            super::super::test_support::click(cx, "settings-font-family-interface");
+            super::super::test_support::click(cx, "settings-font-family-interface-1");
+            assert_eq!(saved(&panel, cx, Slot::Interface), family);
+            super::super::test_support::draw(cx);
+            assert_eq!(field_text(&panel, cx, Slot::Interface), family);
+        }
+        super::super::test_support::click(cx, "settings-font-size-interface");
+        super::super::test_support::click(cx, "settings-font-size-interface-5");
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).settings.size(Slot::Interface)),
+            17
+        );
+        super::super::test_support::click(cx, "settings-reset-interface-font");
+        assert_eq!(saved(&panel, cx, Slot::Interface), "");
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).settings.size(Slot::Interface)),
+            16
+        );
+        super::super::test_support::draw(cx);
+        assert_eq!(field_text(&panel, cx, Slot::Interface), "");
     }
 }

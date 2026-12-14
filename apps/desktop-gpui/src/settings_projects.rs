@@ -753,6 +753,73 @@ impl T3ProjectFileScript {
     }
 }
 
+/// `defaultThreadEnvMode` from a settled, valid, complete file. Missing, truncated, and invalid
+/// files have no workspace tier.
+pub fn project_file_workspace(result: &Value) -> Option<String> {
+    if result["exists"].as_bool() == Some(false) || result["truncated"].as_bool() == Some(true) {
+        return None;
+    }
+    let file = parse_project_file(result.get("contents")?.as_str()?)?;
+    match file.get("defaultThreadEnvMode").and_then(Value::as_str) {
+        Some("local") => Some("local".to_owned()),
+        Some("worktree") => Some("worktree".to_owned()),
+        _ => None,
+    }
+}
+
+/// Where one checkout's workspace default came from. A null project override is not a source:
+/// file-backed settings fall through it to the environment, then that checkout's own `t3.json`,
+/// then the built-in `local`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceSource {
+    Project,
+    Environment,
+    File,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspaceResolution {
+    pub mode: &'static str,
+    pub source: WorkspaceSource,
+}
+
+pub fn resolve_workspace(
+    stored: Option<&Value>,
+    environment: Option<&Value>,
+    file: Option<&str>,
+) -> WorkspaceResolution {
+    if let Some(mode) = workspace_mode(stored.and_then(Value::as_str)) {
+        return WorkspaceResolution {
+            mode,
+            source: WorkspaceSource::Project,
+        };
+    }
+    if let Some(mode) = workspace_mode(environment.and_then(Value::as_str)) {
+        return WorkspaceResolution {
+            mode,
+            source: WorkspaceSource::Environment,
+        };
+    }
+    if let Some(mode) = workspace_mode(file) {
+        return WorkspaceResolution {
+            mode,
+            source: WorkspaceSource::File,
+        };
+    }
+    WorkspaceResolution {
+        mode: "local",
+        source: WorkspaceSource::Environment,
+    }
+}
+
+fn workspace_mode(value: Option<&str>) -> Option<&'static str> {
+    match value {
+        Some("local") => Some("local"),
+        Some("worktree") => Some("worktree"),
+        _ => None,
+    }
+}
+
 /// The file's importable scripts, in file order, when the read found a valid complete file.
 pub fn project_file_scripts(result: &Value) -> Option<Vec<T3ProjectFileScript>> {
     if result["exists"].as_bool() == Some(false) || result["truncated"].as_bool() == Some(true) {
@@ -969,6 +1036,62 @@ mod tests {
         assert!(project_file_is_invalid(
             &json!({"contents": r#"{"worktreeLayout":{"create":null}}"#})
         ));
+    }
+
+    #[test]
+    fn a_workspace_default_uses_only_a_valid_file_and_keeps_project_precedence() {
+        let worktree = json!({"exists": true, "contents": r#"{
+            // Shared default for new threads.
+            "defaultThreadEnvMode": "worktree",
+        }"#});
+        assert_eq!(
+            project_file_workspace(&worktree).as_deref(),
+            Some("worktree")
+        );
+        assert_eq!(
+            project_file_workspace(&json!({"exists": false, "contents": ""})),
+            None
+        );
+        assert_eq!(
+            project_file_workspace(&json!({"truncated": true, "contents": "{"})),
+            None
+        );
+        assert_eq!(
+            project_file_workspace(&json!({"exists": true, "contents": "{"})),
+            None
+        );
+        assert_eq!(
+            resolve_workspace(
+                Some(&json!("local")),
+                Some(&json!("worktree")),
+                Some("worktree")
+            ),
+            WorkspaceResolution {
+                mode: "local",
+                source: WorkspaceSource::Project,
+            }
+        );
+        assert_eq!(
+            resolve_workspace(Some(&Value::Null), Some(&json!("local")), Some("worktree")),
+            WorkspaceResolution {
+                mode: "local",
+                source: WorkspaceSource::Environment,
+            }
+        );
+        assert_eq!(
+            resolve_workspace(None, Some(&Value::Null), Some("worktree")),
+            WorkspaceResolution {
+                mode: "worktree",
+                source: WorkspaceSource::File,
+            }
+        );
+        assert_eq!(
+            resolve_workspace(None, None, None),
+            WorkspaceResolution {
+                mode: "local",
+                source: WorkspaceSource::Environment,
+            }
+        );
     }
 
     #[test]

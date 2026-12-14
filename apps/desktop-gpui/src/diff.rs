@@ -130,11 +130,11 @@ fn merge_file_stats(files: &mut Vec<File>, stats: Option<&Value>) {
     }
 }
 
-/// One `PullRequestDiffResult` page from `environment.pullRequests.diff`.
+/// Loaded pages from `environment.pullRequests.diff`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullRequestDiff {
     pub preview: Rc<Preview>,
-    /// Paths in this slice that `.gitattributes` marks `linguist-generated`.
+    /// Paths that `.gitattributes` marks `linguist-generated`.
     pub generated_paths: Vec<String>,
     pub next_cursor: Option<String>,
 }
@@ -167,6 +167,30 @@ impl PullRequestDiff {
             generated_paths,
             next_cursor,
         })
+    }
+
+    pub fn append_page(&mut self, page: Self) {
+        let preview = Rc::make_mut(&mut self.preview);
+        let page_preview = Rc::unwrap_or_clone(page.preview);
+        let mut indexes: HashMap<_, _> = preview
+            .files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| (file.path.clone(), index))
+            .collect();
+        for file in page_preview.files {
+            if let Some(index) = indexes.get(&file.path) {
+                preview.files[*index] = file;
+            } else {
+                indexes.insert(file.path.clone(), preview.files.len());
+                preview.files.push(file);
+            }
+        }
+        preview.truncated |= page_preview.truncated;
+        self.generated_paths.extend(page.generated_paths);
+        self.next_cursor = page
+            .next_cursor
+            .filter(|cursor| Some(cursor) != self.next_cursor.as_ref());
     }
 }
 

@@ -18,7 +18,7 @@
 use crate::settings::{SearchItem, Section};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// Call tokens of the Devices tab's requests start here.
@@ -244,6 +244,8 @@ impl DeviceConfig {
 pub enum LayerKind {
     Project,
     Environment,
+    /// The repository `t3.json` tier, between the environment and the built-in default.
+    File,
     Default,
 }
 
@@ -313,6 +315,7 @@ pub enum State {
     Environment,
     Inherited,
     Overridden,
+    Mixed,
 }
 
 /// The tooltip and marker state of a row (settingsLayout.tsx:381-395). `environment_name` is the
@@ -797,6 +800,17 @@ pub enum Source {
     Simlock(SimlockHost),
 }
 
+/// One environment's view of a source row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowEnvironment {
+    pub id: String,
+    pub label: String,
+    pub added: bool,
+    pub status: Option<SourceStatus>,
+    /// `None` until the environment's device state has arrived.
+    pub platforms: Option<Vec<Availability>>,
+}
+
 /// One row of the Device sources card, as `DeviceSourcesSettings` builds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -807,6 +821,20 @@ pub struct Row {
     pub description: String,
     pub status: Option<SourceStatus>,
     pub platforms: Vec<Availability>,
+    /// Every selected environment the source appears on, in scope order.
+    pub environments: Vec<RowEnvironment>,
+    /// One machine or account every environment reaches the same way.
+    pub shared: bool,
+}
+
+/// One selected environment's settings and device state, for `rows_for_environments`.
+#[derive(Clone, Copy)]
+pub struct EnvironmentDevice<'a> {
+    pub id: &'a str,
+    pub label: &'a str,
+    pub config: &'a DeviceConfig,
+    pub state: Option<&'a DeviceState>,
+    pub active: bool,
 }
 
 /// `easSessionLimits` (easDeviceHostsSettings.logic.ts:38-42).
@@ -835,100 +863,369 @@ pub fn simlock_lease_limits(host: &SimlockHost) -> String {
     )
 }
 
-/// The rows of the Device sources card for the attached environment, in the web's order: the
-/// local source, the SSH hosts, EAS hosts when the server supports them, and Simlock hosts when
-/// it supports them and the Labs switch is on (DeviceSourcesSettings.tsx:269-455).
+fn host_platforms(state: Option<&DeviceState>, id: &str) -> Option<Vec<Availability>> {
+    state?
+        .hosts
+        .iter()
+        .find(|host| host.id == id)
+        .map(|host| host.platforms.clone())
+}
+
+fn ssh_group_key(host: &SshHost) -> (String, String, Option<u16>, Option<String>) {
+    (
+        host.label.clone(),
+        host.target.clone(),
+        host.port,
+        host.identity_file.clone(),
+    )
+}
+
+fn ssh_destination(host: &SshHost) -> (String, Option<u16>, Option<String>) {
+    (host.target.clone(), host.port, host.identity_file.clone())
+}
+
+struct SshGroup {
+    host: SshHost,
+    members: Vec<(usize, SshHost)>,
+    key: String,
+}
+
+/// `groupDeviceHosts` (deviceHostsSettings.logic.ts): one row per destination when every
+/// environment's matching host agrees; ambiguous identities stay one row per environment.
+fn group_ssh(environments: &[EnvironmentDevice<'_>]) -> Vec<SshGroup> {
+    let mut groups: Vec<SshGroup> = Vec::new();
+    let mut by_destination: HashMap<(String, Option<u16>, Option<String>), usize> = HashMap::new();
+    let mut identities: HashMap<String, (String, String, Option<u16>, Option<String>)> =
+        HashMap::new();
+    let mut grouped = true;
+    'outer: for (index, environment) in environments.iter().enumerate() {
+        let mut destinations = HashSet::new();
+        for host in &environment.config.device_hosts {
+            let destination = ssh_destination(host);
+            let configuration = ssh_group_key(host);
+            let existing = by_destination.get(&destination).copied();
+            if destinations.contains(&destination)
+                || identities
+                    .get(&host.id)
+                    .is_some_and(|previous| previous != &configuration)
+                || existing.is_some_and(|group| groups[group].host.label != host.label)
+            {
+                grouped = false;
+                break 'outer;
+            }
+            destinations.insert(destination.clone());
+            identities.insert(host.id.clone(), configuration);
+            match existing {
+                Some(group) => groups[group].members.push((index, host.clone())),
+                None => {
+                    by_destination.insert(destination, groups.len());
+                    groups.push(SshGroup {
+                        host: host.clone(),
+                        members: vec![(index, host.clone())],
+                        key: String::new(),
+                    });
+                }
+            }
+        }
+    }
+    if !grouped {
+        groups.clear();
+        for (index, environment) in environments.iter().enumerate() {
+            for host in &environment.config.device_hosts {
+                groups.push(SshGroup {
+                    host: host.clone(),
+                    members: vec![(index, host.clone())],
+                    key: format!("ssh:{}:{}", host.id, environment.id),
+                });
+            }
+        }
+        return groups;
+    }
+    for group in &mut groups {
+        let members = group
+            .members
+            .iter()
+            .map(|(index, _)| environments[*index].id)
+            .collect::<Vec<_>>()
+            .join(",");
+        group.key = format!("ssh:{}:{members}", group.host.id);
+    }
+    groups
+}
+
+fn row_environments(
+    environments: &[EnvironmentDevice<'_>],
+    status: impl Fn(&EnvironmentDevice<'_>) -> Option<SourceStatus>,
+    platforms: impl Fn(&EnvironmentDevice<'_>) -> Option<Vec<Availability>>,
+) -> Vec<RowEnvironment> {
+    environments
+        .iter()
+        .filter(|environment| environment.active)
+        .map(|environment| RowEnvironment {
+            id: environment.id.to_owned(),
+            label: environment.label.to_owned(),
+            added: true,
+            status: status(environment),
+            platforms: platforms(environment),
+        })
+        .collect()
+}
+
+fn legacy_fields(environments: &[RowEnvironment]) -> (Option<SourceStatus>, Vec<Availability>) {
+    let first = environments.first();
+    (
+        first.and_then(|environment| environment.status.clone()),
+        first
+            .and_then(|environment| environment.platforms.clone())
+            .unwrap_or_default(),
+    )
+}
+
+/// The rows for one environment, in the web's order.
 pub fn rows(
     config: &DeviceConfig,
     state: Option<&DeviceState>,
     environments: usize,
     active: bool,
 ) -> Vec<Row> {
-    let platforms = |id: &str| -> Vec<Availability> {
-        if !active {
-            return Vec::new();
-        }
-        state
-            .and_then(|state| state.hosts.iter().find(|host| host.id == id))
-            .map(|host| host.platforms.clone())
-            .unwrap_or_default()
+    let environment = EnvironmentDevice {
+        id: "primary",
+        label: "",
+        config,
+        state,
+        active,
     };
+    let mut rows = build_rows(&[environment], environments);
+    for row in &mut rows {
+        if let Source::Ssh(host) = &row.source {
+            row.key = format!("ssh:{}", host.id);
+        }
+    }
+    rows
+}
+
+/// The rows of the Device sources card across the selected environments: one local row, SSH
+/// hosts grouped by destination, EAS hosts by id, and Simlock hosts by id. Each row carries the
+/// per-environment status and platform availability (`DeviceSourcesSettings.tsx:385-575`).
+pub fn rows_for_environments(environments: &[EnvironmentDevice<'_>]) -> Vec<Row> {
+    build_rows(environments, environments.len())
+}
+
+fn build_rows(environments: &[EnvironmentDevice<'_>], environment_count: usize) -> Vec<Row> {
     let mut rows = Vec::new();
-    let local = state.and_then(DeviceState::local);
+    let local_status = |environment: &EnvironmentDevice<'_>| {
+        let local = environment.state.and_then(DeviceState::local);
+        host_status(environment.state, local.map_or("", |host| host.id.as_str())).map(
+            |mut status| {
+                if status.tone == Tone::Error {
+                    status.action = Some(StatusAction::Refresh);
+                }
+                status
+            },
+        )
+    };
+    let local_platforms = |environment: &EnvironmentDevice<'_>| {
+        environment
+            .state
+            .and_then(DeviceState::local)
+            .map(|host| host.platforms.clone())
+    };
+    let local_environments = row_environments(environments, local_status, local_platforms);
+    let (status, platforms) = legacy_fields(&local_environments);
     rows.push(Row {
         key: "local".to_owned(),
         source: Source::Local,
         title: "Local simulators".to_owned(),
         kind: None,
-        description: if environments > 1 {
+        description: if environment_count > 1 {
             "Simulators and emulators installed on each environment's own machine."
         } else {
             "Simulators and emulators installed on this environment's machine."
         }
         .to_owned(),
-        status: active
-            .then(|| host_status(state, local.map_or("", |host| host.id.as_str())))
-            .flatten()
-            .map(|mut status| {
-                if status.tone == Tone::Error {
-                    status.action = Some(StatusAction::Refresh);
-                }
-                status
-            }),
-        platforms: if active {
-            local.map(|host| host.platforms.clone()).unwrap_or_default()
-        } else {
-            Vec::new()
-        },
+        status,
+        platforms,
+        environments: local_environments,
+        shared: false,
     });
-    for host in &config.device_hosts {
-        let status = active
-            .then(|| host_status(state, &host.id))
-            .flatten()
-            .map(|mut status| {
-                if status.tone == Tone::Error && state.is_some_and(|s| s.supports_host_retry) {
+
+    for group in group_ssh(environments) {
+        let members = group.members.clone();
+        let status = |environment: &EnvironmentDevice<'_>| {
+            let held = members
+                .iter()
+                .find(|(index, _)| environments[*index].id == environment.id)
+                .map(|(_, host)| host)?;
+            host_status(environment.state, &held.id).map(|mut status| {
+                if status.tone == Tone::Error
+                    && environment
+                        .state
+                        .is_some_and(|state| state.supports_host_retry)
+                {
                     status.label = "Can't connect".to_owned();
-                    status.action = Some(StatusAction::Retry(host.id.clone()));
+                    status.action = Some(StatusAction::Retry(held.id.clone()));
                 }
                 status
-            });
+            })
+        };
+        let platforms = |environment: &EnvironmentDevice<'_>| {
+            let held = members
+                .iter()
+                .find(|(index, _)| environments[*index].id == environment.id)
+                .map(|(_, host)| host)?;
+            host_platforms(environment.state, &held.id)
+        };
+        let mut row_envs = row_environments(environments, status, platforms);
+        for environment in &mut row_envs {
+            environment.added = members
+                .iter()
+                .any(|(index, _)| environments[*index].id == environment.id);
+            if !environment.added {
+                environment.status = None;
+                environment.platforms = None;
+            }
+        }
+        let (status, platforms) = legacy_fields(&row_envs);
         rows.push(Row {
-            key: format!("ssh:{}", host.id),
-            source: Source::Ssh(host.clone()),
-            title: host.label.clone(),
+            key: group.key,
+            source: Source::Ssh(group.host.clone()),
+            title: group.host.label.clone(),
             kind: Some("SSH"),
-            description: host.target.clone(),
+            description: group.host.target.clone(),
             status,
-            platforms: platforms(&host.id),
+            platforms,
+            environments: row_envs,
+            shared: true,
         });
     }
-    if state.is_some_and(|s| s.supports_eas_hosts) {
-        for host in &config.eas_device_hosts {
+
+    let supports_eas = environments.iter().any(|environment| {
+        environment
+            .state
+            .is_some_and(|state| state.supports_eas_hosts)
+    });
+    if supports_eas {
+        let mut hosts: Vec<EasHost> = Vec::new();
+        let mut seen = HashSet::new();
+        for environment in environments {
+            for host in &environment.config.eas_device_hosts {
+                if seen.insert(host.id.clone()) {
+                    hosts.push(host.clone());
+                }
+            }
+        }
+        for host in hosts {
+            let status = |environment: &EnvironmentDevice<'_>| {
+                environment
+                    .config
+                    .eas_device_hosts
+                    .iter()
+                    .any(|candidate| candidate.id == host.id)
+                    .then(|| host_status(environment.state, &host.id))
+                    .flatten()
+            };
+            let platforms = |environment: &EnvironmentDevice<'_>| {
+                environment
+                    .config
+                    .eas_device_hosts
+                    .iter()
+                    .any(|candidate| candidate.id == host.id)
+                    .then(|| host_platforms(environment.state, &host.id))
+                    .flatten()
+            };
+            let mut row_envs = row_environments(environments, status, platforms);
+            for environment in &mut row_envs {
+                environment.added = environments
+                    .iter()
+                    .find(|candidate| candidate.id == environment.id)
+                    .is_some_and(|candidate| {
+                        candidate
+                            .config
+                            .eas_device_hosts
+                            .iter()
+                            .any(|candidate| candidate.id == host.id)
+                    });
+            }
+            let (status, platforms) = legacy_fields(&row_envs);
             rows.push(Row {
                 key: format!("eas:{}", host.id),
                 source: Source::Eas(host.clone()),
                 title: host.label.clone(),
                 kind: Some("EAS"),
-                description: eas_session_limits(host),
-                status: active.then(|| host_status(state, &host.id)).flatten(),
-                platforms: platforms(&host.id),
+                description: eas_session_limits(&host),
+                status,
+                platforms,
+                environments: row_envs,
+                shared: true,
             });
         }
     }
-    if state.is_some_and(|s| s.supports_simlock_hosts) && config.simlock_device_hosts_enabled {
-        for host in &config.simlock_device_hosts {
+
+    let supports_simlock = environments.iter().any(|environment| {
+        environment
+            .state
+            .is_some_and(|state| state.supports_simlock_hosts)
+    });
+    let simlock_enabled = environments
+        .iter()
+        .any(|environment| environment.config.simlock_device_hosts_enabled);
+    if supports_simlock && simlock_enabled {
+        let mut hosts: Vec<SimlockHost> = Vec::new();
+        let mut seen = HashSet::new();
+        for environment in environments {
+            for host in &environment.config.simlock_device_hosts {
+                if seen.insert(host.id.clone()) {
+                    hosts.push(host.clone());
+                }
+            }
+        }
+        for host in hosts {
+            let status = |environment: &EnvironmentDevice<'_>| {
+                environment
+                    .config
+                    .simlock_device_hosts
+                    .iter()
+                    .any(|candidate| candidate.id == host.id)
+                    .then(|| host_status(environment.state, &host.id))
+                    .flatten()
+            };
+            let platforms = |environment: &EnvironmentDevice<'_>| {
+                environment
+                    .config
+                    .simlock_device_hosts
+                    .iter()
+                    .any(|candidate| candidate.id == host.id)
+                    .then(|| host_platforms(environment.state, &host.id))
+                    .flatten()
+            };
+            let mut row_envs = row_environments(environments, status, platforms);
+            for environment in &mut row_envs {
+                environment.added = environments
+                    .iter()
+                    .find(|candidate| candidate.id == environment.id)
+                    .is_some_and(|candidate| {
+                        candidate
+                            .config
+                            .simlock_device_hosts
+                            .iter()
+                            .any(|candidate| candidate.id == host.id)
+                    });
+            }
             let url = host
                 .gateway_url
                 .trim_start_matches("https://")
                 .trim_start_matches("http://");
+            let (status, platforms) = legacy_fields(&row_envs);
             rows.push(Row {
                 key: format!("simlock:{}", host.id),
                 source: Source::Simlock(host.clone()),
                 title: host.label.clone(),
                 kind: Some("Simlock"),
-                description: format!("{url} \u{b7} {}", simlock_lease_limits(host)),
-                status: active.then(|| host_status(state, &host.id)).flatten(),
-                platforms: platforms(&host.id),
+                description: format!("{url} \u{b7} {}", simlock_lease_limits(&host)),
+                status,
+                platforms,
+                environments: row_envs,
+                shared: true,
             });
         }
     }
@@ -1992,5 +2289,109 @@ mod tests {
             "tokenSource": "entered"
         }));
         assert_eq!(entered.label().as_deref(), Some("Accepted as ci."));
+    }
+
+    #[test]
+    fn rows_keep_each_environments_platforms_and_status() {
+        let primary_config = DeviceConfig::from_settings(&json!({
+            "enableDeviceSupport": true,
+            "deviceHosts": [{"id": "shared", "label": "Mini", "target": "mini.local"}]
+        }));
+        let linked_config = DeviceConfig::from_settings(&json!({
+            "enableDeviceSupport": true,
+            "deviceHosts": [{"id": "shared", "label": "Mini", "target": "mini.local"}]
+        }));
+        let primary_state = DeviceState::parse(&json!({
+            "supportsHostRetry": true,
+            "hostStatus": "ready",
+            "hostStatuses": {
+                "local": {"status": "failed", "detail": "primary local down"},
+                "shared": {"status": "failed", "detail": "primary ssh down"}
+            },
+            "hosts": [
+                {"id": "local", "kind": "local", "label": "Primary", "platforms": [
+                    {"platform": "ios", "available": true},
+                    {"platform": "android", "available": false, "reason": "No SDK"}
+                ]},
+                {"id": "shared", "kind": "ssh", "label": "Mini", "platforms": [
+                    {"platform": "ios", "available": true}
+                ]}
+            ]
+        }));
+        let linked_state = DeviceState::parse(&json!({
+            "supportsHostRetry": true,
+            "hostStatus": "ready",
+            "hostStatuses": {
+                "local": {"status": "failed", "detail": "linked local down"},
+                "shared": {"status": "ready"}
+            },
+            "hosts": [
+                {"id": "local", "kind": "local", "label": "Linked", "platforms": [
+                    {"platform": "ios", "available": false, "reason": "No Xcode"},
+                    {"platform": "android", "available": true}
+                ]},
+                {"id": "shared", "kind": "ssh", "label": "Mini", "platforms": [
+                    {"platform": "android", "available": true}
+                ]}
+            ]
+        }));
+        let rows = rows_for_environments(&[
+            EnvironmentDevice {
+                id: "primary",
+                label: "Primary",
+                config: &primary_config,
+                state: Some(&primary_state),
+                active: true,
+            },
+            EnvironmentDevice {
+                id: "linked",
+                label: "Linked",
+                config: &linked_config,
+                state: Some(&linked_state),
+                active: true,
+            },
+        ]);
+        let local = &rows[0];
+        assert_eq!(local.key, "local");
+        assert_eq!(local.environments.len(), 2);
+        assert_eq!(
+            local.environments[0].platforms.as_ref().unwrap()[0].available,
+            true
+        );
+        assert_eq!(
+            local.environments[1].platforms.as_ref().unwrap()[0]
+                .reason
+                .as_deref(),
+            Some("No Xcode")
+        );
+        assert_eq!(
+            local.environments[0]
+                .status
+                .as_ref()
+                .unwrap()
+                .detail
+                .as_deref(),
+            Some("primary local down")
+        );
+        assert_eq!(
+            local.environments[1]
+                .status
+                .as_ref()
+                .unwrap()
+                .detail
+                .as_deref(),
+            Some("linked local down")
+        );
+        let ssh = rows
+            .iter()
+            .find(|row| row.key.starts_with("ssh:shared"))
+            .unwrap();
+        assert_eq!(ssh.environments.len(), 2);
+        assert_eq!(
+            ssh.environments[0].status.as_ref().unwrap().label,
+            "Can't connect"
+        );
+        assert!(ssh.environments[1].status.is_none());
+        assert!(ssh.environments[1].platforms.as_ref().unwrap()[0].available);
     }
 }
