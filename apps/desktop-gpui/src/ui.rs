@@ -1844,6 +1844,7 @@ impl MainView {
         }
         if let Status::Environment(other) = status {
             if !other.connected {
+                crate::favicon::reset(Some(&other.id), cx);
                 self.session_permissions.remove(&other.id);
                 self.session_permission_generations.remove(&other.id);
                 if self
@@ -2173,7 +2174,7 @@ impl MainView {
             });
         }
         if matches!(status, Status::Connecting) {
-            crate::favicon::reset(cx);
+            crate::favicon::reset(None, cx);
             self.branches_requested.clear();
             self.vcs.clear();
             self.diffs_requested.clear();

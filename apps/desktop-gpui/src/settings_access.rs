@@ -4,6 +4,7 @@
 //! `AuthorizedClientsSettings`).
 
 mod endpoints;
+pub(crate) use endpoints::is_loopback_url;
 
 pub use endpoints::*;
 

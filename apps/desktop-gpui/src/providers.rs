@@ -175,6 +175,8 @@ struct Provider {
     message: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     models: Vec<Model>,
+    #[serde(default, deserialize_with = "lenient")]
+    sub_providers: Vec<SubProvider>,
     /// Kept raw: `usage::Limits` decodes it for the details card.
     #[serde(default)]
     usage_limits: Option<Value>,
@@ -199,6 +201,13 @@ struct Provider {
     compatibility_advisory: Option<CompatibilityAdvisory>,
     #[serde(default)]
     runtime_paths: Option<RuntimePaths>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct SubProvider {
+    name: String,
+    unavailable_reason: Option<String>,
 }
 
 /// `ServerProviderSetup`.
@@ -1234,6 +1243,17 @@ pub struct Pick {
     pub options: Vec<Value>,
 }
 
+impl Pick {
+    pub fn from_setting(value: &Value) -> Option<Self> {
+        let selection = Selection::deserialize(value).ok()?;
+        Some(Self {
+            instance_id: selection.instance()?.to_owned(),
+            model: selection.model.clone(),
+            options: selection.explicit(),
+        })
+    }
+}
+
 /// One model row of the picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickerModel {
@@ -1245,6 +1265,7 @@ pub struct PickerModel {
     pub name: String,
     pub short_name: Option<String>,
     pub sub_provider: Option<String>,
+    pub disabled_reason: Option<String>,
     pub favorite: bool,
     /// Older models sit behind the list's "Show more" unless starred.
     pub legacy: bool,
@@ -1834,6 +1855,38 @@ impl Catalog {
             .collect()
     }
 
+    pub fn project_model_picker(&self, project: &str) -> Vec<PickerInstance> {
+        let mut instances = self.picker(Some(project));
+        for instance in &mut instances {
+            let Some(provider) = self
+                .providers
+                .iter()
+                .find(|provider| provider.instance_id == instance.instance_id)
+            else {
+                continue;
+            };
+            for model in &mut instance.models {
+                model.disabled_reason = provider
+                    .sub_providers
+                    .iter()
+                    .find(|backend| Some(backend.name.as_str()) == model.sub_provider.as_deref())
+                    .and_then(|backend| backend.unavailable_reason.clone());
+            }
+            if provider.status == "warning"
+                && provider.availability.as_deref() != Some("unavailable")
+                && instance.models.iter().any(|model| {
+                    provider.sub_providers.iter().any(|backend| {
+                        Some(backend.name.as_str()) == model.sub_provider.as_deref()
+                            && backend.unavailable_reason.is_none()
+                    })
+                })
+            {
+                instance.unavailable = None;
+            }
+        }
+        instances
+    }
+
     /// The models the picker lists for one instance: the web's `getAppModelOptionsForInstance`
     /// (saved custom models, hidden models removed) in the saved order.
     fn picker_models(&self, provider: &Provider) -> Vec<PickerModel> {
@@ -1889,6 +1942,7 @@ impl Catalog {
                     name: model.name,
                     short_name: model.short_name,
                     sub_provider: model.sub_provider,
+                    disabled_reason: None,
                     favorite: self.is_favorite(&provider.instance_id, &model.slug),
                     legacy: model.legacy,
                     new: model.new,
@@ -2071,6 +2125,115 @@ impl Catalog {
         })
     }
 
+    /// Settings keep a saved unavailable choice visible, and use only explicitly saved options.
+    pub fn project_model(&self, project: &str, saved: Option<&Pick>) -> Option<Trigger> {
+        let entries = self.entries(Some(project));
+        let entry = match saved {
+            Some(saved) => entries
+                .iter()
+                .find(|entry| entry.provider.instance_id == saved.instance_id),
+            None => self.automatic_entry(&entries),
+        };
+        let Some(entry) = entry else {
+            let saved = saved?;
+            return Some(Trigger {
+                instance_id: saved.instance_id.clone(),
+                slug: saved.model.clone(),
+                mark: Mark {
+                    driver: String::new(),
+                    display_name: saved.instance_id.clone(),
+                    badge: None,
+                },
+                model: saved.model.clone(),
+                effort: None,
+                fast: false,
+                controls: Controls::default(),
+                options: saved.options.clone(),
+                title: saved.model.clone(),
+            });
+        };
+        let provider = entry.provider;
+        let models = self.picker_models(provider);
+        let requested = saved
+            .map(|pick| pick.model.clone())
+            .unwrap_or_else(|| default_model(provider));
+        let available = entry.enabled && entry.available();
+        let named = named_model(&provider.models, &requested);
+        let preserve_missing = saved.is_some()
+            && named.is_none()
+            && matches!(
+                provider.driver.as_str(),
+                "codex" | "opencode" | "antigravity" | "cursor" | "pi" | "acpRegistry"
+            )
+            && !(matches!(provider.driver.as_str(), "antigravity" | "acpRegistry")
+                && requested == default_model(provider))
+            && !self
+                .settings
+                .provider_model_preferences
+                .as_ref()
+                .and_then(|preferences| preferences.get(&provider.instance_id))
+                .is_some_and(|preferences| preferences.hidden_models.contains(&requested));
+        let picked = models
+            .iter()
+            .find(|model| model.slug == requested)
+            .or_else(|| {
+                let resolved = named.filter(|_| available)?;
+                models.iter().find(|model| model.slug == resolved.slug)
+            })
+            .or_else(|| {
+                if !available || preserve_missing {
+                    return None;
+                }
+                let default = default_model(provider);
+                models
+                    .iter()
+                    .find(|model| model.slug == default)
+                    .or_else(|| models.first())
+            });
+        let slug = picked.map_or(requested.as_str(), |model| model.slug.as_str());
+        let option_selection = saved.map(|pick| Selection {
+            instance_id: Some(pick.instance_id.clone()),
+            provider: None,
+            model: slug.to_owned(),
+            options: Value::Array(pick.options.clone()),
+        });
+        let shown = provider.models.iter().find(|model| model.slug == slug);
+        let controls = shown
+            .filter(|_| available)
+            .map(|model| Controls::of(model, &provider.driver, option_selection.as_ref()))
+            .unwrap_or_default();
+        let label = picked.map_or_else(|| slug.to_owned(), |model| model.label.clone());
+        Some(Trigger {
+            instance_id: provider.instance_id.clone(),
+            slug: slug.to_owned(),
+            mark: mark(&entries, entry),
+            model: label.clone(),
+            effort: None,
+            fast: false,
+            controls,
+            options: saved.map_or_else(Vec::new, |pick| pick.options.clone()),
+            title: label,
+        })
+    }
+
+    pub fn project_model_provider_note(&self, project: &str, instance: &str) -> Option<String> {
+        let entries = self.entries(Some(project));
+        let Some(entry) = entries
+            .iter()
+            .find(|entry| entry.provider.instance_id == instance)
+        else {
+            return Some("This provider is not available on this environment.".to_owned());
+        };
+        let name = mark(&entries, entry).display_name;
+        if !entry.enabled {
+            Some(format!("{name} is turned off."))
+        } else if !entry.available() {
+            Some(format!("{name} is unavailable."))
+        } else {
+            None
+        }
+    }
+
     /// Provider instances in the order the web lists them: grouped by driver in first-seen
     /// order, each group's default instance first.
     fn entries(&self, project: Option<&str>) -> Vec<Entry<'_>> {
@@ -2096,14 +2259,16 @@ impl Catalog {
         if let Some(selection) = stored {
             return selectable(entries, selection.instance()).map(|entry| (entry, Some(selection)));
         }
+        self.automatic_entry(entries).map(|entry| (entry, None))
+    }
+
+    fn automatic_entry<'a>(&self, entries: &'a [Entry<'a>]) -> Option<&'a Entry<'a>> {
         let first_driver = entries.first().map(|entry| entry.provider.driver.as_str());
         let group: Vec<&Entry> = entries
             .iter()
             .filter(|entry| Some(entry.provider.driver.as_str()) == first_driver)
             .collect();
-        first_selectable(group.iter().copied())
-            .or_else(|| first_selectable(entries.iter()))
-            .map(|entry| (entry, None))
+        first_selectable(group.iter().copied()).or_else(|| first_selectable(entries.iter()))
     }
 }
 
@@ -2162,6 +2327,12 @@ fn selectable<'a>(entries: &'a [Entry<'a>], requested: Option<&str>) -> Option<&
 
 /// Slug, then name, then alias, each ignoring case; else the default model, else the first.
 fn resolve_model<'a>(models: &'a [Model], requested: &str) -> Option<&'a Model> {
+    named_model(models, requested)
+        .or_else(|| models.iter().find(|model| model.is_default))
+        .or_else(|| models.first())
+}
+
+fn named_model<'a>(models: &'a [Model], requested: &str) -> Option<&'a Model> {
     let requested = requested.trim();
     models
         .iter()
@@ -2179,8 +2350,6 @@ fn resolve_model<'a>(models: &'a [Model], requested: &str) -> Option<&'a Model> 
                     .any(|alias| alias.eq_ignore_ascii_case(requested))
             })
         })
-        .or_else(|| models.iter().find(|model| model.is_default))
-        .or_else(|| models.first())
 }
 
 fn default_model(provider: &Provider) -> String {

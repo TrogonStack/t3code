@@ -600,7 +600,13 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         archive_live = shell.archive_threads.clone();
                         publish_archive_visibility(&status, &id, &archive_hidden, &archive_live);
                     }
-                    (shell.project_entries, shell.thread_titles, true)
+                    let mut projects = shell.project_entries;
+                    for project in &mut projects {
+                        if let Some(favicon) = &mut project.icon.favicon {
+                            favicon.environment = Some(id.clone());
+                        }
+                    }
+                    (projects, shell.thread_titles, true)
                 }
                 Status::Connected { .. } => continue,
                 Status::Failed(message) => {

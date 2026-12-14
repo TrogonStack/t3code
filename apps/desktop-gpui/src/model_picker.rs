@@ -70,7 +70,7 @@ pub struct Row<'a> {
 
 impl Row<'_> {
     pub fn usable(&self) -> bool {
-        self.instance.unavailable.is_none()
+        self.instance.unavailable.is_none() && self.model.disabled_reason.is_none()
     }
 }
 
@@ -339,6 +339,7 @@ mod tests {
             name: name.to_owned(),
             short_name: None,
             sub_provider: None,
+            disabled_reason: None,
             favorite: false,
             legacy: false,
             new: false,

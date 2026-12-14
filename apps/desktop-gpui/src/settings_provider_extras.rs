@@ -389,6 +389,7 @@ pub fn generator_model(slug: &str, name: &str) -> PickerModel {
         name: name.to_owned(),
         short_name: None,
         sub_provider: None,
+        disabled_reason: None,
         favorite: false,
         legacy: false,
         new: false,

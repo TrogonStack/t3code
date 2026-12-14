@@ -1,6 +1,5 @@
 //! The New threads, Actions and Checkouts sections of a project, and the action editor.
 
-use super::model_chips::Slot;
 use super::*;
 use crate::projects::MachineKind;
 use crate::settings_devices::{Layer, LayerKind, State};
@@ -28,13 +27,6 @@ fn default_label(mode: GroupingMode) -> &'static str {
         GroupingMode::Repository => "Default (Group by repository)",
         GroupingMode::RepositoryPath => "Default (Group by repository path)",
         GroupingMode::Separate => "Default (Keep separate)",
-    }
-}
-
-fn marker_id(row: &'static str) -> &'static str {
-    match row {
-        "project-default-model" => "settings-project-default-model-marker",
-        _ => "settings-project-workspace-marker",
     }
 }
 
@@ -637,7 +629,7 @@ impl ProjectsPanel {
             &self.environment,
         );
         Marker {
-            id: marker_id(id),
+            id,
             state,
             summary,
             layers: sc::layers(
@@ -955,7 +947,7 @@ impl ProjectsPanel {
             reset: choices
                 .iter()
                 .any(|choice| choice.resolution.source == model::WorkspaceSource::Project),
-            writable: self.workspace_can_write(cx),
+            writable: self.scoped_settings_writable(cx),
             mode,
             inheritance,
             layers,
@@ -969,7 +961,7 @@ impl ProjectsPanel {
         }
     }
 
-    fn workspace_can_write(&self, cx: &App) -> bool {
+    pub(super) fn scoped_settings_writable(&self, cx: &App) -> bool {
         if !self.saves.is_empty() {
             return false;
         }
@@ -988,31 +980,49 @@ impl ProjectsPanel {
         failure: &'static str,
         cx: &mut Context<Self>,
     ) {
-        if !self.workspace_can_write(cx) {
+        self.write_scoped_settings(
+            &[(Field::ThreadEnvMode, mode.map(|mode| json!(mode)))],
+            failure,
+            cx,
+        );
+    }
+
+    pub(super) fn write_scoped_settings(
+        &mut self,
+        changes: &[(Field, Option<Value>)],
+        failure: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_scoped_settings(failure, cx, |config, members| {
+            let patch = config.patch(changes, Some(members));
+            config.apply(changes, Some(members));
+            patch
+        });
+    }
+
+    pub(super) fn edit_scoped_settings(
+        &mut self,
+        failure: &'static str,
+        cx: &mut Context<Self>,
+        edit: impl Fn(&mut SourceControlConfig, &[String]) -> Value,
+    ) {
+        if !self.scoped_settings_writable(cx) {
             return;
         }
-        let changes = [(Field::ThreadEnvMode, mode.map(|mode| json!(mode)))];
         for target in self.configured_targets(cx) {
-            let members: Vec<String> = target
-                .entry
-                .members
-                .iter()
-                .map(|member| member.id.clone())
-                .collect();
-            let Some(previous) = self.config_for(&target.environment_id).cloned() else {
+            let members = Self::member_ids(&target.entry);
+            let Some(config) = self.config_for_mut(&target.environment_id) else {
                 continue;
             };
-            let patch = previous.patch(&changes, Some(&members));
-            if let Some(config) = self.config_for_mut(&target.environment_id) {
-                config.apply(&changes, Some(&members));
-            }
+            let previous = config.clone();
+            let patch = edit(config, &members);
             self.send_settings_patch_to(&target.environment_id, patch, previous, failure, cx);
         }
     }
 
     fn workspace_marker(&self, state: &WorkspaceState, _cx: &App) -> Marker {
         Marker {
-            id: marker_id("project-workspace"),
+            id: "settings-project-workspace-marker",
             state: state.inheritance,
             summary: state.summary.clone(),
             layers: state.layers.clone(),
@@ -1024,41 +1034,11 @@ impl ProjectsPanel {
 
     pub(super) fn new_threads(
         &mut self,
-        entry: &ProjectEntry,
-        editable: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let members = Self::member_ids(entry);
         let wide = self.wide;
-
-        let model_control = self.model_chips(Slot::Default, cx);
-        let model_reset = editable
-            .then(|| {
-                self.reset_for(
-                    "project-default-model-reset",
-                    "Reset to default model",
-                    Field::DefaultModel,
-                    entry,
-                    window,
-                    cx,
-                )
-            })
-            .flatten();
-        let model_marker = self.marker("project-default-model", Field::DefaultModel, &members);
-        let model_row = marker_row_with(
-            "project-default-model",
-            "Model",
-            "Model for new threads in this project.",
-            Some(model_marker),
-            model_reset,
-            model_control,
-            None,
-            wide,
-            window,
-            cx,
-        )
-        .into_any_element();
+        let model_row = self.project_model_row(window, cx);
 
         let workspace = self.workspace_state(cx);
         let selected = workspace
@@ -1277,9 +1257,13 @@ impl ProjectsPanel {
         let scripts = self.effective_scripts(entry, cx);
         let mixed = self.actions_mixed(entry, cx);
         let can_write = self.can_edit_scripts(cx);
-        let marker = self
-            .selected_primary(cx)
-            .map(|entry| self.marker("project-actions", Field::Scripts, &Self::member_ids(entry)));
+        let marker = self.selected_primary(cx).map(|entry| {
+            self.marker(
+                "settings-project-workspace-marker",
+                Field::Scripts,
+                &Self::member_ids(entry),
+            )
+        });
         let reset = can_write
             .then(|| {
                 self.reset_for(

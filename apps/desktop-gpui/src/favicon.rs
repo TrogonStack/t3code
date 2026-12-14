@@ -1,7 +1,6 @@
 //! Project favicon images, loaded the way the web's `projectFaviconUrlAtom` does: `assets.createUrl`
 //! mints a signed URL for the project's favicon, the URL is fetched, and a URL whose last segment
 //! is `project-favicon-missing` or an image that cannot be shown means the monogram stands in.
-//! Only the attached environment's projects are looked up; other environments keep the monogram.
 
 use crate::connection::{Action, ActionSender, Call};
 use crate::status::CallEvent;
@@ -14,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub const TOKEN_BASE: u64 = 1 << 59;
+pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 /// `PROJECT_FAVICON_FALLBACK_MARKER`.
 const FALLBACK_MARKER: &str = "project-favicon-missing";
 
@@ -21,6 +21,7 @@ const FALLBACK_MARKER: &str = "project-favicon-missing";
 /// projection found, which is only a cache-key hint for the server.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FaviconRef {
+    pub environment: Option<String>,
     pub cwd: String,
     pub path: Option<String>,
 }
@@ -42,7 +43,7 @@ enum Stage {
 #[derive(Default)]
 struct Inner {
     states: HashMap<FaviconRef, State>,
-    pending: HashMap<u64, (FaviconRef, Stage)>,
+    pending: HashMap<u64, (FaviconRef, Stage, ActionSender)>,
     next: u64,
 }
 
@@ -71,28 +72,36 @@ pub fn lookup(target: &FaviconRef, cx: &App) -> Option<Arc<Image>> {
         Some(_) => return None,
         None => {}
     }
+    let actions = match &target.environment {
+        Some(environment) => crate::environments::sender(environment)?,
+        None => favicons.actions.clone(),
+    };
     let token = TOKEN_BASE + inner.next;
     inner.next += 1;
-    let sent = favicons.actions.try_send(Action::Call {
+    let sent = actions.try_send(Action::Call {
         token,
         call: Call::CreateAssetUrl,
         payload: create_url_payload(target),
     });
     if sent.is_ok() {
-        inner.pending.insert(token, (target.clone(), Stage::Url));
+        inner
+            .pending
+            .insert(token, (target.clone(), Stage::Url, actions));
         inner.states.insert(target.clone(), State::Loading);
     }
     None
 }
 
 /// A new connection drops the requests in flight, so those lookups start over.
-pub fn reset(cx: &mut App) {
+pub fn reset(environment: Option<&str>, cx: &mut App) {
     if let Some(favicons) = cx.try_global::<Favicons>() {
         let mut inner = favicons.inner.borrow_mut();
-        inner.pending.clear();
+        inner
+            .pending
+            .retain(|_, (target, _, _)| target.environment.as_deref() != environment);
         inner
             .states
-            .retain(|_, state| !matches!(state, State::Loading));
+            .retain(|target, _| target.environment.as_deref() != environment);
     }
 }
 
@@ -102,19 +111,19 @@ pub fn on_call(token: u64, event: CallEvent, cx: &mut App) {
         return;
     };
     let mut inner = favicons.inner.borrow_mut();
-    let Some((target, stage)) = inner.pending.get(&token).cloned() else {
+    let Some((target, stage, actions)) = inner.pending.get(&token).cloned() else {
         return;
     };
     let outcome = match (stage, event) {
         (_, CallEvent::Progress(_)) => return,
         (Stage::Url, CallEvent::Done(value)) => match relative_url(&value) {
             Some(url) if !is_fallback_url(url) => {
-                let sent = favicons.actions.try_send(Action::Fetch {
+                let sent = actions.try_send(Action::Fetch {
                     token,
                     relative_url: url.to_owned(),
                 });
                 if sent.is_ok() {
-                    inner.pending.insert(token, (target, Stage::Bytes));
+                    inner.pending.insert(token, (target, Stage::Bytes, actions));
                     return;
                 }
                 State::Missing
@@ -221,6 +230,7 @@ mod tests {
     #[test]
     fn the_request_carries_the_path_only_when_known() {
         let target = FaviconRef {
+            environment: None,
             cwd: "/w".into(),
             path: None,
         };
@@ -229,6 +239,7 @@ mod tests {
             json!({ "resource": { "_tag": "project-favicon", "cwd": "/w" } })
         );
         let target = FaviconRef {
+            environment: None,
             cwd: "/w".into(),
             path: Some("public/f.svg".into()),
         };
@@ -236,5 +247,69 @@ mod tests {
             create_url_payload(&target)["resource"]["path"],
             "public/f.svg"
         );
+    }
+
+    #[gpui::test]
+    fn the_saved_icon_loads_on_its_own_connection(cx: &mut gpui::TestAppContext) {
+        let owner = "linked-favicon-test";
+        let (attached, attached_calls) = async_channel::unbounded();
+        let (linked, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(owner, Some(linked));
+        let saved = FaviconRef {
+            environment: Some(owner.to_owned()),
+            cwd: "/fixture/checkout".to_owned(),
+            path: Some("brand/icon.svg".to_owned()),
+        };
+        cx.update(|cx| {
+            init(attached, cx);
+            assert!(lookup(&saved, cx).is_none());
+        });
+        let Action::Call {
+            token,
+            call: Call::CreateAssetUrl,
+            payload,
+        } = linked_calls.try_recv().unwrap()
+        else {
+            panic!("expected a favicon asset request on the linked connection");
+        };
+        assert_eq!(
+            payload["resource"],
+            json!({
+                "_tag": "project-favicon", "cwd": "/fixture/checkout", "path": "brand/icon.svg"
+            })
+        );
+        let relative_url = "/api/assets/mock-favicon";
+        cx.update(|cx| {
+            on_call(
+                token,
+                CallEvent::Done(json!({"relativeUrl": relative_url})),
+                cx,
+            )
+        });
+        assert!(matches!(linked_calls.try_recv(), Ok(Action::Fetch {
+            token: response_token, relative_url: requested
+        }) if response_token == token && requested == relative_url));
+        assert!(attached_calls.try_recv().is_err());
+
+        cx.update(|cx| {
+            on_call(token, CallEvent::Done(json!({
+                "type": "image/svg+xml", "data": STANDARD.encode(b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"/>")
+            })), cx);
+            assert!(lookup(&saved, cx).is_some());
+            let attached_view = FaviconRef { environment: None, ..saved.clone() };
+            assert!(lookup(&attached_view, cx).is_none());
+        });
+        assert!(matches!(
+            attached_calls.try_recv(),
+            Ok(Action::Call {
+                call: Call::CreateAssetUrl,
+                ..
+            })
+        ));
+        crate::environments::set_sender_for_test(owner, None);
+        cx.update(|cx| {
+            reset(Some(owner), cx);
+            assert!(lookup(&saved, cx).is_none());
+        });
     }
 }

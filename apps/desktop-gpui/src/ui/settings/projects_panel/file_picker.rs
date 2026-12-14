@@ -1,17 +1,14 @@
 //! Choose file (`ProjectFaviconPickerDialog`). The listing is `projects.searchEntries` with
 //! `imageOnly`, the size and type check is `filesystem.getMetadata`, and the save is
 //! `project.update` with `faviconPath` set and `projectIcon` cleared. Search and metadata go to
-//! the environment that owns the checkout. A path from this machine is not sent to a remote
-//! checkout: `filesystem.browse` only lists directories, so it cannot supply the image list.
+//! the environment that owns the checkout.
 
 use super::*;
 use crate::connection::command_id;
+use crate::favicon::MAX_IMAGE_BYTES;
 
 const SEARCH_LIMIT: u64 = 200;
 const METADATA_PATH_MAX: usize = 4096;
-/// `PROJECT_FAVICON_MAX_SOURCE_BYTES`: larger images are not cached or shown.
-const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
-
 /// Extensions `isProjectFaviconPath` accepts, including `.icns`.
 const IMAGE_EXTENSIONS: &[&str] = &[
     "avif", "bmp", "gif", "heic", "heif", "ico", "icns", "jfif", "jpeg", "jpg", "png", "svg",
@@ -46,6 +43,7 @@ pub(super) struct FilePicker {
     injected: Option<Vec<String>>,
     status: Option<String>,
     read: Option<(u64, String)>,
+    prompt: Option<u64>,
     highlight: usize,
 }
 
@@ -103,6 +101,7 @@ impl ProjectsPanel {
             injected,
             status,
             read: None,
+            prompt: None,
             highlight: 0,
         });
         self.request_file_search(cx);
@@ -155,6 +154,88 @@ impl ProjectsPanel {
                 .iter()
                 .map(file_target)
                 .eq(picker.writes.iter().cloned())
+    }
+
+    fn can_pick_external_file(&self, picker: &FilePicker, cx: &App) -> bool {
+        self.local_server_managed
+            && picker.source.environment == "primary"
+            && picker.writes.iter().all(|target| {
+                target.environment == "primary" && std::path::Path::new(&target.root).is_absolute()
+            })
+            && self.environment("primary", cx).is_some_and(|environment| {
+                url::Url::parse(&environment.display_url)
+                    .is_ok_and(|url| crate::settings_access::is_loopback_url(&url))
+            })
+            && self.file_targets_current(picker, cx)
+    }
+
+    fn pick_external_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.file_picker.as_ref() else {
+            return;
+        };
+        if picker.prompt.is_some()
+            || picker.read.is_some()
+            || !self.can_pick_external_file(picker, cx)
+        {
+            return;
+        }
+        let token = model::next_token();
+        if let Some(picker) = &mut self.file_picker {
+            picker.prompt = Some(token);
+            picker.status = None;
+        }
+        cx.notify();
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose project icon".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = picked.await;
+            this.update(cx, |this, cx| {
+                let Some(picker) = this
+                    .file_picker
+                    .as_ref()
+                    .filter(|picker| picker.prompt == Some(token))
+                else {
+                    return;
+                };
+                if !this.can_pick_external_file(picker, cx) {
+                    this.file_picker = None;
+                    cx.notify();
+                    return;
+                }
+                let Some(picker) = this.file_picker.as_mut() else {
+                    return;
+                };
+                picker.prompt = None;
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.first() {
+                            if let Some(path) = path.to_str().filter(|_| path.is_absolute()) {
+                                this.select_file(
+                                    ListedFile {
+                                        path: path.to_owned(),
+                                        from_server: false,
+                                    },
+                                    cx,
+                                );
+                                return;
+                            }
+                            picker.status = Some("Could not read the image.".to_owned());
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        picker.status = Some(format!("Could not open image picker: {error}"));
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn request_file_search(&mut self, cx: &mut Context<Self>) {
@@ -328,7 +409,7 @@ impl ProjectsPanel {
         let Some(picker) = self.file_picker.as_ref() else {
             return;
         };
-        if picker.search.is_some() || picker.read.is_some() {
+        if picker.search.is_some() || picker.read.is_some() || picker.prompt.is_some() {
             return;
         }
         let Some(file) = visible_files(picker).into_iter().nth(index) else {
@@ -431,7 +512,7 @@ impl ProjectsPanel {
         let picker = self.file_picker.clone()?;
         let theme = Tokens::of(cx);
         let files = visible_files(&picker);
-        let pending = picker.search.is_some() || picker.read.is_some();
+        let pending = picker.search.is_some() || picker.read.is_some() || picker.prompt.is_some();
         let mut browser = v_flex().min_h(px(160.)).gap_0();
         if let Some(status) = &picker.status {
             browser = browser.child(
@@ -539,7 +620,7 @@ impl ProjectsPanel {
         ];
         let can_select = !files.is_empty() && !pending;
         let cancel = cx.entity();
-        let footer = vec![
+        let mut footer = vec![
             button(
                 "project-file-close",
                 Variant::Outline,
@@ -575,6 +656,25 @@ impl ProjectsPanel {
                 }
             },
         ];
+        if self.can_pick_external_file(&picker, cx) {
+            let enabled = picker.read.is_none() && picker.prompt.is_none();
+            footer.insert(
+                0,
+                button("project-file-native", Variant::Outline, enabled, cx)
+                    .debug_selector(|| "project-file-native".to_owned())
+                    .child(if cfg!(target_os = "macos") {
+                        "Open in Finder"
+                    } else {
+                        "Browse files"
+                    })
+                    .when(enabled, |button| {
+                        button.on_click(
+                            cx.listener(|this, _, window, cx| this.pick_external_file(window, cx)),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
         let dismiss = cx.entity();
         let title = picker.project_name;
         Some(dialog_of(
@@ -781,7 +881,7 @@ fn check_metadata(path: &str, value: &Value) -> Result<(), &'static str> {
     let Some(bytes) = entry.get("byteLength").and_then(Value::as_u64) else {
         return Err("Could not read the image.");
     };
-    if bytes > MAX_IMAGE_BYTES {
+    if bytes > MAX_IMAGE_BYTES as u64 {
         return Err("This image is too large.");
     }
     if let Some(mime) = entry.get("mimeType").and_then(Value::as_str) {

@@ -62,8 +62,8 @@ pub(super) struct Chips {
     search: Entity<InputState>,
     keys: Option<Subscription>,
     /// The stars as the user left them, until the catalog says the same.
-    favorites: Option<Vec<(String, String)>>,
-    stars: HashMap<u64, Vec<(String, String)>>,
+    favorites: HashMap<Option<String>, Vec<(String, String)>>,
+    stars: HashMap<u64, (Option<String>, Vec<(String, String)>)>,
 }
 
 impl Chips {
@@ -81,7 +81,7 @@ impl Chips {
                 pick: State::default(),
                 search: search.clone(),
                 keys: None,
-                favorites: None,
+                favorites: HashMap::new(),
                 stars: HashMap::new(),
             },
             search,
@@ -93,11 +93,9 @@ impl Chips {
         if self.catalog == catalog {
             return false;
         }
-        if self.stars.is_empty()
-            && let (Some(local), Some(catalog)) = (&self.favorites, &catalog)
-            && *local == catalog.favorites()
-        {
-            self.favorites = None;
+        if let Some(catalog) = &catalog {
+            self.reconcile_favorites(Some("primary".to_owned()), catalog);
+            self.reconcile_favorites(None, catalog);
         }
         self.catalog = catalog;
         true
@@ -106,6 +104,20 @@ impl Chips {
     /// The attached environment's catalog, when the connection has one.
     pub(super) fn catalog(&self) -> Option<&Catalog> {
         self.catalog.as_ref()
+    }
+
+    pub(super) fn reconcile_favorites(&mut self, environment: Option<String>, catalog: &Catalog) {
+        if !self
+            .stars
+            .values()
+            .any(|(pending, _)| *pending == environment)
+            && self
+                .favorites
+                .get(&environment)
+                .is_some_and(|local| *local == catalog.favorites())
+        {
+            self.favorites.remove(&environment);
+        }
     }
 
     pub(super) fn set_text_targets(&mut self, targets: Vec<PickerInstance>) -> bool {
@@ -127,11 +139,11 @@ impl Chips {
 
     /// Whether `token` was a star; a failed star puts the previous list back.
     pub(super) fn settled(&mut self, token: u64, failed: bool) -> bool {
-        let Some(before) = self.stars.remove(&token) else {
+        let Some((environment, before)) = self.stars.remove(&token) else {
             return false;
         };
         if failed {
-            self.favorites = Some(before);
+            self.favorites.insert(environment, before);
         }
         true
     }
@@ -191,14 +203,35 @@ pub(super) trait ChipHost: Render + Sized + 'static {
     fn chip_choice(&self, _slot: Slot, _ctx: &ChipCtx) -> Option<Choice> {
         None
     }
-    /// `triggerLabel`, which the source control rows use for their Mixed value.
-    fn chip_label(&self, _slot: Slot, _ctx: &ChipCtx) -> Option<SharedString> {
+    fn chip_trigger(&self, ctx: &ChipCtx, pick: Option<&Choice>) -> Option<Trigger> {
+        self.chip_catalog(ctx)?
+            .trigger_for(ctx.project().as_deref(), pick)
+    }
+    /// `triggerLabel`, which scoped rows use for their Mixed value.
+    fn chip_label(&self, _slot: Slot, _ctx: &ChipCtx, _cx: &App) -> Option<SharedString> {
         None
     }
-    fn chip_shows_traits(&self, _slot: Slot, _ctx: &ChipCtx) -> bool {
+    fn chip_shows_traits(&self, _slot: Slot, _ctx: &ChipCtx, _cx: &App) -> bool {
         true
     }
     fn chip_preserves_current(&self, _slot: Slot, _ctx: &ChipCtx) -> bool {
+        true
+    }
+    fn chip_pick_value(
+        &self,
+        slot: Slot,
+        ctx: &ChipCtx,
+        instance: &str,
+        slug: &str,
+        _cx: &App,
+    ) -> Option<Value> {
+        let same = self.chip_preserves_current(slot, ctx)
+            && self
+                .chip_selection(slot, ctx)
+                .is_some_and(|current| current.instance_id == instance && current.model == slug);
+        (!same).then(|| json!({"instanceId": instance, "model": slug}))
+    }
+    fn chip_editable(&self, _slot: Slot, _cx: &App) -> bool {
         true
     }
 
@@ -207,27 +240,33 @@ pub(super) trait ChipHost: Render + Sized + 'static {
             .effective(field, &ctx.members, ctx.in_project)
     }
 
-    fn favorites(&self) -> Vec<(String, String)> {
-        self.chips().favorites.clone().unwrap_or_else(|| {
-            self.chips()
-                .catalog
-                .as_ref()
-                .map(Catalog::favorites)
-                .unwrap_or_default()
-        })
+    fn favorites(&self, ctx: &ChipCtx) -> Vec<(String, String)> {
+        self.chips()
+            .favorites
+            .get(&ctx.environment)
+            .cloned()
+            .unwrap_or_else(|| {
+                self.chip_catalog(ctx)
+                    .map(Catalog::favorites)
+                    .unwrap_or_default()
+            })
     }
 
     fn filter_chip_instances(&self, _slot: Slot, _instances: &mut Vec<PickerInstance>, _cx: &App) {}
+
+    fn chip_model_instances(&self, ctx: &ChipCtx, catalog: &Catalog) -> Vec<PickerInstance> {
+        catalog.picker(ctx.project().as_deref())
+    }
 
     fn chip_instances(&self, slot: Slot, ctx: &ChipCtx, cx: &App) -> Vec<PickerInstance> {
         let mut instances = match (slot, self.chip_catalog(ctx)) {
             (Slot::Text | Slot::Writer, _) => self.chip_text_targets(ctx),
             (Slot::ReviewGuide, Some(catalog)) => catalog.agent_picker(ctx.project().as_deref()),
-            (_, Some(catalog)) => catalog.picker(ctx.project().as_deref()),
+            (_, Some(catalog)) => self.chip_model_instances(ctx, catalog),
             (_, None) => Vec::new(),
         };
         self.filter_chip_instances(slot, &mut instances, cx);
-        let favorites = self.favorites();
+        let favorites = self.favorites(ctx);
         for instance in &mut instances {
             for model in &mut instance.models {
                 model.favorite = favorites
@@ -242,17 +281,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
         if let Some(choice) = self.chip_choice(slot, ctx) {
             return Some(choice);
         }
-        let value = self.chip_value(slot.field(), ctx);
-        let instance = value.get("instanceId").or_else(|| value.get("provider"))?;
-        Some(Choice {
-            instance_id: instance.as_str()?.to_owned(),
-            model: value.get("model")?.as_str()?.to_owned(),
-            options: value
-                .get("options")
-                .and_then(serde_json::Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
-        })
+        Choice::from_setting(&self.chip_value(slot.field(), ctx))
     }
 
     fn chip_active(
@@ -262,7 +291,6 @@ pub(super) trait ChipHost: Render + Sized + 'static {
         instances: &[PickerInstance],
     ) -> Option<Active> {
         let picked = self.chip_selection(slot, ctx);
-        let project = ctx.project();
         let catalog = self.chip_catalog(ctx);
         let writer_generator = slot == Slot::Writer
             && picked.as_ref().is_some_and(|picked| {
@@ -312,7 +340,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
                 unset: false,
             });
         }
-        let trigger = catalog?.trigger_for(project.as_deref(), picked.as_ref())?;
+        let trigger = self.chip_trigger(ctx, picked.as_ref())?;
         let unset = picked.is_none();
         Some(Active {
             label: if unset && slot == Slot::Fallback {
@@ -353,6 +381,9 @@ pub(super) trait ChipHost: Render + Sized + 'static {
 
     /// Opens on the active model's rail entry, or on Favorites (`initialModelPickerProvider`).
     fn open_chip(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chip_editable(slot, cx) {
+            return;
+        }
         let ctx = self.chip_ctx(cx);
         self.chip_prepare(slot, &ctx, cx);
         let instances = self.chip_instances(slot, &ctx, cx);
@@ -364,7 +395,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
             .iter()
             .any(|i| i.instance_id == instance && i.unavailable.is_none());
         let origin = self.chips_mut().pick.origin;
-        let has_favorites = !self.favorites().is_empty();
+        let has_favorites = !self.favorites(&ctx).is_empty();
         let tab = model_picker::initial_tab(&instance, visible, has_favorites, origin);
         let expanded = model_picker::starts_expanded(&instances, &instance, &model);
         let highlight = model_picker::listing(&instances, &tab, "", expanded)
@@ -420,8 +451,9 @@ pub(super) trait ChipHost: Render + Sized + 'static {
 
     /// Stars or unstars a model: the local list now, the server's `setModelFavorites` behind it.
     fn chip_favorite(&mut self, instance: &str, slug: &str, cx: &mut Context<Self>) {
+        let ctx = self.chip_ctx(cx);
         let key = (instance.to_owned(), slug.to_owned());
-        let before = self.favorites();
+        let before = self.favorites(&ctx);
         let favorite = !before.contains(&key);
         let mut next = before.clone();
         if favorite {
@@ -431,25 +463,25 @@ pub(super) trait ChipHost: Render + Sized + 'static {
         }
         let sent = self.chip_call(crate::send::favorite_payload(instance, slug, favorite), cx);
         if let Some(token) = sent {
-            self.chips_mut().stars.insert(token, before);
-            self.chips_mut().favorites = Some(next);
+            self.chips_mut()
+                .stars
+                .insert(token, (ctx.environment.clone(), before));
+            self.chips_mut().favorites.insert(ctx.environment, next);
         }
         cx.notify();
     }
 
     fn chip_pick(&mut self, slot: Slot, instance: &str, slug: &str, cx: &mut Context<Self>) {
+        if !self.chip_editable(slot, cx) {
+            return;
+        }
         let ctx = self.chip_ctx(cx);
         self.chips_mut().pick.origin = Some(if self.chips_mut().pick.tab == Some(Tab::Favorites) {
             Origin::Favorites
         } else {
             Origin::Instance
         });
-        let same = self.chip_preserves_current(slot, &ctx)
-            && self
-                .chip_selection(slot, &ctx)
-                .is_some_and(|current| current.instance_id == instance && current.model == slug);
-        if !same {
-            let value = json!({"instanceId": instance, "model": slug});
+        if let Some(value) = self.chip_pick_value(slot, &ctx, instance, slug, cx) {
             self.chip_write(vec![(slot.field(), Some(value))], cx);
         }
         self.set_chips(None, None, cx);
@@ -464,8 +496,15 @@ pub(super) trait ChipHost: Render + Sized + 'static {
         cx: &mut Context<Self>,
     ) {
         let ctx = self.chip_ctx(cx);
+        if !self.chip_editable(slot, cx) || !self.chip_shows_traits(slot, &ctx, cx) {
+            return;
+        }
         let instances = self.chip_instances(slot, &ctx, cx);
-        if let Some(active) = self.chip_active(slot, &ctx, &instances) {
+        if let Some(active) = self.chip_active(slot, &ctx, &instances)
+            && active.traits.groups.iter().any(|group| {
+                group.id == id && group.levels.iter().any(|level| level.value == value)
+            })
+        {
             let options = with_option(&active.options, id, value);
             let selection = json!({
                 "instanceId": active.instance,
@@ -549,9 +588,18 @@ pub(super) trait ChipHost: Render + Sized + 'static {
     /// The model pill and, when the model has options, the effort pill beside it.
     fn model_chips(&mut self, slot: Slot, cx: &mut Context<Self>) -> AnyElement {
         let ctx = &self.chip_ctx(cx);
-        let instances = self.chip_instances(slot, ctx, cx);
+        let editable = self.chip_editable(slot, cx);
+        if !editable {
+            self.chips_mut().close();
+        }
+        let open = self.chips().open == Some(slot);
+        let instances = if open || matches!(slot, Slot::Text | Slot::Writer) {
+            self.chip_instances(slot, ctx, cx)
+        } else {
+            Vec::new()
+        };
         let theme = Tokens::of(cx);
-        let muted = |text: &'static str| {
+        let muted = |text: SharedString| {
             div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
@@ -560,20 +608,22 @@ pub(super) trait ChipHost: Render + Sized + 'static {
         };
         if slot == Slot::Text {
             if !ctx.connected {
-                return muted("Connect an environment to choose its text generation model.");
+                return muted("Connect an environment to choose its text generation model.".into());
             }
             if instances.is_empty() {
-                return muted("No text generation providers available.");
+                return muted("No text generation providers available.".into());
             }
         }
         let Some(active) = self.chip_active(slot, ctx, &instances) else {
-            return muted("No providers available");
+            return muted(
+                self.chip_label(slot, ctx, cx)
+                    .unwrap_or_else(|| "No providers available".into()),
+            );
         };
         let view = cx.entity();
-        let open = self.chips_mut().open == Some(slot);
         let search = self.chips_mut().search.clone();
         let label = self
-            .chip_label(slot, ctx)
+            .chip_label(slot, ctx, cx)
             .unwrap_or_else(|| active.label.clone());
         let trigger = Pill {
             id: ("settings-model-pill", slot.id()),
@@ -581,7 +631,27 @@ pub(super) trait ChipHost: Render + Sized + 'static {
             label,
             chevron: true,
             open,
+            editable,
         };
+        let shows_traits = !active.traits.groups.is_empty()
+            && !(slot == Slot::Fallback && active.unset)
+            && self.chip_shows_traits(slot, ctx, cx);
+        if !trigger.editable {
+            return h_flex()
+                .items_center()
+                .justify_end()
+                .gap(px(6.))
+                .child(trigger)
+                .children(shows_traits.then(|| Pill {
+                    id: ("settings-traits-pill", slot.id()),
+                    mark: None,
+                    label: active.traits.label.into(),
+                    chevron: false,
+                    open: false,
+                    editable: false,
+                }))
+                .into_any_element();
+        }
         let panel = open.then(|| {
             let host: Host = {
                 let view = view.clone();
@@ -645,9 +715,6 @@ pub(super) trait ChipHost: Render + Sized + 'static {
                 Some(panel) => panel.render(window, cx),
                 None => div().into_any_element(),
             });
-        let shows_traits = self.chip_shows_traits(slot, ctx)
-            && !active.traits.groups.is_empty()
-            && !(slot == Slot::Fallback && active.unset);
         let traits = shows_traits.then(|| {
             let open = self.chips_mut().traits_open == Some(slot);
             let groups = active.traits.groups.clone();
@@ -676,6 +743,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
                     label: active.traits.label.clone().into(),
                     chevron: false,
                     open,
+                    editable: true,
                 })
                 .content(move |_, _, cx| traits_menu(&menu_view, slot, &groups, cx))
         });
@@ -727,6 +795,7 @@ fn traits_menu<T: ChipHost>(
             shell = shell.child(
                 v_flex()
                     .id(("settings-traits-item", group_at * 64 + at))
+                    .debug_selector(|| format!("settings-traits-item-{group_at}-{at}"))
                     .min_h(px(28.))
                     .justify_center()
                     .px_2()
@@ -782,6 +851,7 @@ struct Pill {
     label: SharedString,
     chevron: bool,
     open: bool,
+    editable: bool,
 }
 
 impl Selectable for Pill {
@@ -826,8 +896,10 @@ impl RenderOnce for Pill {
             .bg(background)
             .text_sm()
             .text_color(theme.foreground)
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
+            .when(self.editable, |chip| {
+                chip.cursor_pointer().hover(move |style| style.bg(hover))
+            })
+            .when(!self.editable, |chip| chip.opacity(0.55))
             .when(self.open, move |chip| chip.bg(hover))
             .child(match &self.mark {
                 Some(mark) => crate::ui::provider_mark(mark, 1., cx).into_any_element(),

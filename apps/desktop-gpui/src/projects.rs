@@ -267,6 +267,7 @@ impl ProjectIcon {
         let workspace_root = project.workspace_root.trim();
         Self {
             favicon: (!workspace_root.is_empty()).then(|| FaviconRef {
+                environment: None,
                 cwd: project.workspace_root.clone(),
                 path: project.favicon_path.clone(),
             }),

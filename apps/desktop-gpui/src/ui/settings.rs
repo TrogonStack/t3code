@@ -1035,6 +1035,11 @@ impl SettingsDialog {
         connected: bool,
         cx: &mut Context<Self>,
     ) {
+        if !connected && environment != "primary" {
+            self.projects.update(cx, |panel, cx| {
+                panel.set_linked_catalog(environment, None, cx);
+            });
+        }
         self.scope.update(cx, |scope, cx| {
             scope.set_environment_connected(environment, connected, cx)
         });
@@ -1296,6 +1301,9 @@ impl SettingsDialog {
         catalog: crate::providers::Catalog,
         cx: &mut Context<Self>,
     ) {
+        self.projects.update(cx, |panel, cx| {
+            panel.set_linked_catalog(&environment, Some(&catalog), cx);
+        });
         self.set_device_approval(&environment, &catalog, cx);
         self.threads.update(cx, |panel, cx| {
             panel.set_environment_catalog(environment.clone(), Some(&catalog), cx)
