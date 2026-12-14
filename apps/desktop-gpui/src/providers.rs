@@ -545,6 +545,8 @@ pub struct ManagedPolicy {
 #[serde(rename_all = "camelCase")]
 struct ManagedPolicyLimits {
     #[serde(default)]
+    clients: Option<Vec<String>>,
+    #[serde(default)]
     telemetry: Option<bool>,
     #[serde(default)]
     connect: Option<bool>,
@@ -602,6 +604,18 @@ impl ManagedPolicy {
 
     pub fn connect_disabled(&self) -> bool {
         self.limits.as_ref().and_then(|limits| limits.connect) == Some(false)
+    }
+
+    /// `managedCapabilityDenial(policy, "remoteClients")`: the server refuses every
+    /// client outside this machine when its `clients` limit leaves `remote` out.
+    pub fn remote_clients_denial(&self) -> Option<String> {
+        let clients = self.limits.as_ref()?.clients.as_ref()?;
+        (!clients.iter().any(|client| client == "remote")).then(|| {
+            format!(
+                "{}'s policy does not allow connecting from other devices.",
+                self.organization
+            )
+        })
     }
 
     /// `managedCapabilityDenial(policy, "connect")`: the row-level reason T3 Connect is managed.

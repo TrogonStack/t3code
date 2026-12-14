@@ -67,6 +67,7 @@ mod settings_labs;
 mod settings_links;
 mod settings_load_balancing;
 mod settings_maintenance;
+mod settings_mcp;
 mod settings_models;
 mod settings_projects;
 mod settings_provider_extras;

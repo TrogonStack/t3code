@@ -11,6 +11,7 @@ pub use endpoints::*;
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings::{SearchItem, Section};
 use crate::settings_labs::{Environment, ScopeData};
+use crate::settings_links::PeerLinkAccess;
 use crate::usage::parse_timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -213,6 +214,10 @@ pub enum AccessMutation {
         label: Option<String>,
         scopes: Vec<String>,
     },
+    /// `{ label: "App sign-in", access }` for one MCP app's OAuth approval.
+    CreateMcpApproval {
+        access: PeerLinkAccess,
+    },
     RevokePairingLink {
         id: String,
     },
@@ -232,6 +237,7 @@ impl AccessMutation {
     pub fn path(&self) -> &'static str {
         match self {
             Self::CreatePairing { .. } => "/api/auth/pairing-token",
+            Self::CreateMcpApproval { .. } => "/api/auth/pairing-token",
             Self::RevokePairingLink { .. } => "/api/auth/pairing-links/revoke",
             Self::ApproveConnectDevice { .. } => "/api/auth/connect-devices/approve",
             Self::RevokeConnectDevice { .. } => "/api/auth/connect-devices/revoke",
@@ -249,6 +255,9 @@ impl AccessMutation {
                     payload["label"] = json!(label);
                 }
                 Some(payload)
+            }
+            Self::CreateMcpApproval { access } => {
+                Some(crate::settings_mcp::approval_payload(*access))
             }
             Self::RevokePairingLink { id } => Some(json!({ "id": id })),
             Self::ApproveConnectDevice { pairing_link_id } => {
@@ -273,6 +282,16 @@ impl AccessMutation {
                 let credential: PairingCredential = serde_json::from_value(value)
                     .map_err(|_| "The pairing credential could not be read.".to_owned())?;
                 Ok(AccessMutationResult::PairingCreated(credential))
+            }
+            Self::CreateMcpApproval { access } => {
+                let credential: PairingCredential = serde_json::from_value(value)
+                    .map_err(|_| "The pairing credential could not be read.".to_owned())?;
+                if credential.access != Some(*access) {
+                    return Err(
+                        "The environment did not issue the requested MCP approval.".to_owned()
+                    );
+                }
+                Ok(AccessMutationResult::McpApprovalCreated(credential))
             }
             Self::ApproveConnectDevice { .. } => {
                 let approved = field("approved")?
@@ -307,6 +326,9 @@ pub struct PairingCredential {
     #[serde(default)]
     pub label: Option<String>,
     pub expires_at: String,
+    /// Set for a code that approves one app's sign-in at this level.
+    #[serde(default)]
+    pub access: Option<PeerLinkAccess>,
 }
 
 impl fmt::Debug for PairingCredential {
@@ -317,6 +339,7 @@ impl fmt::Debug for PairingCredential {
             .field("credential", &"<redacted>")
             .field("label", &self.label)
             .field("expires_at", &self.expires_at)
+            .field("access", &self.access)
             .finish()
     }
 }
@@ -324,6 +347,7 @@ impl fmt::Debug for PairingCredential {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccessMutationResult {
     PairingCreated(PairingCredential),
+    McpApprovalCreated(PairingCredential),
     DeviceApproved(bool),
     Revoked(bool),
     OtherClientsRevoked(u64),
@@ -1025,6 +1049,15 @@ mod tests {
             "/api/auth/clients/revoke-others"
         );
         assert_eq!(AccessMutation::RevokeOtherClients.payload(), None);
+
+        let mcp = AccessMutation::CreateMcpApproval {
+            access: PeerLinkAccess::Auto,
+        };
+        assert_eq!(mcp.path(), "/api/auth/pairing-token");
+        assert_eq!(
+            mcp.payload(),
+            Some(json!({"label": "App sign-in", "access": "auto"}))
+        );
     }
 
     #[test]
@@ -1057,6 +1090,32 @@ mod tests {
                 .result(json!({"revokedCount": 2}))
                 .expect("revoke others result"),
             AccessMutationResult::OtherClientsRevoked(2)
+        );
+
+        let mcp = AccessMutation::CreateMcpApproval {
+            access: PeerLinkAccess::ReadOnly,
+        };
+        let result = mcp
+            .result(json!({
+                "id": "mcp-fixture",
+                "credential": "READ-FIXTURE-CODE",
+                "expiresAt": "2099-01-01T00:00:00.000Z",
+                "access": "read-only"
+            }))
+            .expect("MCP approval result");
+        let AccessMutationResult::McpApprovalCreated(credential) = &result else {
+            panic!("expected MCP approval credential");
+        };
+        assert_eq!(credential.credential, "READ-FIXTURE-CODE");
+        assert!(!format!("{result:?}").contains("READ-FIXTURE-CODE"));
+        assert!(
+            mcp.result(json!({
+                "id": "mcp-fixture",
+                "credential": "AUTO-FIXTURE-CODE",
+                "expiresAt": "2099-01-01T00:00:00.000Z",
+                "access": "auto"
+            }))
+            .is_err()
         );
     }
 
