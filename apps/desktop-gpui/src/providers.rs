@@ -1890,6 +1890,37 @@ impl Catalog {
             .any(|provider| provider.instance_id == instance_id)
     }
 
+    pub fn setup_target<'a>(
+        &'a self,
+        project: Option<&str>,
+        pick: Option<&'a Pick>,
+    ) -> Option<&'a str> {
+        pick.map(|pick| pick.instance_id.as_str())
+            .or_else(|| {
+                project
+                    .and_then(|id| self.settings.project_settings_overrides.get(id))
+                    .and_then(|overrides| overrides.default_model_selection.as_ref())
+                    .and_then(Selection::instance)
+            })
+            .or_else(|| {
+                self.settings
+                    .default_model_selection
+                    .as_ref()
+                    .and_then(Selection::instance)
+            })
+            .or_else(|| {
+                self.providers
+                    .iter()
+                    .find(|provider| {
+                        provider
+                            .setup
+                            .as_ref()
+                            .is_some_and(|setup| setup.can_install || setup.can_authenticate)
+                    })
+                    .map(|provider| provider.instance_id.as_str())
+            })
+    }
+
     /// The choice of `slug` on `instance_id`, when that instance can take a turn and has the model.
     pub fn pick(&self, project: Option<&str>, instance_id: &str, slug: &str) -> Option<Pick> {
         let entries = self.entries(project);

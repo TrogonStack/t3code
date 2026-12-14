@@ -556,7 +556,7 @@ impl ProvidersPanel {
         if self.write_model_patch_for(environment, patch, cx)
             && self.scope_environment(cx).as_deref() == Some(environment)
             && self
-                .selected_instance_for(environment)
+                .selected_instance_for(environment, cx)
                 .is_some_and(|instance| instance.id == instance_id)
         {
             self.models
@@ -597,7 +597,7 @@ impl ProvidersPanel {
         if self.write_model_patch_for(environment, json!({"setModelsHidden": changes}), cx)
             && self.scope_environment(cx).as_deref() == Some(environment)
             && self
-                .selected_instance_for(environment)
+                .selected_instance_for(environment, cx)
                 .is_some_and(|selected| selected.id == instance.id)
         {
             self.models.held_placements.retain(|placement, _| {
@@ -659,8 +659,17 @@ impl ProvidersPanel {
         );
     }
 
-    pub(super) fn selected_instance_for(&self, environment: &str) -> Option<&InstanceRow> {
+    pub(super) fn selected_instance_for(
+        &self,
+        environment: &str,
+        cx: &App,
+    ) -> Option<&InstanceRow> {
         let instances = self.environment_instances(environment)?;
+        if let Some(target) = self.live_setup_target(cx)
+            && target.environment == environment
+        {
+            return instances.iter().find(|row| row.id == target.instance_id);
+        }
         self.selected
             .as_ref()
             .and_then(|id| instances.iter().find(|row| &row.id == id))
@@ -804,7 +813,7 @@ impl ProvidersPanel {
         cx.notify();
     }
 
-    fn write_linked_instance(
+    pub(super) fn write_linked_instance(
         &mut self,
         environment: &str,
         instance_id: &str,

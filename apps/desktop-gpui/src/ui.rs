@@ -6567,8 +6567,43 @@ impl MainView {
         )
     }
 
+    fn composer_provider_setup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let catalog = self.providers.as_ref()?;
+        let key = self.details_key();
+        let project = self.selected_project.as_deref().filter(|id| !id.is_empty());
+        let target = catalog.setup_target(project, self.model_pick(key.as_deref()));
+        let Some(instance) = target.map(str::to_owned) else {
+            return Some(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No provider available")
+                    .into_any_element(),
+            );
+        };
+        Some(
+            div()
+                .debug_selector(|| "composer-open-provider-settings".to_owned())
+                .child(
+                    Button::new("composer-open-provider-settings")
+                        .ghost()
+                        .small()
+                        .label("Open provider settings")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_settings(window, cx);
+                            this.settings.update(cx, |settings, cx| {
+                                settings.open_provider_setup("primary", &instance, window, cx);
+                            });
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn composer_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let model_picker = self.model_popover(cx);
+        let model_picker = self
+            .model_popover(cx)
+            .or_else(|| self.composer_provider_setup(cx));
         let primary = send::primary(
             self.thread_running(),
             &self.composer.read(cx).value(),
@@ -8925,6 +8960,31 @@ mod tests {
         cx.update(|_, cx| fonts.apply_to_theme(cx));
         draw(cx);
         assert!(cx.debug_bounds("composer-font-14").is_some());
+    }
+
+    #[gpui::test]
+    fn composer_provider_settings_opens_the_missing_configured_instance(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let shell = ShellView {
+            project_entries: vec![entry("project", false)],
+            rows: vec![row("project")],
+            ..ShellView::default()
+        };
+        let (view, _, cx) = view(cx, connected(shell));
+        let catalog = Catalog::decode(serde_json::json!({
+            "providers": [],
+            "settings": {"defaultModelSelection": {"instanceId": "removed-instance", "model": "model"}}
+        }))
+        .expect("provider catalog");
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.set_status(Status::Providers(Box::new(catalog)), cx);
+                view.new_thread(cx);
+            });
+        });
+        click(cx, "composer-open-provider-settings");
+        assert!(cx.debug_bounds("provider-missing-target").is_some());
     }
 
     #[gpui::test]

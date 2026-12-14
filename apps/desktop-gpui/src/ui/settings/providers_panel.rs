@@ -1,10 +1,12 @@
 //! The Providers tab's instance list and scoped editor for setup, runtime, and model settings.
 
 use super::add_to_machine::Notice;
-use super::components::{card, flat_group, row, section, section_with_action, switch};
+use super::components::{
+    card, flat_group, row, row_with_preview, section, section_with_action, switch,
+};
 use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
 use super::devices_panel::widgets::{
-    Variant, button, dialog_of, field, icon_button, labeled, note, problem, spinner,
+    Variant, button, dialog_of, field, icon_button, labeled, note, problem, spinner, xs_button,
 };
 use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::scope_pickers::ScopeBar;
@@ -17,7 +19,7 @@ use crate::providers::{
     Advisory, Catalog, InstanceRow, ManagedInstanceLocks, ManagedPolicy, UpdateAction,
 };
 use crate::secret_source::SecretSource;
-use crate::settings_labs::{Scope, resolve};
+use crate::settings_labs::{Scope, ScopeSearch, resolve};
 use crate::settings_providers::{self as model, Content, Variable};
 use crate::settings_secrets::Config;
 use crate::status::CallEvent;
@@ -122,6 +124,15 @@ struct LinkedWrite {
     failure_title: &'static str,
 }
 
+/// A provider instance a targeted request opened the tab on, e.g. the sidebar's launcher. The
+/// instance is looked up on the named environment rather than through the list's normal current
+/// selection, so a missing instance gets the same dedicated note it would get anywhere else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProviderSetupTarget {
+    environment: String,
+    instance_id: String,
+}
+
 pub struct ProvidersPanel {
     actions: ActionSender,
     scope: Entity<ScopeBar>,
@@ -163,8 +174,18 @@ pub struct ProvidersPanel {
     add_id: Entity<InputState>,
     /// The create call in flight, with the instance it adds.
     creating: Option<(u64, String)>,
+    /// A provider instance a targeted request opened the tab on.
+    setup_target: Option<ProviderSetupTarget>,
     /// The Runtime inputs of the selected instance, by field key.
     runtime: Vec<(&'static str, Entity<InputState>)>,
+    /// The literal command arguments of a local ACP Registry instance, by position.
+    runtime_args: Vec<Entity<InputState>>,
+    /// The (environment, instance id) the `runtime_args` inputs were built for.
+    runtime_args_scope: Option<(String, String)>,
+    /// The stored arguments as last rendered; a mismatch rebuilds the inputs.
+    last_args: Vec<String>,
+    /// Subscriptions of the argument inputs.
+    _runtime_args_subscriptions: Vec<Subscription>,
     /// `SettingsSecretValue` Runtime inputs, by field key.
     runtime_secrets: Vec<(&'static str, Entity<SecretField>)>,
     runtime_rejected: Option<&'static str>,
@@ -276,7 +297,12 @@ impl ProvidersPanel {
             add_label,
             add_id,
             creating: None,
+            setup_target: None,
             runtime: Vec::new(),
+            runtime_args: Vec::new(),
+            runtime_args_scope: None,
+            last_args: Vec::new(),
+            _runtime_args_subscriptions: Vec::new(),
             runtime_secrets: Vec::new(),
             runtime_rejected: None,
             runtime_menu: None,
@@ -399,12 +425,14 @@ impl ProvidersPanel {
             || self.sources != sources
             || self.managed_policy != config.managed_policy
         {
-            let previous_instance = self.selected_instance().map(|instance| instance.id.clone());
+            let previous_instance = self
+                .selected_instance(cx)
+                .map(|instance| instance.id.clone());
             self.settings = config.settings;
             self.instances = instances;
             if previous_instance.as_deref()
                 != self
-                    .selected_instance()
+                    .selected_instance(cx)
                     .map(|instance| instance.id.as_str())
             {
                 self.models.reset();
@@ -434,6 +462,7 @@ impl ProvidersPanel {
         self.close_add_dialog(cx);
         self.confirm = None;
         self.selected = None;
+        self.setup_target = None;
         self.creating = None;
         self.reseed = true;
         self.extras_reload(cx);
@@ -524,6 +553,9 @@ impl ProvidersPanel {
         self.creating = None;
         self.clear_usage_dialogs();
         self.selected = None;
+        if self.live_setup_target(cx).is_none() {
+            self.setup_target = None;
+        }
         self.reseed = true;
         self.models.reset();
         self.sync_environment_providers(cx);
@@ -845,11 +877,54 @@ impl ProvidersPanel {
         }
     }
 
-    fn selected_instance(&self) -> Option<&InstanceRow> {
+    /// The instance the editor shows: the live setup target when there is one, otherwise the
+    /// selected instance, falling back to the first row when the selection has gone stale.
+    fn selected_instance(&self, cx: &App) -> Option<&InstanceRow> {
+        if let Some(target) = self.live_setup_target(cx) {
+            return self
+                .instances
+                .iter()
+                .find(|row| row.id == target.instance_id);
+        }
         self.selected
             .as_ref()
             .and_then(|id| self.instances.iter().find(|row| &row.id == id))
             .or_else(|| self.instances.first())
+    }
+
+    /// The setup target as live for the current scope. Targets on other environments are inert;
+    /// a target whose scope has moved on is no longer one of ours.
+    fn live_setup_target(&self, cx: &App) -> Option<&ProviderSetupTarget> {
+        let target = self.setup_target.as_ref()?;
+        let search = self.scope.read(cx).search();
+        (search.project.is_none() && search.machine.as_deref() == Some(target.environment.as_str()))
+            .then_some(target)
+    }
+
+    /// The targeted entry point for a provider opened straight from elsewhere in the app:
+    /// scope the tab to `environment` and open `instance_id`.
+    pub fn open_provider_setup(
+        &mut self,
+        environment: &str,
+        instance_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let desired = ScopeSearch {
+            project: None,
+            machine: Some(environment.to_owned()),
+        };
+        if self.scope.read(cx).search() != &desired {
+            self.scope
+                .update(cx, |scope, cx| scope.set_scope(desired, cx));
+        }
+        self.setup_target = Some(ProviderSetupTarget {
+            environment: environment.to_owned(),
+            instance_id: instance_id.to_owned(),
+        });
+        self.selected = Some(instance_id.to_owned());
+        self.reseed = true;
+        self.last_args = Vec::new();
+        cx.notify();
     }
 
     fn send(&mut self, call: Call, payload: Value) -> Option<u64> {
@@ -1085,7 +1160,14 @@ impl ProvidersPanel {
             crate::providers::instance_rows_from_snapshot(providers, &self.settings)
         {
             self.instances = instances;
-            if let Some(selected) = self.selected.as_ref()
+            let target_missing = self.live_setup_target(cx).is_some_and(|target| {
+                !self
+                    .instances
+                    .iter()
+                    .any(|row| row.id == target.instance_id)
+            });
+            if !target_missing
+                && let Some(selected) = self.selected.as_ref()
                 && !self.instances.iter().any(|row| &row.id == selected)
             {
                 self.selected = self.instances.first().map(|row| row.id.clone());
@@ -1474,7 +1556,7 @@ impl ProvidersPanel {
     }
 
     fn commit_name(&mut self, cx: &mut Context<Self>) {
-        let Some(instance) = self.selected_instance().cloned() else {
+        let Some(instance) = self.selected_instance(cx).cloned() else {
             return;
         };
         let typed = self.display_name.read(cx).value().trim().to_owned();
@@ -1494,7 +1576,7 @@ impl ProvidersPanel {
     }
 
     fn set_accent(&mut self, color: String, cx: &mut Context<Self>) {
-        let Some(instance) = self.selected_instance().cloned() else {
+        let Some(instance) = self.selected_instance(cx).cloned() else {
             return;
         };
         if !self.action_editable(&instance, cx) {
@@ -1509,7 +1591,7 @@ impl ProvidersPanel {
     }
 
     fn set_usage_access(&mut self, allowed: bool, cx: &mut Context<Self>) {
-        let Some(instance) = self.selected_instance().cloned() else {
+        let Some(instance) = self.selected_instance(cx).cloned() else {
             return;
         };
         let mut stored = self.base_of(&instance);
@@ -1552,7 +1634,7 @@ impl ProvidersPanel {
 
     /// Stores the rows (`publishRows`), unless one holds a bad name or nothing changed.
     fn commit(&mut self, cx: &mut Context<Self>) {
-        let Some(instance) = self.selected_instance().cloned() else {
+        let Some(instance) = self.selected_instance(cx).cloned() else {
             return;
         };
         let variables: Vec<Variable> = self.rows.iter().map(|row| self.variable(row, cx)).collect();
@@ -1686,10 +1768,11 @@ impl ProvidersPanel {
     /// Loads the selected instance's variables when it changed, or the stored ones differ from
     /// what this panel last stored.
     fn ensure_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(instance) = self.selected_instance().cloned() else {
+        let Some(instance) = self.selected_instance(cx).cloned() else {
             self.rows.clear();
             self.rows_for = None;
             self.setup_fields.clear();
+            self.clear_runtime_args();
             return;
         };
         let stored_instance = self.base_of(&instance);
@@ -1786,6 +1869,412 @@ impl ProvidersPanel {
         self._runtime_subscriptions = subscriptions;
     }
 
+    /// Whether the stored instance is a local ACP Registry instance with literal arguments.
+    fn acp_local_for(stored: &Value, driver: &str) -> bool {
+        if driver != model::ACP_REGISTRY_DRIVER {
+            return false;
+        }
+        model::runtime_fields(driver)
+            .iter()
+            .find(|spec| spec.key == "source")
+            .is_some_and(|source| model::runtime_select_value(stored, source) == "local")
+    }
+
+    /// Whether the instance's `commandArgs` config key is locked by the environment's policy.
+    fn argument_locked(&self, environment: &str, instance: &InstanceRow) -> bool {
+        self.environment_policy(environment)
+            .and_then(|policy| policy.instance_locks(&instance.driver))
+            .is_some_and(|locks| locks.config_keys.contains("commandArgs"))
+    }
+
+    fn clear_runtime_args(&mut self) {
+        self.runtime_args.clear();
+        self._runtime_args_subscriptions.clear();
+        self.runtime_args_scope = None;
+        self.last_args = Vec::new();
+    }
+
+    fn runtime_arg_values(&self, cx: &App) -> Vec<String> {
+        self.runtime_args
+            .iter()
+            .map(|input| input.read(cx).value().to_string())
+            .collect()
+    }
+
+    /// Rebuilds the argument inputs when the scope or the stored arguments changed.
+    fn sync_argument_inputs(
+        &mut self,
+        environment: &str,
+        instance: &InstanceRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(settings) = self.environment_settings(environment).cloned() else {
+            self.clear_runtime_args();
+            return;
+        };
+        let stored = model::base_instance(&settings, &instance.id, &instance.driver);
+        let stored_args = model::command_args(&stored);
+        let scope_matches = self.runtime_args_scope.as_ref()
+            == Some(&(environment.to_owned(), instance.id.clone()));
+        if scope_matches && self.last_args == stored_args {
+            return;
+        }
+        self.make_runtime_args(environment, instance, window, cx);
+    }
+
+    /// Builds the argument inputs for one local ACP Registry instance. Inputs are only created
+    /// when the arguments are editable; the stored arguments are shown as a preview otherwise.
+    fn make_runtime_args(
+        &mut self,
+        environment: &str,
+        instance: &InstanceRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_runtime_args();
+        self.runtime_args_scope = Some((environment.to_owned(), instance.id.clone()));
+        let Some(settings) = self.environment_settings(environment).cloned() else {
+            self.runtime_args_scope = None;
+            return;
+        };
+        let stored = model::base_instance(&settings, &instance.id, &instance.driver);
+        let stored_args = model::command_args(&stored);
+        self.last_args = stored_args.clone();
+        if !Self::acp_local_for(&stored, &instance.driver) {
+            return;
+        }
+        if self.argument_locked(environment, instance) {
+            return;
+        }
+        for (index, arg) in stored_args.iter().enumerate() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Argument"));
+            input.update(cx, |state, cx| state.set_value(arg.clone(), window, cx));
+            let env = environment.to_owned();
+            let id = instance.id.clone();
+            let subscription =
+                cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, _, cx| {
+                    match event {
+                        InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                            this.commit_runtime_arg_at(&env, &id, index, cx);
+                        }
+                        _ => {}
+                    }
+                });
+            self._runtime_args_subscriptions.push(subscription);
+            self.runtime_args.push(input);
+        }
+    }
+
+    /// The environment the current scope point at and the instance the inputs were built for;
+    /// a reply outside that pair is dropped.
+    fn argument_scope_matches(&self, environment: &str, instance_id: &str, cx: &App) -> bool {
+        if self.runtime_args_scope.as_ref()
+            != Some(&(environment.to_owned(), instance_id.to_owned()))
+        {
+            return false;
+        }
+        self.current_scope_key(cx)
+            .map(|key| key.environment)
+            .as_deref()
+            == Some(environment)
+    }
+
+    fn argument_editable(&self, environment: &str, cx: &App) -> bool {
+        if environment == "primary" {
+            let ctx = self.ctx(cx);
+            ctx.editable && !ctx.in_project
+        } else {
+            self.can_manage_custom_models_for(environment, cx)
+        }
+    }
+
+    fn commit_runtime_arg_at(
+        &mut self,
+        environment: &str,
+        instance_id: &str,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.argument_scope_matches(environment, instance_id, cx) {
+            return false;
+        }
+        let Some(instance) = self
+            .environment_instances(environment)
+            .and_then(|rows| rows.iter().find(|row| row.id == instance_id))
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(settings) = self.environment_settings(environment).cloned() else {
+            return false;
+        };
+        let stored = model::base_instance(&settings, instance_id, &instance.driver);
+        if !Self::acp_local_for(&stored, &instance.driver) {
+            return false;
+        }
+        if self.argument_locked(environment, &instance) {
+            return false;
+        }
+        let new_args = self.runtime_arg_values(cx);
+        if index >= new_args.len() {
+            return false;
+        }
+        if new_args == model::command_args(&stored) {
+            return true;
+        }
+        if !self.argument_editable(environment, cx) {
+            return false;
+        }
+        let next = model::with_command_args(&stored, &new_args);
+        let token = if environment == "primary" {
+            self.write(instance_id, next, cx)
+        } else {
+            self.write_linked_instance(environment, instance_id, next, Default::default(), cx)
+        };
+        if token.is_some() {
+            self.last_args = new_args;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn add_runtime_arg(
+        &mut self,
+        environment: &str,
+        instance_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.argument_scope_matches(environment, instance_id, cx) {
+            return;
+        }
+        let Some(instance) = self
+            .environment_instances(environment)
+            .and_then(|rows| rows.iter().find(|row| row.id == instance_id))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(settings) = self.environment_settings(environment).cloned() else {
+            return;
+        };
+        let stored = model::base_instance(&settings, instance_id, &instance.driver);
+        if !Self::acp_local_for(&stored, &instance.driver) {
+            return;
+        }
+        if self.argument_locked(environment, &instance) {
+            return;
+        }
+        if !self.argument_editable(environment, cx) {
+            return;
+        }
+        self.sync_argument_inputs(environment, &instance, window, cx);
+        let mut new_args = self.runtime_arg_values(cx);
+        new_args.push(String::new());
+        let next = model::with_command_args(&stored, &new_args);
+        let token = if environment == "primary" {
+            self.write(instance_id, next, cx)
+        } else {
+            self.write_linked_instance(environment, instance_id, next, Default::default(), cx)
+        };
+        if token.is_none() {
+            return;
+        }
+        self.last_args = new_args.clone();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Argument"));
+        let env = environment.to_owned();
+        let id = instance_id.to_owned();
+        let index = new_args.len() - 1;
+        self._runtime_args_subscriptions.push(cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    this.commit_runtime_arg_at(&env, &id, index, cx);
+                }
+                _ => {}
+            },
+        ));
+        self.runtime_args.push(input);
+        cx.notify();
+    }
+
+    fn remove_runtime_arg(
+        &mut self,
+        environment: &str,
+        instance_id: &str,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.argument_scope_matches(environment, instance_id, cx) {
+            return;
+        }
+        let Some(instance) = self
+            .environment_instances(environment)
+            .and_then(|rows| rows.iter().find(|row| row.id == instance_id))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(settings) = self.environment_settings(environment).cloned() else {
+            return;
+        };
+        let stored = model::base_instance(&settings, instance_id, &instance.driver);
+        if !Self::acp_local_for(&stored, &instance.driver) {
+            return;
+        }
+        if self.argument_locked(environment, &instance) {
+            return;
+        }
+        if !self.argument_editable(environment, cx) {
+            return;
+        }
+        self.sync_argument_inputs(environment, &instance, window, cx);
+        let mut new_args = self.runtime_arg_values(cx);
+        if index >= new_args.len() {
+            return;
+        }
+        new_args.remove(index);
+        let next = model::with_command_args(&stored, &new_args);
+        let token = if environment == "primary" {
+            self.write(instance_id, next, cx)
+        } else {
+            self.write_linked_instance(environment, instance_id, next, Default::default(), cx)
+        };
+        if token.is_none() {
+            return;
+        }
+        self.make_runtime_args(environment, &instance, window, cx);
+        cx.notify();
+    }
+
+    /// The literal-arguments row for a local ACP Registry instance: inputs and a remove per
+    /// argument, a preview of the stored arguments when locked.
+    fn arguments_row(
+        &mut self,
+        environment: &str,
+        instance: &InstanceRow,
+        editable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let Some(settings) = self.environment_settings(environment).cloned() else {
+            return None;
+        };
+        let stored = model::base_instance(&settings, &instance.id, &instance.driver);
+        if !Self::acp_local_for(&stored, &instance.driver) {
+            self.clear_runtime_args();
+            return None;
+        }
+        let locked = self.argument_locked(environment, instance);
+        let theme = Tokens::of(cx);
+        let disabled = !editable || locked;
+        let mut description = v_flex()
+            .gap_1()
+            .child("One literal argument per row, in launch order.");
+        if locked {
+            self.clear_runtime_args();
+            let reason = self
+                .environment_policy(environment)
+                .and_then(|policy| policy.instance_locks(&instance.driver))
+                .map(|locks| locks.reason)
+                .unwrap_or_default();
+            description = description.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(reason),
+            );
+            let preview = v_flex()
+                .gap_1()
+                .children(model::command_args(&stored).into_iter().map(|arg| {
+                    div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(arg)
+                        .into_any_element()
+                }))
+                .into_any_element();
+            return Some(
+                row_with_preview(
+                    "Arguments",
+                    description,
+                    None,
+                    div().into_any_element(),
+                    preview,
+                    self.wide,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        self.sync_argument_inputs(environment, instance, window, cx);
+        let mut input_rows = Vec::new();
+        for (index, input) in self.runtime_args.iter().enumerate() {
+            let input = input.clone();
+            let remove_id = format!("provider-arg-{index}-remove");
+            let env = environment.to_owned();
+            let id = instance.id.clone();
+            let view = cx.entity();
+            input_rows.push(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(224.))
+                            .child(sm_field(&input, true, false, disabled, window, cx)),
+                    )
+                    .child(
+                        icon_button(
+                            SharedString::from(remove_id.clone()),
+                            Variant::GhostDestructive,
+                            !disabled,
+                            cx,
+                        )
+                        .size(px(20.))
+                        .tooltip(tooltip("Remove argument".to_owned()))
+                        .child(Icon::new(Icons::X).size(px(12.)))
+                        .debug_selector(move || remove_id.clone())
+                        .on_click(move |_, window, cx| {
+                            let env = env.clone();
+                            let id = id.clone();
+                            view.update(cx, |this, cx| {
+                                this.remove_runtime_arg(&env, &id, index, window, cx);
+                            });
+                        })
+                        .into_any_element(),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let add_env = environment.to_owned();
+        let add_id = instance.id.clone();
+        let view = cx.entity();
+        let add = xs_button("provider-arg-add", Variant::Outline, !disabled, cx)
+            .tooltip(tooltip("Add argument".to_owned()))
+            .child(Icon::new(Icons::Plus).size(px(12.)))
+            .debug_selector(|| "provider-arg-add".to_owned())
+            .on_click(move |_, window, cx| {
+                let env = add_env.clone();
+                let id = add_id.clone();
+                view.update(cx, |this, cx| {
+                    this.add_runtime_arg(&env, &id, window, cx);
+                });
+            })
+            .into_any_element();
+        let control = v_flex()
+            .gap_1()
+            .children(input_rows)
+            .child(h_flex().w(px(288.)).justify_end().child(add))
+            .into_any_element();
+        Some(row("Arguments", description, None, control, self.wide, cx).into_any_element())
+    }
+
     fn make_setup_fields(
         &mut self,
         driver: &str,
@@ -1825,7 +2314,7 @@ impl ProvidersPanel {
     }
 
     fn commit_runtime(&mut self, key: &'static str, cx: &mut Context<Self>) {
-        let Some(instance) = self.selected_instance().cloned() else {
+        let Some(instance) = self.selected_instance(cx).cloned() else {
             return;
         };
         let Some(spec) = model::runtime_fields(&instance.driver)
@@ -1868,7 +2357,7 @@ impl ProvidersPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(instance) = self.selected_instance().cloned() else {
+        let Some(instance) = self.selected_instance(cx).cloned() else {
             return;
         };
         let Some(field) = self
@@ -1903,7 +2392,7 @@ impl ProvidersPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(instance) = self.selected_instance().cloned() else {
+        let Some(instance) = self.selected_instance(cx).cloned() else {
             return;
         };
         let stored = self.base_of(&instance);
@@ -1931,7 +2420,7 @@ impl ProvidersPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(instance) = self.selected_instance().cloned() else {
+        let Some(instance) = self.selected_instance(cx).cloned() else {
             return;
         };
         let Some(setup) = self
@@ -1965,7 +2454,7 @@ impl ProvidersPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(instance) = self.selected_instance().cloned() else {
+        let Some(instance) = self.selected_instance(cx).cloned() else {
             return;
         };
         let Some(setup) = self
@@ -2061,11 +2550,14 @@ impl ProvidersPanel {
     }
 
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.setup_target.is_some() {
+            self.setup_target = None;
+        }
         if self.selected.as_deref() == Some(id.as_str()) {
             return;
         }
         let changed = self
-            .selected_instance()
+            .selected_instance(cx)
             .is_none_or(|instance| instance.id != id);
         self.selected = Some(id);
         if changed {
@@ -2492,7 +2984,7 @@ impl ProvidersPanel {
     fn variables(&self, editable: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = Tokens::of(cx);
         let locks = self
-            .selected_instance()
+            .selected_instance(cx)
             .and_then(|instance| self.locks(&instance.driver));
         let whole_locked = locks.as_ref().is_some_and(|locks| locks.whole_environment);
         let any_redacted = self
@@ -2575,9 +3067,14 @@ impl ProvidersPanel {
     ) -> AnyElement {
         let editable = self.can_manage_custom_models_for(environment, cx);
         let models = self.models_section_for(environment, instance, editable, window, cx);
+        let mut sections = Vec::new();
+        if let Some(args_row) = self.arguments_row(environment, instance, editable, window, cx) {
+            sections.push(section("Runtime", flat_group(vec![args_row], cx)).into_any_element());
+        }
         v_flex()
             .gap_6()
             .children(self.grok_account_note(instance, editable, cx))
+            .children(sections)
             .child(section("Models", models))
             .into_any_element()
     }
@@ -3217,6 +3714,11 @@ impl ProvidersPanel {
                 .into_any_element(),
             );
         }
+        if !managed {
+            if let Some(args_row) = self.arguments_row("primary", instance, editable, window, cx) {
+                fields.push(args_row);
+            }
+        }
         Some(section("Runtime", flat_group(fields, cx)).into_any_element())
     }
 
@@ -3340,7 +3842,7 @@ impl ProvidersPanel {
     }
 
     fn pick_runtime(&mut self, key: &'static str, value: &str, cx: &mut Context<Self>) {
-        let Some(instance) = self.selected_instance().cloned() else {
+        let Some(instance) = self.selected_instance(cx).cloned() else {
             return;
         };
         let Some(spec) = model::runtime_fields(&instance.driver)
@@ -3455,8 +3957,26 @@ impl Render for ProvidersPanel {
         } else {
             self.instances.clone()
         };
+        let missing_target = self
+            .live_setup_target(cx)
+            .is_some_and(|target| !instances.iter().any(|row| row.id == target.instance_id));
+        let missing_note = missing_target.then(|| {
+            div()
+                .debug_selector(|| "provider-missing-target".to_owned())
+                .child(note(
+                    "This provider instance is no longer available on this device.",
+                    cx,
+                ))
+                .into_any_element()
+        });
         if instances.is_empty() {
-            let empty = div().px_4().child(note("No providers configured.", cx));
+            let empty = match missing_note {
+                Some(note_element) => div().px_4().child(note_element).into_any_element(),
+                None => div()
+                    .px_4()
+                    .child(note("No providers configured.", cx))
+                    .into_any_element(),
+            };
             let sections = self.sections(
                 &environment,
                 usage_editable,
@@ -3476,9 +3996,9 @@ impl Render for ProvidersPanel {
         }
         let theme = Tokens::of(cx);
         let selected = if linked {
-            self.selected_instance_for(&environment).cloned()
+            self.selected_instance_for(&environment, cx).cloned()
         } else {
-            self.selected_instance().cloned()
+            self.selected_instance(cx).cloned()
         };
         let selected_id = selected.as_ref().map(|instance| instance.id.clone());
         let list = v_flex().children(instances.iter().enumerate().map(|(index, instance)| {
@@ -3558,14 +4078,22 @@ impl Render for ProvidersPanel {
                 })
                 .child(div().py_4().child(editor))
                 .into_any_element(),
-            None => div()
-                .min_w_0()
-                .flex_1()
-                .p_6()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child("No providers configured.")
-                .into_any_element(),
+            None => match missing_note {
+                Some(note_element) => div()
+                    .min_w_0()
+                    .flex_1()
+                    .p_6()
+                    .child(note_element)
+                    .into_any_element(),
+                None => div()
+                    .min_w_0()
+                    .flex_1()
+                    .p_6()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("No providers configured.")
+                    .into_any_element(),
+            },
         };
         let panes = card(cx)
             .overflow_hidden()
@@ -4598,7 +5126,7 @@ mod tests {
                 panel.settings = settings;
                 panel.managed_policy = catalog.managed_policy;
                 let saved = panel
-                    .selected_instance()
+                    .selected_instance(cx)
                     .map(|row| panel.base_of(row))
                     .unwrap();
                 let mut renamed = saved.clone();
@@ -5655,5 +6183,394 @@ mod tests {
                 },
             })
         );
+    }
+    fn seed_local_acp(panel: &Entity<ProvidersPanel>, cx: &mut VisualTestContext) {
+        seed(
+            panel,
+            cx,
+            json!([provider(
+                "acpLocal",
+                "acpRegistry",
+                "Local ACP",
+                Value::Null
+            )]),
+            json!({
+                "providerInstances": {
+                    "acpLocal": {
+                        "driver": "acpRegistry",
+                        "enabled": true,
+                        "config": {
+                            "source": "local",
+                            "commandPath": "/bin/dsh",
+                            "commandArgs": ["--flag", "arg1"]
+                        }
+                    }
+                }
+            }),
+            None,
+        );
+    }
+
+    #[gpui::test]
+    fn providers_rows_setup_target_opens_and_reports_missing(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, _calls, cx) = open(cx, scope(grants));
+        seed(
+            &panel,
+            cx,
+            json!([
+                provider("codex", "codex", "Codex", behind("npm i -g codex")),
+                provider(
+                    "claudeAgent",
+                    "claudeAgent",
+                    "Claude",
+                    behind("npm i -g claude")
+                ),
+            ]),
+            json!({
+                "providerInstances": {
+                    "codex": {"driver": "codex"},
+                    "claudeAgent": {"driver": "claudeAgent"}
+                }
+            }),
+            None,
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("provider-update-codex").is_some());
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_provider_setup("primary", "claudeAgent", cx);
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("provider-update-claudeAgent").is_some());
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.apply_provider_snapshot(
+                    &json!({
+                        "providers": [provider("codex", "codex", "Codex", behind("npm i -g codex"))],
+                    }),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("provider-missing-target").is_some());
+        assert!(cx.debug_bounds("provider-update-claudeAgent").is_none());
+    }
+
+    #[gpui::test]
+    fn providers_rows_stale_selection_falls_back_to_first(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, _calls, cx) = open(cx, scope(grants));
+        seed(
+            &panel,
+            cx,
+            json!([
+                provider("codex", "codex", "Codex", Value::Null),
+                provider(
+                    "claudeAgent",
+                    "claudeAgent",
+                    "Claude",
+                    behind("npm i -g claude")
+                ),
+            ]),
+            json!({
+                "providerInstances": {
+                    "codex": {"driver": "codex"},
+                    "claudeAgent": {"driver": "claudeAgent"}
+                }
+            }),
+            None,
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.selected = Some("deleted".to_owned());
+            });
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.apply_provider_snapshot(
+                    &json!({
+                        "providers": [provider("claudeAgent", "claudeAgent", "Claude", behind("npm i -g claude"))],
+                    }),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("provider-missing-target").is_none());
+        assert!(cx.debug_bounds("provider-update-claudeAgent").is_some());
+    }
+
+    #[gpui::test]
+    fn providers_rows_empty_scope_shows_no_missing_note(cx: &mut gpui::TestAppContext) {
+        let (panel, _calls, cx) = open(
+            cx,
+            scope(permissions(&[ScopeRequirement::OrchestrationRead])),
+        );
+        seed(&panel, cx, json!([]), json!({}), None);
+        draw(cx);
+        assert!(cx.debug_bounds("provider-missing-target").is_none());
+    }
+
+    #[gpui::test]
+    fn providers_rows_local_acp_arguments_edit_and_write(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open(cx, scope(grants));
+        seed_local_acp(&panel, cx);
+        draw(cx);
+        assert!(cx.debug_bounds("provider-arg-add").is_some());
+        assert!(cx.debug_bounds("provider-arg-0-remove").is_some());
+
+        click(cx, "provider-arg-add");
+        let (_, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::UpdateSettings);
+        let instance = &payload["providerInstanceMutation"]["instance"];
+        assert_eq!(
+            instance["config"]["commandArgs"],
+            json!(["--flag", "arg1", ""])
+        );
+        assert_eq!(instance["config"]["source"], json!("local"));
+        assert_eq!(instance["config"]["commandPath"], json!("/bin/dsh"));
+
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                let input = panel.runtime_args[2].clone();
+                input.update(cx, |state, cx| state.set_value("arg2", window, cx));
+            });
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(panel.commit_runtime_arg_at("primary", "acpLocal", 2, cx));
+            });
+        });
+        let (_, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::UpdateSettings);
+        let instance = &payload["providerInstanceMutation"]["instance"];
+        assert_eq!(
+            instance["config"]["commandArgs"],
+            json!(["--flag", "arg1", "arg2"])
+        );
+        assert_eq!(instance["config"]["source"], json!("local"));
+        assert_eq!(instance["config"]["commandPath"], json!("/bin/dsh"));
+
+        click(cx, "provider-arg-0-remove");
+        let (_, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::UpdateSettings);
+        let instance = &payload["providerInstanceMutation"]["instance"];
+        assert_eq!(instance["config"]["commandArgs"], json!(["arg1", "arg2"]));
+        assert_eq!(instance["config"]["source"], json!("local"));
+        assert_eq!(instance["config"]["commandPath"], json!("/bin/dsh"));
+    }
+
+    #[gpui::test]
+    fn providers_rows_local_acp_arguments_preview_only_under_lock(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open(cx, scope(grants));
+        let managed_policy = json!({
+            "organization": "Example",
+            "limits": {"providers": {"lockedInstanceFields": {"acpRegistry": ["config.commandArgs"]}}}
+        });
+        seed(
+            &panel,
+            cx,
+            json!([provider(
+                "acpLocal",
+                "acpRegistry",
+                "Local ACP",
+                Value::Null
+            )]),
+            json!({
+                "providerInstances": {
+                    "acpLocal": {
+                        "driver": "acpRegistry",
+                        "enabled": true,
+                        "config": {
+                            "source": "local",
+                            "commandPath": "/bin/dsh",
+                            "commandArgs": ["--flag", "arg1"]
+                        }
+                    }
+                }
+            }),
+            Some(managed_policy),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("provider-arg-add").is_none());
+        assert!(cx.debug_bounds("provider-arg-0-remove").is_none());
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(!panel.commit_runtime_arg_at("primary", "acpLocal", 0, cx));
+            });
+        });
+        assert!(calls.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn providers_rows_local_acp_arguments_drop_revoked_write(cx: &mut gpui::TestAppContext) {
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open(cx, scope(grants));
+        seed_local_acp(&panel, cx);
+        draw(cx);
+        assert!(cx.debug_bounds("provider-arg-add").is_some());
+
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                let input = panel.runtime_args[0].clone();
+                input.update(cx, |state, cx| state.set_value("--edited", window, cx));
+            });
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_environment_permission(
+                        "primary",
+                        PermissionState::granted(ScopeRequirement::SettingsWrite),
+                        cx,
+                    );
+                });
+                assert!(!panel.commit_runtime_arg_at("primary", "acpLocal", 0, cx));
+            });
+        });
+        assert!(calls.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn providers_rows_local_acp_arguments_drop_stale_scope_and_instance(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-acp-stale-scope";
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, calls, cx) = open(
+            cx,
+            scope_data(vec![
+                environment("primary", grants),
+                environment(linked, permissions(&[ScopeRequirement::OrchestrationRead])),
+            ]),
+        );
+        seed_local_acp(&panel, cx);
+        draw(cx);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(!panel.commit_runtime_arg_at("primary", "WRONG_ID", 0, cx));
+            });
+        });
+
+        select_environment(&panel, cx, linked);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(!panel.commit_runtime_arg_at("primary", "acpLocal", 0, cx));
+            });
+        });
+        assert!(calls.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn providers_rows_local_acp_arguments_write_through_linked_sender(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-acp-args";
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+            ScopeRequirement::SettingsWrite,
+        ]);
+        let (panel, primary_calls, cx) = open(
+            cx,
+            scope_data(vec![
+                environment("primary", grants.clone()),
+                environment(linked, grants),
+            ]),
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+
+        select_environment(&panel, cx, linked);
+        let Ok(Action::Call { token, call, .. }) = linked_calls.try_recv() else {
+            panic!("linked config read should use the linked sender");
+        };
+        assert_eq!(call, Call::GetConfig);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(json!({
+                        "providers": [provider("acpLocal", "acpRegistry", "Local ACP", Value::Null)],
+                        "settings": {
+                            "providerInstances": {
+                                "acpLocal": {
+                                    "driver": "acpRegistry",
+                                    "enabled": true,
+                                    "config": {
+                                        "source": "local",
+                                        "commandPath": "/bin/dsh",
+                                        "commandArgs": ["--flag"]
+                                    }
+                                }
+                            }
+                        },
+                        "managedPolicy": null,
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("provider-arg-add").is_some());
+
+        click(cx, "provider-arg-add");
+        let (_, call, payload) = expect_call(&linked_calls);
+        assert_eq!(call, Call::UpdateSettings);
+        let instance = &payload["providerInstanceMutation"]["instance"];
+        assert_eq!(instance["config"]["commandArgs"], json!(["--flag", ""]));
+        assert!(primary_calls.try_recv().is_err());
+
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                let input = panel.runtime_args[1].clone();
+                input.update(cx, |state, cx| state.set_value("arg2", window, cx));
+            });
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                assert!(panel.commit_runtime_arg_at(linked, "acpLocal", 1, cx));
+            });
+        });
+        let (_, call, payload) = expect_call(&linked_calls);
+        assert_eq!(call, Call::UpdateSettings);
+        let instance = &payload["providerInstanceMutation"]["instance"];
+        assert_eq!(instance["config"]["commandArgs"], json!(["--flag", "arg2"]));
+        assert_eq!(instance["config"]["source"], json!("local"));
+        assert_eq!(instance["config"]["commandPath"], json!("/bin/dsh"));
+
+        crate::environments::set_sender_for_test(linked, None);
     }
 }
