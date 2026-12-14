@@ -4,6 +4,7 @@
 //! (sidebarProjectGrouping.ts). Each row is a group of projects that share a repository.
 
 use crate::favicon::FaviconRef;
+use crate::settings_projects::Script;
 use crate::status::ThreadRow;
 use crate::wire::generated::RepositoryIdentity;
 use crate::wire::{Project, Thread};
@@ -84,6 +85,15 @@ pub struct RemoteMember {
 
 pub type ThreadTitles = Arc<HashMap<String, String>>;
 
+/// Where a thread runs on its environment: the project that owns it, and its worktree when it has
+/// one. A linked environment publishes this so a manual action never borrows another
+/// environment's project scope.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThreadScope {
+    pub project_id: String,
+    pub worktree_path: Option<String>,
+}
+
 /// A saved environment other than the one this window attaches to, with its projects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnvironmentProjects {
@@ -99,6 +109,11 @@ pub struct EnvironmentProjects {
     pub thread_titles: ThreadTitles,
     /// The environment's notification selector output, when its shell stream is up.
     pub notification_activities: Vec<crate::thread_notifications::ThreadNotificationActivity>,
+    /// The environment's own `t3.json` scripts by project id, resolved against its settings by the
+    /// environment that can run them.
+    pub project_scripts: HashMap<String, Vec<Script>>,
+    /// The project and worktree of each listed thread on this environment.
+    pub thread_scopes: HashMap<String, ThreadScope>,
 }
 
 /// One picker row: a `ProjectGroup` of the web, seen from the attached environment.
@@ -1280,6 +1295,8 @@ mod tests {
             ),
             thread_titles: Default::default(),
             notification_activities: Vec::new(),
+            project_scripts: Default::default(),
+            thread_scopes: Default::default(),
         };
         let others = [
             other("devbox1", MachineKind::Linux, "host/o/atlas"),

@@ -101,6 +101,11 @@ impl TerminalView {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn screen_text(&self) -> Vec<String> {
+        self.screen.text()
+    }
+
     /// Prints why the shell is gone; the drawer drops the terminal, as the web does on exit.
     fn end(&mut self, message: &str) {
         if self.ended {

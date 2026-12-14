@@ -16,6 +16,7 @@ use crate::send::{self, Primary};
 use crate::settings::{NavigationEntries, NavigationEntry};
 use crate::settings_appearance::{self, EnvironmentIdentification, Stage, StageArtwork};
 use crate::settings_projects::{self, Script};
+use crate::settings_source_control::SourceControlConfig;
 use crate::sidebar_row_layout::{
     self, Form as RowForm, ItemId as RowItem, Line as RowLine, Token as RowToken,
 };
@@ -414,21 +415,24 @@ pub struct MainView {
     /// `environment.capabilities.issues` by server environment id, from each environment's
     /// provider catalog. `primary` is keyed by the id `Status::Connected` reports.
     issue_capabilities: HashMap<String, bool>,
-    /// The terminal (thread key and id) a close confirmation asks about.
-    close_confirm: Option<(String, String)>,
+    /// The terminal (scope and id) a close confirmation asks about.
+    close_confirm: Option<(TerminalScope, String)>,
     /// Threads (and drafts, by project) whose terminal drawer is open; it starts closed.
-    terminal_open: HashSet<String>,
+    terminal_open: HashSet<TerminalScope>,
     /// The drawer's height per thread, as dragged.
-    terminal_heights: HashMap<String, f32>,
+    terminal_heights: HashMap<TerminalScope, f32>,
     /// The terminals of each thread with a drawer, in groups.
-    terminals: HashMap<String, Terminals>,
-    /// One surface per attached terminal, by thread and terminal id.
-    terminal_views: HashMap<(String, String), Entity<TerminalView>>,
+    terminals: HashMap<TerminalScope, Terminals>,
+    /// One surface per attached terminal, by scope and terminal id.
+    terminal_views: HashMap<(TerminalScope, String), Entity<TerminalView>>,
     /// The terminals the connection was last asked to attach.
-    terminal_attached: Vec<Target>,
+    terminal_attached: Vec<ScopedTarget>,
     /// A manual project action waiting on the terminal it opened. The key is the thread and
     /// terminal captured at launch, so a later selection change cannot retarget the write.
-    pending_project_actions: HashMap<(String, String), PendingProjectAction>,
+    pending_project_actions: HashMap<(TerminalScope, String), PendingProjectAction>,
+    /// The source-control settings each linked environment resolved, for validating its project
+    /// actions against that environment's own overrides.
+    linked_project_settings: HashMap<String, SourceControlConfig>,
     card: Entity<DetailsCard>,
     toasts: Entity<ToastHost>,
     usage: Entity<usage_dialog::UsageDialog>,
@@ -481,12 +485,35 @@ struct AttachmentCall {
 /// A project action launched by hand, held until its command is typed and, when it should close
 /// on success, until that terminal's shell exits.
 struct PendingProjectAction {
+    owner: TerminalOwner,
     target: Target,
     project_id: String,
     environment_id: String,
     input: String,
     close_on_success: bool,
     written: bool,
+}
+
+/// Which connection owns a terminal. The attached environment and each linked environment can
+/// use the same thread and terminal ids, so the owner is part of every terminal key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum TerminalOwner {
+    Attached,
+    Linked(String),
+}
+
+/// One terminal namespace: a thread (or draft) on the connection that owns it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct TerminalScope {
+    owner: TerminalOwner,
+    id: String,
+}
+
+/// A terminal target together with the connection that must attach it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ScopedTarget {
+    owner: TerminalOwner,
+    target: Target,
 }
 
 /// What the top bar can offer for the project action under the current thread.
@@ -838,6 +865,7 @@ impl MainView {
             terminal_views: HashMap::new(),
             terminal_attached: Vec::new(),
             pending_project_actions: HashMap::new(),
+            linked_project_settings: HashMap::new(),
             card,
             toasts: cx.new(|cx| ToastHost::new(TOPBAR_HEIGHT, window, cx)),
             usage: cx.new(|cx| usage_dialog::UsageDialog::new(actions.clone(), cx)),
@@ -1986,12 +2014,10 @@ impl MainView {
         {
             return false;
         }
-        if self
-            .linked_thread
-            .as_ref()
-            .is_some_and(|linked| linked.environment != environment)
-        {
-            self.close_linked_thread();
+        if self.linked_thread.as_ref().is_some_and(|linked| {
+            linked.environment != environment || linked.thread_id != thread_id
+        }) {
+            self.close_linked_thread(cx);
         }
         self.settings
             .update(cx, |settings, cx| settings.close(window, cx));
@@ -2086,10 +2112,24 @@ impl MainView {
             .to_owned()
     }
 
-    /// Closes the linked view and stops its subscription on the owning environment.
-    fn close_linked_thread(&mut self) {
+    /// Closes the linked view, cancels an action still waiting for its terminal, and stops its
+    /// subscription on the owning environment.
+    fn close_linked_thread(&mut self, cx: &mut Context<Self>) {
         if let Some(linked) = self.linked_thread.take() {
-            self.html_source = None;
+            self.clear_html_source();
+            let scope = TerminalScope {
+                owner: TerminalOwner::Linked(linked.environment.clone()),
+                id: linked.thread_id.clone(),
+            };
+            let cancelled = self
+                .pending_project_actions
+                .keys()
+                .any(|(pending, _)| *pending == scope);
+            self.pending_project_actions
+                .retain(|(pending, _), _| *pending != scope);
+            if cancelled {
+                self.sync_terminal(cx);
+            }
             if self
                 .panel_linked_thread
                 .as_ref()
@@ -2215,7 +2255,7 @@ impl MainView {
                     .as_ref()
                     .is_some_and(|linked| linked.environment == environment_id)
                 {
-                    self.close_linked_thread();
+                    self.close_linked_thread(cx);
                     cx.notify();
                 }
                 if self
@@ -2265,6 +2305,8 @@ impl MainView {
             config,
         } = status
         {
+            self.linked_project_settings
+                .insert(environment.clone(), (*config).clone());
             self.project_source.update(cx, |dialog, cx| {
                 dialog.set_config(&environment, false, &config, cx)
             });
@@ -2331,12 +2373,23 @@ impl MainView {
                 self.clear_notifications_for_environment(&environment_id, cx);
                 self.session_permissions.remove(&environment_id);
                 self.session_permission_generations.remove(&environment_id);
+                self.linked_project_settings.remove(&environment_id);
                 if self
                     .linked_thread
                     .as_ref()
                     .is_some_and(|linked| linked.environment == environment_id)
                 {
-                    self.close_linked_thread();
+                    self.close_linked_thread(cx);
+                }
+                let owner = TerminalOwner::Linked(other.id.clone());
+                let cancelled = self
+                    .pending_project_actions
+                    .keys()
+                    .any(|(scope, _)| scope.owner == owner);
+                self.pending_project_actions
+                    .retain(|(scope, _), _| scope.owner != owner);
+                if cancelled {
+                    self.sync_terminal(cx);
                 }
                 if self
                     .panel_linked_thread
@@ -2437,35 +2490,23 @@ impl MainView {
             event,
         } = status
         {
-            // The web closes a terminal whose session exited, without asking.
-            let exited = matches!(
-                &event,
-                TerminalEvent::Exited | TerminalEvent::Snapshot { exited: true, .. }
+            self.apply_terminal_event(TerminalOwner::Attached, thread_id, terminal_id, event, cx);
+            return;
+        }
+        if let Status::EnvironmentTerminal {
+            environment,
+            thread_id,
+            terminal_id,
+            event,
+        } = status
+        {
+            self.apply_terminal_event(
+                TerminalOwner::Linked(environment),
+                thread_id,
+                terminal_id,
+                event,
+                cx,
             );
-            let opened = matches!(
-                &event,
-                TerminalEvent::Snapshot { exited: false, .. } | TerminalEvent::Restarted { .. }
-            );
-            let unavailable = matches!(&event, TerminalEvent::Closed | TerminalEvent::Error(_));
-            if let Some(view) = self
-                .terminal_views
-                .get(&(thread_id.clone(), terminal_id.clone()))
-            {
-                view.update(cx, |view, cx| view.apply(event, cx));
-            }
-            if opened {
-                self.write_pending_project_action(&thread_id, &terminal_id, cx);
-            }
-            if exited {
-                self.close_terminal(&thread_id, &terminal_id, cx);
-            } else if unavailable
-                && self
-                    .pending_project_actions
-                    .remove(&(thread_id, terminal_id))
-                    .is_some()
-            {
-                self.sync_terminal(cx);
-            }
             return;
         }
         if let Status::Diff { cwd, diff } = status {
@@ -3551,7 +3592,7 @@ impl MainView {
         self.sidebar_overlay_open = false;
         self.pull_requests_open = false;
         self.issues_open = false;
-        self.close_linked_thread();
+        self.close_linked_thread(cx);
         self.close_panel_linked_thread();
         // A thread the scope hides widens it to all projects, like the web's route reveal.
         let hidden = self
@@ -3851,8 +3892,48 @@ impl MainView {
         }
     }
 
+    /// The terminal namespace for what is open now: the attached thread or draft, or the linked
+    /// thread on its owning environment.
+    fn terminal_scope(&self) -> Option<TerminalScope> {
+        if let Some(linked) = &self.linked_thread {
+            return Some(TerminalScope {
+                owner: TerminalOwner::Linked(linked.environment.clone()),
+                id: linked.thread_id.clone(),
+            });
+        }
+        Some(TerminalScope {
+            owner: TerminalOwner::Attached,
+            id: self.details_key()?,
+        })
+    }
+
+    /// A linked thread's terminal target, resolved from the owning environment's own shell.
+    fn linked_terminal_target(&self, linked: &LinkedThread) -> Option<Target> {
+        let environment = self
+            .environments
+            .iter()
+            .find(|environment| environment.id == linked.environment && environment.connected)?;
+        let scope = environment.thread_scopes.get(&linked.thread_id)?;
+        let entry = environment
+            .projects
+            .iter()
+            .find(|entry| entry.contains(&scope.project_id))?;
+        if entry.root.is_empty() {
+            return None;
+        }
+        Some(Target {
+            thread_id: linked.thread_id.clone(),
+            project_root: entry.root.clone(),
+            worktree_path: scope.worktree_path.clone(),
+            terminal_id: terminal::DEFAULT_TERMINAL_ID.into(),
+        })
+    }
+
     /// Where the open thread's terminal runs, which needs the same directory the card works on.
     fn terminal_target(&self) -> Option<Target> {
+        if let Some(linked) = &self.linked_thread {
+            return self.linked_terminal_target(linked);
+        }
         let key = self.details_key()?;
         let cwd = self.details_cwd()?;
         let shell = self.shell()?;
@@ -3881,27 +3962,30 @@ impl MainView {
     }
 
     fn terminal_visible(&self) -> bool {
-        self.details_key()
-            .is_some_and(|key| self.terminal_open.contains(&key))
+        self.terminal_scope()
+            .is_some_and(|scope| self.terminal_open.contains(&scope))
             && self.terminal_target().is_some()
     }
 
     /// The web's `terminal.toggle`. Closing the drawer leaves the shells running.
     fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.details_key() else {
+        if self.linked_thread.is_some() {
+            return;
+        }
+        let Some(scope) = self.terminal_scope() else {
             return;
         };
         if self.terminal_target().is_none() {
             return;
         }
-        let opened = self.terminal_open.insert(key.clone());
+        let opened = self.terminal_open.insert(scope.clone());
         if opened {
-            let terminals = self.terminals.entry(key).or_default();
+            let terminals = self.terminals.entry(scope).or_default();
             if terminals.is_empty() {
                 terminals.add(terminal::DEFAULT_TERMINAL_ID, Placement::New);
             }
         } else {
-            self.terminal_open.remove(&key);
+            self.terminal_open.remove(&scope);
         }
         self.sync_terminal(cx);
         if opened {
@@ -3910,10 +3994,10 @@ impl MainView {
         cx.notify();
     }
 
-    fn active_terminal(&self) -> Option<(String, &Terminals)> {
-        let key = self.details_key()?;
-        let terminals = self.terminals.get(&key)?;
-        Some((key, terminals))
+    fn active_terminal(&self) -> Option<(TerminalScope, &Terminals)> {
+        let scope = self.terminal_scope()?;
+        let terminals = self.terminals.get(&scope)?;
+        Some((scope, terminals))
     }
 
     fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3929,79 +4013,106 @@ impl MainView {
     /// The terminals the open drawer shows, plus any project action still waiting on its own
     /// terminal. That terminal stays attached after the selection moves, until its command is
     /// typed and, when it closes on success, until the shell exits.
-    fn wanted_terminals(&self) -> Vec<Target> {
+    fn wanted_terminals(&self) -> Vec<ScopedTarget> {
         let mut wanted = Vec::new();
-        if self.terminal_visible()
+        if let Some(scope) = self.terminal_scope()
+            && self.terminal_open.contains(&scope)
             && let Some(base) = self.terminal_target()
         {
-            wanted.extend(
-                self.terminals
-                    .get(&base.thread_id)
-                    .and_then(Terminals::visible)
-                    .map(|group| {
-                        group
-                            .ids
-                            .iter()
-                            .map(|id| base.for_terminal(id))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default(),
-            );
+            let owner = scope.owner.clone();
+            if let Some(group) = self.terminals.get(&scope).and_then(Terminals::visible) {
+                wanted.extend(group.ids.iter().map(|id| ScopedTarget {
+                    owner: owner.clone(),
+                    target: base.for_terminal(id),
+                }));
+            }
         }
         for pending in self.pending_project_actions.values() {
             if pending.written && !pending.close_on_success {
                 continue;
             }
-            let covered = wanted.iter().any(|target| {
-                target.thread_id == pending.target.thread_id
-                    && target.terminal_id == pending.target.terminal_id
-            });
-            if !covered {
-                wanted.push(pending.target.clone());
+            let scoped = ScopedTarget {
+                owner: pending.owner.clone(),
+                target: pending.target.clone(),
+            };
+            if !wanted.contains(&scoped) {
+                wanted.push(scoped);
             }
         }
         wanted
     }
 
-    /// Attaches the visible group's terminals to the connection, and detaches the rest.
+    fn terminal_sender(&self, owner: &TerminalOwner) -> Option<ActionSender> {
+        match owner {
+            TerminalOwner::Attached => Some(self.actions.clone()),
+            TerminalOwner::Linked(environment) => crate::environments::sender(environment),
+        }
+    }
+
+    /// Attaches the visible group's terminals to each owning connection, and detaches the rest.
     fn sync_terminal(&mut self, cx: &mut Context<Self>) {
         let wanted = self.wanted_terminals();
-        for target in &wanted {
-            let key = (target.thread_id.clone(), target.terminal_id.clone());
+        for scoped in &wanted {
+            let key = (
+                TerminalScope {
+                    owner: scoped.owner.clone(),
+                    id: scoped.target.thread_id.clone(),
+                },
+                scoped.target.terminal_id.clone(),
+            );
             if !self.terminal_views.contains_key(&key) {
-                let actions = self.actions.clone();
-                let (thread_id, terminal_id) = key.clone();
+                let Some(actions) = self.terminal_sender(&scoped.owner) else {
+                    continue;
+                };
+                let (thread_id, terminal_id) = (
+                    scoped.target.thread_id.clone(),
+                    scoped.target.terminal_id.clone(),
+                );
                 let view = cx.new(|cx| TerminalView::new(thread_id, terminal_id, actions, cx));
                 self.terminal_views.insert(key, view);
             }
         }
-        self.terminal_views.retain(|(thread_id, terminal_id), _| {
-            wanted
-                .iter()
-                .any(|target| &target.thread_id == thread_id && &target.terminal_id == terminal_id)
+        self.terminal_views.retain(|(scope, terminal_id), _| {
+            wanted.iter().any(|scoped| {
+                scoped.owner == scope.owner
+                    && scoped.target.thread_id == scope.id
+                    && &scoped.target.terminal_id == terminal_id
+            })
         });
         if wanted == self.terminal_attached {
             return;
         }
+        let owners: HashSet<TerminalOwner> = self
+            .terminal_attached
+            .iter()
+            .map(|scoped| scoped.owner.clone())
+            .chain(wanted.iter().map(|scoped| scoped.owner.clone()))
+            .collect();
         self.terminal_attached = wanted.clone();
-        if self
-            .actions
-            .try_send(Action::AttachTerminals(wanted))
-            .is_err()
-        {
-            eprintln!("[ui] could not ask for the terminals");
+        for owner in owners {
+            let targets: Vec<Target> = wanted
+                .iter()
+                .filter(|scoped| scoped.owner == owner)
+                .map(|scoped| scoped.target.clone())
+                .collect();
+            let Some(actions) = self.terminal_sender(&owner) else {
+                continue;
+            };
+            if actions.try_send(Action::AttachTerminals(targets)).is_err() {
+                eprintln!("[ui] could not ask for the terminals");
+            }
         }
     }
 
     /// `onNewTerminal`, `onSplitTerminal` and `onSplitTerminalVertical`; a full group refuses.
     fn add_terminal(&mut self, placement: Placement, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.terminal_visible() {
+        if self.linked_thread.is_some() || !self.terminal_visible() {
             return;
         }
-        let Some(key) = self.details_key() else {
+        let Some(scope) = self.terminal_scope() else {
             return;
         };
-        let terminals = self.terminals.entry(key).or_default();
+        let terminals = self.terminals.entry(scope).or_default();
         let id = terminals.next_id(&terminal_state::uuid_suffix());
         if !terminals.add(&id, placement) {
             return;
@@ -4012,10 +4123,10 @@ impl MainView {
     }
 
     fn activate_terminal(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.details_key() else {
+        let Some(scope) = self.terminal_scope() else {
             return;
         };
-        let Some(terminals) = self.terminals.get_mut(&key) else {
+        let Some(terminals) = self.terminals.get_mut(&scope) else {
             return;
         };
         if terminals.active == id {
@@ -4028,10 +4139,10 @@ impl MainView {
     }
 
     fn request_close(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.details_key() else {
+        let Some(scope) = self.terminal_scope() else {
             return;
         };
-        self.close_confirm = Some((key, id));
+        self.close_confirm = Some((scope, id));
         if self.settings.read(cx).confirm_terminal_close() {
             cx.notify();
         } else {
@@ -4063,21 +4174,21 @@ impl MainView {
     }
 
     fn answer_close(&mut self, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((key, id)) = self.close_confirm.take() else {
+        let Some((scope, id)) = self.close_confirm.take() else {
             return;
         };
         if confirmed {
-            self.close_terminal(&key, &id, cx);
+            self.close_terminal(&scope, &id, cx);
         }
         self.focus_terminal(window, cx);
         cx.notify();
     }
 
     /// `closeThreadTerminal`: ends the shell, and closes the drawer with the last terminal.
-    fn close_terminal(&mut self, thread_id: &str, terminal_id: &str, cx: &mut Context<Self>) {
+    fn close_terminal(&mut self, scope: &TerminalScope, terminal_id: &str, cx: &mut Context<Self>) {
         self.pending_project_actions
-            .remove(&(thread_id.to_owned(), terminal_id.to_owned()));
-        let Some(terminals) = self.terminals.get_mut(thread_id) else {
+            .remove(&(scope.clone(), terminal_id.to_owned()));
+        let Some(terminals) = self.terminals.get_mut(scope) else {
             return;
         };
         if !terminals.ids().any(|id| id == terminal_id) {
@@ -4085,14 +4196,17 @@ impl MainView {
         }
         terminals.close(terminal_id);
         if terminals.is_empty() {
-            self.terminals.remove(thread_id);
-            self.terminal_open.remove(thread_id);
+            self.terminals.remove(scope);
+            self.terminal_open.remove(scope);
         }
         let close = Action::TerminalClose {
-            thread_id: thread_id.to_owned(),
+            thread_id: scope.id.clone(),
             terminal_id: terminal_id.to_owned(),
         };
-        if self.actions.try_send(close).is_err() {
+        let sent = self
+            .terminal_sender(&scope.owner)
+            .is_some_and(|actions| actions.try_send(close).is_ok());
+        if !sent {
             eprintln!("[ui] could not close the terminal");
         }
         self.sync_terminal(cx);
@@ -4126,9 +4240,31 @@ impl MainView {
         }
     }
 
+    fn resolved_linked_project_scripts(
+        &self,
+        environment_id: &str,
+        project_id: &str,
+        project_scripts: &[Script],
+    ) -> Vec<Script> {
+        match self.linked_project_settings.get(environment_id) {
+            Some(config) => config.resolved_project_scripts(project_id, project_scripts),
+            None => settings_projects::resolve_scripts(settings_projects::ScriptSources {
+                defaults: &[],
+                folded: false,
+                override_scripts: None,
+                legacy: settings_projects::LegacyScripts::Absent,
+                project_scripts,
+            }),
+        }
+    }
+
     /// `None` while the session has not answered. A known denial is `Some(false)`.
     fn terminal_permission(&self) -> Option<bool> {
         let environment_id = self.primary_environment_id.as_deref()?;
+        self.terminal_permission_for(environment_id)
+    }
+
+    fn terminal_permission_for(&self, environment_id: &str) -> Option<bool> {
         match self.session_permissions.get(environment_id) {
             None | Some(PermissionState::Unknown) => None,
             Some(state) => Some(state.grants(ScopeRequirement::TerminalOperate)),
@@ -4141,13 +4277,23 @@ impl MainView {
             .is_some_and(|state| state.grants(ScopeRequirement::TerminalOperate))
     }
 
-    /// The manual project action for the open thread. A linked transcript has no terminal stream
-    /// in this window, so the control says so instead of running against the attached environment.
+    fn linked_action_context(
+        &self,
+        linked: &LinkedThread,
+    ) -> Option<(&EnvironmentProjects, &crate::projects::ThreadScope)> {
+        let environment = self
+            .environments
+            .iter()
+            .find(|environment| environment.id == linked.environment && environment.connected)?;
+        let scope = environment.thread_scopes.get(&linked.thread_id)?;
+        Some((environment, scope))
+    }
+
+    /// The manual project action for the open thread. A linked transcript resolves the action on
+    /// its owning environment, so it can never run against the attached environment's project.
     fn project_action_offer(&self) -> ProjectActionOffer {
-        if self.linked_thread.is_some() {
-            return ProjectActionOffer::Unavailable(
-                "Terminal is unavailable for this linked conversation.",
-            );
+        if let Some(linked) = &self.linked_thread {
+            return self.linked_project_action_offer(linked);
         }
         let Some(shell) = self.shell() else {
             return ProjectActionOffer::Hidden;
@@ -4181,6 +4327,54 @@ impl MainView {
         }
     }
 
+    fn linked_project_action_offer(&self, linked: &LinkedThread) -> ProjectActionOffer {
+        let Some((environment, scope)) = self.linked_action_context(linked) else {
+            return ProjectActionOffer::Unavailable("This linked environment is not connected.");
+        };
+        let Some(entry) = environment
+            .projects
+            .iter()
+            .find(|entry| entry.contains(&scope.project_id))
+        else {
+            return ProjectActionOffer::OutOfScope(
+                "This linked thread's project is not available.",
+            );
+        };
+        if entry.root.is_empty() {
+            return ProjectActionOffer::OutOfScope(
+                "This linked thread has no folder to run the action in.",
+            );
+        }
+        let project_scripts = environment
+            .project_scripts
+            .get(&scope.project_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let resolved = self.resolved_linked_project_scripts(
+            &linked.environment,
+            &scope.project_id,
+            project_scripts,
+        );
+        let Some(script) = settings_projects::primary_script(&resolved) else {
+            return ProjectActionOffer::Hidden;
+        };
+        match self.session_permissions.get(&linked.environment) {
+            None | Some(PermissionState::Unknown) => {
+                ProjectActionOffer::Disabled("Terminal permission is still loading.")
+            }
+            Some(state) if state.grants(ScopeRequirement::TerminalOperate) => {
+                ProjectActionOffer::Ready {
+                    script_id: script.id.clone(),
+                    name: script.name.clone(),
+                    close_on_success: script.close_on_success,
+                }
+            }
+            Some(_) => ProjectActionOffer::Disabled(
+                "Pair this client again with permission to run terminal commands.",
+            ),
+        }
+    }
+
     /// Runs one resolved action in a new terminal. The project, thread and terminal are the ones
     /// selected now; the pending write keeps those ids if the selection changes before the
     /// session opens.
@@ -4190,7 +4384,56 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.linked_thread.is_some() || self.terminal_permission() != Some(true) {
+        if let Some(linked) = self.linked_thread.clone() {
+            let Some((environment, scope)) = self.linked_action_context(&linked) else {
+                return false;
+            };
+            let Some(entry) = environment
+                .projects
+                .iter()
+                .find(|entry| entry.contains(&scope.project_id))
+            else {
+                return false;
+            };
+            if entry.root.is_empty() {
+                return false;
+            }
+            let project_id = scope.project_id.clone();
+            let base = Target {
+                thread_id: linked.thread_id.clone(),
+                project_root: entry.root.clone(),
+                worktree_path: scope.worktree_path.clone(),
+                terminal_id: terminal::DEFAULT_TERMINAL_ID.into(),
+            };
+            let project_scripts = environment
+                .project_scripts
+                .get(&project_id)
+                .cloned()
+                .unwrap_or_default();
+            let environment_id = linked.environment.clone();
+            if self.terminal_permission_for(&environment_id) != Some(true) {
+                return false;
+            }
+            let resolved = self.resolved_linked_project_scripts(
+                &environment_id,
+                &project_id,
+                &project_scripts,
+            );
+            let Some(script) = resolved.iter().find(|script| script.id == script_id) else {
+                return false;
+            };
+            return self.start_project_action(
+                TerminalOwner::Linked(environment_id.clone()),
+                environment_id,
+                base,
+                linked.thread_id.clone(),
+                project_id,
+                script,
+                window,
+                cx,
+            );
+        }
+        if self.terminal_permission() != Some(true) {
             return false;
         }
         let Some(base) = self.terminal_target() else {
@@ -4216,29 +4459,58 @@ impl MainView {
             return false;
         };
         let environment_id = self.primary_environment_id.clone().unwrap_or_default();
+        self.start_project_action(
+            TerminalOwner::Attached,
+            environment_id,
+            base,
+            thread_id,
+            project_id,
+            script,
+            window,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_project_action(
+        &mut self,
+        owner: TerminalOwner,
+        environment_id: String,
+        base: Target,
+        thread_id: String,
+        project_id: String,
+        script: &Script,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let input = settings_projects::project_script_terminal_input(
             &script.command,
             script.close_on_success,
         );
         let close_on_success = script.close_on_success;
+        let scope = TerminalScope {
+            owner: owner.clone(),
+            id: thread_id,
+        };
         let terminal_id = self
             .terminals
-            .entry(thread_id.clone())
+            .entry(scope.clone())
             .or_default()
             .next_id(&terminal_state::uuid_suffix());
         let target = base.for_terminal(&terminal_id);
         if !self
             .terminals
-            .entry(thread_id.clone())
+            .entry(scope.clone())
             .or_default()
             .add(&terminal_id, Placement::New)
         {
             return false;
         }
-        self.terminal_open.insert(thread_id);
+        self.terminal_open.insert(scope.clone());
         self.pending_project_actions.insert(
-            (target.thread_id.clone(), target.terminal_id.clone()),
+            (scope, terminal_id),
             PendingProjectAction {
+                owner,
                 target,
                 project_id,
                 environment_id,
@@ -4256,24 +4528,30 @@ impl MainView {
     /// Types the captured command once that terminal's session is open.
     fn write_pending_project_action(
         &mut self,
-        thread_id: &str,
+        scope: &TerminalScope,
         terminal_id: &str,
         cx: &mut Context<Self>,
     ) {
-        let key = (thread_id.to_owned(), terminal_id.to_owned());
+        let key = (scope.clone(), terminal_id.to_owned());
         let Some(pending) = self.pending_project_actions.get(&key) else {
             return;
         };
         if pending.written {
             return;
         }
-        let current_environment = match &self.status {
-            Status::Connected { environment_id, .. } => Some(environment_id),
-            _ => None,
+        let current_environment = match &scope.owner {
+            TerminalOwner::Attached => match &self.status {
+                Status::Connected { environment_id, .. } => {
+                    Some(environment_id) == Some(&pending.environment_id)
+                }
+                _ => false,
+            },
+            TerminalOwner::Linked(environment) => self
+                .environments
+                .iter()
+                .any(|candidate| &candidate.id == environment && candidate.connected),
         };
-        if current_environment != Some(&pending.environment_id)
-            || !self.environment_can_operate_terminal(&pending.environment_id)
-        {
+        if !current_environment || !self.environment_can_operate_terminal(&pending.environment_id) {
             self.pending_project_actions.remove(&key);
             self.sync_terminal(cx);
             return;
@@ -4285,7 +4563,10 @@ impl MainView {
             data: pending.input.clone(),
         };
         let close_on_success = pending.close_on_success;
-        if self.actions.try_send(write).is_err() {
+        let sent = self
+            .terminal_sender(&scope.owner)
+            .is_some_and(|actions| actions.try_send(write).is_ok());
+        if !sent {
             eprintln!("[ui] could not run the project action for {project_id}");
             self.pending_project_actions.remove(&key);
             self.sync_terminal(cx);
@@ -4297,6 +4578,42 @@ impl MainView {
             pending.written = true;
         } else {
             self.pending_project_actions.remove(&key);
+            self.sync_terminal(cx);
+        }
+    }
+
+    fn apply_terminal_event(
+        &mut self,
+        owner: TerminalOwner,
+        thread_id: String,
+        terminal_id: String,
+        event: TerminalEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = TerminalScope {
+            owner,
+            id: thread_id,
+        };
+        // The web closes a terminal whose session exited, without asking.
+        let exited = matches!(
+            &event,
+            TerminalEvent::Exited | TerminalEvent::Snapshot { exited: true, .. }
+        );
+        let opened = matches!(
+            &event,
+            TerminalEvent::Snapshot { exited: false, .. } | TerminalEvent::Restarted { .. }
+        );
+        let unavailable = matches!(&event, TerminalEvent::Closed | TerminalEvent::Error(_));
+        let key = (scope.clone(), terminal_id.clone());
+        if let Some(view) = self.terminal_views.get(&key) {
+            view.update(cx, |view, cx| view.apply(event, cx));
+        }
+        if opened {
+            self.write_pending_project_action(&scope, &terminal_id, cx);
+        }
+        if exited {
+            self.close_terminal(&scope, &terminal_id, cx);
+        } else if unavailable && self.pending_project_actions.remove(&key).is_some() {
             self.sync_terminal(cx);
         }
     }
@@ -4378,7 +4695,7 @@ impl MainView {
             viewport_height - TOPBAR_HEIGHT - self.composer_height.get(),
         );
         let dragged = self
-            .details_key()
+            .terminal_scope()
             .and_then(|key| self.terminal_heights.get(&key).copied())
             .unwrap_or(terminal::DEFAULT_HEIGHT);
         terminal::clamp_height(dragged, max)
@@ -5265,7 +5582,7 @@ impl MainView {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.pull_requests_open = true;
                             this.issues_open = false;
-                            this.close_linked_thread();
+                            this.close_linked_thread(cx);
                             this.sidebar_overlay_open = false;
                             this.pull_requests_page.update(cx, |page, cx| page.open(cx));
                             cx.notify();
@@ -5282,7 +5599,7 @@ impl MainView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.issues_open = true;
                                 this.pull_requests_open = false;
-                                this.close_linked_thread();
+                                this.close_linked_thread(cx);
                                 this.sidebar_overlay_open = false;
                                 this.open_issues(cx);
                                 cx.notify();
@@ -5601,7 +5918,7 @@ impl MainView {
                         })
                         .on_drag_move(cx.listener(
                             |this, event: &DragMoveEvent<TerminalResizeDrag>, window, cx| {
-                                let Some(key) = this.details_key() else {
+                                let Some(key) = this.terminal_scope() else {
                                     return;
                                 };
                                 let viewport = f32::from(window.viewport_size().height);
@@ -5624,6 +5941,7 @@ impl MainView {
         let theme = cx.theme();
         let (background, border) = (theme.background, theme.border);
         let sidebar = terminals.count() > 1;
+        let linked = matches!(key.owner, TerminalOwner::Linked(_));
         let panes = self.terminal_panes(&key, terminals, cx);
         let buttons = self.terminal_buttons(terminals, sidebar, cx);
         let (pill, side) = if sidebar {
@@ -5641,26 +5959,32 @@ impl MainView {
             .when_some(pill, |body, [split, split_vertical, new, close]| {
                 let line = border.opacity(0.8);
                 let separator = move || div().h(px(16.)).w(px(1.)).bg(line);
-                body.child(
-                    h_flex()
-                        .absolute()
-                        .top(px(8.))
-                        .right(px(8.))
-                        .items_center()
-                        .overflow_hidden()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(line)
-                        .bg(background)
-                        .shadow_xs()
-                        .child(split)
-                        .child(separator())
-                        .child(split_vertical)
-                        .child(separator())
-                        .child(new)
-                        .child(separator())
-                        .child(close),
-                )
+                let bar = h_flex()
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(8.))
+                    .items_center()
+                    .overflow_hidden()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(line)
+                    .bg(background)
+                    .shadow_xs();
+                // A linked transcript only opens the terminal its project action needs. Other
+                // terminal management stays on the attached environment.
+                if linked {
+                    body.child(bar.child(close))
+                } else {
+                    body.child(
+                        bar.child(split)
+                            .child(separator())
+                            .child(split_vertical)
+                            .child(separator())
+                            .child(new)
+                            .child(separator())
+                            .child(close),
+                    )
+                }
             })
             .when_some(side, |body, [split, split_vertical, new, close]| {
                 let line = border.opacity(0.7);
@@ -5779,7 +6103,7 @@ impl MainView {
     /// `TerminalSplitPanes`: the visible group's terminals side by side, or stacked.
     fn terminal_panes(
         &self,
-        key: &str,
+        key: &TerminalScope,
         terminals: &Terminals,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -5793,7 +6117,7 @@ impl MainView {
             .iter()
             .enumerate()
             .filter_map(|(index, id)| {
-                let view = self.terminal_views.get(&(key.to_owned(), id.clone()))?;
+                let view = self.terminal_views.get(&(key.clone(), id.clone()))?;
                 let line = if *id == terminals.active {
                     border
                 } else {
@@ -6109,7 +6433,7 @@ impl MainView {
                     .tooltip(tooltip("Close linked thread"))
                     .child(Icon::new(Icons::X).size(px(14.)))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.close_linked_thread();
+                        this.close_linked_thread(cx);
                         cx.notify();
                     })),
             )
@@ -10260,6 +10584,33 @@ mod tests {
         connected: bool,
         permission: PermissionState,
     ) {
+        synthetic_linked_environment(
+            view,
+            cx,
+            environment,
+            connected,
+            Vec::new(),
+            std::sync::Arc::new(HashMap::from([(
+                "thread-linked".to_owned(),
+                "Linked title".to_owned(),
+            )])),
+            Default::default(),
+            Default::default(),
+            permission,
+        );
+    }
+
+    fn synthetic_linked_environment(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        environment: &str,
+        connected: bool,
+        projects: Vec<ProjectEntry>,
+        thread_titles: std::sync::Arc<HashMap<String, String>>,
+        project_scripts: HashMap<String, Vec<Script>>,
+        thread_scopes: HashMap<String, crate::projects::ThreadScope>,
+        permission: PermissionState,
+    ) {
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
                 this.set_status(
@@ -10269,11 +10620,10 @@ mod tests {
                         url: "https://linked.example.invalid".to_owned(),
                         connected,
                         machine: MachineKind::Laptop,
-                        projects: Vec::new(),
-                        thread_titles: std::sync::Arc::new(HashMap::from([(
-                            "thread-linked".to_owned(),
-                            "Linked title".to_owned(),
-                        )])),
+                        projects,
+                        thread_titles,
+                        project_scripts,
+                        thread_scopes,
                         notification_activities: Vec::new(),
                     }),
                     cx,
@@ -10337,7 +10687,48 @@ mod tests {
             projects: Vec::new(),
             thread_titles: Default::default(),
             notification_activities: activities,
+            project_scripts: Default::default(),
+            thread_scopes: Default::default(),
         })
+    }
+
+    fn synthetic_linked_project(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        environment: &str,
+        thread_id: &str,
+        project: ProjectEntry,
+        scripts: Vec<Script>,
+        permission: PermissionState,
+    ) {
+        let project_id = project.id.clone();
+        synthetic_linked_environment(
+            view,
+            cx,
+            environment,
+            true,
+            vec![project],
+            std::sync::Arc::new(HashMap::from([(
+                thread_id.to_owned(),
+                "Linked title".to_owned(),
+            )])),
+            HashMap::from([(project_id.clone(), scripts)]),
+            HashMap::from([(
+                thread_id.to_owned(),
+                crate::projects::ThreadScope {
+                    project_id,
+                    worktree_path: None,
+                },
+            )]),
+            permission,
+        );
+    }
+
+    fn linked_action_permission() -> PermissionState {
+        PermissionState::Known(crate::permissions::SessionGrants::from_permissions(vec![
+            ScopeRequirement::OrchestrationRead.as_str().to_owned(),
+            ScopeRequirement::TerminalOperate.as_str().to_owned(),
+        ]))
     }
 
     fn drain(receiver: &async_channel::Receiver<Action>) {
@@ -11366,6 +11757,9 @@ mod tests {
                     machine: MachineKind::Server,
                     projects: Vec::new(),
                     thread_titles: Default::default(),
+                    notification_activities: Vec::new(),
+                    project_scripts: Default::default(),
+                    thread_scopes: Default::default(),
                 });
             })
         });
@@ -11417,6 +11811,20 @@ mod tests {
         let mut row = row("project");
         row.id = "thread-1".into();
         row
+    }
+
+    fn attached_scope(id: &str) -> TerminalScope {
+        TerminalScope {
+            owner: TerminalOwner::Attached,
+            id: id.to_owned(),
+        }
+    }
+
+    fn linked_scope(environment: &str, id: &str) -> TerminalScope {
+        TerminalScope {
+            owner: TerminalOwner::Linked(environment.to_owned()),
+            id: id.to_owned(),
+        }
     }
 
     fn build_action(close_on_success: bool) -> Script {
@@ -11536,6 +11944,29 @@ mod tests {
         });
     }
 
+    fn publish_linked_terminal(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        environment: &str,
+        thread_id: &str,
+        terminal_id: &str,
+        event: TerminalEvent,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::EnvironmentTerminal {
+                        environment: environment.to_owned(),
+                        thread_id: thread_id.to_owned(),
+                        terminal_id: terminal_id.to_owned(),
+                        event,
+                    },
+                    cx,
+                );
+            });
+        });
+    }
+
     #[gpui::test]
     fn a_successful_project_action_closes_the_terminal_it_opened(cx: &mut gpui::TestAppContext) {
         let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
@@ -11580,7 +12011,7 @@ mod tests {
         assert!(cx.update(|_, cx| {
             view.read(cx)
                 .terminals
-                .get("thread-1")
+                .get(&attached_scope("thread-1"))
                 .is_none_or(|terminals| !terminals.ids().any(|id| id == terminal_id))
         }));
     }
@@ -11619,7 +12050,7 @@ mod tests {
         assert!(cx.update(|_, cx| {
             view.read(cx)
                 .terminals
-                .get("thread-1")
+                .get(&attached_scope("thread-1"))
                 .is_some_and(|terminals| terminals.ids().any(|id| id == terminal_id))
         }));
     }
@@ -11632,7 +12063,8 @@ mod tests {
         click(cx, "project-action-run");
         let (thread_id, terminal_id) = attached_terminal(&taken(&calls));
         let project_id = cx.update(|_, cx| {
-            view.read(cx).pending_project_actions[&(thread_id.clone(), terminal_id.clone())]
+            view.read(cx).pending_project_actions
+                [&(attached_scope(&thread_id), terminal_id.clone())]
                 .project_id
                 .clone()
         });
@@ -11783,6 +12215,400 @@ mod tests {
             )
         }));
         crate::environments::set_sender_for_test("linked-actions", None);
+    }
+
+    #[gpui::test]
+    fn a_linked_project_action_runs_on_its_owning_environment_and_closes_on_success(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        grant_terminal(&view, cx, true);
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-actions-success", Some(linked_sender));
+        synthetic_linked_project(
+            &view,
+            cx,
+            "linked-actions-success",
+            "thread-1",
+            rooted("linked-project"),
+            vec![build_action(true)],
+            linked_action_permission(),
+        );
+        drain(&calls);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-actions-success", "thread-1", window, cx);
+            });
+        });
+        drain(&calls);
+        draw(cx);
+        assert!(cx.debug_bounds("project-action-run").is_some());
+
+        // The real Run entry point must send the action to the linked connection only.
+        click(cx, "project-action-run");
+        let launched = taken(&linked);
+        let (thread_id, terminal_id) = attached_terminal(&launched);
+        assert_eq!(thread_id, "thread-1");
+        assert!(launched.iter().any(|action| matches!(
+            action,
+            Action::AttachTerminals(targets)
+                if targets.iter().any(|target| target.thread_id == "thread-1"
+                    && target.project_root == "/work/app")
+        )));
+        assert!(taken(&calls).iter().all(|action| !matches!(
+            action,
+            Action::AttachTerminals(_)
+                | Action::TerminalWrite { .. }
+                | Action::TerminalClose { .. }
+        )));
+
+        // Moving the attached selection must not retarget the captured linked terminal.
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.selected_thread = Some("thread-other".to_owned());
+            });
+        });
+        publish_linked_terminal(
+            &view,
+            cx,
+            "linked-actions-success",
+            &thread_id,
+            &terminal_id,
+            TerminalEvent::Snapshot {
+                history: String::new(),
+                grid: None,
+                exited: false,
+            },
+        );
+        let writes = taken(&linked);
+        assert!(writes.iter().any(|action| matches!(
+            action,
+            Action::TerminalWrite { thread_id, terminal_id: id, data }
+                if thread_id == "thread-1"
+                    && id == &terminal_id
+                    && data == " bun run build && exit\r"
+        )));
+
+        publish_linked_terminal(
+            &view,
+            cx,
+            "linked-actions-success",
+            &thread_id,
+            &terminal_id,
+            TerminalEvent::Exited,
+        );
+        let closed = taken(&linked);
+        assert!(closed.iter().any(|action| matches!(
+            action,
+            Action::TerminalClose { thread_id, terminal_id: id }
+                if thread_id == "thread-1" && id == &terminal_id
+        )));
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .terminals
+                .get(&linked_scope("linked-actions-success", "thread-1"))
+                .is_none_or(|terminals| !terminals.ids().any(|id| id == terminal_id))
+        }));
+        assert!(taken(&calls).iter().all(|action| !matches!(
+            action,
+            Action::AttachTerminals(_)
+                | Action::TerminalWrite { .. }
+                | Action::TerminalClose { .. }
+        )));
+        crate::environments::set_sender_for_test("linked-actions-success", None);
+    }
+
+    #[gpui::test]
+    fn a_linked_project_action_requires_terminal_permission(cx: &mut gpui::TestAppContext) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        grant_terminal(&view, cx, true);
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-actions-permission", Some(linked_sender));
+        synthetic_linked_project(
+            &view,
+            cx,
+            "linked-actions-permission",
+            "thread-1",
+            rooted("linked-project"),
+            vec![build_action(true)],
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        drain(&calls);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-actions-permission", "thread-1", window, cx);
+            });
+        });
+        drain(&calls);
+        drain(&linked);
+        draw(cx);
+        assert!(cx.debug_bounds("project-action-disabled").is_some());
+        assert!(cx.debug_bounds("project-action-run").is_none());
+        click(cx, "project-action-disabled");
+        assert!(taken(&linked).is_empty());
+        let launched = cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.launch_project_action("build", window, cx)
+            })
+        });
+        assert!(!launched);
+        assert!(taken(&linked).is_empty());
+        crate::environments::set_sender_for_test("linked-actions-permission", None);
+    }
+
+    #[gpui::test]
+    fn terminal_events_stay_with_the_environment_that_owns_the_same_thread_id(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        grant_terminal(&view, cx, true);
+        drain(&calls);
+
+        // The attached environment opens its own action terminal for thread-1.
+        click(cx, "project-action-run");
+        let (primary_thread, primary_terminal) = attached_terminal(&taken(&calls));
+        assert_eq!(primary_thread, "thread-1");
+
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-actions-isolation", Some(linked_sender));
+        synthetic_linked_project(
+            &view,
+            cx,
+            "linked-actions-isolation",
+            "thread-1",
+            rooted("linked-project"),
+            vec![build_action(true)],
+            linked_action_permission(),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-actions-isolation", "thread-1", window, cx);
+            });
+        });
+        drain(&calls);
+        draw(cx);
+        click(cx, "project-action-run");
+        let (linked_thread, linked_terminal) = attached_terminal(&taken(&linked));
+        assert_eq!(linked_thread, "thread-1");
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .terminals
+                .get(&attached_scope("thread-1"))
+                .is_some_and(|terminals| terminals.ids().any(|id| id == primary_terminal))
+        }));
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .terminals
+                .get(&linked_scope("linked-actions-isolation", "thread-1"))
+                .is_some_and(|terminals| terminals.ids().any(|id| id == linked_terminal))
+        }));
+
+        // Exiting the attached terminal must not close the linked environment's terminal.
+        publish_terminal(
+            &view,
+            cx,
+            &primary_thread,
+            &primary_terminal,
+            TerminalEvent::Exited,
+        );
+        assert!(taken(&calls).iter().any(|action| matches!(
+            action,
+            Action::TerminalClose { terminal_id, .. } if terminal_id == &primary_terminal
+        )));
+        assert!(
+            taken(&linked)
+                .iter()
+                .all(|action| !matches!(action, Action::TerminalClose { .. }))
+        );
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .terminals
+                .get(&linked_scope("linked-actions-isolation", "thread-1"))
+                .is_some_and(|terminals| terminals.ids().any(|id| id == linked_terminal))
+        }));
+
+        publish_linked_terminal(
+            &view,
+            cx,
+            "linked-actions-isolation",
+            &linked_thread,
+            &linked_terminal,
+            TerminalEvent::Exited,
+        );
+        assert!(taken(&linked).iter().any(|action| matches!(
+            action,
+            Action::TerminalClose { terminal_id, .. } if terminal_id == &linked_terminal
+        )));
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .terminals
+                .get(&linked_scope("linked-actions-isolation", "thread-1"))
+                .is_none_or(|terminals| !terminals.ids().any(|id| id == linked_terminal))
+        }));
+        crate::environments::set_sender_for_test("linked-actions-isolation", None);
+    }
+
+    #[gpui::test]
+    fn a_linked_project_action_outside_its_owning_scope_does_not_run(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        grant_terminal(&view, cx, true);
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-actions-scope", Some(linked_sender));
+        synthetic_linked_project(
+            &view,
+            cx,
+            "linked-actions-scope",
+            "thread-1",
+            entry("linked-project", false),
+            vec![build_action(true)],
+            linked_action_permission(),
+        );
+        drain(&calls);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-actions-scope", "thread-1", window, cx);
+            });
+        });
+        drain(&calls);
+        drain(&linked);
+        draw(cx);
+        assert!(cx.debug_bounds("project-action-out-of-scope").is_some());
+        assert!(cx.debug_bounds("project-action-run").is_none());
+        click(cx, "project-action-out-of-scope");
+        assert!(taken(&linked).is_empty());
+        let launched = cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.launch_project_action("build", window, cx)
+            })
+        });
+        assert!(!launched);
+        assert!(taken(&linked).is_empty());
+        crate::environments::set_sender_for_test("linked-actions-scope", None);
+    }
+
+    #[gpui::test]
+    fn a_failing_linked_project_action_keeps_its_terminal_and_output(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        grant_terminal(&view, cx, true);
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-actions-failure", Some(linked_sender));
+        synthetic_linked_project(
+            &view,
+            cx,
+            "linked-actions-failure",
+            "thread-1",
+            rooted("linked-project"),
+            vec![build_action(true)],
+            linked_action_permission(),
+        );
+        drain(&calls);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-actions-failure", "thread-1", window, cx);
+            });
+        });
+        drain(&calls);
+        click(cx, "project-action-run");
+        let (thread_id, terminal_id) = attached_terminal(&taken(&linked));
+        publish_linked_terminal(
+            &view,
+            cx,
+            "linked-actions-failure",
+            &thread_id,
+            &terminal_id,
+            TerminalEvent::Snapshot {
+                history: String::new(),
+                grid: None,
+                exited: false,
+            },
+        );
+        drain(&linked);
+        publish_linked_terminal(
+            &view,
+            cx,
+            "linked-actions-failure",
+            &thread_id,
+            &terminal_id,
+            TerminalEvent::Output("error: build failed\r\n".to_owned()),
+        );
+        assert!(
+            taken(&linked)
+                .iter()
+                .all(|action| !matches!(action, Action::TerminalClose { .. }))
+        );
+        let terminal = cx
+            .update(|_, cx| {
+                view.read(cx)
+                    .terminal_views
+                    .get(&(
+                        linked_scope("linked-actions-failure", "thread-1"),
+                        terminal_id.clone(),
+                    ))
+                    .cloned()
+            })
+            .expect("linked terminal view");
+        let text = cx.update(|_, cx| terminal.read(cx).screen_text());
+        assert!(text.iter().any(|line| line.contains("error: build failed")));
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .terminals
+                .get(&linked_scope("linked-actions-failure", "thread-1"))
+                .is_some_and(|terminals| terminals.ids().any(|id| id == terminal_id))
+        }));
+        crate::environments::set_sender_for_test("linked-actions-failure", None);
+    }
+
+    #[gpui::test]
+    fn a_linked_project_action_is_cancelled_when_its_thread_closes(cx: &mut gpui::TestAppContext) {
+        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        grant_terminal(&view, cx, true);
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-actions-cancel", Some(linked_sender));
+        synthetic_linked_project(
+            &view,
+            cx,
+            "linked-actions-cancel",
+            "thread-1",
+            rooted("linked-project"),
+            vec![build_action(true)],
+            linked_action_permission(),
+        );
+        drain(&calls);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target("linked-actions-cancel", "thread-1", window, cx);
+            });
+        });
+        drain(&calls);
+        click(cx, "project-action-run");
+        let (thread_id, terminal_id) = attached_terminal(&taken(&linked));
+        assert!(!cx.update(|_, cx| view.read(cx).pending_project_actions.is_empty()));
+
+        click(cx, "linked-thread-close");
+        assert!(cx.update(|_, cx| view.read(cx).pending_project_actions.is_empty()));
+        drain(&linked);
+        publish_linked_terminal(
+            &view,
+            cx,
+            "linked-actions-cancel",
+            &thread_id,
+            &terminal_id,
+            TerminalEvent::Snapshot {
+                history: String::new(),
+                grid: None,
+                exited: false,
+            },
+        );
+        assert!(
+            taken(&linked)
+                .iter()
+                .all(|action| !matches!(action, Action::TerminalWrite { .. }))
+        );
+        crate::environments::set_sender_for_test("linked-actions-cancel", None);
     }
 
     #[test]

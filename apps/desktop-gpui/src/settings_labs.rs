@@ -1498,6 +1498,8 @@ mod tests {
             ],
             thread_titles: Default::default(),
             notification_activities: Vec::new(),
+            project_scripts: Default::default(),
+            thread_scopes: Default::default(),
         };
         let data = scope_data(
             "env-1",
@@ -1539,6 +1541,8 @@ mod tests {
             projects: Vec::new(),
             thread_titles: Default::default(),
             notification_activities: Vec::new(),
+            project_scripts: Default::default(),
+            thread_scopes: Default::default(),
         };
         let permissions = HashMap::from([
             (

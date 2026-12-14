@@ -5624,6 +5624,8 @@ mod tests {
                 projects: linked_entries.clone(),
                 thread_titles: Default::default(),
                 notification_activities: Vec::new(),
+                project_scripts: Default::default(),
+                thread_scopes: Default::default(),
             }],
             &HashMap::from([
                 ("env-1".to_owned(), operate()),
