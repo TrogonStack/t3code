@@ -235,6 +235,25 @@ pub enum Action {
     EndCall {
         token: u64,
     },
+    /// One local transcription on this environment (`voice_input::EnvironmentTransport`).
+    VoiceTranscribe {
+        token: u64,
+        pcm: std::sync::Arc<Vec<u8>>,
+        options: serde_json::Value,
+    },
+    /// One live local transcription stream on this environment.
+    VoiceStream {
+        token: u64,
+        command: VoiceStreamCommand,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VoiceStreamCommand {
+    Start { options: serde_json::Value },
+    Audio(Vec<u8>),
+    Finish,
+    Cancel,
 }
 
 /// The RPCs an `Action::Call` can name, all with untyped payloads.
@@ -404,6 +423,8 @@ impl Action {
             Self::AddProject { .. } => "add the project",
             Self::LoadBranch { .. } => "load the branch",
             Self::Fetch { .. } => "load the asset",
+            Self::VoiceTranscribe { .. } => "transcribe voice input",
+            Self::VoiceStream { .. } => "stream voice input",
             Self::SelectThread(_) => "open the thread",
             Self::ViewBrowserPreview { .. } => "view the browser preview",
             Self::FetchHtmlSource { .. } => "load HTML source",
@@ -1656,6 +1677,221 @@ async fn fetch_voice_effect(
         .unwrap_or_else(|_| Err("The transcription model request timed out.".to_owned()))
 }
 
+/// `/ws/voice` on the environment's own origin, with the media ticket in the query.
+fn voice_stream_url(http_base: &str, ticket: &str) -> Result<reqwest::Url, String> {
+    let ws_base = [
+        ("https://", "wss://"),
+        ("http://", "ws://"),
+        ("wss://", "wss://"),
+        ("ws://", "ws://"),
+    ]
+    .iter()
+    .find_map(|(from, to)| {
+        http_base
+            .strip_prefix(from)
+            .map(|rest| format!("{to}{rest}"))
+    })
+    .ok_or_else(|| format!("unsupported server URL: {http_base}"))?;
+    let mut url = reqwest::Url::parse(&ws_base).map_err(|error| error.to_string())?;
+    url.set_path("/ws/voice");
+    url.set_query(None);
+    url.query_pairs_mut().append_pair("wsTicket", ticket);
+    Ok(url)
+}
+
+async fn voice_stream_endpoint(http: &EnvironmentHttp) -> Result<reqwest::Url, String> {
+    match &http.auth {
+        ConnectionAuth::Bearer(token) => {
+            let ticket = crate::auth::issue_ws_ticket_for(&http.client, &http.base, token, "media")
+                .await
+                .map_err(|error| error.to_string())?;
+            voice_stream_url(&http.base, &ticket)
+        }
+        ConnectionAuth::Dpop(session) => {
+            let ticket = crate::auth_dpop::issue_dpop_ws_ticket_for(
+                &http.client,
+                &http.base,
+                &session.key,
+                &session.access_token,
+                "media",
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            let ws_base = session.ws_base.as_deref().unwrap_or(&http.base);
+            let mut url = voice_stream_url(ws_base, &ticket)?;
+            let proof = crate::auth_dpop::upgrade_proof(&session.key, &url, &ticket)
+                .map_err(|error| error.to_string())?;
+            url.query_pairs_mut().append_pair("dpop", &proof);
+            Ok(url)
+        }
+    }
+}
+
+/// One batch local transcription on the environment's `/api/voice/transcribe` route.
+async fn transcribe_environment(
+    http: &EnvironmentHttp,
+    pcm: std::sync::Arc<Vec<u8>>,
+    options: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let body = crate::voice_input::frame_speech_request(pcm.as_slice(), &options);
+    let request = async {
+        let response = http
+            .auth
+            .post_bytes(&http.client, &http.base, "/api/voice/transcribe", body)
+            .await
+            .map_err(|_| "The transcription request could not be sent.".to_owned())?;
+        let status = response.status();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|_| "The environment's answer could not be read.".to_owned())?;
+        if !status.is_success() {
+            let value = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .unwrap_or(serde_json::Value::Null);
+            let message = value
+                .get("message")
+                .or_else(|| value.get("reason"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|message| !message.is_empty())
+                .unwrap_or("The transcription request was refused.");
+            return Err(format!("{message} (HTTP {status})"));
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(|_| "The environment's answer could not be read.".to_owned())
+    };
+    tokio::time::timeout(Duration::from_secs(130), request)
+        .await
+        .unwrap_or_else(|_| Err("The transcription request timed out.".to_owned()))
+}
+
+async fn run_voice_stream(
+    http: EnvironmentHttp,
+    token: u64,
+    options: serde_json::Value,
+    mut commands: tokio::sync::mpsc::UnboundedReceiver<VoiceStreamCommand>,
+    status: StatusSender,
+) {
+    let result = run_voice_stream_inner(&http, token, options, &mut commands, &status).await;
+    let event = match result {
+        Ok(Some(text)) => CallEvent::Done(serde_json::json!({ "text": text })),
+        // Cancelling is the user's own action; the UI already left the recording state.
+        Ok(None) => return,
+        Err(message) => CallEvent::Failed(message),
+    };
+    publish(&status, Status::Call { token, event });
+}
+
+async fn run_voice_stream_inner(
+    http: &EnvironmentHttp,
+    token: u64,
+    options: serde_json::Value,
+    commands: &mut tokio::sync::mpsc::UnboundedReceiver<VoiceStreamCommand>,
+    status: &StatusSender,
+) -> Result<Option<String>, String> {
+    let url = voice_stream_endpoint(http).await?;
+    let (socket, _) = tokio_tungstenite::connect_async(url.as_str())
+        .await
+        .map_err(|error| format!("Could not connect to live transcription: {error}"))?;
+    let (mut sink, mut stream) = socket.split();
+    sink.send(Message::text(
+        serde_json::json!({"type": "start", "options": options}).to_string(),
+    ))
+    .await
+    .map_err(|error| format!("Could not start live transcription: {error}"))?;
+
+    let idle = sleep(Duration::from_secs(120));
+    tokio::pin!(idle);
+    let mut in_flight = 0usize;
+    let mut finishing = false;
+    let mut finish_sent = false;
+    loop {
+        if finishing && in_flight == 0 && !finish_sent {
+            sink.send(Message::text(
+                serde_json::json!({"type": "finish"}).to_string(),
+            ))
+            .await
+            .map_err(|error| format!("Could not finish live transcription: {error}"))?;
+            finish_sent = true;
+            idle.as_mut()
+                .reset(Instant::now() + Duration::from_secs(120));
+        }
+        tokio::select! {
+            _ = &mut idle => return Err("Live transcription stopped responding.".to_owned()),
+            command = commands.recv() => match command {
+                Some(VoiceStreamCommand::Audio(pcm)) => {
+                    if finish_sent {
+                        continue;
+                    }
+                    sink.send(Message::binary(pcm))
+                        .await
+                        .map_err(|_| "Could not send microphone audio.".to_owned())?;
+                    in_flight += 1;
+                    idle.as_mut().reset(Instant::now() + Duration::from_secs(120));
+                }
+                Some(VoiceStreamCommand::Finish) => {
+                    finishing = true;
+                }
+                Some(VoiceStreamCommand::Cancel) => return Ok(None),
+                None => {
+                    return Err("The voice connection closed. Please record again.".to_owned());
+                }
+                Some(VoiceStreamCommand::Start { .. }) => {
+                    return Err("Live transcription already started.".to_owned());
+                }
+            },
+            frame = stream.next() => {
+                idle.as_mut().reset(Instant::now() + Duration::from_secs(120));
+                match frame {
+                    Some(Ok(Message::Text(text))) => {
+                        let value: serde_json::Value = serde_json::from_str(&text)
+                            .map_err(|_| "Invalid speech stream response.".to_owned())?;
+                        match value.get("type").and_then(serde_json::Value::as_str) {
+                            Some("ready") => {}
+                            Some("update") => {
+                                in_flight = in_flight.saturating_sub(1);
+                                if let Some(text) = value.get("text").filter(|value| !value.is_null()) {
+                                    let preview = serde_json::json!({
+                                        "committed": text.get("committed").and_then(serde_json::Value::as_str).unwrap_or_default(),
+                                        "tentative": text.get("tentative").and_then(serde_json::Value::as_str).unwrap_or_default(),
+                                    });
+                                    publish(status, Status::Call {
+                                        token,
+                                        event: CallEvent::Progress(preview),
+                                    });
+                                }
+                            }
+                            Some("finished") => {
+                                return Ok(Some(
+                                    value
+                                        .get("text")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or_default()
+                                        .to_owned(),
+                                ));
+                            }
+                            Some("error") => {
+                                return Err(value
+                                    .get("message")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("Live transcription failed.")
+                                    .to_owned());
+                            }
+                            _ => return Err("Invalid speech stream response.".to_owned()),
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => {
+                        return Err("The voice connection closed. Please record again.".to_owned());
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(error)) => {
+                        return Err(format!("The voice connection failed: {error}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Subscribes to the shell stream and keeps the socket alive; returns why it ended.
 async fn serve(
     socket: Socket,
@@ -1766,6 +2002,8 @@ async fn serve(
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut deadline = Instant::now() + PING_TIMEOUT;
     let mut reported_slow = Vec::new();
+    let mut voice_streams: HashMap<u64, tokio::sync::mpsc::UnboundedSender<VoiceStreamCommand>> =
+        HashMap::new();
     loop {
         let now = std::time::Instant::now();
         let slow = session.slow(now);
@@ -1805,6 +2043,79 @@ async fn serve(
                 let Ok(action) = action else {
                     return "window closed".to_owned();
                 };
+                if let Action::VoiceTranscribe { token, pcm, options } = &action {
+                    let token = *token;
+                    let status = status.clone();
+                    match environment_http.clone() {
+                        Some(http) => {
+                            let pcm = pcm.clone();
+                            let options = options.clone();
+                            tokio::spawn(async move {
+                                let event = match transcribe_environment(&http, pcm, options).await
+                                {
+                                    Ok(value) => CallEvent::Done(value),
+                                    Err(message) => CallEvent::Failed(message),
+                                };
+                                publish(&status, Status::Call { token, event });
+                            });
+                        }
+                        None => publish(
+                            &status,
+                            Status::Call {
+                                token,
+                                event: CallEvent::Failed(
+                                    "The environment is not connected.".to_owned(),
+                                ),
+                            },
+                        ),
+                    }
+                    continue;
+                }
+                if let Action::VoiceStream { token, command } = &action {
+                    let token = *token;
+                    match command {
+                        VoiceStreamCommand::Start { options } => {
+                            match environment_http.clone() {
+                                Some(http) => {
+                                    let (sender, receiver) =
+                                        tokio::sync::mpsc::unbounded_channel();
+                                    voice_streams.insert(token, sender);
+                                    let options = options.clone();
+                                    let status = status.clone();
+                                    tokio::spawn(async move {
+                                        run_voice_stream(
+                                            http, token, options, receiver, status,
+                                        )
+                                        .await;
+                                    });
+                                }
+                                None => publish(
+                                    status,
+                                    Status::Call {
+                                        token,
+                                        event: CallEvent::Failed(
+                                            "The environment is not connected.".to_owned(),
+                                        ),
+                                    },
+                                ),
+                            }
+                        }
+                        VoiceStreamCommand::Audio(_) | VoiceStreamCommand::Finish => {
+                            if voice_streams
+                                .get(&token)
+                                .is_some_and(|sender| sender.send(command.clone()).is_err())
+                            {
+                                voice_streams.remove(&token);
+                            }
+                        }
+                        VoiceStreamCommand::Cancel => {
+                            if let Some(sender) = voice_streams.remove(&token) {
+                                let _ = sender.send(VoiceStreamCommand::Cancel);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if let Action::AccessMutation { token, mutation } = &action {
                     match &environment_http {
                         Some(http) => http.start(*token, mutation.clone(), status),
@@ -2112,6 +2423,7 @@ async fn serve(
                     continue;
                 }
                 let request = match &action {
+                    Action::VoiceTranscribe { .. } | Action::VoiceStream { .. } => continue,
                     Action::Upload { token, relative_url, path, mime } => {
                         uploader.start(*token, relative_url, path.clone(), mime.clone(), status);
                         continue;
@@ -4346,6 +4658,25 @@ mod tests {
             "clientCapabilities".into(),
             "settingsSecretReferences,httpUsageLimitSources".into()
         )));
+    }
+
+    #[test]
+    fn voice_stream_urls_use_the_environment_origin_and_media_ticket() {
+        let url = voice_stream_url("http://127.0.0.1:3773", "a b&c").expect("url");
+        assert_eq!(url.scheme(), "ws");
+        assert_eq!(url.path(), "/ws/voice");
+        assert_eq!(
+            url.query_pairs().into_owned().collect::<Vec<_>>(),
+            vec![("wsTicket".to_owned(), "a b&c".to_owned())]
+        );
+        let relay = voice_stream_url("wss://env.relay.example/base?x=1", "t").expect("url");
+        assert_eq!(relay.scheme(), "wss");
+        assert_eq!(relay.path(), "/ws/voice");
+        assert_eq!(
+            relay.query_pairs().into_owned().collect::<Vec<_>>(),
+            vec![("wsTicket".to_owned(), "t".to_owned())]
+        );
+        assert!(voice_stream_url("ftp://host", "t").is_err());
     }
 
     #[test]

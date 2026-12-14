@@ -19,6 +19,7 @@ use crate::settings_labs::{Scope, resolve};
 use crate::settings_source_control::{self as sc, Field, SourceControlConfig};
 use crate::settings_voice::{Grants, VoiceSettings};
 use crate::status::CallEvent;
+use crate::voice_audio::{self, CaptureHandle, PlaybackHandle, VoiceAudio};
 use gpui::{FocusHandle, KeyDownEvent, Subscription};
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use serde_json::{Value, json};
@@ -463,10 +464,35 @@ pub struct ScopedPanel {
     voice_downloaded_only: bool,
     voice_languages: Vec<String>,
     voice_languages_open: bool,
+    voice_languages_initialized: bool,
     voice_search_clear: bool,
     voice_link_clear: bool,
     voice_progress_generation: u64,
     voice_progress_wait: bool,
+    voice_audio: Box<dyn VoiceAudio>,
+    voice_devices: Vec<crate::settings_voice::InputDevice>,
+    voice_device_poll: Option<gpui::Task<()>>,
+    voice_capture: Option<Box<dyn CaptureHandle>>,
+    voice_capture_events: Option<async_channel::Receiver<voice_audio::CaptureEvent>>,
+    voice_capture_pump: Option<gpui::Task<()>>,
+    voice_capture_buffer: Vec<f32>,
+    voice_mic_test: voice::MicTest,
+    voice_mic_error: Option<String>,
+    voice_mic_level: f32,
+    voice_mic_elapsed: std::time::Duration,
+    voice_mic_timer: Option<gpui::Task<()>>,
+    voice_recording: Option<voice_audio::Recording>,
+    voice_playback: Option<Box<dyn PlaybackHandle>>,
+    voice_playback_events: Option<async_channel::Receiver<voice_audio::PlaybackEvent>>,
+    voice_playback_pump: Option<gpui::Task<()>>,
+    voice_playback_timer: Option<gpui::Task<()>>,
+    voice_playback_position: f32,
+    voice_playback_playing: bool,
+    voice_session: Option<crate::voice_input::TranscriptionSession>,
+    voice_session_transport: Option<crate::voice_input::EnvironmentTransport>,
+    voice_session_events: Option<async_channel::Sender<crate::voice_input::TransportEvent>>,
+    voice_session_pump: Option<gpui::Task<()>>,
+    voice_session_token: Option<u64>,
     editors: [Editor; 2],
     instructions: Entity<TextareaState>,
     correction: Entity<InputState>,
@@ -485,13 +511,14 @@ pub struct ScopedPanel {
 }
 
 impl ScopedPanel {
-    pub fn new(
+    fn build(
         page: Page,
         token_base: u64,
         actions: ActionSender,
         scope: Entity<ScopeBar>,
         window: &mut Window,
         cx: &mut Context<Self>,
+        voice_audio: Box<dyn VoiceAudio>,
     ) -> Self {
         let mut subscriptions = vec![cx.observe(&scope, |this, _, cx| {
             this.sync_worktree_environments(cx);
@@ -710,10 +737,35 @@ impl ScopedPanel {
             voice_downloaded_only: false,
             voice_languages: Vec::new(),
             voice_languages_open: false,
+            voice_languages_initialized: false,
             voice_search_clear: false,
             voice_link_clear: false,
             voice_progress_generation: 0,
             voice_progress_wait: false,
+            voice_audio,
+            voice_devices: Vec::new(),
+            voice_device_poll: None,
+            voice_capture: None,
+            voice_capture_events: None,
+            voice_capture_pump: None,
+            voice_capture_buffer: Vec::new(),
+            voice_mic_test: voice::MicTest::Idle,
+            voice_mic_error: None,
+            voice_mic_level: 0.,
+            voice_mic_elapsed: std::time::Duration::ZERO,
+            voice_mic_timer: None,
+            voice_recording: None,
+            voice_playback: None,
+            voice_playback_events: None,
+            voice_playback_pump: None,
+            voice_playback_timer: None,
+            voice_playback_position: 0.,
+            voice_playback_playing: false,
+            voice_session: None,
+            voice_session_transport: None,
+            voice_session_events: None,
+            voice_session_pump: None,
+            voice_session_token: None,
             editors,
             instructions,
             correction,
@@ -726,6 +778,34 @@ impl ScopedPanel {
             worktree_pending: HashMap::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn new(
+        page: Page,
+        token_base: u64,
+        actions: ActionSender,
+        scope: Entity<ScopeBar>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        #[cfg(test)]
+        let audio = voice_audio::detached();
+        #[cfg(not(test))]
+        let audio = voice_audio::system();
+        Self::build(page, token_base, actions, scope, window, cx, audio)
+    }
+
+    #[cfg(test)]
+    pub fn new_with_voice_audio(
+        page: Page,
+        token_base: u64,
+        actions: ActionSender,
+        scope: Entity<ScopeBar>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        audio: Box<dyn VoiceAudio>,
+    ) -> Self {
+        Self::build(page, token_base, actions, scope, window, cx, audio)
     }
 
     pub fn set_wide(&mut self, wide: bool, cx: &mut Context<Self>) {
@@ -795,6 +875,10 @@ impl ScopedPanel {
         if self.page == Page::Voice {
             self.voice = VoiceSettings::load();
             self.grants = Grants::load();
+            self.cancel_native_transcription();
+            self.cancel_mic_test(cx);
+            self.voice_devices.clear();
+            self.refresh_voice_devices(cx);
             self.reset_voice_models();
             for editor in &mut self.editors {
                 editor.alias_for = None;
@@ -827,6 +911,12 @@ impl ScopedPanel {
     }
 
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        if self.voice_session_token == Some(token) {
+            if let Some(transport) = &self.voice_session_transport {
+                transport.on_call(event);
+            }
+            return;
+        }
         if matches!(event, CallEvent::Progress(_)) {
             return;
         }

@@ -155,6 +155,27 @@ pub async fn post(
         .await?)
 }
 
+/// A binary POST with the proof for this exact URL.
+pub async fn post_bytes(
+    client: &reqwest::Client,
+    http_base: &str,
+    session: &DpopSession,
+    path: &str,
+    body: Vec<u8>,
+) -> Result<reqwest::Response, AuthError> {
+    let url = format!("{}{path}", http_base.trim_end_matches('/'));
+    let request = client
+        .post(&url)
+        .header("authorization", format!("DPoP {}", session.access_token))
+        .header(
+            "dpop",
+            proof(&session.key, "POST", &url, Some(&session.access_token))?,
+        )
+        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+        .body(body);
+    Ok(request.send().await?)
+}
+
 /// An RPC ticket bound to the key. A server without the `/:use` route answers 404 and gets the
 /// bare path, which needs its own proof because the proof names the path it signs.
 pub async fn issue_dpop_ws_ticket(
@@ -163,8 +184,19 @@ pub async fn issue_dpop_ws_ticket(
     key: &DpopKey,
     access_token: &str,
 ) -> Result<String, AuthError> {
+    issue_dpop_ws_ticket_for(client, http_base, key, access_token, "rpc").await
+}
+
+/// A ticket for one WebSocket use (`rpc` or `media`), bound to the key.
+pub async fn issue_dpop_ws_ticket_for(
+    client: &reqwest::Client,
+    http_base: &str,
+    key: &DpopKey,
+    access_token: &str,
+    use_name: &'static str,
+) -> Result<String, AuthError> {
     let base = http_base.trim_end_matches('/');
-    let mint = |path: &'static str| async move {
+    let mint = |path: String| async move {
         let url = format!("{base}{path}");
         client
             .post(&url)
@@ -174,9 +206,9 @@ pub async fn issue_dpop_ws_ticket(
             .await
             .map_err(AuthError::from)
     };
-    let mut response = mint("/api/auth/websocket-ticket/rpc").await?;
+    let mut response = mint(format!("/api/auth/websocket-ticket/{use_name}")).await?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        response = mint("/api/auth/websocket-ticket").await?;
+        response = mint("/api/auth/websocket-ticket".to_owned()).await?;
     }
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
