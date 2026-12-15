@@ -135,6 +135,7 @@ pub struct BrowserImportPlatform {
     home: PathBuf,
     applications: Vec<PathBuf>,
     platform: Platform,
+    process_names_running: fn(&[&str]) -> bool,
 }
 
 impl BrowserImportPlatform {
@@ -150,6 +151,7 @@ impl BrowserImportPlatform {
             home,
             applications,
             platform: Platform::current(),
+            process_names_running,
         }
     }
 
@@ -159,6 +161,7 @@ impl BrowserImportPlatform {
             home,
             applications,
             platform,
+            process_names_running: |_| false,
         }
     }
 
@@ -416,7 +419,7 @@ impl BrowserImportPlatform {
                 return singleton_lock_held(&target.to_string_lossy(), &hostname());
             }
         }
-        process_names_running(definition.process_names)
+        (self.process_names_running)(definition.process_names)
     }
 
     fn safari_access_denied(&self, definition: &Definition) -> bool {
@@ -652,7 +655,7 @@ mod tests {
         write(&chrome.join("Default/Cookies"), "synthetic");
         write(&chrome.join("Profile 1/Network/Cookies"), "synthetic");
         std::fs::create_dir_all(applications.join("Google Chrome.app")).unwrap();
-        let platform =
+        let mut platform =
             BrowserImportPlatform::synthetic(home.clone(), vec![applications], Platform::MacOs);
         let sources: Vec<_> = platform
             .discover()
@@ -670,6 +673,11 @@ mod tests {
             ["Personal", "Work"]
         );
         assert_eq!(sources[0].unavailable, None);
+        platform.process_names_running = |_| true;
+        assert_eq!(
+            platform.source("chrome").unwrap().unavailable,
+            Some(UnavailableReason::BrowserRunning)
+        );
         std::fs::remove_dir_all(home).unwrap();
     }
 
