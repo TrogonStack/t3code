@@ -48,6 +48,9 @@ impl AccessPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.tailscale_setup.is_some() {
+            return Some(self.tailscale_setup_view(window, cx));
+        }
         if self.confirm.is_some() {
             return Some(self.confirm_view(window, cx));
         }
@@ -93,9 +96,37 @@ impl AccessPanel {
             .busy(
                 self.mutation_pending(MutationTarget::Client(match &confirm {
                     AccessConfirm::RevokeClient { session_id, .. } => session_id.clone(),
-                    AccessConfirm::RevokeOthers => String::new(),
+                        _ => String::new(),
                 })),
             ),
+            AccessConfirm::NetworkAccess(mode) => ConfirmSpec::titled(
+                "network-access-confirm",
+                match mode {
+                    ServerExposureMode::NetworkAccessible => "Enable network access?",
+                    ServerExposureMode::LocalOnly => "Disable network access?",
+                },
+                match mode {
+                    ServerExposureMode::NetworkAccessible => {
+                        "Let your other devices connect to T3 Code over the network. Pair devices to give them access. T3 Code will restart."
+                    }
+                    ServerExposureMode::LocalOnly => {
+                        "Devices connected over your local network will disconnect. Existing tunnels, such as T3 Connect or Tailscale HTTPS, keep working. T3 Code will restart."
+                    }
+                },
+            )
+            .confirm_label(match mode {
+                ServerExposureMode::NetworkAccessible => "Restart and enable",
+                ServerExposureMode::LocalOnly => "Restart and disable",
+            })
+            .busy(self.exposure.updating),
+            AccessConfirm::TailscaleDisable => ConfirmSpec::titled(
+                "tailscale-disable-confirm",
+                "Disable Tailscale HTTPS?",
+                "T3 Code will restart the local backend without Tailscale Serve.",
+            )
+            .destructive()
+            .confirm_label("Restart and disable")
+            .busy(self.exposure.updating),
         };
         let accept = cx.entity();
         let dismiss = cx.entity();

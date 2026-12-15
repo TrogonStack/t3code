@@ -1,7 +1,9 @@
 //! Settings > Sharing & access (`ConnectionsSettings.tsx` with `view="access"`): the environment
 //! picker, the current session's permissions, and authorized-client management.
 
+mod connect_row;
 mod dialogs;
+mod network_rows;
 mod rename;
 
 use super::access_devices_panel::{AccessDevicesPanel, ConfigFacts};
@@ -14,6 +16,7 @@ use super::tokens::Tokens;
 use super::*;
 use crate::cloud::{self, CloudState};
 use crate::connection::{Action, ActionSender, Call};
+use crate::desktop_settings::{DesktopSettings, ExposureState, ServerExposureMode};
 use crate::environment_prefs;
 use crate::environment_state;
 use crate::projects::MachineKind;
@@ -30,7 +33,10 @@ use gpui::{Anchor, ClipboardItem, FontWeight, Subscription};
 use gpui_component::popover::Popover;
 use serde_json::json;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
+
+use self::network_rows::TailscaleSetupDialog;
 
 #[derive(Clone)]
 enum EnvironmentAction {
@@ -101,33 +107,9 @@ enum CloudLink {
     Loaded(Option<CloudLinkFacts>),
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CloudLinkFacts {
-    linked: bool,
-    managed_tunnel_active: Option<bool>,
-    #[serde(default)]
-    link_revoked: bool,
-    tunnel_hostname: Option<String>,
-    reachability: Option<CloudReachability>,
-    #[serde(default)]
-    publish_agent_activity: bool,
-    #[serde(default)]
-    hold_webhooks_while_offline: bool,
-    #[serde(default)]
-    linkable_here: Option<bool>,
-}
-
-#[derive(Clone, Debug, serde::Deserialize)]
-struct CloudReachability {
-    status: String,
-}
+pub(super) use crate::settings_access::CloudLinkFacts;
 
 impl CloudLinkFacts {
-    fn tunnel_active(&self) -> bool {
-        !self.link_revoked && self.managed_tunnel_active.unwrap_or(self.linked)
-    }
-
     fn mcp_url(&self) -> Option<String> {
         let host = self.tunnel_hostname.as_deref()?;
         if !self.tunnel_active()
@@ -289,12 +271,18 @@ struct RevealDialog {
 enum AccessConfirm {
     RevokeOthers,
     RevokeClient { session_id: String, label: String },
+    NetworkAccess(ServerExposureMode),
+    TailscaleDisable,
 }
 
 pub(super) struct AccessPanel {
     actions: ActionSender,
     scope: Entity<ScopeBar>,
     devices: Entity<AccessDevicesPanel>,
+    desktop_managed: bool,
+    desktop_settings_path: Option<PathBuf>,
+    exposure: ExposureState,
+    tailscale_setup: Option<TailscaleSetupDialog>,
     search: Entity<InputState>,
     primary_environment_id: Option<String>,
     requested_environment: Option<String>,
@@ -344,6 +332,20 @@ impl AccessPanel {
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search environments"));
         let devices = cx.new(|_| AccessDevicesPanel::new(actions.clone()));
+        let managed_config = if cfg!(test) || crate::config::Attach::from_env().is_some() {
+            None
+        } else {
+            crate::config::Config::from_env()
+        };
+        let desktop_managed = managed_config.is_some();
+        let desktop_settings_path = managed_config
+            .as_ref()
+            .map(|config| crate::desktop_settings::path_for_home(&config.t3_home));
+        let exposure = ExposureState::new(
+            managed_config
+                .map(|config| config.exposure)
+                .unwrap_or_else(DesktopSettings::default),
+        );
         if !cfg!(test) {
             let mut maintenance = server_maintenance::subscribe();
             cx.spawn(async move |this, cx| {
@@ -385,6 +387,10 @@ impl AccessPanel {
             actions,
             scope,
             devices,
+            desktop_managed,
+            desktop_settings_path,
+            exposure,
+            tailscale_setup: None,
             search,
             primary_environment_id: None,
             requested_environment: None,
@@ -454,6 +460,7 @@ impl AccessPanel {
             self.rename = None;
             self.endpoints_expanded = false;
             self.mcp_wizard = None;
+            self.tailscale_setup = None;
             self.sync_devices(cx);
         }
         cx.notify();
@@ -486,9 +493,15 @@ impl AccessPanel {
         let picker_open = std::mem::take(&mut self.picker_open);
         let scopes_open = self.scopes_open.take().is_some();
         let dialog_open = self.create_dialog.take().is_some();
+        let tailscale_setup_open = self.tailscale_setup.take().is_some();
         let reveal_open = self.reveal.take().is_some();
         let confirm_open = self.confirm.take().is_some();
-        let was_open = picker_open || scopes_open || dialog_open || reveal_open || confirm_open;
+        let was_open = picker_open
+            || scopes_open
+            || dialog_open
+            || tailscale_setup_open
+            || reveal_open
+            || confirm_open;
         if was_open {
             cx.notify();
         }
@@ -1638,10 +1651,24 @@ impl AccessPanel {
         let Some(confirm) = self.confirm.clone() else {
             return;
         };
+        match &confirm {
+            AccessConfirm::NetworkAccess(mode) => {
+                self.confirm_network_access(*mode, cx);
+                return;
+            }
+            AccessConfirm::TailscaleDisable => {
+                self.confirm_tailscale_disable(cx);
+                return;
+            }
+            _ => {}
+        }
         let mutation = match confirm {
             AccessConfirm::RevokeOthers => AccessMutation::RevokeOtherClients,
             AccessConfirm::RevokeClient { session_id, .. } => {
                 AccessMutation::RevokeClient { session_id }
+            }
+            AccessConfirm::NetworkAccess(_) | AccessConfirm::TailscaleDisable => {
+                unreachable!("handled above")
             }
         };
         if self.start_mutation(mutation, cx) {
@@ -2125,7 +2152,12 @@ impl AccessPanel {
         if let Some(version) = self.maintenance_row(environment, cx) {
             rows.push(version);
         }
+        rows.extend(self.network_access_rows(environment, window, cx));
         rows.extend(self.advertised_endpoint_rows(environment, cx));
+        if let Some(tailscale) = self.tailscale_https_row(environment, window, cx) {
+            rows.push(tailscale);
+        }
+        rows.extend(self.t3_connect_rows(environment, window, cx));
         if let Some(publish) = self.publish_activity_row(environment, window, cx) {
             rows.push(publish);
         }
@@ -2349,6 +2381,16 @@ impl AccessPanel {
         let theme = Tokens::of(cx);
         let facts = self.devices.read(cx).config_facts();
         let inventory = settings_access::inventory(environment, &facts.direct_endpoints);
+        let tailscale = settings_access::tailscale_https_endpoint(
+            &facts.direct_endpoints,
+            self.exposure.active.tailscale_serve_enabled,
+        );
+        let mut visible = inventory.network.clone();
+        if let Some(tailscale) = tailscale.clone()
+            && !visible.iter().any(|endpoint| endpoint.id == tailscale.id)
+        {
+            visible.push(tailscale);
+        }
         let can_read = settings_access::can_read(&environment.permission, environment.connected);
         let can_write = settings_access::can_write(&environment.permission, environment.connected);
         let can_discover = environment.connected
@@ -2356,7 +2398,7 @@ impl AccessPanel {
                 .permission
                 .grants(crate::permissions::ScopeRequirement::OrchestrationRead);
         let default = self.default_network_endpoint(environment, &inventory);
-        let (description, expandable) = if !environment.connected {
+        let (description, mut expandable) = if !environment.connected {
             (
                 "Offline. Connect to this environment to discover and use advertised endpoints."
                     .to_owned(),
@@ -2391,6 +2433,9 @@ impl AccessPanel {
                 false,
             )
         };
+        if tailscale.is_some() {
+            expandable = true;
+        }
         let control = if expandable {
             let view = cx.entity();
             xs_button(
@@ -2402,8 +2447,10 @@ impl AccessPanel {
             .debug_selector(|| "settings-access-endpoints-toggle".to_owned())
             .child(if self.endpoints_expanded {
                 "Hide".to_owned()
+            } else if visible.len() > 1 {
+                format!("+{}", visible.len().saturating_sub(1))
             } else {
-                format!("+{}", inventory.network.len().saturating_sub(1))
+                "Show".to_owned()
             })
             .on_click(move |_, _, cx| {
                 view.update(cx, |this, cx| {
@@ -2422,10 +2469,15 @@ impl AccessPanel {
                 .into_any_element(),
         ];
         if environment.connected && self.endpoints_expanded {
-            for (index, endpoint) in inventory.network.iter().enumerate() {
+            for (index, endpoint) in visible.iter().enumerate() {
                 let is_default = default
                     .as_ref()
                     .is_some_and(|selected| selected.id == endpoint.id);
+                let is_tailscale = endpoint.is_tailscale_https();
+                let needs_setup =
+                    is_tailscale && endpoint.status != settings_access::EndpointStatus::Available;
+                let can_disable =
+                    is_tailscale && endpoint.status == settings_access::EndpointStatus::Available;
                 let mut action = h_flex().flex_shrink_0().items_center().gap_2();
                 if endpoint.reachability == settings_access::EndpointReachability::Loopback {
                     action = action.child(
@@ -2441,7 +2493,62 @@ impl AccessPanel {
                             .child("Code only"),
                     );
                 }
-                action = action.child(if is_default {
+                action = action.child(if needs_setup {
+                    let denial = facts
+                        .managed_policy
+                        .as_ref()
+                        .and_then(crate::providers::ManagedPolicy::remote_clients_denial);
+                    let enabled = denial.is_none() && !self.exposure.updating;
+                    let endpoint = endpoint.clone();
+                    let view = cx.entity();
+                    xs_button(
+                        SharedString::from(format!("settings-access-endpoint-setup-{index}")),
+                        Variant::Outline,
+                        enabled,
+                        cx,
+                    )
+                    .debug_selector({
+                        let id = format!("settings-access-endpoint-setup-{index}");
+                        move || id.clone()
+                    })
+                    .child(if self.exposure.updating {
+                        "Restarting…"
+                    } else {
+                        "Setup"
+                    })
+                    .when(enabled, |button| {
+                        button.on_click(move |_, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.open_tailscale_setup(endpoint.clone(), window, cx)
+                            });
+                        })
+                    })
+                    .into_any_element()
+                } else if can_disable {
+                    let view = cx.entity();
+                    xs_button(
+                        SharedString::from(format!("settings-access-endpoint-disable-{index}")),
+                        Variant::DestructiveOutline,
+                        !self.exposure.updating,
+                        cx,
+                    )
+                    .debug_selector({
+                        let id = format!("settings-access-endpoint-disable-{index}");
+                        move || id.clone()
+                    })
+                    .child(if self.exposure.updating {
+                        "Restarting…"
+                    } else {
+                        "Disable"
+                    })
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.confirm = Some(AccessConfirm::TailscaleDisable);
+                            cx.notify();
+                        });
+                    })
+                    .into_any_element()
+                } else if is_default {
                     div()
                         .rounded(px(6.))
                         .border_1()
@@ -2480,33 +2587,68 @@ impl AccessPanel {
                     .into_any_element()
                 });
                 rows.push(
-                    h_flex()
+                    v_flex()
                         .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
                         .px_4()
                         .py_3()
                         .child(
-                            v_flex()
-                                .min_w_0()
-                                .gap_0p5()
+                            h_flex()
+                                .w_full()
+                                .items_start()
+                                .justify_between()
+                                .gap_3()
                                 .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(endpoint.label.clone()),
-                                )
-                                .child(
-                                    div()
+                                    v_flex()
                                         .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(endpoint.http_base_url.clone()),
-                                ),
+                                        .gap_0p5()
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .child(endpoint.label.clone()),
+                                                )
+                                                .when(needs_setup, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .rounded(px(6.))
+                                                            .border_1()
+                                                            .border_color(
+                                                                theme.border.opacity(0.7),
+                                                            )
+                                                            .px_1()
+                                                            .text_size(px(10.))
+                                                            .text_color(
+                                                                theme.muted_foreground,
+                                                            )
+                                                            .debug_selector({
+                                                                let id = format!(
+                                                                    "settings-access-endpoint-setup-required-{index}"
+                                                                );
+                                                                move || id.clone()
+                                                            })
+                                                            .child("Setup required"),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(if needs_setup {
+                                                    String::new()
+                                                } else {
+                                                    endpoint.http_base_url.clone()
+                                                }),
+                                        ),
+                                )
+                                .child(action),
                         )
-                        .child(action)
                         .into_any_element(),
                 );
             }
@@ -2914,7 +3056,7 @@ impl AccessPanel {
         publish: bool,
         cx: &mut Context<Self>,
     ) {
-        if (publish && !Self::can_configure_relay(environment))
+        if ((managed_tunnel || publish) && !Self::can_configure_relay(environment))
             || !Self::can_manage_relay(environment)
             || self.cloud_environment_link_pending.is_some()
             || self.cloud_preferences_pending.is_some()
@@ -2932,7 +3074,7 @@ impl AccessPanel {
             return;
         };
         let token = settings_access::next_token();
-        let (call, payload) = if publish {
+        let (call, payload) = if managed_tunnel || publish {
             (
                 Call::CloudEnvironmentLink,
                 json!({ "managedTunnelsEnabled": managed_tunnel }),
@@ -6703,5 +6845,305 @@ mod tests {
             seen.borrow().as_slice(),
             [McpSeen::Open(url)] if url.starts_with("https://claude.ai/")
         ));
+    }
+
+    fn managed_network_panel<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        config: serde_json::Value,
+    ) -> (
+        Entity<AccessPanel>,
+        async_channel::Receiver<Action>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, full_permission())]),
+        );
+        let (token, call, _) = next_action(&calls);
+        assert_eq!(call, Call::SubscribeAuthAccess);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.desktop_managed = true;
+                panel.desktop_settings_path = None;
+                panel.exposure = ExposureState::new(DesktopSettings::default());
+                cx.notify();
+            });
+        });
+        prime_config(&panel, &calls, cx, token, config);
+        (panel, calls, cx)
+    }
+
+    #[gpui::test]
+    fn network_access_switch_confirms_and_saves_the_desired_mode(cx: &mut gpui::TestAppContext) {
+        let mut config = config_payload(false, true, true, false);
+        config["auth"] = json!({"policy": "loopback-browser"});
+        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        assert!(cx.debug_bounds("settings-access-network-access").is_some());
+        click(cx, "settings-access-network-access-switch");
+        assert!(cx.update(|_, cx| {
+            matches!(
+                panel.read(cx).confirm,
+                Some(AccessConfirm::NetworkAccess(
+                    ServerExposureMode::NetworkAccessible
+                ))
+            )
+        }));
+        draw(cx);
+        click(cx, "network-access-confirm-confirm");
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel.exposure.desired.server_exposure_mode == ServerExposureMode::NetworkAccessible
+                && panel.exposure.restart_required()
+        }));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-access-network-access-restart")
+                .is_some()
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.exposure.simulated_restart();
+                cx.notify();
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-access-network-access-restart")
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn attached_server_shows_the_read_only_network_access_row(cx: &mut gpui::TestAppContext) {
+        let mut config = config_payload(false, true, true, false);
+        config["auth"] = json!({"policy": "loopback-browser"});
+        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.desktop_managed = false;
+                cx.notify();
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-access-network-access-readonly")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-access-network-access-readonly-switch")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("settings-access-network-access").is_none());
+    }
+
+    #[gpui::test]
+    fn tailscale_setup_validates_the_port_previews_the_endpoint_and_saves(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut config = config_payload(false, true, true, false);
+        config["auth"] = json!({"policy": "loopback-browser"});
+        config["directEndpoints"] = json!([
+            {"kind": "tailnet", "httpBaseUrl": "http://100.84.12.7:3773/"}
+        ]);
+        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        draw(cx);
+        click(cx, "settings-access-tailscale-https-switch");
+        assert!(cx.update(|_, cx| panel.read(cx).tailscale_setup.is_some()));
+        draw(cx);
+        assert!(cx.debug_bounds("settings-access-tailscale-setup").is_some());
+        cx.simulate_keystrokes("cmd-a 0");
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-access-tailscale-setup-enable")
+                .is_some()
+        );
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let dialog = panel.tailscale_setup.as_ref().expect("dialog");
+            settings_access::parse_port(&dialog.port.read(cx).value().to_string()).is_none()
+        }));
+        cx.simulate_keystrokes("cmd-a 8 4 4 3");
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let dialog = panel.tailscale_setup.as_ref().expect("dialog");
+            settings_access::parse_port(&dialog.port.read(cx).value().to_string()) == Some(8443)
+        }));
+        click(cx, "settings-access-tailscale-setup-enable");
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel.tailscale_setup.is_none()
+                && panel.exposure.desired.tailscale_serve_enabled
+                && panel.exposure.desired.tailscale_serve_port == 8443
+                && panel.exposure.restart_required()
+        }));
+    }
+
+    #[gpui::test]
+    fn tailscale_endpoint_rows_show_setup_required_and_disable(cx: &mut gpui::TestAppContext) {
+        let mut config = config_payload(false, true, true, false);
+        config["auth"] = json!({"policy": "loopback-browser"});
+        config["directEndpoints"] = json!([
+            {"kind": "tailnet", "httpBaseUrl": "http://100.84.12.7:3773/"}
+        ]);
+        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.endpoints_expanded = true;
+                cx.notify();
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-access-endpoint-setup-required-1")
+                .is_some()
+        );
+        click(cx, "settings-access-endpoint-setup-1");
+        assert!(cx.update(|_, cx| panel.read(cx).tailscale_setup.is_some()));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| panel.tailscale_setup = None);
+        });
+
+        let mut config = config_payload(false, true, true, false);
+        config["auth"] = json!({"policy": "loopback-browser"});
+        config["directEndpoints"] = json!([
+            {"kind": "tailnet", "httpBaseUrl": "https://host.tailnet.ts.net/"}
+        ]);
+        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.exposure.active.tailscale_serve_enabled = true;
+                panel.exposure.active.tailscale_serve_port = 443;
+                panel.endpoints_expanded = true;
+                cx.notify();
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-access-endpoint-disable-0")
+                .is_some()
+        );
+        click(cx, "settings-access-endpoint-disable-0");
+        draw(cx);
+        click(cx, "tailscale-disable-confirm-confirm");
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            !panel.exposure.desired.tailscale_serve_enabled && panel.exposure.restart_required()
+        }));
+    }
+
+    #[gpui::test]
+    fn t3_connect_row_shows_reachability_links_and_scope_notices(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open_signed_in_publish(
+            cx,
+            json!({
+                "linked": true,
+                "managedTunnelActive": true,
+                "publishAgentActivity": false,
+                "tunnelHostname": "env.example.com",
+                "reachability": {
+                    "status": "reachable",
+                    "readyConnections": 2,
+                    "protocol": "quic"
+                },
+                "linkableHere": true,
+            }),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("settings-access-t3-connect").is_some());
+        assert!(
+            cx.debug_bounds("settings-access-t3-connect-switch")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-access-t3-connect-status")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-access-t3-connect-get-more-tunnels")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-access-t3-connect-manage-tunnels")
+                .is_some()
+        );
+        click(cx, "settings-access-t3-connect-switch");
+        let (_, call, payload) = next_action(&calls);
+        assert_eq!(call, Call::CloudEnvironmentUnlink);
+        assert_eq!(payload, json!({}));
+
+        let mut unreachable = json!({
+            "linked": true,
+            "managedTunnelActive": true,
+            "publishAgentActivity": false,
+            "reachability": {
+                "status": "unreachable",
+                "cause": "timeout",
+                "reason": "The tunnel did not answer.",
+                "hint": "Check the host network.",
+                "fix": "Restart the host."
+            },
+            "linkableHere": true,
+        });
+        unreachable["tunnelHostname"] = json!("env.example.com");
+        let (panel, _calls, cx) = open_signed_in_publish(cx, unreachable);
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-access-t3-connect-reachability")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-access-t3-connect-more-info")
+                .is_some()
+        );
+
+        let relay_write_only = permission_with(&[
+            ScopeRequirement::AccessRead.as_str(),
+            ScopeRequirement::OrchestrationRead.as_str(),
+            ScopeRequirement::RelayWrite.as_str(),
+        ]);
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", true, relay_write_only)]),
+        );
+        let _ = next_call(&calls);
+        draw(cx);
+        assert!(cx.debug_bounds("settings-access-t3-connect").is_some());
+        assert!(
+            cx.debug_bounds("settings-access-t3-connect-switch")
+                .is_none()
+        );
+        let _ = panel;
+
+        let (panel, _calls, cx) = open_signed_in_publish(
+            cx,
+            json!({
+                "linked": false,
+                "managedTunnelActive": false,
+                "publishAgentActivity": false,
+                "linkableHere": true,
+            }),
+        );
+        set_cloud_signed_in(&panel, cx, false);
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-access-t3-connect-sign-in")
+                .is_some()
+        );
+
+        let (panel, calls, cx) = open_signed_in_publish(
+            cx,
+            json!({
+                "linked": false,
+                "managedTunnelActive": false,
+                "publishAgentActivity": false,
+                "linkableHere": true,
+            }),
+        );
+        click(cx, "settings-access-t3-connect-switch");
+        let (_, call, payload) = next_action(&calls);
+        assert_eq!(call, Call::CloudEnvironmentLink);
+        assert_eq!(payload, json!({"managedTunnelsEnabled": true}));
+        let _ = panel;
     }
 }
