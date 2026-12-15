@@ -16,7 +16,8 @@ use super::tokens::Tokens;
 use super::*;
 use crate::settings_appearance::{
     AppearanceSettings, CONTRAST, ChatWidth, ColorMode, EffortDisplay, EnvironmentIdentification,
-    GLASS, PANEL_MS, Slide, Stage, THREAD_ITEMS, ThemeChoice, ThemeId, block_for_item,
+    GLASS, HtmlPreviewWidth, PANEL_MS, Slide, Stage, THREAD_ITEMS, ThemeChoice, ThemeId,
+    block_for_item,
 };
 use crate::settings_themes::{ThemeAppearance, ThemeDefinition, ThemeLibrary};
 use crate::sidebar_row_layout::{
@@ -82,17 +83,25 @@ fn row_item_icon(id: RowItem) -> gpui_kit_assets::IconName {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
     Width,
+    HtmlWidth,
     Details,
     Effort,
     Environment,
 }
 
 impl Choice {
-    const ALL: [Self; 4] = [Self::Width, Self::Details, Self::Effort, Self::Environment];
+    const ALL: [Self; 5] = [
+        Self::Width,
+        Self::HtmlWidth,
+        Self::Details,
+        Self::Effort,
+        Self::Environment,
+    ];
 
     fn id(self) -> &'static str {
         match self {
             Self::Width => "settings-chat-width",
+            Self::HtmlWidth => "settings-html-preview-width",
             Self::Details => "settings-thread-details",
             Self::Effort => "settings-effort-display",
             Self::Environment => "settings-environment-identification",
@@ -106,6 +115,10 @@ impl Choice {
     fn labels(self) -> Vec<String> {
         match self {
             Self::Width => ChatWidth::ALL.iter().map(|v| tr(v.menu_label())).collect(),
+            Self::HtmlWidth => HtmlPreviewWidth::ALL
+                .iter()
+                .map(|v| tr(v.menu_label()))
+                .collect(),
             Self::Details => THREAD_ITEMS.iter().map(|item| tr(item.label)).collect(),
             Self::Effort => EffortDisplay::ALL
                 .iter()
@@ -123,6 +136,9 @@ impl Choice {
             Self::Width => ChatWidth::ALL
                 .iter()
                 .position(|v| *v == settings.chat_width),
+            Self::HtmlWidth => HtmlPreviewWidth::ALL
+                .iter()
+                .position(|v| *v == settings.html_preview_width),
             Self::Effort => EffortDisplay::ALL
                 .iter()
                 .position(|v| *v == settings.effort_display),
@@ -135,6 +151,7 @@ impl Choice {
     fn value_label(self, settings: &AppearanceSettings) -> String {
         match self {
             Self::Width => tr(settings.chat_width.label()),
+            Self::HtmlWidth => tr(settings.html_preview_width.label()),
             Self::Effort => tr(settings.effort_display.label()),
             Self::Environment => tr(settings
                 .environment_identification
@@ -146,6 +163,7 @@ impl Choice {
     fn apply(self, settings: &mut AppearanceSettings, index: usize) {
         match self {
             Self::Width => settings.chat_width = ChatWidth::ALL[index],
+            Self::HtmlWidth => settings.html_preview_width = HtmlPreviewWidth::ALL[index],
             Self::Effort => settings.effort_display = EffortDisplay::ALL[index],
             Self::Environment => {
                 settings.environment_identification =
@@ -180,7 +198,7 @@ pub struct AppearancePanel {
     remove_theme: Option<ThemeDefinition>,
     export_notice: Option<String>,
     menu: Option<(Choice, usize)>,
-    triggers: [FocusHandle; 4],
+    triggers: [FocusHandle; 5],
     advanced_open: bool,
     preview_open: bool,
     customize_open: bool,
@@ -2086,6 +2104,22 @@ impl Render for AppearancePanel {
                         cx,
                     ),
                     row(
+                        tr("HTML preview width"),
+                        tr(
+                            "Let HTML previews in a chat grow wider than its messages, which stay centered.",
+                        ),
+                        self.reset(
+                            "settings-reset-html-preview-width",
+                            s.html_preview_width != d.html_preview_width,
+                            |s, d| s.html_preview_width = d.html_preview_width,
+                            window,
+                            cx,
+                        ),
+                        self.select(Choice::HtmlWidth, cx),
+                        wide,
+                        cx,
+                    ),
+                    row(
                         tr("Thread details"),
                         tr(
                             "Choose what the thread details card shows. You can also right-click the card.",
@@ -2773,6 +2807,26 @@ mod tests {
         assert_eq!(
             settings.environment_identification,
             EnvironmentIdentification::options(Stage::current())[1].0
+        );
+    }
+
+    #[gpui::test]
+    fn html_preview_width_selects_and_resets(cx: &mut gpui::TestAppContext) {
+        let (panel, cx) = host(cx);
+        click(cx, "settings-html-preview-width");
+        click(cx, "settings-html-preview-width-2");
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).settings.html_preview_width),
+            HtmlPreviewWidth::Full
+        );
+        click(cx, "settings-reset-html-preview-width");
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).settings.html_preview_width),
+            HtmlPreviewWidth::Chat
+        );
+        assert!(
+            cx.debug_bounds("settings-reset-html-preview-width")
+                .is_none()
         );
     }
 

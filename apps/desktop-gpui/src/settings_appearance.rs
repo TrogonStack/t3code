@@ -50,6 +50,61 @@ impl ChatWidth {
     }
 }
 
+/// `htmlPreviewWidth` (settings.ts:373), labels from `HTML_PREVIEW_WIDTH_LABELS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HtmlPreviewWidth {
+    Chat,
+    Wide,
+    Full,
+}
+
+impl HtmlPreviewWidth {
+    pub const ALL: &'static [Self] = &[Self::Chat, Self::Wide, Self::Full];
+    /// The web's `--html-preview-max-width` for `wide` (`72rem`). Chat and Full follow the
+    /// chat column and available lane respectively.
+    pub const WIDE_MAX: f32 = 1152.;
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Wide => "wide",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "Match chat",
+            Self::Wide => "Wide",
+            Self::Full => "Full",
+        }
+    }
+
+    pub fn menu_label(self) -> &'static str {
+        match self {
+            Self::Chat => "Match chat (default)",
+            other => other.label(),
+        }
+    }
+
+    pub fn from_wire(value: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|v| v.wire() == value)
+    }
+
+    /// The web's `chatCanvasLayout`: Wide and Full never make the preview narrower than the
+    /// chat column, and the lane clips the maximum.
+    pub fn resolve(self, chat_column: f32, lane: f32) -> f32 {
+        let lane = lane.max(0.);
+        let chat = chat_column.clamp(0., lane);
+        let desired = match self {
+            Self::Chat => chat,
+            Self::Wide => Self::WIDE_MAX.max(chat),
+            Self::Full => lane,
+        };
+        desired.min(lane)
+    }
+}
+
 /// `effortDisplay` (settings.ts:402).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffortDisplay {
@@ -385,6 +440,7 @@ pub struct AppearanceSettings {
     /// `panelAnimationDurationMs`, 0..=400 step 25, default 0.
     pub panel_animation_ms: u32,
     pub chat_width: ChatWidth,
+    pub html_preview_width: HtmlPreviewWidth,
     pub effort_display: EffortDisplay,
     pub environment_identification: EnvironmentIdentification,
     /// `mathRenderingEnabled`, default off.
@@ -437,6 +493,7 @@ impl Default for AppearanceSettings {
             glass_opacity: GLASS.default,
             panel_animation_ms: PANEL_MS.default,
             chat_width: ChatWidth::Comfortable,
+            html_preview_width: HtmlPreviewWidth::Chat,
             effort_display: EffortDisplay::Label,
             environment_identification: EnvironmentIdentification::Artwork,
             math_rendering: false,
@@ -523,6 +580,9 @@ impl AppearanceSettings {
             chat_width: choice("chatWidth")
                 .and_then(ChatWidth::from_wire)
                 .unwrap_or(d.chat_width),
+            html_preview_width: choice("htmlPreviewWidth")
+                .and_then(HtmlPreviewWidth::from_wire)
+                .unwrap_or(d.html_preview_width),
             effort_display: choice("effortDisplay")
                 .and_then(EffortDisplay::from_wire)
                 .unwrap_or(d.effort_display),
@@ -538,7 +598,7 @@ impl AppearanceSettings {
         })
     }
 
-    pub fn entries(&self) -> [(&'static str, Value); 12] {
+    pub fn entries(&self) -> [(&'static str, Value); 13] {
         let items: Map<String, Value> = self
             .thread_items
             .iter()
@@ -554,6 +614,7 @@ impl AppearanceSettings {
             ("glassOpacity", json!(self.glass_opacity)),
             ("panelAnimationDurationMs", json!(self.panel_animation_ms)),
             ("chatWidth", json!(self.chat_width.wire())),
+            ("htmlPreviewWidth", json!(self.html_preview_width.wire())),
             ("effortDisplay", json!(self.effort_display.wire())),
             (
                 "environmentIdentificationMode",
@@ -682,6 +743,7 @@ impl AppearanceSettings {
 /// this when it saves, so a change applies without rereading the settings file per frame.
 #[derive(Clone, Debug)]
 pub struct RuntimeAppearance {
+    pub html_preview_width: HtmlPreviewWidth,
     pub environment_identification: EnvironmentIdentification,
     pub thread_items: BTreeMap<String, bool>,
     pub thread_usage_flag: bool,
@@ -715,6 +777,7 @@ pub fn runtime() -> Arc<RuntimeAppearance> {
 
 fn runtime_from(settings: &AppearanceSettings) -> RuntimeAppearance {
     RuntimeAppearance {
+        html_preview_width: settings.html_preview_width,
         environment_identification: settings.environment_identification,
         thread_items: settings.thread_items.clone(),
         thread_usage_flag: settings.thread_usage_flag,
@@ -1270,6 +1333,11 @@ pub const APPEARANCE_ITEMS: &[SearchItem] = &[
         "wide full width column layout messages composer monitor",
     ),
     item(
+        "html-preview-width",
+        "HTML preview width",
+        "wide full width inline page render chart dashboard artifact centered",
+    ),
+    item(
         "thread-details-items",
         "Thread details",
         "customize show hide panel card environment editor scripts branch pull request repositories git changes servers automations lineage side chats tasks usage limits 5 hour weekly quota tokens context window machine load",
@@ -1320,12 +1388,13 @@ mod tests {
         );
         assert_eq!(d.items_on(), 11);
         assert!(!d.items_changed());
+        assert_eq!(d.html_preview_width, HtmlPreviewWidth::Chat);
         assert!(d.sidebar_row_layout.is_default());
     }
 
     #[test]
     fn parse_falls_back_per_key_and_rejects_off_step_numbers() {
-        let text = r#"{"settings":{"appearanceContrast":120,"glassOpacity":42,"chatWidth":"full","effortDisplay":"nope","panelAnimationDurationMs":400,"environmentIdentificationMode":"pill","mathRenderingEnabled":true}}"#;
+        let text = r#"{"settings":{"appearanceContrast":120,"glassOpacity":42,"chatWidth":"full","htmlPreviewWidth":"wide","effortDisplay":"nope","panelAnimationDurationMs":400,"environmentIdentificationMode":"pill","mathRenderingEnabled":true}}"#;
         let s = AppearanceSettings::parse(text).unwrap();
         assert_eq!(s.contrast, 120);
         assert_eq!(s.glass_opacity, 80);
@@ -1336,8 +1405,23 @@ mod tests {
             s.environment_identification,
             EnvironmentIdentification::Pill
         );
+        assert_eq!(s.html_preview_width, HtmlPreviewWidth::Wide);
         assert!(s.math_rendering);
+        let invalid = AppearanceSettings::parse(r#"{"htmlPreviewWidth":"huge"}"#).unwrap();
+        assert_eq!(invalid.html_preview_width, HtmlPreviewWidth::Chat);
         assert!(AppearanceSettings::parse("[]").is_none());
+    }
+
+    #[test]
+    fn html_preview_width_matches_the_web_lane() {
+        use HtmlPreviewWidth::*;
+        assert_eq!(Chat.resolve(736., 2000.), 736.);
+        assert_eq!(Wide.resolve(736., 2000.), 1152.);
+        assert_eq!(Full.resolve(736., 2000.), 2000.);
+        assert_eq!(Wide.resolve(736., 1000.), 1000.);
+        assert_eq!(Wide.resolve(1200., 2000.), 1200.);
+        assert_eq!(Full.resolve(1200., 2000.), 2000.);
+        assert_eq!(Chat.resolve(736., 600.), 600.);
     }
 
     #[test]
@@ -1386,6 +1470,7 @@ mod tests {
     fn save_keeps_foreign_keys_and_round_trips() {
         let mut s = AppearanceSettings {
             chat_width: ChatWidth::Wide,
+            html_preview_width: HtmlPreviewWidth::Full,
             ..AppearanceSettings::default()
         };
         s.set_item(&THREAD_ITEMS[0], false);
@@ -1396,6 +1481,7 @@ mod tests {
             value["settings"]["threadDetailsItems"]["environment"],
             false
         );
+        assert_eq!(value["settings"]["htmlPreviewWidth"], "full");
         assert_eq!(AppearanceSettings::parse(&out), Some(s));
     }
 

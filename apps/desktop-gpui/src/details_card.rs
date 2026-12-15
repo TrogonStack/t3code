@@ -2817,6 +2817,7 @@ mod tests {
 
     fn appearance(enabled: &[&str]) -> Arc<RuntimeAppearance> {
         Arc::new(RuntimeAppearance {
+            html_preview_width: crate::settings_appearance::HtmlPreviewWidth::Chat,
             environment_identification: EnvironmentIdentification::Artwork,
             thread_items: THREAD_ITEMS
                 .iter()
