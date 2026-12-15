@@ -1652,6 +1652,7 @@ async fn pair_route_direct_with_key(
         crate::credentials::mark_credential_changed(environment_id);
         if !cfg!(test) {
             environment_prefs::record_direct_pairing(environment_id, route_id);
+            environment_prefs::remember_direct_route(environment_id, &credential.http_base);
         }
         crate::connection::reconnect(environment_id);
         Ok(credential)

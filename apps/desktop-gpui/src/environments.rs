@@ -56,6 +56,14 @@ fn learned_routes_from_endpoints(
     routes
 }
 
+/// Remembers only a host refusing this device's sign-in. A relay that cannot be reached, or an
+/// account that is signed out, is not a refusal and must not follow the route across a restart.
+fn persist_route_refusal(id: &str, route: &str, failure: &Failure) {
+    if failure.reason == Reason::Authentication && failure.hop == Some(Hop::Tunnel) {
+        environment_prefs::set_route_refused(id, route, true);
+    }
+}
+
 fn connect_discovery() -> &'static tokio::sync::watch::Sender<Arc<Vec<RelayEnvironment>>> {
     static DISCOVERY: OnceLock<tokio::sync::watch::Sender<Arc<Vec<RelayEnvironment>>>> =
         OnceLock::new();
@@ -235,6 +243,8 @@ pub fn attach(credential: StoredCredential) {
         .lock()
         .is_ok_and(|mut ids| ids.insert(credential.environment_id.clone()))
     {
+        retry_now(&credential.environment_id);
+        connection::reconnect(&credential.environment_id);
         return;
     }
     let target = Target {
@@ -265,6 +275,49 @@ struct Target {
     id: String,
     label: String,
     saved: Option<StoredCredential>,
+}
+
+fn follow_targets(
+    saved: Vec<StoredCredential>,
+    relay: Vec<RelayEnvironment>,
+    prefs: &environment_prefs::Prefs,
+) -> Vec<Target> {
+    let mut targets: Vec<_> = saved
+        .into_iter()
+        .map(|credential| {
+            let refused = prefs.route_refused(&credential.environment_id, "direct");
+            Target {
+                id: credential.environment_id.clone(),
+                label: credential.label.clone(),
+                saved: (!refused).then_some(credential),
+            }
+        })
+        .collect();
+    for listed in relay {
+        if !targets
+            .iter()
+            .any(|target| target.id == listed.environment_id)
+        {
+            targets.push(Target {
+                id: listed.environment_id,
+                label: listed.label,
+                saved: None,
+            });
+        }
+    }
+    for (id, address) in &prefs.direct_urls {
+        if prefs.route_refused(id, "direct")
+            && prefs.route_visible(id, "direct")
+            && !targets.iter().any(|target| &target.id == id)
+        {
+            targets.push(Target {
+                id: id.clone(),
+                label: address.clone(),
+                saved: None,
+            });
+        }
+    }
+    targets
 }
 
 /// Keeps a connection to every environment other than `primary_id` that this app is paired with
@@ -317,27 +370,8 @@ pub async fn run(primary_id: String, store: Arc<dyn CredentialStore>, status: St
             Vec::new()
         };
         publish_connect_discovery(relay.clone());
-        let mut targets: Vec<Target> = Vec::new();
-        for credential in saved.drain(..) {
-            targets.push(Target {
-                id: credential.environment_id.clone(),
-                label: credential.label.clone(),
-                saved: Some(credential),
-            });
-        }
-        for listed in relay {
-            if !targets
-                .iter()
-                .any(|target| target.id == listed.environment_id)
-            {
-                targets.push(Target {
-                    id: listed.environment_id,
-                    label: listed.label,
-                    saved: None,
-                });
-            }
-        }
-        for target in targets {
+        let prefs = environment_prefs::load();
+        for target in follow_targets(std::mem::take(&mut saved), relay, &prefs) {
             if followed()
                 .lock()
                 .is_ok_and(|mut ids| ids.insert(target.id.clone()))
@@ -624,12 +658,14 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
     let id = target.id.clone();
     let label = Arc::new(Mutex::new(target.label.clone()));
     let relay_url = relay_listing(&id).map(|listed| listed.endpoint.http_base_url);
+    let prefs = environment_prefs::load();
     let url = Arc::new(Mutex::new(
         target
             .saved
             .as_ref()
             .map(|saved| saved.http_base.clone())
             .or_else(|| relay_url.clone())
+            .or_else(|| prefs.direct_url(&id).map(str::to_owned))
             .unwrap_or_default(),
     ));
     let mut initial = EnvState::new(
@@ -641,7 +677,8 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
     initial.direct_url = target.saved.as_ref().map(|saved| saved.http_base.clone());
     initial.relay_listed = relay_url.is_some();
     initial.relay_url = relay_url;
-    if !environment_prefs::load().enabled(&id) {
+    initial.restore_routes(&prefs);
+    if !prefs.enabled(&id) {
         initial.phase = Phase::Available;
     }
     environment_state::put(initial);
@@ -1109,12 +1146,21 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 if let Ok(Ok(saved)) =
                     tokio::task::spawn_blocking(move || store.load(&load_id)).await
                 {
+                    let saved_url = saved.as_ref().map(|saved| saved.http_base.clone());
                     target.saved = saved;
+                    let direct_url = saved_url
+                        .clone()
+                        .or_else(|| environment_prefs::load().direct_url(&id).map(str::to_owned));
                     environment_state::update(&id, |state| {
                         state.saved = target.saved.is_some();
-                        state.direct_url =
-                            target.saved.as_ref().map(|saved| saved.http_base.clone());
+                        state.direct_url = direct_url;
+                        if saved_url.is_some() {
+                            state.refused_route_ids.remove("direct");
+                        }
                     });
+                    if let Some(url) = saved_url {
+                        environment_prefs::remember_direct_route(&id, &url);
+                    }
                 } else {
                     crate::credentials::mark_credential_changed(&id);
                 }
@@ -1137,6 +1183,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
             );
             if routes.is_empty() {
                 tokio::select! {
+                    _ = retry.notified() => {}
                     _ = discovery.changed() => {}
                     _ = route_prefs.changed() => {}
                     _ = stopped(&id) => {}
@@ -1178,6 +1225,11 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                                 Route::Relay => Via::Relay,
                             });
                         });
+                        if route == Route::Direct {
+                            environment_prefs::remember_direct_route(&id, &ready.http_base);
+                        } else {
+                            environment_prefs::set_route_refused(&id, route.id(), false);
+                        }
                         let ended = tokio::select! {
                             ended = connection::run(
                                 &ready.http_base,
@@ -1197,6 +1249,9 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                                 if route == Route::Direct {
                                     let direct_url =
                                         target.saved.as_ref().map(|saved| saved.http_base.clone());
+                                    if let Some(url) = &direct_url {
+                                        environment_prefs::remember_refused_direct_route(&id, url);
+                                    }
                                     // The session is dead for good, so forget it; it shows again once paired.
                                     let _ = pairing::forget(&store, &target.id).await;
                                     target.saved = None;
@@ -1218,6 +1273,8 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                                         "[environments] {} rejected its saved pairing; forgot it",
                                         target.label
                                     );
+                                } else {
+                                    environment_prefs::set_route_refused(&id, route.id(), true);
                                 }
                             }
                             // The route was removed or a preferred one replaced it; choose again.
@@ -1238,6 +1295,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         }
                         let delay = backoff.next_delay();
                         pause = Some(delay);
+                        persist_route_refusal(&id, route.id(), &failure);
                         environment_state::update(&id, |state| {
                             state.attempt += 1;
                             state.note_route_failure(route.id(), &failure);
@@ -1317,5 +1375,59 @@ mod tests {
         assert!(!state.relay_listed);
         environment_prefs::forget(id);
         environment_state::remove(id);
+    }
+
+    #[test]
+    fn startup_keeps_a_refused_direct_route_without_relay_or_credentials() {
+        let mut prefs = environment_prefs::Prefs::default();
+        prefs
+            .direct_urls
+            .insert("a".into(), "https://a.example".into());
+        prefs
+            .refused_routes
+            .insert("a".into(), ["direct".to_owned()].into());
+        prefs
+            .direct_urls
+            .insert("b".into(), "https://b.example".into());
+        let targets = follow_targets(Vec::new(), Vec::new(), &prefs);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].id, "a");
+        assert!(targets[0].saved.is_none());
+
+        let stale = StoredCredential {
+            environment_id: "a".into(),
+            label: "A".into(),
+            http_base: "https://a.example".into(),
+            token: String::new(),
+            saved_at_ms: 0,
+            expires_at_ms: None,
+            dpop: None,
+        };
+        let targets = follow_targets(vec![stale], Vec::new(), &prefs);
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].saved.is_none());
+    }
+
+    #[test]
+    fn only_a_host_authentication_refusal_is_remembered() {
+        let id = "refusal-persistence";
+        environment_prefs::forget(id);
+
+        let mut offline = Failure::new(Reason::Network, "offline");
+        offline.hop = Some(Hop::Tunnel);
+        persist_route_refusal(id, "direct", &offline);
+        assert!(!environment_prefs::load().route_refused(id, "direct"));
+
+        let mut signed_out = Failure::new(Reason::Authentication, "signed out of T3 Connect");
+        signed_out.hop = Some(Hop::Relay);
+        persist_route_refusal(id, "relay", &signed_out);
+        assert!(!environment_prefs::load().route_refused(id, "relay"));
+
+        let mut refused = Failure::new(Reason::Authentication, "the saved pairing was rejected");
+        refused.hop = Some(Hop::Tunnel);
+        persist_route_refusal(id, "relay", &refused);
+        assert!(environment_prefs::load().route_refused(id, "relay"));
+
+        environment_prefs::forget(id);
     }
 }

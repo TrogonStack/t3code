@@ -2,7 +2,8 @@
 //! Settings > Environments can show it. `environments::follow` writes it; the panel reads
 //! `snapshot()` and wakes on `subscribe()`.
 
-use crate::connection_diagnosis::{Failure, Reason, Via};
+use crate::connection_diagnosis::{Failure, Hop, Reason, Via};
+use crate::environment_prefs::Prefs;
 use crate::permissions::PermissionState;
 use crate::projects::MachineKind;
 use std::collections::BTreeSet;
@@ -99,6 +100,24 @@ impl EnvState {
     pub fn note_route_failure(&mut self, route: &str, failure: &Failure) {
         if failure.reason == Reason::Authentication {
             self.refused_route_ids.insert(route.to_owned());
+        }
+    }
+
+    /// Restores the device-local route metadata a restart needs. The credential is authoritative
+    /// for the direct address; the saved metadata only fills in what a discarded credential used
+    /// to show. A refused direct route stays unattempted until it is paired again.
+    pub fn restore_routes(&mut self, prefs: &Prefs) {
+        if self.direct_url.is_none() {
+            self.direct_url = prefs.direct_url(&self.id).map(str::to_owned);
+        }
+        self.refused_route_ids = prefs.refused_routes(&self.id);
+        if !self.saved && self.refused_route_ids.contains("direct") {
+            self.phase = Phase::Error;
+            let mut failure =
+                Failure::new(Reason::Authentication, "the saved pairing was rejected");
+            failure.hop = Some(Hop::Server);
+            failure.via = Some(Via::Direct);
+            self.failure = Some(failure);
         }
     }
 }
@@ -208,6 +227,60 @@ mod tests {
 
         state.note_route_connected("direct");
         assert!(state.refused_route_ids.is_empty());
+    }
+
+    #[test]
+    fn restored_routes_keep_the_refused_address_without_its_credential() {
+        let mut prefs = Prefs::default();
+        prefs
+            .direct_urls
+            .insert("a".into(), "https://a.example".into());
+        prefs
+            .refused_routes
+            .insert("a".into(), ["direct".to_owned()].into());
+
+        let mut a = EnvState::new("a".into(), "A".into());
+        a.restore_routes(&prefs);
+        assert_eq!(a.direct_url.as_deref(), Some("https://a.example"));
+        assert!(a.refused_route_ids.contains("direct"));
+        assert!(!a.saved);
+        assert_eq!(a.phase, Phase::Error);
+        assert_eq!(
+            a.failure.as_ref().map(|failure| failure.reason),
+            Some(Reason::Authentication)
+        );
+        // The discarded credential is not resurrected as a dialable route.
+        assert!(
+            crate::routes::select_with_prefs(
+                a.saved,
+                false,
+                false,
+                &[],
+                &std::collections::BTreeSet::new(),
+            )
+            .is_empty()
+        );
+
+        // The same route id in another environment is untouched.
+        let mut b = EnvState::new("b".into(), "B".into());
+        b.restore_routes(&prefs);
+        assert!(b.direct_url.is_none());
+        assert!(b.refused_route_ids.is_empty());
+        assert_eq!(b.phase, Phase::Connecting);
+    }
+
+    #[test]
+    fn a_saved_credential_keeps_its_address_over_route_metadata() {
+        let mut prefs = Prefs::default();
+        prefs
+            .direct_urls
+            .insert("a".into(), "https://old.example".into());
+        let mut state = EnvState::new("a".into(), "A".into());
+        state.direct_url = Some("https://saved.example".into());
+        state.saved = true;
+        state.restore_routes(&prefs);
+        assert_eq!(state.direct_url.as_deref(), Some("https://saved.example"));
+        assert_ne!(state.phase, Phase::Error);
     }
 
     #[test]

@@ -67,6 +67,11 @@ pub struct Prefs {
     pub learned_routes: BTreeMap<String, Vec<LearnedRoute>>,
     /// Routes paired with a code minted over T3 Connect.
     pub paired_direct: BTreeMap<String, BTreeSet<String>>,
+    /// The saved direct address of each environment. Kept after the pairing is forgotten so a
+    /// refused route stays visible and can be paired again; never credential material.
+    pub direct_urls: BTreeMap<String, String>,
+    /// Routes whose host refused this device's sign-in, by environment id.
+    pub refused_routes: BTreeMap<String, BTreeSet<String>>,
     /// The preferred advertised endpoint in Sharing & access, per environment.
     pub default_advertised_endpoints: BTreeMap<String, String>,
     pub dismissed_database_notices: BTreeSet<String>,
@@ -106,10 +111,39 @@ impl Prefs {
             .is_some_and(|routes| routes.contains(route))
     }
 
+    pub fn direct_url(&self, id: &str) -> Option<&str> {
+        self.direct_urls.get(id).map(String::as_str)
+    }
+
+    pub fn refused_routes(&self, id: &str) -> BTreeSet<String> {
+        self.refused_routes.get(id).cloned().unwrap_or_default()
+    }
+
+    pub fn route_refused(&self, id: &str, route: &str) -> bool {
+        self.refused_routes
+            .get(id)
+            .is_some_and(|routes| routes.contains(route))
+    }
+
     pub fn default_advertised_endpoint(&self, id: &str) -> Option<&str> {
         self.default_advertised_endpoints
             .get(id)
             .map(String::as_str)
+    }
+
+    fn clear_refusal(&mut self, id: &str, route: &str) {
+        let empty = self.refused_routes.get_mut(id).is_some_and(|routes| {
+            routes.remove(route);
+            routes.is_empty()
+        });
+        if empty {
+            self.refused_routes.remove(id);
+        }
+    }
+
+    fn note_direct_route(&mut self, id: &str, url: &str) {
+        self.direct_urls.insert(id.to_owned(), url.to_owned());
+        self.clear_refusal(id, "direct");
     }
 
     pub fn parse(text: &str) -> Self {
@@ -139,24 +173,7 @@ impl Prefs {
             })
             .unwrap_or_default();
         let route_order = string_arrays(&map, "routeOrder");
-        let hidden_routes = map
-            .get("hiddenRoutes")
-            .and_then(Value::as_object)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(|(id, value)| {
-                        let routes: BTreeSet<String> = value
-                            .as_array()?
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect();
-                        (!routes.is_empty()).then(|| (id.clone(), routes))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let hidden_routes = string_set_map(&map, "hiddenRoutes");
         let learned_routes = map
             .get("learnedRoutes")
             .and_then(Value::as_object)
@@ -192,6 +209,11 @@ impl Prefs {
                     .collect()
             })
             .unwrap_or_default();
+        let direct_urls = string_map(&map, "directUrls")
+            .into_iter()
+            .filter_map(|(id, url)| direct_origin(&url).map(|origin| (id, origin)))
+            .collect();
+        let refused_routes = string_set_map(&map, "refusedRoutes");
         let default_advertised_endpoints = string_map(&map, "defaultAdvertisedEndpoints");
         Self {
             disabled: read_ids("disabled"),
@@ -201,6 +223,8 @@ impl Prefs {
             hidden_routes,
             learned_routes,
             paired_direct,
+            direct_urls,
+            refused_routes,
             default_advertised_endpoints,
             dismissed_database_notices: read_ids("dismissedDatabaseNotices"),
         }
@@ -232,6 +256,11 @@ impl Prefs {
             .iter()
             .map(|(id, routes)| (id.clone(), json!(routes)))
             .collect();
+        let refused: Map<String, Value> = self
+            .refused_routes
+            .iter()
+            .map(|(id, routes)| (id.clone(), json!(routes)))
+            .collect();
         json!({
             "disabled": self.disabled,
             "pinned": self.pinned,
@@ -240,6 +269,8 @@ impl Prefs {
             "hiddenRoutes": hidden,
             "learnedRoutes": learned,
             "pairedDirect": paired,
+            "directUrls": self.direct_urls,
+            "refusedRoutes": refused,
             "defaultAdvertisedEndpoints": self.default_advertised_endpoints,
             "dismissedDatabaseNotices": self.dismissed_database_notices,
         })
@@ -276,6 +307,26 @@ fn string_map(map: &Map<String, Value>, key: &str) -> BTreeMap<String, String> {
                 .filter_map(|(id, value)| {
                     let value = value.as_str()?;
                     (!value.is_empty()).then(|| (id.clone(), value.to_owned()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn string_set_map(map: &Map<String, Value>, key: &str) -> BTreeMap<String, BTreeSet<String>> {
+    map.get(key)
+        .and_then(Value::as_object)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|(id, value)| {
+                    let values: BTreeSet<String> = value
+                        .as_array()?
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    (!values.is_empty()).then(|| (id.clone(), values))
                 })
                 .collect()
         })
@@ -386,20 +437,104 @@ pub fn set_learned_routes(id: &str, routes: Vec<LearnedRoute>) {
     });
 }
 
-pub fn record_direct_pairing(id: &str, learned_id: &str) {
+fn direct_origin(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw.trim()).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host().is_some())
+        .then(|| url.origin().ascii_serialization())
+}
+
+pub fn set_route_refused(id: &str, route: &str, refused: bool) {
+    if load().route_refused(id, route) == refused {
+        return;
+    }
     update(|prefs| {
-        prefs
-            .paired_direct
-            .entry(id.to_owned())
-            .or_default()
-            .insert("direct".to_owned());
-        if let Some(hidden) = prefs.hidden_routes.get_mut(id) {
-            hidden.remove("direct");
-        }
-        if let Some(learned) = prefs.learned_routes.get_mut(id) {
-            learned.retain(|route| route.id != learned_id);
+        if refused && prefs.route_visible(id, route) {
+            prefs
+                .refused_routes
+                .entry(id.to_owned())
+                .or_default()
+                .insert(route.to_owned());
+        } else {
+            prefs.clear_refusal(id, route);
         }
     });
+}
+
+/// Remembers a repaired direct route. A successful pairing is an intentional repair, so the
+/// previous refusal no longer describes it.
+pub fn remember_direct_route(id: &str, url: &str) {
+    let Some(url) = direct_origin(url) else {
+        return;
+    };
+    let current = load();
+    if current.direct_url(id) == Some(url.as_str()) && !current.route_refused(id, "direct") {
+        return;
+    }
+    update(|prefs| {
+        if prefs.route_visible(id, "direct") {
+            prefs.note_direct_route(id, &url);
+        }
+    });
+}
+
+pub fn remember_refused_direct_route(id: &str, url: &str) {
+    let Some(url) = direct_origin(url) else {
+        return;
+    };
+    update(|prefs| {
+        if prefs.route_visible(id, "direct") {
+            prefs.direct_urls.insert(id.to_owned(), url);
+            prefs
+                .refused_routes
+                .entry(id.to_owned())
+                .or_default()
+                .insert("direct".to_owned());
+        }
+    });
+}
+
+pub fn remove_route(id: &str, route: &str) {
+    update(|prefs| {
+        prefs
+            .hidden_routes
+            .entry(id.to_owned())
+            .or_default()
+            .insert(route.to_owned());
+        prefs.clear_refusal(id, route);
+        if route == "direct" {
+            prefs.direct_urls.remove(id);
+        }
+    });
+}
+
+pub fn record_direct_pairing(id: &str, learned_id: &str) {
+    update(|prefs| {
+        let url = prefs
+            .learned_routes
+            .get(id)
+            .and_then(|routes| routes.iter().find(|route| route.id == learned_id))
+            .and_then(|route| direct_origin(&route.url));
+        match url {
+            Some(url) => prefs.note_direct_route(id, &url),
+            None => prefs.clear_refusal(id, "direct"),
+        }
+        record_paired_route(prefs, id, learned_id);
+    });
+}
+
+fn record_paired_route(prefs: &mut Prefs, id: &str, learned_id: &str) {
+    prefs
+        .paired_direct
+        .entry(id.to_owned())
+        .or_default()
+        .insert("direct".to_owned());
+    if let Some(hidden) = prefs.hidden_routes.get_mut(id) {
+        hidden.remove("direct");
+    }
+    if let Some(learned) = prefs.learned_routes.get_mut(id) {
+        learned.retain(|route| route.id != learned_id);
+    }
+    prefs.clear_refusal(id, learned_id);
 }
 
 pub fn set_sharing(id: &str, sharing: Sharing) {
@@ -434,6 +569,8 @@ pub fn forget(id: &str) {
         prefs.hidden_routes.remove(id);
         prefs.learned_routes.remove(id);
         prefs.paired_direct.remove(id);
+        prefs.direct_urls.remove(id);
+        prefs.refused_routes.remove(id);
         prefs.default_advertised_endpoints.remove(id);
         prefs.dismissed_database_notices.remove(id);
     });
@@ -510,6 +647,54 @@ mod tests {
         assert_eq!(back.learned_routes("a").len(), 1);
         assert!(back.paired_direct("a", "direct"));
         assert!(!back.paired_direct("a", "relay"));
+    }
+
+    #[test]
+    fn refused_direct_routes_round_trip_per_environment() {
+        let mut prefs = Prefs::default();
+        prefs
+            .direct_urls
+            .insert("a".into(), "https://a.example".into());
+        prefs
+            .direct_urls
+            .insert("b".into(), "https://b.example".into());
+        prefs
+            .refused_routes
+            .insert("a".into(), BTreeSet::from(["direct".to_owned()]));
+        let back = Prefs::parse(&prefs.to_json());
+        assert_eq!(back, prefs);
+        assert_eq!(back.direct_url("a"), Some("https://a.example"));
+        assert_eq!(back.direct_url("b"), Some("https://b.example"));
+        assert!(back.route_refused("a", "direct"));
+        assert!(!back.route_refused("b", "direct"));
+        assert_eq!(
+            back.refused_routes("a"),
+            BTreeSet::from(["direct".to_owned()])
+        );
+        assert!(back.refused_routes("b").is_empty());
+    }
+
+    #[test]
+    fn pairing_repairs_a_refused_direct_route() {
+        let id = "prefs-repair-direct";
+        forget(id);
+        remember_direct_route(id, "https://old.example");
+        set_route_refused(id, "direct", true);
+        set_learned_routes(
+            id,
+            vec![LearnedRoute {
+                id: "learned:prefs-repair-direct:https://new.example".into(),
+                url: "https://new.example/".into(),
+                network: None,
+                relay_learned: true,
+            }],
+        );
+        record_direct_pairing(id, "learned:prefs-repair-direct:https://new.example");
+        let prefs = load();
+        assert_eq!(prefs.direct_url(id), Some("https://new.example"));
+        assert!(!prefs.route_refused(id, "direct"));
+        assert!(prefs.paired_direct(id, "direct"));
+        forget(id);
     }
 
     #[test]

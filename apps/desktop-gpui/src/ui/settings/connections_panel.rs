@@ -768,12 +768,22 @@ impl ConnectionsPanel {
         if !can_remove_route(&env, &visible, &target.id, signed_in) {
             return;
         }
-        environment_prefs::set_route_hidden(environment, route, true);
+        environment_prefs::remove_route(environment, route);
+        environment_state::update(environment, |state| {
+            state.refused_route_ids.remove(route);
+            if route == "direct" {
+                state.direct_url = None;
+                state.saved = false;
+            }
+        });
         if route == "direct" {
             if let Some((store, runtime)) = crate::environments::services() {
                 let id = environment.to_owned();
                 runtime.spawn(async move {
-                    let _ = crate::pairing::forget(&store, &id).await;
+                    if crate::pairing::forget(&store, &id).await.is_ok() {
+                        crate::credentials::mark_credential_changed(&id);
+                        crate::environments::retry_now(&id);
+                    }
                 });
             }
         }
@@ -3691,6 +3701,169 @@ mod tests {
             environment_prefs::forget(id);
             environment_state::remove(id);
         }
+    }
+
+    fn restarted_environment(id: &str, label: &str) -> EnvState {
+        let mut env = EnvState::new(id.to_owned(), label.to_owned());
+        env.restore_routes(&environment_prefs::load());
+        env
+    }
+
+    #[gpui::test]
+    fn a_refused_direct_route_survives_restart_without_crossing_environments(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let a = "route-restart-a";
+        let b = "route-restart-b";
+        for id in [a, b] {
+            environment_prefs::forget(id);
+        }
+        environment_prefs::remember_direct_route(a, "http://192.168.1.40:13774");
+        environment_prefs::set_route_refused(a, "direct", true);
+        // The same route id in another environment must not inherit A's refusal.
+        environment_prefs::remember_direct_route(b, "http://192.168.1.41:13774");
+
+        let env_a = restarted_environment(a, "Restart A");
+        let env_b = restarted_environment(b, "Restart B");
+        assert!(!env_a.saved);
+        assert_eq!(
+            env_a.direct_url.as_deref(),
+            Some("http://192.168.1.40:13774")
+        );
+        assert!(env_a.refused_route_ids.contains("direct"));
+        assert_eq!(env_a.phase, Phase::Error);
+        assert!(!env_b.refused_route_ids.contains("direct"));
+
+        let (_panel, cx) = open(cx, vec![env_a, env_b]);
+        click(cx, "routes-route-restart-a");
+        click(cx, "routes-route-restart-b");
+
+        assert!(
+            cx.debug_bounds("route-address-route-restart-a-direct")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("route-refused-route-restart-a-direct")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("route-refusal-help-route-restart-a-direct")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("route-address-route-restart-b-direct")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("route-refused-route-restart-b-direct")
+                .is_none()
+        );
+
+        for id in [a, b] {
+            environment_prefs::forget(id);
+            environment_state::remove(id);
+        }
+    }
+
+    #[gpui::test]
+    fn pairing_again_clears_a_restored_refusal(cx: &mut gpui::TestAppContext) {
+        let id = "route-repair-restart";
+        environment_prefs::forget(id);
+        environment_prefs::remember_direct_route(id, "http://192.168.1.42:13774");
+        environment_prefs::set_route_refused(id, "direct", true);
+        let env = restarted_environment(id, "Repair Restart");
+        let (panel, cx) = open(cx, vec![env]);
+        let (attempts_tx, attempts_rx) = std::sync::mpsc::channel();
+        add::set_pair_hook(Some((
+            attempts_tx,
+            Ok(crate::credentials::StoredCredential {
+                environment_id: id.to_owned(),
+                label: "Repair Restart".into(),
+                http_base: "https://repaired.example".into(),
+                token: "fresh-session".into(),
+                saved_at_ms: 2,
+                expires_at_ms: None,
+                dpop: None,
+            }),
+        )));
+
+        click(cx, "routes-route-repair-restart");
+        assert!(
+            cx.debug_bounds("route-refused-route-repair-restart-direct")
+                .is_some()
+        );
+        click(cx, "add-route-route-repair-restart");
+        assert!(
+            cx.debug_bounds("dialog-title:Add a route to Repair Restart")
+                .is_some()
+        );
+        cx.simulate_keystrokes("r e p a i r e d . e x a m p l e");
+        click(cx, "add-environment-code");
+        cx.simulate_keystrokes("R E P A I R C O D E");
+        click(cx, "add-submit:Add route");
+
+        let attempt = attempts_rx.try_recv().expect("repair attempt");
+        assert_eq!(attempt.host, "repaired.example");
+        assert_eq!(attempt.expected.as_deref(), Some(id));
+        draw(cx);
+        let prefs = environment_prefs::load();
+        assert_eq!(prefs.direct_url(id), Some("https://repaired.example"));
+        assert!(!prefs.route_refused(id, "direct"));
+        assert!(prefs.route_visible(id, "direct"));
+        assert!(
+            cx.debug_bounds("route-refused-route-repair-restart-direct")
+                .is_none()
+        );
+        assert!(
+            cx.debug_bounds("route-address-route-repair-restart-direct")
+                .is_some()
+        );
+        let _ = panel;
+
+        add::set_pair_hook(None);
+        environment_prefs::forget(id);
+        environment_state::remove(id);
+    }
+
+    #[gpui::test]
+    fn removing_a_refused_direct_route_clears_its_saved_metadata(cx: &mut gpui::TestAppContext) {
+        let id = "route-remove-refused";
+        environment_prefs::forget(id);
+        environment_prefs::remember_direct_route(id, "http://192.168.1.43:13774");
+        environment_prefs::set_route_refused(id, "direct", true);
+        environment_prefs::set_learned_routes(
+            id,
+            vec![environment_prefs::LearnedRoute {
+                id: "learned:route-remove-refused:https://other.example".into(),
+                url: "https://other.example/".into(),
+                network: None,
+                relay_learned: true,
+            }],
+        );
+        let mut env = remote(id, "Remove Refused");
+        env.direct_url = Some("http://192.168.1.43:13774".into());
+        env.refused_route_ids.insert("direct".into());
+
+        let (_panel, cx) = open(cx, vec![env]);
+        click(cx, "routes-route-remove-refused");
+        assert!(
+            cx.debug_bounds("route-refused-route-remove-refused-direct")
+                .is_some()
+        );
+        click(cx, "route-remove-route-remove-refused-direct");
+        click(cx, "remove-route-confirm");
+
+        let prefs = environment_prefs::load();
+        assert!(!prefs.route_refused(id, "direct"));
+        assert_eq!(prefs.direct_url(id), None);
+        assert!(!prefs.route_visible(id, "direct"));
+        assert!(
+            cx.debug_bounds("route-address-route-remove-refused-direct")
+                .is_none()
+        );
+
+        environment_prefs::forget(id);
+        environment_state::remove(id);
     }
 
     #[gpui::test]
