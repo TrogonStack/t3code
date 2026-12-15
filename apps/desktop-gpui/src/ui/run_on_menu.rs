@@ -112,7 +112,7 @@ fn content(menu: &Menu, cx: &App) -> gpui::Div {
                 disabled: false,
                 quiet: true,
             },
-            body: composer_menu::plain_body(Icons::Plus, "Add to another machine", cx)
+            body: composer_menu::plain_body(Icons::Plus, tr("Add to another machine"), cx)
                 .into_any_element(),
             on_hover: hover(&menu.view, add),
             on_click: Box::new(move |window: &mut Window, cx: &mut App| {
@@ -120,7 +120,7 @@ fn content(menu: &Menu, cx: &App) -> gpui::Div {
             }),
         });
     }
-    composer_menu::popup(Some("Run on"), None, rows, cx)
+    composer_menu::popup(Some(tr("Run on")), None, rows, cx)
 }
 
 #[cfg(test)]
