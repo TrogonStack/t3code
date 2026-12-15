@@ -678,6 +678,16 @@ impl Method for SubscribeVcsStatus {
     type Success = Value;
 }
 
+/// `subscribeTerminalMetadata`, a stream of terminal summary snapshots and changes.
+pub struct SubscribeTerminalMetadata;
+
+impl Method for SubscribeTerminalMetadata {
+    const TAG: &'static str = "subscribeTerminalMetadata";
+    const STREAMING: bool = true;
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `terminal.attach`, a stream that opens the session when the server has none and then carries
 /// its snapshot and output. The wire types are not generated; `terminal::decode_event` reads it.
 pub struct TerminalAttach;

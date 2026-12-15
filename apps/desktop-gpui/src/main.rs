@@ -104,6 +104,7 @@ mod snapshot_sound;
 mod status;
 mod strip;
 mod terminal;
+mod terminal_metadata;
 mod terminal_screen;
 mod terminal_state;
 mod terminal_view;

@@ -1459,6 +1459,26 @@ mod tests {
     }
 
     #[test]
+    fn unseen_completion_uses_the_run_and_visit_watermarks() {
+        let mut thread = completed_thread("thread-1", "2026-06-20T00:10:00.000Z");
+        assert!(!has_unseen_completion(&thread));
+
+        thread.last_visited_at = Some("2026-06-20T00:09:59.999Z".into());
+        assert!(has_unseen_completion(&thread));
+
+        thread.last_visited_at = Some("2026-06-20T00:10:00.000Z".into());
+        assert!(!has_unseen_completion(&thread));
+
+        thread.last_visited_at = Some("2026-06-20T00:09:00.000Z".into());
+        thread.status = ThreadsEntryStatus::Interrupted;
+        assert!(!has_unseen_completion(&thread));
+
+        thread.status = ThreadsEntryStatus::Completed;
+        thread.latest_run_completed_at = None;
+        assert!(!has_unseen_completion(&thread));
+    }
+
+    #[test]
     fn selector_excludes_subagents_and_side_chats() {
         let subagent = thread(|thread| {
             thread["lineage"] = json!({
@@ -2219,6 +2239,33 @@ fn latest_run_status(thread: &Thread) -> Option<ThreadsEntryStatus> {
     } else {
         thread.status
     })
+}
+
+/// The sidebar's unseen-completion state, using the server's run watermark and visit watermark.
+pub fn has_unseen_completion(thread: &Thread) -> bool {
+    if thread.latest_run_id.is_none() {
+        return false;
+    }
+    let Some(completed_at) = thread
+        .latest_run_completed_at
+        .as_deref()
+        .and_then(shell::timestamp_ms)
+    else {
+        return false;
+    };
+    if matches!(
+        latest_run_status(thread),
+        Some(ThreadsEntryStatus::Interrupted | ThreadsEntryStatus::Cancelled)
+    ) {
+        return false;
+    }
+    let Some(visited_at) = thread.last_visited_at.as_deref() else {
+        return false;
+    };
+    match shell::timestamp_ms(visited_at) {
+        Some(visited_at) => completed_at > visited_at,
+        None => true,
+    }
 }
 
 fn runtime_status(thread: &Thread) -> Option<ThreadsEntryStatus> {
