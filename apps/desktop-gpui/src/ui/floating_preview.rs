@@ -1,12 +1,20 @@
 use super::*;
 use crate::preview::{Source, Thread, ThreadPreviews, Update};
-use crate::preview_stream::{Feed, PreviewControl, View};
-use gpui::{RenderImage, Task};
+use crate::preview_stream::{
+    Feed, Input, InputHandle, KeyAction, MouseAction, PreviewControl, View,
+};
+use gpui::{
+    KeyUpEvent, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, RenderImage, ScrollEvent,
+    Task,
+};
+use gpui_component::Disableable as _;
 use right_panel::Active;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+use super::preview_input;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct BrowserTarget {
+pub(super) struct BrowserTarget {
     thread: Thread,
     tab: String,
 }
@@ -21,14 +29,31 @@ struct DeviceTarget {
 
 struct BrowserView {
     state: tokio::sync::watch::Receiver<View>,
-    control: Arc<Mutex<Option<PreviewControl>>>,
+    feed: InputHandle,
+    interactive: bool,
+    input: preview_input::State,
     sampled: View,
     _observe: Task<()>,
 }
 
 impl BrowserView {
     fn control(&self) -> Option<PreviewControl> {
-        self.control.lock().ok().and_then(|current| current.clone())
+        self.feed.control()
+    }
+
+    fn frame_size(&self) -> Option<(u32, u32)> {
+        let View::Frame(frame) = &self.sampled else {
+            return None;
+        };
+        let size = frame.size(0);
+        (size.width.0 > 0 && size.height.0 > 0)
+            .then_some((size.width.0 as u32, size.height.0 as u32))
+    }
+}
+
+impl Drop for BrowserView {
+    fn drop(&mut self) {
+        self.feed.deactivate();
     }
 }
 
@@ -202,6 +227,30 @@ impl MainView {
             .is_some_and(|state| state.grants_named("preview:operate"))
     }
 
+    /// Permission changes take effect immediately for already-mounted previews; the stream itself
+    /// reconnects with the new `interactive` value on the next render.
+    pub(super) fn sync_preview_input_gates(&mut self) {
+        let permissions: HashMap<String, bool> = self
+            .browser_views
+            .visible
+            .keys()
+            .map(|target| {
+                (
+                    target.thread.environment.clone(),
+                    self.browser_can_operate(&target.thread.environment),
+                )
+            })
+            .collect();
+        for (target, view) in &mut self.browser_views.visible {
+            view.feed.set_permission(
+                permissions
+                    .get(&target.thread.environment)
+                    .copied()
+                    .unwrap_or(false),
+            );
+        }
+    }
+
     fn device_target(&self, thread: &Thread, source: &Source) -> Option<DeviceTarget> {
         let Source::Device { host_id, device_id } = source else {
             return None;
@@ -273,6 +322,31 @@ impl MainView {
         self.browser_views
             .visible
             .retain(|target, _| wanted_browser.contains(target));
+        let permissions: HashMap<String, bool> = self
+            .browser_views
+            .visible
+            .keys()
+            .map(|target| {
+                (
+                    target.thread.environment.clone(),
+                    self.browser_can_operate(&target.thread.environment),
+                )
+            })
+            .collect();
+        let mut reconnect = Vec::new();
+        for (target, view) in &mut self.browser_views.visible {
+            let interactive = permissions
+                .get(&target.thread.environment)
+                .copied()
+                .unwrap_or(false);
+            view.feed.set_permission(interactive);
+            if view.interactive != interactive {
+                reconnect.push(target.clone());
+            }
+        }
+        for target in reconnect {
+            self.browser_views.visible.remove(&target);
+        }
         self.browser_views
             .unavailable
             .retain(|target, _| wanted_desktop.contains(target));
@@ -291,9 +365,13 @@ impl MainView {
             } else {
                 crate::environments::sender(&target.thread.environment)
             };
+            let interactive = self.browser_can_operate(&target.thread.environment);
             let (feed, mut receiver) = Feed::channel();
+            feed.set_active(true);
+            feed.set_permission(interactive);
+            feed.bind_tab(&target.tab);
             let state = receiver.clone();
-            let control = feed.control_handle();
+            let input = feed.input_handle();
             let observe = cx.spawn(async move |this, cx| {
                 loop {
                     let closed = receiver.changed().await.is_err();
@@ -308,7 +386,7 @@ impl MainView {
                         environment_id: target.thread.environment.clone(),
                         thread_id: target.thread.id.clone(),
                         tab_id: target.tab.clone(),
-                        interactive: self.browser_can_operate(&target.thread.environment),
+                        interactive,
                         feed: feed.clone(),
                     })
                     .is_ok()
@@ -319,7 +397,9 @@ impl MainView {
                 target,
                 BrowserView {
                     state,
-                    control,
+                    feed: input,
+                    interactive,
+                    input: preview_input::State::new(cx.focus_handle()),
                     sampled: View::Connecting,
                     _observe: observe,
                 },
@@ -340,7 +420,7 @@ impl MainView {
             };
             let (feed, mut receiver) = Feed::channel();
             let state = receiver.clone();
-            let control = feed.control_handle();
+            let input = feed.input_handle();
             let observe = cx.spawn(async move |this, cx| {
                 loop {
                     let closed = receiver.changed().await.is_err();
@@ -366,7 +446,9 @@ impl MainView {
                 target,
                 BrowserView {
                     state,
-                    control,
+                    feed: input,
+                    interactive: false,
+                    input: preview_input::State::new(cx.focus_handle()),
                     sampled: View::Connecting,
                     _observe: observe,
                 },
@@ -412,7 +494,12 @@ impl MainView {
         }
     }
 
-    pub(super) fn preview_info(&self, source: &Source, floating: bool, cx: &App) -> gpui::Div {
+    pub(super) fn preview_info(
+        &mut self,
+        source: &Source,
+        floating: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let Some(thread) = self.preview_thread() else {
             return div();
         };
@@ -433,26 +520,54 @@ impl MainView {
                     .text_color(cx.theme().muted_foreground)
                     .child(status),
             );
-        let browser_view = self
-            .browser_target(&thread, source)
-            .and_then(|target| self.browser_views.visible.get(&target));
+        let browser_target = self.browser_target(&thread, source);
+        let browser_view = browser_target
+            .as_ref()
+            .and_then(|target| self.browser_views.visible.get(target));
         let device_view = self
             .device_target(&thread, source)
             .and_then(|target| self.device_views.visible.get(&target));
         if let Some(control) = browser_view.and_then(BrowserView::control) {
-            let label = match (control.can_operate, control.controller.as_str()) {
+            let can_operate = self.browser_can_operate(&thread.environment) && control.can_operate;
+            let label = match (can_operate, control.controller.as_str()) {
                 (false, _) => "Read-only",
                 (true, "you") => "You have control",
                 (true, "agent") => "Agent has control",
                 (true, "another-viewer") => "Another viewer has control",
                 _ => "Watching",
             };
-            info = info.child(
+            let mut row = h_flex().gap_2().items_center().flex_wrap().child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(label),
             );
+            if can_operate && let Some(target) = browser_target.clone() {
+                let release = control.controller == "you";
+                let enabled = release || control.controller != "another-viewer";
+                let selector = if floating {
+                    "floating-browser-control"
+                } else {
+                    "docked-browser-control"
+                };
+                row = row.child(
+                    div().debug_selector(move || selector.to_owned()).child(
+                        Button::new(format!("preview-control-{}", target.tab))
+                            .outline()
+                            .small()
+                            .label(if release {
+                                "Release control"
+                            } else {
+                                "Take control"
+                            })
+                            .disabled(!enabled)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.send_preview_control(&target, release, cx);
+                            })),
+                    ),
+                );
+            }
+            info = info.child(row);
         }
         let view = match source {
             Source::Browser(_) => browser_view.map(|viewer| &viewer.sampled),
@@ -470,17 +585,95 @@ impl MainView {
                     (Source::Device { .. }, false) => "docked-device-frame",
                 };
                 let image = gpui::img(frame.clone()).size_full();
-                return info.child(
-                    div()
-                        .id(selector)
-                        .debug_selector(move || selector.to_owned())
-                        .w_full()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .when(floating, |frame| frame.h(px(128.)))
-                        .when(!floating, |frame| frame.flex_1())
-                        .child(image),
-                );
+                let mut surface = div()
+                    .id(selector)
+                    .debug_selector(move || selector.to_owned())
+                    .w_full()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .when(floating, |frame| frame.h(px(128.)))
+                    .when(!floating, |frame| frame.flex_1());
+                if let Some(target) = browser_target.clone()
+                    && let Some(view) = self.browser_views.visible.get(&target)
+                {
+                    let focus = view.input.focus.clone();
+                    let bounds = view.input.bounds.clone();
+                    let measure = bounds.clone();
+                    surface = surface
+                        .track_focus(&focus)
+                        .key_context("BrowserPreview")
+                        .on_mouse_down(MouseButton::Left, {
+                            let target = target.clone();
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                this.preview_mouse_down(&target, event, window, cx)
+                            })
+                        })
+                        .on_mouse_down(MouseButton::Right, {
+                            let target = target.clone();
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                this.preview_mouse_down(&target, event, window, cx)
+                            })
+                        })
+                        .on_mouse_down(MouseButton::Middle, {
+                            let target = target.clone();
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                this.preview_mouse_down(&target, event, window, cx)
+                            })
+                        })
+                        .on_mouse_up(MouseButton::Left, {
+                            let target = target.clone();
+                            cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                                this.preview_mouse_up(&target, event, window, cx)
+                            })
+                        })
+                        .on_mouse_up(MouseButton::Right, {
+                            let target = target.clone();
+                            cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                                this.preview_mouse_up(&target, event, window, cx)
+                            })
+                        })
+                        .on_mouse_up(MouseButton::Middle, {
+                            let target = target.clone();
+                            cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                                this.preview_mouse_up(&target, event, window, cx)
+                            })
+                        })
+                        .on_mouse_up_out(MouseButton::Left, {
+                            let target = target.clone();
+                            cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                                this.preview_mouse_up(&target, event, window, cx)
+                            })
+                        })
+                        .on_mouse_move(cx.listener({
+                            let target = target.clone();
+                            move |this, event: &MouseMoveEvent, _, cx| {
+                                this.preview_mouse_move(&target, event, cx)
+                            }
+                        }))
+                        .on_scroll(cx.listener({
+                            let target = target.clone();
+                            move |this, event: &ScrollEvent, _, cx| {
+                                this.preview_scroll(&target, event, cx)
+                            }
+                        }))
+                        .on_key_up(cx.listener({
+                            let target = target.clone();
+                            move |this, event: &KeyUpEvent, _, cx| {
+                                this.preview_key_up(&target, event, cx)
+                            }
+                        }))
+                        .child(image)
+                        .child(
+                            canvas(
+                                move |bounds, _, _| measure.set(Some(bounds)),
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0()
+                            .size_full(),
+                        );
+                }
+                return info.child(surface);
             }
             Some(View::Connecting) if matches!(source, Source::Device { .. }) => {
                 "Connecting to device video…"
@@ -506,7 +699,189 @@ impl MainView {
         info
     }
 
-    pub(super) fn floating_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn preview_key_intercept(&mut self, keystroke: &Keystroke, window: &Window) -> bool {
+        let Some(target) = self.focused_browser_target(window) else {
+            return false;
+        };
+        if !self.browser_can_operate(&target.thread.environment) {
+            return false;
+        }
+        let Some(input) = preview_input::key_input(KeyAction::Down, keystroke) else {
+            return false;
+        };
+        self.enqueue_preview_input(&target, input)
+    }
+
+    pub(super) fn focused_browser_target(&self, window: &Window) -> Option<BrowserTarget> {
+        self.browser_views
+            .visible
+            .iter()
+            .find_map(|(target, view)| view.input.focus.is_focused(window).then(|| target.clone()))
+    }
+
+    fn send_preview_control(
+        &mut self,
+        target: &BrowserTarget,
+        release: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let input = if release {
+            Input::ReleaseControl
+        } else {
+            Input::TakeControl
+        };
+        if self.enqueue_preview_input(target, input) {
+            cx.notify();
+        }
+    }
+
+    fn enqueue_preview_input(&mut self, target: &BrowserTarget, input: Input) -> bool {
+        self.browser_views
+            .visible
+            .get_mut(target)
+            .is_some_and(|view| view.feed.enqueue_input(input).is_some())
+    }
+
+    fn preview_mouse_down(
+        &mut self,
+        target: &BrowserTarget,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.browser_views.visible.get_mut(target) else {
+            return;
+        };
+        let Some((button, bit)) = preview_input::mouse_button(event.button) else {
+            return;
+        };
+        let frame = view.frame_size();
+        let viewport = view.feed.viewport();
+        let Some(point) = view.input.point(event.position, frame, viewport, true) else {
+            return;
+        };
+        let buttons = view.input.buttons(view.feed.epoch()) | bit;
+        let input = preview_input::mouse(
+            MouseAction::Down,
+            point,
+            button,
+            buttons,
+            event.click_count,
+            event.modifiers,
+        );
+        if let Some(queued) = view.feed.enqueue_input(input) {
+            view.input.set_buttons(queued.epoch, buttons);
+            if event.button == MouseButton::Left {
+                window.focus(&view.input.focus, cx);
+            }
+            cx.stop_propagation();
+        }
+    }
+
+    fn preview_mouse_up(
+        &mut self,
+        target: &BrowserTarget,
+        event: &MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((button, bit)) = preview_input::mouse_button(event.button) else {
+            return;
+        };
+        let Some(view) = self.browser_views.visible.get_mut(target) else {
+            return;
+        };
+        // An outside release only matters for a press that started on the preview; otherwise it
+        // would cancel clicks on the surrounding controls.
+        let epoch = view.feed.epoch();
+        let buttons = view.input.buttons(epoch);
+        if buttons & bit == 0 {
+            return;
+        }
+        let frame = view.frame_size();
+        let viewport = view.feed.viewport();
+        let point = view.input.point(event.position, frame, viewport, true);
+        let buttons = buttons & !bit;
+        view.input.set_buttons(epoch, buttons);
+        let Some(point) = point else {
+            return;
+        };
+        let input = preview_input::mouse(
+            MouseAction::Up,
+            point,
+            button,
+            buttons,
+            event.click_count,
+            event.modifiers,
+        );
+        if view.feed.enqueue_input(input).is_some() {
+            cx.stop_propagation();
+        }
+    }
+
+    fn preview_mouse_move(
+        &mut self,
+        target: &BrowserTarget,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.browser_views.visible.get_mut(target) else {
+            return;
+        };
+        let frame = view.frame_size();
+        let viewport = view.feed.viewport();
+        let Some(point) = view.input.point(event.position, frame, viewport, false) else {
+            return;
+        };
+        let buttons = view.input.buttons(view.feed.epoch());
+        let input = preview_input::mouse(
+            MouseAction::Move,
+            point,
+            preview_input::button_for_buttons(buttons),
+            buttons,
+            0,
+            event.modifiers,
+        );
+        if view.feed.enqueue_input(input).is_some() {
+            cx.stop_propagation();
+        }
+    }
+
+    fn preview_scroll(
+        &mut self,
+        target: &BrowserTarget,
+        event: &ScrollEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.browser_views.visible.get_mut(target) else {
+            return;
+        };
+        let frame = view.frame_size();
+        let viewport = view.feed.viewport();
+        let Some(point) = view.input.point(event.position, frame, viewport, false) else {
+            return;
+        };
+        let input = preview_input::wheel(point, event.delta, event.modifiers);
+        if view.feed.enqueue_input(input).is_some() {
+            cx.stop_propagation();
+        }
+    }
+
+    fn preview_key_up(
+        &mut self,
+        target: &BrowserTarget,
+        event: &KeyUpEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(input) = preview_input::key_input(KeyAction::Up, &event.keystroke) else {
+            return;
+        };
+        if self.enqueue_preview_input(target, input) {
+            cx.stop_propagation();
+        }
+    }
+
+    pub(super) fn floating_preview(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let thread = self.preview_thread()?;
         let source = self.previews.thread(&thread)?.floating()?.clone();
         let dock = self.right_panel_available();
