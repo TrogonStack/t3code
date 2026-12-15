@@ -3,16 +3,21 @@ use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use gpui::RenderImage;
 use std::{
     io::Cursor,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
-use tokio::sync::watch;
+use tokio::sync::{Notify, mpsc, watch};
 use tokio_tungstenite::tungstenite::{Error, Message, protocol::WebSocketConfig};
 
 const TICKET_PATH: &str = "/api/auth/websocket-ticket/media";
 const STREAM_PATH: &str = "/api/preview-stream/ws";
 const SOCKET_LIMIT: usize = 8 * 1024 * 1024;
 const ACK: &str = r#"{"type":"ack"}"#;
+const INPUT_CAPACITY: usize = 128;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 
 static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -56,10 +61,328 @@ pub struct PreviewControl {
     pub generation: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewViewport {
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    None,
+    Left,
+    Middle,
+    Right,
+}
+
+impl MouseButton {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Left => "left",
+            Self::Middle => "middle",
+            Self::Right => "right",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseAction {
+    Move,
+    Down,
+    Up,
+}
+
+impl MouseAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Move => "move",
+            Self::Down => "down",
+            Self::Up => "up",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    Down,
+    Up,
+}
+
+impl KeyAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Down => "down",
+            Self::Up => "up",
+        }
+    }
+}
+
+/// The browser preview's existing WebSocket control protocol. Coordinates are page CSS pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    TakeControl,
+    ReleaseControl,
+    Mouse {
+        action: MouseAction,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        buttons: u8,
+        click_count: u32,
+        modifiers: u8,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        delta_x: f64,
+        delta_y: f64,
+        modifiers: u8,
+    },
+    Key {
+        action: KeyAction,
+        key: String,
+        code: String,
+        key_code: Option<u32>,
+        text: Option<String>,
+        modifiers: u8,
+    },
+}
+
+impl Input {
+    fn needs_local_control(&self) -> bool {
+        !matches!(self, Self::TakeControl)
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        match self {
+            Self::TakeControl => serde_json::json!({ "type": "takeControl" }),
+            Self::ReleaseControl => serde_json::json!({ "type": "releaseControl" }),
+            Self::Mouse {
+                action,
+                x,
+                y,
+                button,
+                buttons,
+                click_count,
+                modifiers,
+            } => serde_json::json!({
+                "type": "mouse",
+                "action": action.as_str(),
+                "x": x,
+                "y": y,
+                "button": button.as_str(),
+                "buttons": buttons,
+                "clickCount": click_count,
+                "modifiers": modifiers,
+            }),
+            Self::Wheel {
+                x,
+                y,
+                delta_x,
+                delta_y,
+                modifiers,
+            } => serde_json::json!({
+                "type": "wheel",
+                "x": x,
+                "y": y,
+                "deltaX": delta_x,
+                "deltaY": delta_y,
+                "modifiers": modifiers,
+            }),
+            Self::Key {
+                action,
+                key,
+                code,
+                key_code,
+                text,
+                modifiers,
+            } => {
+                let mut message = serde_json::json!({
+                    "type": "key",
+                    "action": action.as_str(),
+                    "key": key,
+                    "code": code,
+                    "modifiers": modifiers,
+                });
+                if let Some(key_code) = key_code {
+                    message["keyCode"] = serde_json::json!(key_code);
+                }
+                if let Some(text) = text {
+                    message["text"] = serde_json::json!(text);
+                }
+                message
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueuedInput {
+    pub input: Input,
+    pub tab: String,
+    pub session: u64,
+    pub generation: u64,
+    pub epoch: u64,
+}
+
+/// A cloneable handle to the input side of a preview stream. It deliberately does not own the
+/// frame sender, so dropping the viewer still closes the frame channel even while a mounted
+/// surface holds the handle.
+#[derive(Clone, Debug)]
+pub struct InputHandle {
+    control: Arc<Mutex<Option<PreviewControl>>>,
+    viewport: Arc<Mutex<Option<PreviewViewport>>>,
+    input: mpsc::Sender<QueuedInput>,
+    reconnect: Arc<Notify>,
+    permission: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
+    tab: Arc<Mutex<Option<String>>>,
+    session: Arc<AtomicU64>,
+    epoch: Arc<AtomicU64>,
+}
+
+impl InputHandle {
+    pub fn control(&self) -> Option<PreviewControl> {
+        self.control.lock().ok().and_then(|current| current.clone())
+    }
+
+    pub fn viewport(&self) -> Option<PreviewViewport> {
+        self.viewport.lock().ok().and_then(|current| *current)
+    }
+
+    pub(crate) fn bind_tab(&self, tab: &str) {
+        if let Ok(mut current) = self.tab.lock() {
+            *current = Some(tab.to_owned());
+        }
+    }
+
+    fn advance_session(&self) {
+        self.session.fetch_add(1, Ordering::AcqRel);
+        self.invalidate_input();
+    }
+
+    fn invalidate_input(&self) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    pub fn set_permission(&self, allowed: bool) {
+        self.permission.store(allowed, Ordering::Release);
+        if !allowed {
+            self.invalidate_input();
+        }
+    }
+
+    pub fn set_active(&self, active: bool) {
+        self.active.store(active, Ordering::Release);
+        if !active {
+            self.invalidate_input();
+        }
+    }
+
+    /// The owning tab/session went away; queued input must never reach a replacement.
+    pub fn deactivate(&self) {
+        self.active.store(false, Ordering::Release);
+        self.permission.store(false, Ordering::Release);
+        self.invalidate_input();
+    }
+
+    pub fn publish_control(&self, control: PreviewControl) {
+        let Ok(mut current) = self.control.lock() else {
+            return;
+        };
+        let generation_changed = current
+            .as_ref()
+            .is_some_and(|previous| previous.generation != control.generation);
+        let lost = !control.can_operate || control.controller != "you";
+        *current = Some(control);
+        drop(current);
+        if generation_changed || lost {
+            self.invalidate_input();
+        }
+    }
+
+    pub fn clear_control(&self) {
+        if let Ok(mut current) = self.control.lock() {
+            *current = None;
+        }
+        self.invalidate_input();
+    }
+
+    /// Enqueues only when the owning environment's current grant, this exact tab/session/control
+    /// generation, and local control all allow it. The send side checks the same conditions again
+    /// so a queued input can never cross a permission, control, tab, or session change.
+    pub fn enqueue_input(&self, input: Input) -> Option<QueuedInput> {
+        if !self.permission.load(Ordering::Acquire) || !self.active.load(Ordering::Acquire) {
+            return None;
+        }
+        let tab = self.tab.lock().ok()?.clone()?;
+        let control = self.control()?;
+        if !control.can_operate {
+            return None;
+        }
+        if input.needs_local_control() && control.controller != "you" {
+            return None;
+        }
+        let queued = QueuedInput {
+            input,
+            tab,
+            session: self.session.load(Ordering::Acquire),
+            generation: control.generation,
+            epoch: self.epoch(),
+        };
+        match self.input.try_send(queued.clone()) {
+            Ok(()) => Some(queued),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                // Pointer moves can be replaced by the next position. A lost button or key
+                // transition must end the socket so the server can release its input state.
+                if !matches!(
+                    queued.input,
+                    Input::Mouse {
+                        action: MouseAction::Move,
+                        ..
+                    }
+                ) {
+                    self.clear_control();
+                    self.reconnect.notify_one();
+                }
+                None
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => None,
+        }
+    }
+
+    fn input_allowed(&self, queued: &QueuedInput) -> bool {
+        if !self.permission.load(Ordering::Acquire) || !self.active.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.tab.lock().ok().and_then(|tab| tab.clone()).as_deref() != Some(&queued.tab) {
+            return false;
+        }
+        if self.session.load(Ordering::Acquire) != queued.session
+            || self.epoch.load(Ordering::Acquire) != queued.epoch
+        {
+            return false;
+        }
+        let Some(control) = self.control() else {
+            return false;
+        };
+        if !control.can_operate || control.generation != queued.generation {
+            return false;
+        }
+        !queued.input.needs_local_control() || control.controller == "you"
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Feed {
     frames: watch::Sender<View>,
-    control: Arc<Mutex<Option<PreviewControl>>>,
+    input: InputHandle,
+    input_rx: Arc<Mutex<Option<mpsc::Receiver<QueuedInput>>>>,
 }
 
 impl PartialEq for Feed {
@@ -72,10 +395,22 @@ impl Eq for Feed {}
 impl Feed {
     pub fn channel() -> (Self, watch::Receiver<View>) {
         let (tx, rx) = watch::channel(View::Connecting);
+        let (input_tx, input_rx) = mpsc::channel(INPUT_CAPACITY);
         (
             Self {
                 frames: tx,
-                control: Arc::new(Mutex::new(None)),
+                input: InputHandle {
+                    control: Arc::new(Mutex::new(None)),
+                    viewport: Arc::new(Mutex::new(None)),
+                    input: input_tx,
+                    reconnect: Arc::new(Notify::new()),
+                    permission: Arc::new(AtomicBool::new(false)),
+                    active: Arc::new(AtomicBool::new(false)),
+                    tab: Arc::new(Mutex::new(None)),
+                    session: Arc::new(AtomicU64::new(0)),
+                    epoch: Arc::new(AtomicU64::new(0)),
+                },
+                input_rx: Arc::new(Mutex::new(Some(input_rx))),
             },
             rx,
         )
@@ -85,18 +420,68 @@ impl Feed {
         self.frames.send_replace(view);
     }
 
-    pub fn publish_control(&self, control: PreviewControl) {
-        if let Ok(mut current) = self.control.lock() {
-            *current = Some(control);
+    #[cfg(test)]
+    pub fn control(&self) -> Option<PreviewControl> {
+        self.input.control()
+    }
+
+    pub fn publish_viewport(&self, viewport: PreviewViewport) {
+        if let Ok(mut current) = self.input.viewport.lock() {
+            *current = Some(viewport);
         }
     }
 
-    pub fn control(&self) -> Option<PreviewControl> {
-        self.control.lock().ok().and_then(|current| current.clone())
+    pub(crate) fn bind_tab(&self, tab: &str) {
+        self.input.bind_tab(tab);
     }
 
-    pub fn control_handle(&self) -> Arc<Mutex<Option<PreviewControl>>> {
-        self.control.clone()
+    fn advance_session(&self) {
+        self.input.advance_session();
+    }
+
+    pub fn set_permission(&self, allowed: bool) {
+        self.input.set_permission(allowed);
+    }
+
+    pub fn set_active(&self, active: bool) {
+        self.input.set_active(active);
+    }
+
+    #[cfg(test)]
+    pub fn deactivate(&self) {
+        self.input.deactivate();
+    }
+
+    pub fn publish_control(&self, control: PreviewControl) {
+        self.input.publish_control(control);
+        self.touch();
+    }
+
+    pub fn clear_control(&self) {
+        self.input.clear_control();
+        self.touch();
+    }
+
+    fn touch(&self) {
+        let view = self.frames.borrow().clone();
+        self.frames.send_replace(view);
+    }
+
+    pub fn take_input_receiver(&self) -> Option<mpsc::Receiver<QueuedInput>> {
+        self.input_rx.lock().ok()?.take()
+    }
+
+    #[cfg(test)]
+    pub fn enqueue_input(&self, input: Input) -> Option<QueuedInput> {
+        self.input.enqueue_input(input)
+    }
+
+    fn input_allowed(&self, queued: &QueuedInput) -> bool {
+        self.input.input_allowed(queued)
+    }
+
+    pub fn input_handle(&self) -> InputHandle {
+        self.input.clone()
     }
 
     pub async fn closed(&self) {
@@ -112,10 +497,17 @@ pub async fn view(
     interactive: bool,
     feed: Feed,
 ) {
+    feed.bind_tab(&tab);
+    feed.set_active(true);
+    let mut input = feed
+        .take_input_receiver()
+        .expect("the preview input receiver is taken once");
     let run = async {
         let mut delay = Duration::from_millis(500);
         loop {
             let mut received_frame = false;
+            feed.advance_session();
+            feed.clear_control();
             let ended = match tokio::time::timeout(
                 Duration::from_secs(8),
                 connect(&base, &auth, &thread, &tab, interactive),
@@ -124,11 +516,12 @@ pub async fn view(
             {
                 Ok(Ok(mut socket)) => {
                     feed.publish(View::Waiting);
-                    receive_frames(&mut socket, &feed, &mut received_frame).await
+                    receive_frames(&mut socket, &feed, &mut input, &mut received_frame).await
                 }
                 Ok(Err(end)) => end,
                 Err(_) => End::Disconnected,
             };
+            feed.clear_control();
             feed.publish(View::Ended(ended.label()));
             if ended != End::Disconnected {
                 break;
@@ -461,63 +854,113 @@ fn stream_url(
 async fn receive_frames(
     socket: &mut (impl Stream<Item = Result<Message, Error>> + Sink<Message, Error = Error> + Unpin),
     feed: &Feed,
+    input: &mut mpsc::Receiver<QueuedInput>,
     received_frame: &mut bool,
 ) -> End {
-    while let Some(Ok(message)) = socket.next().await {
-        match message {
-            Message::Binary(jpeg) => {
-                // The empty latency probe uses the same acknowledgment as a JPEG.
-                if socket.send(Message::text(ACK)).await.is_err() {
-                    break;
-                }
-                if !jpeg.is_empty()
-                    && let Ok(Some(frame)) =
-                        tokio::task::spawn_blocking(move || decode(&jpeg)).await
-                {
-                    *received_frame = true;
-                    feed.publish(View::Frame(frame));
-                }
-            }
-            Message::Text(text) => {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(text.as_str())
-                    && value.get("type").and_then(|kind| kind.as_str()) == Some("control")
-                {
-                    let control = PreviewControl {
-                        can_operate: value
-                            .get("canOperate")
-                            .and_then(|value| value.as_bool())
-                            .unwrap_or(false),
-                        controller: value
-                            .get("controller")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or("unclaimed")
-                            .to_owned(),
-                        generation: value
-                            .get("generation")
-                            .and_then(|value| value.as_u64())
-                            .unwrap_or(0),
-                    };
-                    feed.publish_control(control);
-                }
-            }
-            Message::Ping(_) => {
-                if socket.flush().await.is_err() {
-                    break;
-                }
-            }
-            Message::Close(frame) => {
-                let _ = socket.flush().await;
-                return match frame.map(|frame| u16::from(frame.code)) {
-                    Some(4404) => End::Closed,
-                    Some(1008 | 4401 | 4403) => End::Unauthorized,
-                    Some(4500 | 4503) => End::Unavailable,
-                    _ => End::Disconnected,
+    loop {
+        tokio::select! {
+            biased;
+            _ = feed.input.reconnect.notified() => return End::Disconnected,
+            message = socket.next() => {
+                let message = match message {
+                    Some(Ok(message)) => message,
+                    _ => return End::Disconnected,
                 };
+                match message {
+                    Message::Binary(jpeg) => {
+                        // The empty latency probe uses the same acknowledgment as a JPEG.
+                        if !matches!(
+                            tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::text(ACK))).await,
+                            Ok(Ok(()))
+                        ) {
+                            return End::Disconnected;
+                        }
+                        if !jpeg.is_empty()
+                            && let Ok(Some(frame)) =
+                                tokio::task::spawn_blocking(move || decode(&jpeg)).await
+                        {
+                            *received_frame = true;
+                            feed.publish(View::Frame(frame));
+                        }
+                    }
+                    Message::Text(text) => {
+                        let Ok(value) = serde_json::from_str::<serde_json::Value>(text.as_str()) else {
+                            continue;
+                        };
+                        match value.get("type").and_then(|kind| kind.as_str()) {
+                            Some("control") => {
+                                let control = PreviewControl {
+                                    can_operate: value
+                                        .get("canOperate")
+                                        .and_then(|value| value.as_bool())
+                                        .unwrap_or(false),
+                                    controller: value
+                                        .get("controller")
+                                        .and_then(|value| value.as_str())
+                                        .unwrap_or("unclaimed")
+                                        .to_owned(),
+                                    generation: value
+                                        .get("generation")
+                                        .and_then(|value| value.as_u64())
+                                        .unwrap_or(0),
+                                };
+                                feed.publish_control(control);
+                            }
+                            Some("viewport") => {
+                                let dimension = |name: &str| {
+                                    value
+                                        .get(name)
+                                        .and_then(|value| value.as_u64())
+                                        .and_then(|value| u32::try_from(value).ok())
+                                        .filter(|value| *value > 0)
+                                };
+                                if let (Some(width), Some(height)) =
+                                    (dimension("width"), dimension("height"))
+                                {
+                                    feed.publish_viewport(PreviewViewport { width, height });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Message::Ping(_) => {
+                        if !matches!(
+                            tokio::time::timeout(WRITE_TIMEOUT, socket.flush()).await,
+                            Ok(Ok(()))
+                        ) {
+                            return End::Disconnected;
+                        }
+                    }
+                    Message::Close(frame) => {
+                        let _ = tokio::time::timeout(WRITE_TIMEOUT, socket.flush()).await;
+                        return match frame.map(|frame| u16::from(frame.code)) {
+                            Some(4404) => End::Closed,
+                            Some(1008 | 4401 | 4403) => End::Unauthorized,
+                            Some(4500 | 4503) => End::Unavailable,
+                            _ => End::Disconnected,
+                        };
+                    }
+                    _ => {}
+                }
             }
-            _ => {}
+            queued = input.recv() => {
+                let Some(queued) = queued else {
+                    return End::Closed;
+                };
+                if feed.input_allowed(&queued)
+                    && !matches!(
+                        tokio::time::timeout(
+                            WRITE_TIMEOUT,
+                            socket.send(Message::text(queued.input.to_json().to_string())),
+                        ).await,
+                        Ok(Ok(()))
+                    )
+                {
+                    return End::Disconnected;
+                }
+            }
         }
     }
-    End::Disconnected
 }
 
 fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
@@ -652,9 +1095,10 @@ mod tests {
             let mut client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
             let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
             let (feed, mut receiver) = Feed::channel();
+            let mut input = feed.take_input_receiver().unwrap();
             let mut received_frame = false;
             let (end, ()) = tokio::join!(
-                receive_frames(&mut client, &feed, &mut received_frame),
+                receive_frames(&mut client, &feed, &mut input, &mut received_frame),
                 async {
                     for bytes in [Vec::new(), b"invalid image".to_vec(), synthetic_jpeg()] {
                         server.send(Message::binary(bytes)).await.unwrap();
@@ -686,10 +1130,11 @@ mod tests {
         let mut client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
         let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
         let (feed, _receiver) = Feed::channel();
+        let mut input = feed.take_input_receiver().unwrap();
         feed.publish(synthetic_frame());
         let mut received_frame = false;
         let (end, ()) = tokio::join!(
-            receive_frames(&mut client, &feed, &mut received_frame),
+            receive_frames(&mut client, &feed, &mut input, &mut received_frame),
             async {
                 server
                     .send(Message::text(
@@ -712,5 +1157,263 @@ mod tests {
         assert_eq!(control.controller, "agent");
         assert_eq!(control.generation, 3);
         assert!(matches!(feed.frames.borrow().clone(), View::Frame(_)));
+    }
+
+    #[test]
+    fn input_protocol_json_matches_the_web_client() {
+        assert_eq!(
+            Input::Mouse {
+                action: MouseAction::Down,
+                x: 12.5,
+                y: 30.,
+                button: MouseButton::Left,
+                buttons: 1,
+                click_count: 2,
+                modifiers: 9,
+            }
+            .to_json(),
+            serde_json::json!({
+                "type": "mouse",
+                "action": "down",
+                "x": 12.5,
+                "y": 30.,
+                "button": "left",
+                "buttons": 1,
+                "clickCount": 2,
+                "modifiers": 9,
+            })
+        );
+        assert_eq!(
+            Input::Wheel {
+                x: 1.,
+                y: 2.,
+                delta_x: -3.,
+                delta_y: 40.,
+                modifiers: 0,
+            }
+            .to_json(),
+            serde_json::json!({
+                "type": "wheel",
+                "x": 1.,
+                "y": 2.,
+                "deltaX": -3.,
+                "deltaY": 40.,
+                "modifiers": 0,
+            })
+        );
+        assert_eq!(
+            Input::Key {
+                action: KeyAction::Down,
+                key: "A".into(),
+                code: "KeyA".into(),
+                key_code: Some(65),
+                text: Some("A".into()),
+                modifiers: 8,
+            }
+            .to_json(),
+            serde_json::json!({
+                "type": "key",
+                "action": "down",
+                "key": "A",
+                "code": "KeyA",
+                "keyCode": 65,
+                "text": "A",
+                "modifiers": 8,
+            })
+        );
+        assert_eq!(
+            Input::TakeControl.to_json(),
+            serde_json::json!({ "type": "takeControl" })
+        );
+        assert_eq!(
+            Input::ReleaseControl.to_json(),
+            serde_json::json!({ "type": "releaseControl" })
+        );
+    }
+
+    fn ready_input_feed() -> Feed {
+        let (feed, _receiver) = Feed::channel();
+        feed.bind_tab("tab-1");
+        feed.set_active(true);
+        feed.set_permission(true);
+        feed.publish_control(PreviewControl {
+            can_operate: true,
+            controller: "you".into(),
+            generation: 7,
+        });
+        feed
+    }
+
+    #[test]
+    fn queued_input_requires_current_permission_control_tab_and_session() {
+        let feed = ready_input_feed();
+        let mouse = Input::Mouse {
+            action: MouseAction::Move,
+            x: 1.,
+            y: 2.,
+            button: MouseButton::None,
+            buttons: 0,
+            click_count: 0,
+            modifiers: 0,
+        };
+        let queued = feed.enqueue_input(mouse.clone()).expect("allowed input");
+        assert!(feed.input_allowed(&queued));
+
+        feed.set_permission(false);
+        assert!(!feed.input_allowed(&queued));
+        assert!(feed.enqueue_input(mouse.clone()).is_none());
+        feed.set_permission(true);
+        // The permission loss invalidated the old queue even though the grant returned.
+        assert!(!feed.input_allowed(&queued));
+
+        let queued = feed.enqueue_input(mouse.clone()).expect("re-granted input");
+        feed.publish_control(PreviewControl {
+            can_operate: true,
+            controller: "agent".into(),
+            generation: 8,
+        });
+        assert!(!feed.input_allowed(&queued));
+        assert!(feed.enqueue_input(mouse.clone()).is_none());
+        assert!(feed.enqueue_input(Input::TakeControl).is_some());
+        assert!(feed.enqueue_input(Input::ReleaseControl).is_none());
+
+        feed.publish_control(PreviewControl {
+            can_operate: true,
+            controller: "you".into(),
+            generation: 9,
+        });
+        let queued = feed.enqueue_input(mouse.clone()).expect("retaken control");
+        feed.advance_session();
+        assert!(!feed.input_allowed(&queued));
+
+        let queued = feed.enqueue_input(mouse).expect("new session input");
+        feed.deactivate();
+        assert!(!feed.input_allowed(&queued));
+        assert!(feed.enqueue_input(Input::TakeControl).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_full_input_queue_cannot_leave_the_socket_with_a_missing_key_release() {
+        let (client, _server) = tokio::io::duplex(1024);
+        let mut client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let feed = ready_input_feed();
+        let mut input = feed.take_input_receiver().unwrap();
+        let movement = Input::Mouse {
+            action: MouseAction::Move,
+            x: 1.,
+            y: 2.,
+            button: MouseButton::None,
+            buttons: 0,
+            click_count: 0,
+            modifiers: 0,
+        };
+        for _ in 0..INPUT_CAPACITY {
+            assert!(feed.enqueue_input(movement.clone()).is_some());
+        }
+        assert!(feed.enqueue_input(movement).is_none());
+        assert!(feed.control().is_some());
+        assert!(
+            feed.enqueue_input(Input::Key {
+                action: KeyAction::Up,
+                key: "a".into(),
+                code: "KeyA".into(),
+                key_code: None,
+                text: None,
+                modifiers: 0,
+            })
+            .is_none()
+        );
+        assert!(feed.control().is_none());
+        let mut received_frame = false;
+        assert_eq!(
+            receive_frames(&mut client, &feed, &mut input, &mut received_frame).await,
+            End::Disconnected
+        );
+    }
+
+    #[tokio::test]
+    async fn allowed_input_is_serialized_to_the_existing_protocol() {
+        let (client, server) = tokio::io::duplex(16_384);
+        let mut client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+        let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let feed = ready_input_feed();
+        let mut input = feed.take_input_receiver().unwrap();
+        feed.enqueue_input(Input::Mouse {
+            action: MouseAction::Down,
+            x: 12.5,
+            y: 30.,
+            button: MouseButton::Left,
+            buttons: 1,
+            click_count: 1,
+            modifiers: 0,
+        })
+        .unwrap();
+        feed.enqueue_input(Input::Wheel {
+            x: 12.5,
+            y: 30.,
+            delta_x: 0.,
+            delta_y: 40.,
+            modifiers: 0,
+        })
+        .unwrap();
+        feed.enqueue_input(Input::Key {
+            action: KeyAction::Down,
+            key: "A".into(),
+            code: "KeyA".into(),
+            key_code: Some(65),
+            text: Some("A".into()),
+            modifiers: 8,
+        })
+        .unwrap();
+        let mut received_frame = false;
+        let expected = [
+            serde_json::json!({
+                "type": "mouse",
+                "action": "down",
+                "x": 12.5,
+                "y": 30.,
+                "button": "left",
+                "buttons": 1,
+                "clickCount": 1,
+                "modifiers": 0,
+            }),
+            serde_json::json!({
+                "type": "wheel",
+                "x": 12.5,
+                "y": 30.,
+                "deltaX": 0.,
+                "deltaY": 40.,
+                "modifiers": 0,
+            }),
+            serde_json::json!({
+                "type": "key",
+                "action": "down",
+                "key": "A",
+                "code": "KeyA",
+                "keyCode": 65,
+                "text": "A",
+                "modifiers": 8,
+            }),
+        ];
+        let (end, ()) = tokio::join!(
+            receive_frames(&mut client, &feed, &mut input, &mut received_frame),
+            async {
+                for expected in expected {
+                    let Message::Text(text) = server.next().await.unwrap().unwrap() else {
+                        panic!("expected a protocol text message");
+                    };
+                    let actual: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
+                    assert_eq!(actual, expected);
+                }
+                server
+                    .close(Some(CloseFrame {
+                        code: CloseCode::from(4404),
+                        reason: "done".into(),
+                    }))
+                    .await
+                    .unwrap();
+            }
+        );
+        assert_eq!(end, End::Closed);
     }
 }

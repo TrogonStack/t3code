@@ -776,7 +776,7 @@ impl MainView {
 
     /// The tab strip over the active surface.
     fn right_panel_body(
-        &self,
+        &mut self,
         width: f32,
         sheet: bool,
         cx: &mut Context<Self>,
@@ -1001,7 +1001,7 @@ impl MainView {
     }
 
     /// The panel's `DiffPanelShell` as a sheet: a dimmed backdrop and a drawer from the right.
-    fn right_panel_sheet(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn right_panel_sheet(&mut self, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let drawer = div()
             .absolute()
             .top_0()

@@ -93,6 +93,7 @@ mod issues_page;
 mod keymap;
 mod model_popover;
 mod popout;
+mod preview_input;
 mod project_icon;
 mod project_source;
 mod pull_request_panel;
@@ -424,6 +425,8 @@ pub struct MainView {
     previews: crate::preview::State,
     browser_views: floating_preview::BrowserViews,
     device_views: floating_preview::DeviceViews,
+    /// Routes keystrokes to the focused server browser preview before app keybindings.
+    _preview_keys: Option<gpui::Subscription>,
     preview_sheet: bool,
     /// The docked panel's width as dragged, before fitting the window.
     right_panel_width: f32,
@@ -890,6 +893,19 @@ impl MainView {
                 this.update(cx, |this, cx| this.on_popout_window_closed(id, cx));
             })
         };
+        let preview_keys = {
+            let view = cx.weak_entity();
+            Some(cx.intercept_keystrokes(move |event, window, cx| {
+                let handled = view
+                    .update(cx, |this, _| {
+                        this.preview_key_intercept(&event.keystroke, window)
+                    })
+                    .unwrap_or(false);
+                if handled {
+                    cx.stop_propagation();
+                }
+            }))
+        };
         Self {
             status,
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
@@ -970,6 +986,7 @@ impl MainView {
             previews: crate::preview::State::default(),
             browser_views: floating_preview::BrowserViews::default(),
             device_views: floating_preview::DeviceViews::default(),
+            _preview_keys: preview_keys,
             preview_sheet: right_panel::is_sheet(f32::from(window.viewport_size().width)),
             right_panel_width: right_panel::DEFAULT_WIDTH,
             diffs: HashMap::new(),
@@ -2743,6 +2760,7 @@ impl MainView {
             }
             self.refresh_welcome_access(cx);
             self.refresh_project_sources(cx);
+            self.sync_preview_input_gates();
             cx.notify();
             return;
         }
@@ -2847,6 +2865,7 @@ impl MainView {
                     .retain(|(environment, _), _| environment != &environment_id);
                 self.linked_branches_requested
                     .retain(|(environment, _)| environment != &environment_id);
+                self.sync_preview_input_gates();
                 if self
                     .linked_thread
                     .as_ref()
@@ -3311,6 +3330,7 @@ impl MainView {
                 crate::server_maintenance::set_connected(&environment_id, false);
                 self.session_permissions.remove(&environment_id);
                 self.terminal_running.remove(&environment_id);
+                self.sync_preview_input_gates();
                 self.clear_html_source_on(&environment_id);
                 self.issue_capabilities.insert(environment_id, false);
                 if self.issues_open {
@@ -6996,7 +7016,7 @@ impl MainView {
     }
 
     /// The main content, with the thread details card floating at its top right when it fits.
-    fn main_area(&self, viewport_height: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn main_area(&mut self, viewport_height: f32, cx: &mut Context<Self>) -> AnyElement {
         if let Some(thread) = self.selected_thread.as_deref()
             && self.is_thread_popped_out(thread)
         {
@@ -12015,6 +12035,263 @@ mod tests {
         assert!(matches!(floating, Some(crate::preview::Source::Browser(_))));
         let (_feed, interactive) = browser_subscription(&calls, "primary-real");
         assert!(interactive);
+    }
+
+    fn grant_preview_operate(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        environment: &str,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.session_permissions.insert(
+                    environment.to_owned(),
+                    PermissionState::Known(crate::permissions::SessionGrants::from_permissions(
+                        vec![
+                            "orchestration:read".to_owned(),
+                            "preview:operate".to_owned(),
+                        ],
+                    )),
+                );
+                cx.notify();
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn preview_browser_input_forwards_pointer_scroll_and_keys_in_both_surfaces(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::preview_stream::{
+            Input, KeyAction, MouseAction, PreviewControl, PreviewViewport,
+        };
+
+        let (view, calls, cx) = preview_view(cx);
+        grant_preview_operate(&view, cx, "primary-real");
+        preview_status(
+            &view,
+            cx,
+            "primary-real",
+            browser_event(1, "input", false, false),
+        );
+        let (feed, interactive) = browser_subscription(&calls, "primary-real");
+        assert!(interactive);
+        feed.publish_control(PreviewControl {
+            can_operate: true,
+            controller: "you".into(),
+            generation: 1,
+        });
+        feed.publish_viewport(PreviewViewport {
+            width: 800,
+            height: 600,
+        });
+        feed.publish(crate::preview_stream::synthetic_frame());
+        let mut input = feed.take_input_receiver().unwrap();
+        draw(cx);
+
+        let floating = cx.debug_bounds("floating-browser-frame").unwrap();
+        cx.simulate_event(gpui::MouseMoveEvent {
+            position: floating.center(),
+            pressed_button: None,
+            modifiers: gpui::Modifiers::default(),
+        });
+        cx.simulate_click(floating.center(), gpui::Modifiers::default());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: floating.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-40.))),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        let sent: Vec<_> = std::iter::from_fn(|| input.try_recv().ok()).collect();
+        assert_eq!(sent.len(), 4);
+        assert!(matches!(
+            sent[0].input,
+            Input::Mouse {
+                action: MouseAction::Move,
+                ..
+            }
+        ));
+        assert!(matches!(
+            sent[1].input,
+            Input::Mouse {
+                action: MouseAction::Down,
+                ..
+            }
+        ));
+        assert!(matches!(
+            sent[2].input,
+            Input::Mouse {
+                action: MouseAction::Up,
+                ..
+            }
+        ));
+        assert!(matches!(
+            sent[3].input,
+            Input::Wheel { delta_y, .. } if (delta_y - 40.).abs() < f64::EPSILON
+        ));
+
+        click(cx, "dock-floating-preview");
+        let docked = cx.debug_bounds("docked-browser-frame").unwrap();
+        cx.simulate_click(docked.center(), gpui::Modifiers::default());
+        let docked_sent: Vec<_> = std::iter::from_fn(|| input.try_recv().ok()).collect();
+        assert_eq!(docked_sent.len(), 2);
+        let focused = cx.update(|window, cx| view.read(cx).focused_browser_target(window));
+        assert!(
+            focused.is_some(),
+            "the docked frame should hold keyboard focus"
+        );
+        cx.simulate_keystrokes("a");
+        let key = input.try_recv().expect("forwarded key down");
+        assert!(matches!(
+            key.input,
+            Input::Key {
+                action: KeyAction::Down,
+                ref key,
+                ref text,
+                ..
+            } if key == "a" && text.as_deref() == Some("a")
+        ));
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("a").unwrap(),
+        });
+        let key = input.try_recv().expect("forwarded key up");
+        assert!(matches!(
+            key.input,
+            Input::Key {
+                action: KeyAction::Up,
+                ..
+            }
+        ));
+
+        // Control loss keeps the frame visible but stops all input, and the user can take it back.
+        feed.publish_control(PreviewControl {
+            can_operate: true,
+            controller: "agent".into(),
+            generation: 2,
+        });
+        draw(cx);
+        let _: Vec<_> = std::iter::from_fn(|| input.try_recv().ok()).collect();
+        let docked = cx.debug_bounds("docked-browser-frame").unwrap();
+        cx.simulate_click(docked.center(), gpui::Modifiers::default());
+        assert!(input.try_recv().is_err());
+        click(cx, "docked-browser-control");
+        assert_eq!(
+            input.try_recv().expect("take control").input,
+            Input::TakeControl
+        );
+
+        feed.publish_control(PreviewControl {
+            can_operate: true,
+            controller: "you".into(),
+            generation: 3,
+        });
+        draw(cx);
+        let docked = cx.debug_bounds("docked-browser-frame").unwrap();
+        cx.simulate_click(docked.center(), gpui::Modifiers::default());
+        let sent: Vec<_> = std::iter::from_fn(|| input.try_recv().ok()).collect();
+        assert!(
+            sent.iter()
+                .any(|queued| matches!(queued.input, Input::Mouse { .. }))
+        );
+    }
+
+    #[gpui::test]
+    fn preview_browser_denial_and_permission_loss_drop_input_and_keep_view_only_fallback(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::preview_stream::{Input, PreviewControl, PreviewViewport};
+
+        let (view, calls, cx) = preview_view(cx);
+        preview_status(
+            &view,
+            cx,
+            "primary-real",
+            browser_event(1, "denied", false, false),
+        );
+        let (feed, interactive) = browser_subscription(&calls, "primary-real");
+        assert!(!interactive);
+        feed.publish_control(PreviewControl {
+            can_operate: false,
+            controller: "unclaimed".into(),
+            generation: 0,
+        });
+        feed.publish_viewport(PreviewViewport {
+            width: 800,
+            height: 600,
+        });
+        feed.publish(crate::preview_stream::synthetic_frame());
+        let mut input = feed.take_input_receiver().unwrap();
+        draw(cx);
+        let floating = cx.debug_bounds("floating-browser-frame").unwrap();
+        cx.simulate_click(floating.center(), gpui::Modifiers::default());
+        assert!(input.try_recv().is_err());
+
+        // A late grant reconnects with interactive=true, and the old feed is deactivated.
+        feed.set_permission(true);
+        feed.publish_control(PreviewControl {
+            can_operate: true,
+            controller: "you".into(),
+            generation: 4,
+        });
+        grant_preview_operate(&view, cx, "primary-real");
+        draw(cx);
+        let (granted, interactive) = browser_subscription(&calls, "primary-real");
+        assert!(interactive);
+        assert_ne!(feed, granted);
+        assert!(feed.enqueue_input(Input::TakeControl).is_none());
+
+        granted.publish_control(PreviewControl {
+            can_operate: true,
+            controller: "you".into(),
+            generation: 1,
+        });
+        granted.publish_viewport(PreviewViewport {
+            width: 800,
+            height: 600,
+        });
+        granted.publish(crate::preview_stream::synthetic_frame());
+        let mut granted_input = granted.take_input_receiver().unwrap();
+        draw(cx);
+        let floating = cx.debug_bounds("floating-browser-frame").unwrap();
+        cx.simulate_click(floating.center(), gpui::Modifiers::default());
+        assert!(granted_input.try_recv().is_ok());
+
+        // Revoking the scope stops queued input immediately, then restores the view-only stream.
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.session_permissions.insert(
+                    "primary-real".to_owned(),
+                    PermissionState::Known(crate::permissions::SessionGrants::from_permissions(
+                        vec!["orchestration:read".to_owned()],
+                    )),
+                );
+                this.sync_preview_input_gates();
+                cx.notify();
+            });
+        });
+        assert!(granted.enqueue_input(Input::TakeControl).is_none());
+        let _: Vec<_> = std::iter::from_fn(|| granted_input.try_recv().ok()).collect();
+        draw(cx);
+        let (view_only, interactive) = browser_subscription(&calls, "primary-real");
+        assert!(!interactive);
+        assert_ne!(granted, view_only);
+        view_only.publish_control(PreviewControl {
+            can_operate: false,
+            controller: "unclaimed".into(),
+            generation: 0,
+        });
+        view_only.publish_viewport(PreviewViewport {
+            width: 800,
+            height: 600,
+        });
+        view_only.publish(crate::preview_stream::synthetic_frame());
+        let mut view_only_input = view_only.take_input_receiver().unwrap();
+        draw(cx);
+        let floating = cx.debug_bounds("floating-browser-frame").unwrap();
+        cx.simulate_click(floating.center(), gpui::Modifiers::default());
+        assert!(view_only_input.try_recv().is_err());
     }
 
     #[gpui::test]
