@@ -1,4 +1,5 @@
 use super::*;
+use crate::localization::{key_or_text, text as tr};
 use crate::settings_source_control::{Discovery, Item, ProviderOffers, SourceControlConfig};
 use crate::status::CallEvent;
 use crate::{clone_flow, environments};
@@ -458,7 +459,7 @@ impl ProjectSource {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Add project".into()),
+            prompt: Some(tr("Add project").into()),
         });
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let result = picked.await;
@@ -779,9 +780,11 @@ impl ProjectSource {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let label = |text| div().text_sm().text_color(muted).child(text);
-        let visibility = [(false, "Private"), (true, "Public")].map(|(choice, title)| {
-            Button::new(title)
+        let label = |text: String| div().text_sm().text_color(muted).child(text);
+        let private = key_or_text("f1a92226021b1db2", "Private");
+        let public_label = key_or_text("02c77a172072fe25", "Public");
+        let visibility = [(false, private), (true, public_label)].map(|(choice, title)| {
+            Button::new(title.clone())
                 .small()
                 .outline()
                 .label(title)
@@ -826,17 +829,17 @@ impl ProjectSource {
                     .child(
                         v_flex()
                             .gap_2()
-                            .child(label("Visibility"))
+                            .child(label(key_or_text("662ee5f0f9e31760", "Visibility")))
                             .child(h_flex().gap_2().children(visibility)),
                     )
                     .child(
                         v_flex()
                             .gap_2()
-                            .child(label("Protocol"))
+                            .child(label(key_or_text("3309a41a16389eaa", "Protocol")))
                             .child(h_flex().gap_2().children(transports)),
                     ),
             )
-            .child(label("Remote name (defaults to origin)"))
+            .child(label("Remote name (defaults to origin)".to_owned()))
             .child(Input::new(&self.path).disabled(locked).small())
             .into_any_element()
     }
@@ -888,10 +891,14 @@ impl Render for ProjectSource {
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
         let (title, submit) = match &form.mode {
-            Mode::Add(Source::Folder) => ("Add project", "Add project"),
-            Mode::Add(_) => ("Add project", "Clone project"),
-            Mode::Publish { .. } => ("Publish repository", "Publish repository"),
+            Mode::Add(Source::Folder) => (tr("Add project"), tr("Add project")),
+            Mode::Add(_) => (tr("Add project"), "Clone project".to_owned()),
+            Mode::Publish { .. } => (
+                key_or_text("c81b748d11429657", "Publish repository"),
+                key_or_text("c81b748d11429657", "Publish repository"),
+            ),
         };
+        let title_selector = format!("project-source-title-{title}");
         let add = matches!(form.mode, Mode::Add(_));
         let folder = matches!(form.mode, Mode::Add(Source::Folder));
         let retry = form.retry_clone.is_some();
@@ -899,7 +906,7 @@ impl Render for ProjectSource {
         let permission = form.permission_error();
         let theme = cx.theme();
         let (muted, background, border) = (theme.muted_foreground, theme.background, theme.border);
-        let label = |text| div().text_sm().text_color(muted).child(text);
+        let label = |text: String| div().text_sm().text_color(muted).child(text);
 
         let mut sources = Vec::new();
         if add {
@@ -912,7 +919,14 @@ impl Render for ProjectSource {
                 cx,
             ));
             let url = matches!(form.mode, Mode::Add(Source::Url));
-            sources.push(self.choice(Source::Url, "Git URL".into(), url, locked, None, cx));
+            sources.push(self.choice(
+                Source::Url,
+                key_or_text("43f8b64a91308514", "Git URL"),
+                url,
+                locked,
+                None,
+                cx,
+            ));
         }
         for item in form.options() {
             let selected = match &form.mode {
@@ -960,7 +974,7 @@ impl Render for ProjectSource {
             let browse = Button::new("project-source-browse")
                 .small()
                 .outline()
-                .label("Browse…")
+                .label(key_or_text("2e2db5059c528f47", "Browse"))
                 .disabled(locked || permission.is_some())
                 .on_click(cx.listener(|this, _, _, cx| this.browse(cx)));
             let input = h_flex()
@@ -977,9 +991,9 @@ impl Render for ProjectSource {
             v_flex()
                 .gap_2()
                 .child(label(if folder {
-                    "Project folder"
+                    key_or_text("44ef16f15cee8fc2", "Project folder")
                 } else {
-                    "Clone destination"
+                    "Clone destination".to_owned()
                 }))
                 .child(input)
                 .children(suggested.map(|path| div().text_xs().text_color(muted).child(path)))
@@ -996,7 +1010,11 @@ impl Render for ProjectSource {
         let close = Button::new("project-source-close")
             .small()
             .outline()
-            .label(if form.finished { "Done" } else { "Close" })
+            .label(if form.finished {
+                key_or_text("3289313a9cc92802", "Done")
+            } else {
+                key_or_text("10da7d087cc8511f", "Close")
+            })
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
         let close = div()
             .debug_selector(|| "project-source-close".into())
@@ -1009,7 +1027,11 @@ impl Render for ProjectSource {
         let submit = Button::new("project-source-submit")
             .small()
             .primary()
-            .label(if retry { "Retry clone" } else { submit })
+            .label(if retry {
+                "Retry clone".to_owned()
+            } else {
+                submit
+            })
             .disabled(!can_submit)
             .on_click(cx.listener(|this, _, _, cx| this.submit(cx)));
         let submit = div()
@@ -1032,23 +1054,28 @@ impl Render for ProjectSource {
             .shadow_lg()
             .child(
                 div()
+                    .debug_selector(move || title_selector.clone())
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
             .when(add && self.targets.len() > 1, |panel| {
                 panel
-                    .child(label("Environment"))
+                    .child(label(key_or_text("276c164b589875ce", "Environment")))
                     .child(h_flex().flex_wrap().gap_2().children(targets))
             })
             .when(!form.finished, |panel| {
                 let repository = if matches!(form.mode, Mode::Add(Source::Url)) {
-                    "Git URL"
+                    key_or_text("43f8b64a91308514", "Git URL")
                 } else {
-                    "Repository path"
+                    "Repository path".to_owned()
                 };
                 panel
-                    .child(label(if add { "Source" } else { "Provider" }))
+                    .child(label(if add {
+                        key_or_text("bc0c8d53701032db", "Source")
+                    } else {
+                        key_or_text("f6ee86dff72ea9ff", "Provider")
+                    }))
                     .child(h_flex().flex_wrap().items_start().gap_2().children(sources))
                     .when(!folder, |panel| {
                         panel

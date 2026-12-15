@@ -6969,7 +6969,7 @@ impl MainView {
                 header_icon_button(
                     "add-project",
                     Icons::FolderPlus,
-                    "Add project".into(),
+                    tr("Add project").into(),
                     true,
                     cx,
                 )
@@ -9860,6 +9860,7 @@ fn strip_control(
 ) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme();
     let (foreground, muted) = (theme.foreground, theme.muted_foreground);
+    let label_selector = format!("{id}-{label}");
     div()
         .id(id)
         .flex()
@@ -9880,6 +9881,7 @@ fn strip_control(
         .child(Icon::new(icon).size(px(12.)))
         .child(
             div()
+                .debug_selector(move || label_selector.clone())
                 .max_w(px(240.))
                 .min_w_0()
                 .overflow_hidden()
@@ -9996,7 +9998,7 @@ impl RenderOnce for PermissionsTrigger {
         let control = strip_control(
             "permissions",
             runtime_icon(self.mode),
-            tr(self.mode.label()),
+            self.mode.label(),
             tip,
             true,
             cx,
@@ -10091,7 +10093,7 @@ impl Render for PermissionsPanel {
                         div()
                             .text_sm()
                             .text_color(if is_selected { foreground } else { muted })
-                            .child(tr(shown.label())),
+                            .child(shown.label()),
                     )
                     .child(
                         div()
@@ -10099,7 +10101,7 @@ impl Render for PermissionsPanel {
                             .text_xs()
                             .line_height(px(16.))
                             .text_color(muted)
-                            .child(tr(shown.description())),
+                            .child(shown.description()),
                     ),
             )
     }
@@ -13420,6 +13422,32 @@ mod tests {
             ))
         );
         crate::environments::set_sender_for_test(id, None);
+    }
+
+    #[gpui::test]
+    fn project_source_title_follows_the_runtime_language(cx: &mut gpui::TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let (view, _primary, cx) = view(
+            cx,
+            connected(ShellView {
+                project_entries: vec![entry("project", false)],
+                ..ShellView::default()
+            }),
+        );
+        project_source_primary(&view, cx, true);
+        click(cx, "sidebar-add-project");
+        assert!(
+            cx.debug_bounds("project-source-title-Add project")
+                .is_some()
+        );
+
+        let _spanish = crate::localization::test_locale("es");
+        cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("project-source-title-Añadir proyecto")
+                .is_some()
+        );
     }
 
     #[gpui::test]
@@ -17983,5 +18011,43 @@ mod tests {
         draw(cx);
         let text = cx.read(|app| view.read(app).composer.read(app).value().to_string());
         assert!(text.contains("dictated words"));
+    }
+
+    #[gpui::test]
+    fn composer_copy_follows_the_runtime_language(cx: &mut gpui::TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let mut project = entry("project", false);
+        project.root = "/work/app".to_owned();
+        let shell = ShellView {
+            projects: 1,
+            project_entries: vec![project],
+            ..ShellView::default()
+        };
+        let (view, _calls, cx) = view(cx, connected(shell));
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.env_modes
+                    .insert("project".to_owned(), EnvMode::Worktree);
+                this.branches.insert(
+                    "/work/app".to_owned(),
+                    Some(Branch {
+                        name: Some("main".to_owned()),
+                        is_remote: Some(false),
+                    }),
+                );
+                cx.notify();
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("branch-From main (remote)").is_some());
+        assert!(cx.debug_bounds("workspace-New worktree").is_some());
+        assert!(cx.debug_bounds("permissions-Full access").is_some());
+
+        let _spanish = crate::localization::test_locale("es");
+        cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+        assert!(cx.debug_bounds("branch-Desde main (remota)").is_some());
+        assert!(cx.debug_bounds("workspace-Nuevo worktree").is_some());
+        assert!(cx.debug_bounds("permissions-Acceso completo").is_some());
     }
 }

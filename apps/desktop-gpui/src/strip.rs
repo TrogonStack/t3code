@@ -2,6 +2,7 @@
 //! controls (`BranchToolbar.logic.ts`, `BranchToolbarBranchSelector.tsx`, `runtimeModeConfig.ts`).
 //! The branch comes from `vcs.listRefs`, decoded by hand like `server.getConfig`.
 
+use crate::localization::{format as localized, key_or_text};
 use serde_json::Value;
 
 /// The shortcut half of a tooltip, the web's `shortcutLabelForCommand` for the default bindings on macOS.
@@ -31,10 +32,10 @@ impl EnvMode {
     }
 
     /// `resolveEnvModeLabel`.
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Local => "Current checkout",
-            Self::Worktree => "New worktree",
+            Self::Local => key_or_text("83a00a8b00f571db", "Current checkout"),
+            Self::Worktree => key_or_text("688481c7d3782a33", "New worktree"),
         }
     }
 }
@@ -79,22 +80,33 @@ impl RuntimeMode {
     ];
 
     /// `runtimeModeConfig`.
-    pub fn description(self) -> &'static str {
+    pub fn description(self) -> String {
         match self {
-            Self::ApprovalRequired => "Ask before commands and file changes.",
-            Self::AutoAcceptEdits => "Auto-approve edits, ask before other actions.",
-            Self::Auto => "Supported providers approve routine actions; others still ask.",
-            Self::FullAccess => "Allow commands and edits without prompts.",
+            Self::ApprovalRequired => {
+                key_or_text("112aa42155af0019", "Ask before commands and file changes.")
+            }
+            Self::AutoAcceptEdits => key_or_text(
+                "3f046b9e4db36b46",
+                "Auto-approve edits, ask before other actions.",
+            ),
+            Self::Auto => key_or_text(
+                "9fcf43f2644e7fe9",
+                "Supported providers approve routine actions; others still ask.",
+            ),
+            Self::FullAccess => key_or_text(
+                "6420d1b544e25bc0",
+                "Allow commands and edits without prompts.",
+            ),
         }
     }
 
     /// `runtimeModeConfig`.
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::ApprovalRequired => "Supervised",
-            Self::AutoAcceptEdits => "Auto-accept edits",
-            Self::Auto => "Auto",
-            Self::FullAccess => "Full access",
+            Self::ApprovalRequired => key_or_text("bd992b8d589981a8", "Supervised"),
+            Self::AutoAcceptEdits => key_or_text("1d90e83ff6260ec8", "Auto-accept edits"),
+            Self::Auto => key_or_text("575aecafdb7dbe30", "Auto"),
+            Self::FullAccess => key_or_text("782f53e41d8cb118", "Full access"),
         }
     }
 }
@@ -153,16 +165,18 @@ impl Branch {
     /// `resolveBranchTriggerLabel` for a draft that has no worktree yet.
     pub fn label(&self, env_mode: EnvMode, start_from_origin: bool) -> String {
         let Some(name) = &self.name else {
-            return "Select ref".to_owned();
+            return key_or_text("08313078e159e90b", "Select ref");
         };
         if env_mode != EnvMode::Worktree {
             return name.clone();
         }
         // Only the server can determine a local branch's configured remote.
         if start_from_origin && self.is_remote == Some(false) {
-            format!("From {name} (remote)")
+            localized("f652df7b3176c9d3", &[("branch", name)])
+                .unwrap_or_else(|| format!("From {name} (remote)"))
         } else {
-            format!("From {name}")
+            localized("26219f91e1ed3059", &[("branch", name)])
+                .unwrap_or_else(|| format!("From {name}"))
         }
     }
 }
@@ -184,7 +198,7 @@ pub fn shown_branch<'a>(
 pub fn environment_label(label: &str) -> String {
     let label = label.trim();
     if label.is_empty() || GENERIC_LOCAL_LABELS.contains(&label.to_lowercase().as_str()) {
-        "This device".to_owned()
+        key_or_text("d794ec1b0592d85a", "This device")
     } else {
         label.to_owned()
     }
@@ -309,5 +323,27 @@ mod tests {
             "New worktree \u{b7} \u{21e7}\u{2318}X"
         );
         assert_eq!(tooltip_text("From main", None), "From main");
+    }
+
+    #[test]
+    fn contextual_catalog_labels_keep_dynamic_values_and_permission_meaning() {
+        let _spanish = crate::localization::test_locale("es");
+        assert_eq!(EnvMode::Worktree.label(), "Nuevo worktree");
+        assert_eq!(EnvMode::Local.label(), "Checkout actual");
+        assert_eq!(RuntimeMode::Auto.label(), "Automático");
+        assert_eq!(
+            RuntimeMode::Auto.description(),
+            "Los proveedores compatibles aprueban las acciones rutinarias; los demás siguen preguntando."
+        );
+        assert_eq!(environment_label("Local"), "Este dispositivo");
+
+        let main = branch(Some("main"), Some(false));
+        assert_eq!(main.label(EnvMode::Worktree, true), "Desde main (remota)");
+        assert_eq!(main.label(EnvMode::Worktree, false), "Desde main");
+        assert_eq!(main.label(EnvMode::Local, true), "main");
+        assert_eq!(
+            branch(None, None).label(EnvMode::Worktree, true),
+            "Seleccionar ref"
+        );
     }
 }

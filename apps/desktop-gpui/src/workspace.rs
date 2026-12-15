@@ -2,6 +2,7 @@
 //! worktree seed and the labels), `BranchToolbarEnvModeSelector.tsx` (the rows and the trigger)
 //! and `useComposerSelection.ts` `onEnvModeChange` (what each row changes in the draft).
 
+use crate::localization::key_or_text;
 use crate::strip::EnvMode;
 
 /// `PreviousWorktreeSeed`: the worktree the Previous worktree row reuses, and its branch.
@@ -95,20 +96,20 @@ impl Draft {
     }
 
     /// `resolveCurrentWorkspaceLabel`.
-    pub fn current_label(&self) -> &'static str {
+    pub fn current_label(&self) -> String {
         if self.worktree.is_some() {
-            "Current worktree"
+            key_or_text("3156e97be5954f86", "Current worktree")
         } else {
             EnvMode::Local.label()
         }
     }
 
     /// The label of a row, other than Previous worktree's second line.
-    pub fn label(&self, choice: Choice) -> &'static str {
+    pub fn label(&self, choice: Choice) -> String {
         match choice {
             Choice::Current => self.current_label(),
             Choice::NewWorktree => EnvMode::Worktree.label(),
-            Choice::Previous => "Previous worktree",
+            Choice::Previous => key_or_text("f21a2cf51b1d4f5b", "Previous worktree"),
         }
     }
 
@@ -122,7 +123,7 @@ impl Draft {
     }
 
     /// What the trigger shows: the effective mode's label and icon.
-    pub fn trigger(&self) -> (Glyph, &'static str) {
+    pub fn trigger(&self) -> (Glyph, String) {
         let shown = self.selected();
         (self.glyph(shown), self.label(shown))
     }
@@ -235,20 +236,29 @@ mod tests {
     fn choosing_follows_on_env_mode_change() {
         let previous = seed(Some("feature"), "/w/a");
         let fresh = Draft::default();
-        assert_eq!(fresh.trigger(), (Glyph::Folder, "Current checkout"));
+        assert_eq!(
+            fresh.trigger(),
+            (Glyph::Folder, "Current checkout".to_owned())
+        );
 
         let reused = fresh.choose(Choice::Previous, Some(&previous));
         assert_eq!(reused.mode, EnvMode::Worktree);
         assert_eq!(reused.worktree, Some(previous.clone()));
         // The select's value is the mode, so the trigger still reads New worktree.
-        assert_eq!(reused.trigger(), (Glyph::FolderGit2, "New worktree"));
+        assert_eq!(
+            reused.trigger(),
+            (Glyph::FolderGit2, "New worktree".to_owned())
+        );
         assert_eq!(reused.branch_label(), Some("feature".to_owned()));
 
         // The current checkout keeps the worktree and renames itself.
         let current = reused.choose(Choice::Current, None);
         assert_eq!(current.mode, EnvMode::Local);
         assert_eq!(current.worktree, Some(previous));
-        assert_eq!(current.trigger(), (Glyph::FolderGit, "Current worktree"));
+        assert_eq!(
+            current.trigger(),
+            (Glyph::FolderGit, "Current worktree".to_owned())
+        );
         assert_eq!(current.label(Choice::Current), "Current worktree");
         assert_eq!(current.glyph(Choice::Current), Glyph::FolderGit);
 

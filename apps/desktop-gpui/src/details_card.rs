@@ -10,7 +10,9 @@ use crate::details::{self, ChangedFile, Density, Inputs, Repository, Show, VcsSt
 use crate::git_actions::{
     self, Action as GitAction, MenuId, Outcome, Progress, QuickKind, Terminology,
 };
-use crate::localization::{format as localized, format_count, format_select, key, text as tr};
+use crate::localization::{
+    format as localized, format_count, format_select, key, key_or_text, text as tr,
+};
 use crate::ref_picker::RefMenu;
 use crate::refs::Page;
 use crate::settings::DeviceSettings;
@@ -1327,6 +1329,7 @@ fn primary_segment(
 ) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme();
     let (foreground, fill) = (theme.foreground, hover_fill(theme.is_dark()));
+    let label_selector = format!("{id}-label-{label}");
     h_flex()
         .id(id)
         .flex_1()
@@ -1343,7 +1346,13 @@ fn primary_segment(
         .font_weight(FontWeight::MEDIUM)
         .text_color(foreground.opacity(0.8))
         .child(icon)
-        .child(div().min_w_0().truncate().child(label))
+        .child(
+            div()
+                .debug_selector(move || label_selector.clone())
+                .min_w_0()
+                .truncate()
+                .child(label),
+        )
 }
 
 /// A plain `h-8` panel row.
@@ -1409,7 +1418,7 @@ impl DetailsCard {
         let preferred = self.preferred();
         let view = cx.entity();
         let label = preferred.map_or_else(
-            || "Open in".to_owned(),
+            || key_or_text("9cabf6351248fa9d", "Open in editor"),
             |id| {
                 let editor = details::editor_label(id);
                 localized("e24e37b097fc521a", &[("editor", editor)])
@@ -2542,7 +2551,15 @@ impl DetailsCard {
                     .unwrap_or_else(|| format!("{used}% used"))
             },
         );
-        meter_row("Context", used, value, tone, detail, cx)
+        meter_row(
+            "Context",
+            Some("000eb0d8ff801e9b"),
+            used,
+            value,
+            tone,
+            detail,
+            cx,
+        )
     }
 
     fn machine_load_section(&self, cx: &App) -> AnyElement {
@@ -2558,6 +2575,7 @@ impl DetailsCard {
         let mut rows = vec![
             meter_row(
                 "CPU",
+                Some("a249c54a2e2de3b4"),
                 resources.cpu_utilization.map(|value| (value * 100.) as f32),
                 resources.cpu_utilization.map_or_else(
                     || tr("Unavailable"),
@@ -2569,6 +2587,7 @@ impl DetailsCard {
             ),
             meter_row(
                 "Memory",
+                Some("74e11fa4858279e7"),
                 (resources.total_memory_bytes > 0).then(|| {
                     resources
                         .total_memory_bytes
@@ -2593,8 +2612,16 @@ impl DetailsCard {
         if let (Some(free), Some(total)) = (resources.disk_free_bytes, resources.disk_total_bytes)
             && total > 0
         {
+            let free_label = format_bytes(free);
+            let total_label = format_bytes(total);
+            let detail = localized(
+                "dad537d19fd2b20d",
+                &[("free", &free_label), ("total", &total_label)],
+            )
+            .unwrap_or_else(|| format!("{free_label} free of {total_label}"));
             rows.push(meter_row(
                 "Disk",
+                Some("b4d3e3d43fd03323"),
                 Some(total.saturating_sub(free) as f32 / total as f32 * 100.),
                 format!(
                     "{} / {}",
@@ -2602,7 +2629,7 @@ impl DetailsCard {
                     format_bytes(total)
                 ),
                 theme.foreground.opacity(0.8),
-                format!("{} free", format_bytes(free)),
+                detail,
                 cx,
             ));
         }
@@ -2645,6 +2672,7 @@ fn format_bytes(bytes: u64) -> String {
 
 fn meter_row(
     label: &'static str,
+    catalog_key: Option<&'static str>,
     fill: Option<f32>,
     value: String,
     tone: Hsla,
@@ -2653,9 +2681,14 @@ fn meter_row(
 ) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
+    let tooltip_selector = format!("{label}-tooltip-{tooltip}");
+    let label = catalog_key.map_or_else(|| tr(label), |key| key_or_text(key, label));
     h_flex()
-        .id(label)
-        .debug_selector(move || label.to_owned())
+        .id(label.clone())
+        .debug_selector({
+            let selector = label.clone();
+            move || selector.clone()
+        })
         .h_6()
         .px(px(10.))
         .gap_2()
@@ -2668,7 +2701,7 @@ fn meter_row(
                 .w(px(72.))
                 .flex_shrink_0()
                 .text_color(muted)
-                .child(tr(label)),
+                .child(label),
         )
         .child(
             div()
@@ -2692,6 +2725,12 @@ fn meter_row(
                 .text_right()
                 .text_color(theme.foreground.opacity(0.8))
                 .child(value),
+        )
+        .child(
+            div()
+                .w_0()
+                .h_0()
+                .debug_selector(move || tooltip_selector.clone()),
         )
         .into_any_element()
 }
@@ -3640,6 +3679,56 @@ mod tests {
                 "details-git-warning-Detached HEAD: Erstelle einen Branch und checke ihn aus, um Push- und Merge-Request-Aktionen zu aktivieren."
             )
             .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn machine_load_free_display_follows_the_runtime_language(cx: &mut TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let (actions, calls) = async_channel::unbounded();
+        let props = props(actions, &["machineLoad"]);
+        let (card, cx) = mount(cx, props);
+        let calls = take_calls(&calls);
+        feed(
+            &card,
+            cx,
+            token_for(&calls, Call::GetHostResources),
+            CallEvent::Done(json!({
+                "cpuUtilization": 0.25,
+                "cpuCount": 8,
+                "availableMemoryBytes": 8u64 * 1024 * 1024 * 1024,
+                "totalMemoryBytes": 16u64 * 1024 * 1024 * 1024,
+                "diskFreeBytes": 100u64 * 1024 * 1024 * 1024,
+                "diskTotalBytes": 500u64 * 1024 * 1024 * 1024
+            })),
+        );
+        assert!(
+            cx.debug_bounds("Disk-tooltip-100.0 GB free of 500.0 GB")
+                .is_some(),
+            "English disk tooltip"
+        );
+
+        let _spanish = crate::localization::test_locale("es");
+        cx.update(|_, cx| card.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("Disk-tooltip-100.0 GB libres de 500.0 GB")
+                .is_some(),
+            "Spanish disk tooltip"
+        );
+    }
+
+    #[test]
+    fn unselected_open_in_uses_the_web_catalog_label() {
+        let _english = crate::localization::test_locale("en");
+        assert_eq!(
+            key_or_text("9cabf6351248fa9d", "Open in editor"),
+            "Open in editor"
+        );
+        let _spanish = crate::localization::test_locale("es");
+        assert_eq!(
+            key_or_text("9cabf6351248fa9d", "Open in editor"),
+            "Abrir en el editor"
         );
     }
 

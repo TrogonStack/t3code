@@ -862,7 +862,7 @@ impl RenderOnce for FooterPermissions {
                 button.bg(hover).text_color(foreground)
             })
             .child(Icon::new(runtime_icon(self.mode)).size(px(14.)))
-            .child(tr(self.mode.label()))
+            .child(self.mode.label())
             .child(Icon::new(Icons::ChevronUp).size(px(12.)))
     }
 }
