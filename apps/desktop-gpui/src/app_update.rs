@@ -1408,13 +1408,24 @@ mod tests {
 
     #[tokio::test]
     async fn streaming_download_stops_at_the_limit_without_content_length() {
-        use tokio::io::AsyncWriteExt;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            // Closing with unread request bytes can reset the connection before the response arrives.
+            let mut header = Vec::new();
+            loop {
+                assert_ne!(socket.read_until(b'\n', &mut header).await.unwrap(), 0);
+                if header == b"\r\n" {
+                    break;
+                }
+                header.clear();
+            }
             socket
+                .get_mut()
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n1\r\n!\r\n0\r\n\r\n",
                 )
