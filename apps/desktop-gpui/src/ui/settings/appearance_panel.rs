@@ -3080,23 +3080,23 @@ mod tests {
         let Some(output_dir) = crate::headless_screenshots::output_dir() else {
             return;
         };
-        let host = Rc::new(std::cell::RefCell::new(None));
-        let host_in_window = host.clone();
         let mut harness = crate::headless_screenshots::HeadlessHarness::new(
             output_dir,
             gpui::size(gpui::px(1200.), gpui::px(1200.)),
-            move |_, cx| {
+            |_, cx| {
                 let fixture = fixture(cx);
-                *host_in_window.borrow_mut() = Some(fixture.panel.clone());
+                fixture.panel.update(cx, |panel, _| {
+                    panel.customize_open = true;
+                });
                 cx.new(|_| fixture)
             },
         );
-        let panel = host.borrow_mut().take().expect("headless Appearance panel");
         let (mut cx, mut capture) = harness.visual_and_capture();
-        exercise_sidebar_customize(&panel, &mut cx, || {
-            let path = capture.capture("appearance-sidebar-customize");
-            println!("HEADLESS_SCREENSHOT={}", path.display());
-        });
+        draw(&mut cx);
+        assert!(cx.debug_bounds("sidebar-preview-row-0").is_some());
+        assert!(cx.debug_bounds("sidebar-row-done").is_some());
+        let path = capture.capture("appearance-sidebar-customize");
+        println!("HEADLESS_SCREENSHOT={}", path.display());
     }
 
     #[cfg(feature = "headless-screenshots")]
