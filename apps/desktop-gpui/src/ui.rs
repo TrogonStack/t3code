@@ -60,6 +60,7 @@ use gpui_component::{
         InlineToken, InlineTokenContext, Input, InputEvent, InputState, Textarea, TextareaState,
     },
     kbd::Kbd,
+    menu::{ContextMenuExt, PopupMenu},
     popover::Popover,
     tooltip::Tooltip,
     v_flex,
@@ -84,6 +85,7 @@ mod add_to_machine;
 pub(crate) mod blurred_text;
 mod composer_menu;
 mod floating_preview;
+mod group_menu;
 mod html_source;
 mod issues_page;
 mod keymap;
@@ -314,6 +316,12 @@ pub struct MainView {
     collapsed_groups: HashSet<String>,
     /// The group a group-heading New thread action picked for the draft.
     draft_group: Option<ThreadGroup>,
+    /// Add/Rename/Ungroup dialog for the attached sidebar's Thread groups.
+    group_dialog: Option<group_menu::Dialog>,
+    /// The one group-wide write currently settling; its per-thread calls are fenced by
+    /// `group_calls` and never optimistically rewrite the shell.
+    group_operation: Option<group_menu::Operation>,
+    group_calls: HashMap<u64, group_menu::Call>,
     sidebar_open: bool,
     sidebar_overlay_open: bool,
     /// The docked sidebar's width as dragged, before fitting the window.
@@ -790,6 +798,9 @@ impl MainView {
             shelves: [false; 3],
             collapsed_groups: HashSet::new(),
             draft_group: None,
+            group_dialog: None,
+            group_operation: None,
+            group_calls: HashMap::new(),
             sidebar_open: true,
             sidebar_overlay_open: false,
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
@@ -2470,6 +2481,11 @@ impl MainView {
                 self.refresh_issues_access(cx);
             }
             self.sync_labs(cx);
+            if !self.thread_group_menu_available()
+                && (self.group_operation.is_some() || self.group_dialog.is_some())
+            {
+                self.reset_group_operations(cx);
+            }
             return cx.notify();
         }
         if let Status::Thread { id, transcript } = status {
@@ -2549,6 +2565,10 @@ impl MainView {
             return;
         }
         if let Status::Call { token, event } = status {
+            if group_menu::owns(token) {
+                self.on_group_call(token, event, cx);
+                return;
+            }
             if token >= project_source::TOKEN_BASE {
                 self.project_source
                     .update(cx, |dialog, cx| dialog.on_call(token, event, cx));
@@ -2819,6 +2839,7 @@ impl MainView {
                     self.clear_html_source_on(&previous);
                     self.transcript = None;
                 }
+                self.reset_group_operations(cx);
                 self.pending_project_actions.clear();
                 self.draft_group = None;
                 self.collapsed_groups.clear();
@@ -2832,6 +2853,9 @@ impl MainView {
             self.primary_environment_id = Some(environment_id.clone());
         } else {
             self.pending_project_actions.clear();
+            if self.group_operation.is_some() || self.group_dialog.is_some() {
+                self.reset_group_operations(cx);
+            }
         }
         self.status = status;
         self.reconcile_html_source();
@@ -3686,7 +3710,7 @@ impl MainView {
     /// The group heading's New thread action: reuse a member's project and keep the group on
     /// the launch payload, like the web's `handleNewThread(projectRef, { group })`.
     fn new_thread_in_group(&mut self, group: ThreadGroup, cx: &mut Context<Self>) {
-        let Some(shell) = self.shell().filter(|_| self.thread_groups_enabled()) else {
+        let Some(shell) = self.shell().filter(|_| self.can_manage_thread_groups()) else {
             return;
         };
         let member_projects: Vec<&ProjectEntry> = shell
@@ -5277,7 +5301,7 @@ impl MainView {
         row: &ThreadRow,
         appearance: &settings_appearance::RuntimeAppearance,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    ) -> AnyElement {
         let selected = self.selected_thread.as_deref() == Some(row.id.as_str());
         let id = row.id.clone();
         let project = self.shell().and_then(|shell| {
@@ -5338,7 +5362,9 @@ impl MainView {
                 open,
             )
         });
-        thread_row(
+        let menu_thread = self.thread_group_menu_available().then(|| row.id.clone());
+        let menu_view = cx.entity();
+        let row = thread_row(
             row,
             project,
             provider,
@@ -5357,7 +5383,26 @@ impl MainView {
             let place = card_offset(anchor.get(), window.mouse_position());
             cx.new(|_| ThreadHoverCard { card, place }).into()
         })
-        .on_click(cx.listener(move |this, _, _, cx| this.open_thread(Some(id.clone()), cx)))
+        .on_click(cx.listener(move |this, _, _, cx| this.open_thread(Some(id.clone()), cx)));
+        let Some(menu_thread) = menu_thread else {
+            return row.into_any_element();
+        };
+        row.context_menu(move |menu, window, cx| {
+            let view = menu_view.clone();
+            let (target, enabled, groups) = {
+                let this = menu_view.read(cx);
+                let Some(target) = this.group_target_for_thread(&menu_thread) else {
+                    return menu;
+                };
+                let (available, enabled, groups) = this.thread_menu_state(&target);
+                if !available {
+                    return menu;
+                }
+                (target, enabled, groups)
+            };
+            MainView::thread_context_menu(menu, target, groups, enabled, view, window, cx)
+        })
+        .into_any_element()
     }
 
     fn thread_list_item(
@@ -5368,9 +5413,9 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match item {
-            ThreadListItem::Thread(index) => self
-                .thread_item(&rows[index], appearance, cx)
+            ThreadListItem::Thread(index) => div()
                 .flex_shrink_0()
+                .child(self.thread_item(&rows[index], appearance, cx))
                 .into_any_element(),
             ThreadListItem::Group {
                 group,
@@ -5391,10 +5436,11 @@ impl MainView {
         count: usize,
         partial: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let theme = cx.theme();
         let (muted, hover, foreground) =
             (theme.muted_foreground, theme.list_hover, theme.foreground);
+        let can_manage = self.can_manage_thread_groups() && self.group_operation.is_none();
         let collapsed = self
             .collapsed_groups
             .contains(&thread_groups::collapse_key(section, &group.id));
@@ -5413,7 +5459,23 @@ impl MainView {
         let id = SharedString::from(format!("thread-group-{}-{}", section as u8, group.id));
         let new_id = SharedString::from(format!("thread-group-new-{}-{}", section as u8, group.id));
         let count = format!("{count}{}", if partial { "+" } else { "" });
-        h_flex()
+        let new_button = can_manage.then(|| {
+            div()
+                .id(new_id.clone())
+                .debug_selector({
+                    let id = new_id.clone();
+                    move || id.to_string()
+                })
+                .flex_shrink_0()
+                .rounded_sm()
+                .p_0p5()
+                .text_color(muted)
+                .hover(|style| style.bg(theme.accent))
+                .tooltip(tooltip("New thread in group"))
+                .child(Icon::new(Icons::Plus).size(px(12.)))
+                .on_click(new_thread)
+        });
+        let heading = h_flex()
             .id(id.clone())
             .debug_selector({
                 let id = id.clone();
@@ -5447,23 +5509,21 @@ impl MainView {
                     .child(group.name),
             )
             .child(div().text_xs().text_color(muted).child(count))
-            .child(
-                div()
-                    .id(new_id.clone())
-                    .debug_selector({
-                        let id = new_id.clone();
-                        move || id.to_string()
-                    })
-                    .flex_shrink_0()
-                    .rounded_sm()
-                    .p_0p5()
-                    .text_color(muted)
-                    .hover(|style| style.bg(theme.accent))
-                    .tooltip(tooltip("New thread in group"))
-                    .child(Icon::new(Icons::Plus).size(px(12.)))
-                    .on_click(new_thread),
-            )
-            .on_click(toggle)
+            .children(new_button)
+            .on_click(toggle);
+        if !self.thread_group_menu_available() {
+            return heading.into_any_element();
+        }
+        let menu_group = group.id.clone();
+        let menu_view = cx.entity();
+        heading
+            .context_menu(move |menu, _, cx| {
+                let group_id = menu_group.clone();
+                let view = menu_view.clone();
+                let this = menu_view.read(cx);
+                this.group_heading_context_menu(menu, group_id, view)
+            })
+            .into_any_element()
     }
 
     /// One collapsible shelf: its header, then its rows while expanded. The first shelf takes
@@ -9974,6 +10034,10 @@ fn thread_row(
     }
     div()
         .id(row.id.clone())
+        .debug_selector({
+            let id = row.id.clone();
+            move || id.clone()
+        })
         .group(group)
         .h(px(card_height + 4.))
         .w_full()
@@ -10130,6 +10194,7 @@ impl Render for MainView {
             .child(self.settings.clone())
             .child(self.welcome.clone())
             .children(close_confirm)
+            .children(self.group_dialog_view(cx))
             .child(self.toasts.clone())
     }
 }
@@ -12767,6 +12832,10 @@ mod tests {
                     }))
                     .unwrap(),
                 );
+                view.session_permissions.insert(
+                    "primary-real".to_owned(),
+                    PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+                );
             });
         });
         draw(cx);
@@ -12806,6 +12875,417 @@ mod tests {
         });
         draw(cx);
         assert!(cx.debug_bounds("thread-group-1-launch").is_none());
+    }
+
+    fn group(id: &str, name: &str) -> ThreadGroup {
+        ThreadGroup {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        }
+    }
+
+    fn grouped_row(id: &str, project_id: &str, group: ThreadGroup, section: Section) -> ThreadRow {
+        let mut thread = row(project_id);
+        thread.id = id.to_owned();
+        thread.title = id.to_owned();
+        thread.group = Some(group);
+        thread.section = section;
+        thread
+    }
+
+    fn grouped_shell(groups: &[ThreadGroup]) -> ShellView {
+        let launch = &groups[0];
+        let mut rows = vec![
+            grouped_row("thread-1", "project", launch.clone(), Section::Active),
+            grouped_row("thread-2", "other", launch.clone(), Section::Active),
+        ];
+        for (index, extra) in groups.iter().skip(1).enumerate() {
+            rows.push(grouped_row(
+                &format!("extra-{index}"),
+                "project",
+                extra.clone(),
+                Section::Active,
+            ));
+        }
+        // The archive list must not be swept into group writes.
+        let archive_threads = vec![crate::settings_archive::Thread {
+            id: "archived-1".to_owned(),
+            project_id: "other".to_owned(),
+            title: "Archived".to_owned(),
+            ..Default::default()
+        }];
+        ShellView {
+            projects: 2,
+            threads: rows.len() + archive_threads.len(),
+            rows,
+            project_entries: vec![entry("project", false), entry("other", false)],
+            archive_threads: archive_threads.into(),
+            ..Default::default()
+        }
+    }
+
+    fn enable_thread_groups(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        enabled: bool,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.providers = Some(
+                    Catalog::decode(serde_json::json!({
+                        "settings": {"threadGroupsEnabled": enabled},
+                        "environment": {"capabilities": {"threadGroups": true}}
+                    }))
+                    .unwrap(),
+                );
+            });
+        });
+    }
+
+    fn set_thread_groups_capability(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        supported: bool,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.providers = Some(
+                    Catalog::decode(serde_json::json!({
+                        "settings": {"threadGroupsEnabled": true},
+                        "environment": {"capabilities": {"threadGroups": supported}}
+                    }))
+                    .unwrap(),
+                );
+            });
+        });
+    }
+
+    fn grant_group_permission(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        state: PermissionState,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |view, _| {
+                view.session_permissions
+                    .insert("primary-real".to_owned(), state);
+            });
+        });
+    }
+
+    fn right_click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_mouse_down(point, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(point, gpui::MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn group_calls(calls: &async_channel::Receiver<Action>) -> Vec<(u64, serde_json::Value)> {
+        std::iter::from_fn(|| calls.try_recv().ok())
+            .filter_map(|action| match action {
+                Action::Call {
+                    token,
+                    call: Call::DispatchCommand,
+                    payload,
+                } if payload["type"] == "thread.group.set" => Some((token, payload)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn set_group_dialog_name(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        name: &str,
+    ) {
+        let input = cx
+            .update(|_, cx| view.read(cx).group_dialog_input())
+            .unwrap();
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| input.set_value(name, window, cx));
+        });
+        draw(cx);
+    }
+
+    fn reply_group(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        token: u64,
+        event: CallEvent,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.set_status(Status::Call { token, event }, cx);
+            });
+        });
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn group_heading_clicks_cover_rename_ungroup_and_partial_failures(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let launch = group("launch", "Launch week");
+        let (view, calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        enable_thread_groups(&view, cx, true);
+        grant_group_permission(
+            &view,
+            cx,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("thread-group-new-1-launch").is_some());
+
+        right_click(cx, "thread-group-1-launch");
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).group_dialog_request()),
+            Some(group_menu::Request::Rename)
+        );
+        click(cx, "thread-group-cancel");
+        assert!(cx.update(|_, cx| view.read(cx).group_dialog.is_none()));
+        assert!(group_calls(&calls).is_empty());
+
+        right_click(cx, "thread-group-1-launch");
+        cx.simulate_keystrokes("down down enter");
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).group_dialog_request()),
+            Some(group_menu::Request::Dissolve)
+        );
+        click(cx, "thread-group-confirm");
+        let calls = group_calls(&calls);
+        assert_eq!(calls.len(), 2, "archived threads are left alone");
+        let expected = serde_json::json!({"id": "launch", "name": "Launch week"});
+        for (_, payload) in &calls {
+            assert_eq!(payload["group"], serde_json::Value::Null);
+            assert_eq!(payload["expectedGroup"], expected);
+        }
+        let mut ids: Vec<_> = calls
+            .iter()
+            .map(|(_, payload)| payload["threadId"].as_str().unwrap())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["thread-1", "thread-2"]);
+
+        reply_group(
+            &view,
+            cx,
+            calls[0].0,
+            CallEvent::Done(serde_json::json!({})),
+        );
+        assert!(cx.update(|_, cx| view.read(cx).group_dialog.is_some()));
+        reply_group(
+            &view,
+            cx,
+            calls[1].0,
+            CallEvent::Failed("expectedGroup mismatch".to_owned()),
+        );
+        assert!(cx.update(|_, cx| view.read(cx).group_dialog.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).group_operation.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).group_calls.is_empty()));
+        assert!(
+            cx.update(|_, cx| view.read(cx).shell().unwrap().rows[0].group.is_some()),
+            "the failed member stays unchanged; successful writes arrive from the shell"
+        );
+    }
+
+    #[gpui::test]
+    fn row_menu_creates_a_group_and_cancel_sends_nothing(cx: &mut gpui::TestAppContext) {
+        let launch = group("launch", "Launch week");
+        let (view, calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        enable_thread_groups(&view, cx, true);
+        grant_group_permission(
+            &view,
+            cx,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        draw(cx);
+
+        right_click(cx, "thread-1");
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).group_dialog_request()),
+            Some(group_menu::Request::Add)
+        );
+        click(cx, "thread-group-cancel");
+        assert!(cx.update(|_, cx| view.read(cx).group_dialog.is_none()));
+        assert!(group_calls(&calls).is_empty());
+
+        let design = group("design", "Design");
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.set_status(connected(grouped_shell(&[launch, design])), cx);
+            });
+        });
+        draw(cx);
+        right_click(cx, "thread-1");
+        cx.simulate_keystrokes("down enter down enter");
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).group_dialog_request()),
+            Some(group_menu::Request::Add)
+        );
+        set_group_dialog_name(&view, cx, "Fresh group");
+        click(cx, "thread-group-confirm");
+        let calls = group_calls(&calls);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1["threadId"], "thread-1");
+        assert_eq!(calls[0].1["group"]["name"], "Fresh group");
+        assert_ne!(calls[0].1["group"]["id"], "launch");
+        assert_ne!(calls[0].1["group"]["id"], "design");
+        assert_eq!(
+            calls[0].1["expectedGroup"],
+            serde_json::json!({"id": "launch", "name": "Launch week"})
+        );
+    }
+
+    #[gpui::test]
+    fn group_management_is_gated_by_permission_capability_and_connection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let launch = group("launch", "Launch week");
+        let (view, calls, cx) = view(cx, connected(grouped_shell(&[launch])));
+        enable_thread_groups(&view, cx, true);
+        grant_group_permission(&view, cx, PermissionState::denied());
+        draw(cx);
+        assert!(cx.debug_bounds("thread-group-1-launch").is_some());
+        assert!(cx.debug_bounds("thread-group-new-1-launch").is_none());
+        assert!(!cx.update(|_, cx| view.read(cx).can_manage_thread_groups()));
+        right_click(cx, "thread-group-1-launch");
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
+        assert!(cx.update(|_, cx| view.read(cx).group_dialog.is_none()));
+        assert!(group_calls(&calls).is_empty());
+
+        grant_group_permission(
+            &view,
+            cx,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        enable_thread_groups(&view, cx, false);
+        draw(cx);
+        assert!(!cx.update(|_, cx| view.read(cx).thread_group_menu_available()));
+        assert!(cx.debug_bounds("thread-group-1-launch").is_none());
+
+        set_thread_groups_capability(&view, cx, false);
+        draw(cx);
+        assert!(!cx.update(|_, cx| view.read(cx).thread_group_menu_available()));
+        assert!(!cx.update(|_, cx| view.read(cx).can_manage_thread_groups()));
+
+        enable_thread_groups(&view, cx, true);
+        grant_group_permission(
+            &view,
+            cx,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        cx.update(|_, cx| view.update(cx, |view, cx| view.set_status(Status::NotConnected, cx)));
+        draw(cx);
+        assert!(!cx.update(|_, cx| view.read(cx).can_manage_thread_groups()));
+        assert!(group_calls(&calls).is_empty());
+    }
+
+    #[gpui::test]
+    fn rename_and_remove_use_the_group_each_thread_observed(cx: &mut gpui::TestAppContext) {
+        let launch = group("launch", "Launch week");
+        let design = group("design", "Design");
+        let (view, calls, cx) = view(cx, connected(grouped_shell(&[launch.clone(), design])));
+        enable_thread_groups(&view, cx, true);
+        grant_group_permission(
+            &view,
+            cx,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        draw(cx);
+
+        right_click(cx, "thread-group-1-launch");
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).group_dialog_request()),
+            Some(group_menu::Request::Rename)
+        );
+        set_group_dialog_name(&view, cx, "Launch");
+        click(cx, "thread-group-confirm");
+        let sent = group_calls(&calls);
+        assert_eq!(sent.len(), 2);
+        for (_, payload) in &sent {
+            assert_eq!(
+                payload["group"],
+                serde_json::json!({"id": "launch", "name": "Launch"})
+            );
+            assert_eq!(
+                payload["expectedGroup"],
+                serde_json::json!({"id": "launch", "name": "Launch week"})
+            );
+        }
+        for (token, _) in sent {
+            reply_group(&view, cx, token, CallEvent::Done(serde_json::json!({})));
+        }
+        assert!(cx.update(|_, cx| view.read(cx).group_operation.is_none()));
+
+        right_click(cx, "thread-1");
+        cx.simulate_keystrokes("down down enter");
+        let sent = group_calls(&calls);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1["threadId"], "thread-1");
+        assert_eq!(sent[0].1["group"], serde_json::Value::Null);
+        assert_eq!(
+            sent[0].1["expectedGroup"],
+            serde_json::json!({"id": "launch", "name": "Launch week"})
+        );
+    }
+
+    #[gpui::test]
+    fn an_environment_change_cancels_an_in_flight_group_write(cx: &mut gpui::TestAppContext) {
+        let launch = group("launch", "Launch week");
+        let (view, calls, cx) = view(cx, connected(grouped_shell(&[launch])));
+        enable_thread_groups(&view, cx, true);
+        grant_group_permission(
+            &view,
+            cx,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        draw(cx);
+
+        right_click(cx, "thread-1");
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
+        set_group_dialog_name(&view, cx, "Fresh group");
+        click(cx, "thread-group-confirm");
+        let sent = group_calls(&calls);
+        assert_eq!(sent.len(), 1);
+        assert!(cx.update(|_, cx| view.read(cx).group_operation.is_some()));
+
+        cx.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.set_status(
+                    Status::Connected {
+                        label: "Other".to_owned(),
+                        machine: MachineKind::Desktop,
+                        can_pin: true,
+                        environment_id: "other-environment".to_owned(),
+                        shell: Some(ShellView::default()),
+                    },
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| view.read(cx).group_operation.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).group_dialog.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).group_calls.is_empty()));
+
+        reply_group(&view, cx, sent[0].0, CallEvent::Done(serde_json::json!({})));
+        assert!(cx.update(|_, cx| view.read(cx).group_operation.is_none()));
+        assert!(group_calls(&calls).is_empty());
     }
 
     #[test]
