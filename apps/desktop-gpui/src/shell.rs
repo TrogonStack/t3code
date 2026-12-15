@@ -489,6 +489,18 @@ impl ShellState {
                 .filter(|path| !path.trim().is_empty()),
             has_run: thread.latest_run_id.is_some(),
             updated_at_ms: timestamp_ms(&thread.updated_at),
+            unread: crate::thread_notifications::has_unseen_completion(thread),
+            issues: thread.issues.as_ref().map_or_else(Vec::new, |issues| {
+                issues
+                    .iter()
+                    .map(|issue| crate::status::ThreadIssue {
+                        key: issue.display_key.clone(),
+                        title: issue.title.clone(),
+                        url: issue.url.clone(),
+                    })
+                    .collect()
+            }),
+            running_subagents: thread.running_subagent_count.unwrap_or(0).max(0) as usize,
         };
         let related_row = |thread: &Thread, kind| RelatedThread {
             id: thread.id.clone(),

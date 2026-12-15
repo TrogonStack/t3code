@@ -461,6 +461,8 @@ pub struct MainView {
     terminal_views: HashMap<(TerminalScope, String), Entity<TerminalView>>,
     /// The terminals the connection was last asked to attach.
     terminal_attached: Vec<ScopedTarget>,
+    /// Running terminal counts by environment and thread, from the metadata streams.
+    terminal_running: HashMap<String, std::collections::BTreeMap<String, usize>>,
     /// A manual project action waiting on the terminal it opened. The key is the thread and
     /// terminal captured at launch, so a later selection change cannot retarget the write.
     pending_project_actions: HashMap<(TerminalScope, String), PendingProjectAction>,
@@ -580,8 +582,27 @@ const SEND_TOKEN: u64 = 1 << 41;
 const STOP_TOKEN: u64 = SEND_TOKEN + 1;
 const FAVORITE_TOKEN: u64 = SEND_TOKEN + 2;
 const DELETE_ATTACHMENT_TOKEN: u64 = SEND_TOKEN + 3;
+const VISIT_THREAD_TOKEN: u64 = SEND_TOKEN + 4;
 /// Attachment mint and upload calls, one token each, above the send calls.
 const ATTACH_TOKEN: u64 = 1 << 42;
+
+fn visit_thread_action(thread_id: &str, visited_at_ms: Option<i64>) -> Action {
+    Action::Call {
+        token: VISIT_THREAD_TOKEN,
+        call: Call::DispatchCommand,
+        payload: serde_json::json!({
+            "type": "thread.visit",
+            "commandId": command_id(),
+            "threadId": thread_id,
+            "visitedAt": crate::connection_diagnosis::iso(
+                visited_at_ms
+                    .and_then(|at| u64::try_from(at).ok())
+                    .unwrap_or_else(crate::auth::now_ms),
+            ),
+            "opened": true,
+        }),
+    }
+}
 
 impl MainView {
     pub fn new(
@@ -959,6 +980,7 @@ impl MainView {
             terminals: HashMap::new(),
             terminal_views: HashMap::new(),
             terminal_attached: Vec::new(),
+            terminal_running: HashMap::new(),
             pending_project_actions: HashMap::new(),
             linked_project_settings: HashMap::new(),
             card,
@@ -2108,6 +2130,17 @@ impl MainView {
             intent,
             self.side_panel_available(),
         );
+        let same_target = |linked: &LinkedThread| {
+            linked.environment == environment && linked.thread_id == thread_id
+        };
+        let already_open = match target {
+            crate::settings::SideThreadOpenTarget::Panel => {
+                self.panel_linked_thread.as_ref().is_some_and(same_target)
+            }
+            crate::settings::SideThreadOpenTarget::Main => {
+                self.linked_thread.as_ref().is_some_and(same_target)
+            }
+        };
         let opened = match target {
             crate::settings::SideThreadOpenTarget::Panel => {
                 self.open_linked_thread_in_panel(environment, thread_id, window, cx)
@@ -2117,7 +2150,10 @@ impl MainView {
                 self.open_linked_thread(environment, thread_id, window, cx)
             }
         };
-        if opened {
+        if opened && !already_open {
+            if let Some(sender) = crate::environments::sender(environment) {
+                let _ = sender.try_send(visit_thread_action(thread_id, None));
+            }
             return;
         }
         // The followed connection can be gone while its environment is still reachable in a
@@ -2489,6 +2525,16 @@ impl MainView {
     }
 
     pub fn set_status(&mut self, status: Status, cx: &mut Context<Self>) {
+        if let Status::TerminalMetadata {
+            environment,
+            running_by_thread,
+        } = &status
+        {
+            self.terminal_running
+                .insert(environment.clone(), running_by_thread.clone());
+            cx.notify();
+            return;
+        }
         if let Status::Preview {
             environment,
             update,
@@ -2688,6 +2734,7 @@ impl MainView {
             let environment_id = other.id.clone();
             if !other.connected {
                 crate::favicon::reset(Some(&other.id), cx);
+                self.terminal_running.remove(&environment_id);
                 self.issue_capabilities.insert(other.id.clone(), false);
                 if self.issues_open {
                     self.refresh_issues_access(cx);
@@ -2954,6 +3001,9 @@ impl MainView {
                 }
                 return;
             }
+            if token == VISIT_THREAD_TOKEN {
+                return;
+            }
             if group_menu::owns(token) {
                 self.on_group_call(token, event, cx);
                 return;
@@ -3162,6 +3212,7 @@ impl MainView {
         }
         if matches!(status, Status::Connecting) {
             crate::favicon::reset(None, cx);
+            self.terminal_running.clear();
             self.branches_requested.clear();
             self.vcs.clear();
             self.diffs_requested.clear();
@@ -4022,6 +4073,11 @@ impl MainView {
     }
 
     fn apply_route(&mut self, route: Route, cx: &mut Context<Self>) {
+        let opened = route
+            .thread
+            .as_deref()
+            .filter(|thread| self.selected_thread.as_deref() != Some(*thread))
+            .map(str::to_owned);
         self.draft_group = None;
         self.sidebar_overlay_open = false;
         self.pull_requests_open = false;
@@ -4046,12 +4102,30 @@ impl MainView {
         }
         self.selected_project = route.project;
         self.selected_thread = route.thread;
+        if let Some(thread) = opened {
+            self.mark_thread_visited(&thread);
+        }
         self.sync_thread();
         self.request_branch();
         self.sync_vcs();
         self.sync_terminal(cx);
         self.sync_diff();
         cx.notify();
+    }
+
+    fn mark_thread_visited(&self, thread_id: &str) {
+        if matches!(self.status, Status::Connected { .. }) {
+            let visited_at = self.shell().and_then(|shell| {
+                shell
+                    .rows
+                    .iter()
+                    .find(|row| row.id == thread_id)
+                    .and_then(|row| row.updated_at_ms)
+            });
+            let _ = self
+                .actions
+                .try_send(visit_thread_action(thread_id, visited_at));
+        }
     }
 
     /// Opens a thread in its project, or the empty new-thread state for `None`.
@@ -6084,6 +6158,15 @@ impl MainView {
             }
             _ => None,
         };
+        let running_terminals = match &self.status {
+            Status::Connected { environment_id, .. } => self
+                .terminal_running
+                .get(environment_id)
+                .and_then(|threads| threads.get(&row.id))
+                .copied()
+                .unwrap_or(0),
+            _ => 0,
+        };
         let anchor = Rc::new(Cell::new(Bounds::default()));
         let card = ThreadCard::new(
             row,
@@ -6136,6 +6219,7 @@ impl MainView {
             selected,
             self.rendered_sidebar_width.get(),
             &appearance.sidebar_row_layout,
+            running_terminals,
             RowParts {
                 anchor: anchor.clone(),
                 pr_control,
@@ -6384,9 +6468,14 @@ impl MainView {
             .pt_1()
             .gap_px()
             .child(
-                footer_button("settings", Icon::new(IconName::Settings), "Settings", cx)
-                    .debug_selector(|| "sidebar-settings".to_owned())
-                    .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+                footer_button(
+                    "settings",
+                    Icon::new(IconName::Settings),
+                    tr("Settings"),
+                    cx,
+                )
+                .debug_selector(|| "sidebar-settings".to_owned())
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
             )
             .when(
                 navigation.is_visible(NavigationEntry::PullRequests),
@@ -6395,7 +6484,7 @@ impl MainView {
                         footer_button(
                             "pull-requests",
                             Icon::new(Icons::GitPullRequest),
-                            "Pull requests",
+                            tr("Pull requests"),
                             cx,
                         )
                         .debug_selector(|| "sidebar-pull-requests".to_owned())
@@ -6415,7 +6504,7 @@ impl MainView {
                 navigation.is_visible(NavigationEntry::Issues) && self.issues_supported_somewhere(),
                 |footer| {
                     footer.child(
-                        footer_button("issues", Icon::new(Icons::CircleDot), "Issues", cx)
+                        footer_button("issues", Icon::new(Icons::CircleDot), tr("Issues"), cx)
                             .debug_selector(|| "sidebar-issues".to_owned())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.issues_open = true;
@@ -6431,11 +6520,16 @@ impl MainView {
             )
             .when(navigation.is_visible(NavigationEntry::Usage), |footer| {
                 footer.child(
-                    footer_button("usage", Icon::new(Icons::ChartNoAxesColumn), "Usage", cx)
-                        .debug_selector(|| "sidebar-usage".to_owned())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.usage.update(cx, |usage, cx| usage.open(window, cx));
-                        })),
+                    footer_button(
+                        "usage",
+                        Icon::new(Icons::ChartNoAxesColumn),
+                        tr("Usage"),
+                        cx,
+                    )
+                    .debug_selector(|| "sidebar-usage".to_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.usage.update(cx, |usage, cx| usage.open(window, cx));
+                    })),
                 )
             })
             .child(div().flex_1())
@@ -9672,7 +9766,7 @@ fn icon_button(
 fn footer_button(
     id: &'static str,
     icon: Icon,
-    label: &'static str,
+    label: impl Into<SharedString>,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme();
@@ -9688,7 +9782,7 @@ fn footer_button(
         .text_color(idle)
         .cursor_pointer()
         .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
-        .tooltip(tooltip(label))
+        .tooltip(tooltip(label.into()))
         .child(icon.size_4())
 }
 
@@ -10606,6 +10700,7 @@ fn thread_row(
     selected: bool,
     sidebar_width: f32,
     layout: &sidebar_row_layout::Layout,
+    running_terminals: usize,
     parts: RowParts,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
@@ -10619,6 +10714,11 @@ fn thread_row(
     let group = gpui::SharedString::from(format!("thread-{}", row.id));
     let name = project_name(row, project);
     let provider_present = provider.is_some();
+    let unread = row.unread && !selected;
+    let unread_label = {
+        let label = crate::localization::key("3289313a9cc92802");
+        if label.is_empty() { tr("Done") } else { label }
+    };
     let make_status = |group: &gpui::SharedString| {
         row.top.map(|top| {
             let color = top_status_color(top, dark).map_or(muted, |hex| rgb(hex).into());
@@ -10631,6 +10731,19 @@ fn thread_row(
                 .child(tr(top.label()))
                 .into_any_element()
         })
+    };
+    let make_unread = |group: &gpui::SharedString| {
+        let selector = format!("row-unread-{}", row.id);
+        h_flex()
+            .id(selector.clone())
+            .debug_selector(move || selector.clone())
+            .gap_1()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(gpui::rgb(0x3fb950))
+            .group_hover(group.clone(), |style| style.invisible())
+            .child(Icon::new(Icons::Check).size_4())
+            .child(unread_label.clone())
+            .into_any_element()
     };
     let actions = h_flex()
         .absolute()
@@ -10659,7 +10772,9 @@ fn thread_row(
             .is_some_and(|branch| !branch.is_empty()),
         RowItem::PullRequest => row.pr.is_some(),
         RowItem::Agents => provider_present,
-        RowItem::Terminals | RowItem::Issues | RowItem::Subagents => false,
+        RowItem::Terminals => running_terminals > 0,
+        RowItem::Issues => !row.issues.is_empty(),
+        RowItem::Subagents => row.running_subagents > 0,
     };
     let lines = sidebar_row_layout::resolve_lines(layout, has_content);
     let title_line = lines.title_line(layout);
@@ -10763,6 +10878,9 @@ fn thread_row(
                 if let Some(status) = make_status(&group) {
                     return Some(status);
                 }
+                if unread {
+                    return Some(make_unread(&group));
+                }
                 let updated = row.updated_at_ms?;
                 Some(
                     div()
@@ -10776,8 +10894,77 @@ fn thread_row(
                         .into_any_element(),
                 )
             }
+            RowItem::Terminals => Some(
+                h_flex()
+                    .id(format!("row-terminals-{}", row.id))
+                    .debug_selector({
+                        let id = format!("row-terminals-{}", row.id);
+                        move || id.clone()
+                    })
+                    .gap_1()
+                    .flex_shrink_0()
+                    .items_center()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(Icon::new(Icons::Terminal).size(px(14.)))
+                    .child(running_terminals.to_string())
+                    .tooltip(tooltip(format!(
+                        "{running_terminals} terminal processes running"
+                    )))
+                    .into_any_element(),
+            ),
+            RowItem::Issues => {
+                let first = row.issues.first()?;
+                let label = if row.issues.len() == 1 {
+                    first.key.trim_start_matches('#').to_owned()
+                } else {
+                    format!("+{}", row.issues.len())
+                };
+                let details = row
+                    .issues
+                    .iter()
+                    .map(|issue| format!("{}: {}", issue.key, issue.title))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Some(
+                    h_flex()
+                        .id(format!("row-issues-{}", row.id))
+                        .debug_selector({
+                            let id = format!("row-issues-{}", row.id);
+                            move || id.clone()
+                        })
+                        .gap_1()
+                        .flex_shrink_0()
+                        .items_center()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(Icon::new(Icons::Ticket).size(px(14.)))
+                        .child(label)
+                        .tooltip(tooltip(details))
+                        .into_any_element(),
+                )
+            }
+            RowItem::Subagents => Some(
+                h_flex()
+                    .id(format!("row-subagents-{}", row.id))
+                    .debug_selector({
+                        let id = format!("row-subagents-{}", row.id);
+                        move || id.clone()
+                    })
+                    .gap_1()
+                    .flex_shrink_0()
+                    .items_center()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(Icon::new(Icons::Bot).size(px(14.)))
+                    .child(row.running_subagents.to_string())
+                    .tooltip(tooltip(format!(
+                        "{} subagents running",
+                        row.running_subagents
+                    )))
+                    .into_any_element(),
+            ),
             RowItem::Spacer => Some(div().flex_1().min_w_0().into_any_element()),
-            RowItem::Terminals | RowItem::Issues | RowItem::Subagents => None,
         }
     };
     let card_height = sidebar_row_layout::card_height(layout, &lines);
@@ -10803,11 +10990,12 @@ fn thread_row(
                 rendered = rendered.child(token);
             }
         }
-        if line == RowLine::Top
-            && !time_present
-            && let Some(status) = make_status(&group)
-        {
-            rendered = rendered.child(div().ml_auto().child(status));
+        if line == RowLine::Top && !time_present {
+            if let Some(status) = make_status(&group) {
+                rendered = rendered.child(div().ml_auto().child(status));
+            } else if unread {
+                rendered = rendered.child(div().ml_auto().child(make_unread(&group)));
+            }
         }
         rendered_lines.push(rendered.into_any_element());
     }
@@ -11028,7 +11216,7 @@ fn sandbox_thread_url(base: &str, environment: &str, thread: &str) -> Option<url
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::status::{RelatedThread, RelationshipKind};
+    use crate::status::{RelatedThread, RelationshipKind, ThreadIssue};
 
     fn draw(cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| {
@@ -11741,6 +11929,18 @@ mod tests {
 
     fn drain(receiver: &async_channel::Receiver<Action>) {
         while receiver.try_recv().is_ok() {}
+    }
+
+    fn recv_thread_action(receiver: &async_channel::Receiver<Action>) -> Option<Action> {
+        while let Ok(action) = receiver.try_recv() {
+            if !matches!(
+                &action,
+                Action::Call { payload, .. } if payload["type"] == "thread.visit"
+            ) {
+                return Some(action);
+            }
+        }
+        None
     }
 
     fn project_source_call(
@@ -12584,11 +12784,11 @@ mod tests {
             })
         });
         assert_eq!(
-            linked.try_recv().expect("panel subscription released"),
+            recv_thread_action(&linked).expect("panel subscription released"),
             Action::SelectThread(None)
         );
         assert_eq!(
-            linked.try_recv().expect("main linked thread selected"),
+            recv_thread_action(&linked).expect("main linked thread selected"),
             Action::SelectThread(Some("thread-linked".to_owned()))
         );
         let (panel, main) = cx.update(|_, cx| {
@@ -12757,10 +12957,13 @@ mod tests {
                 this.open_thread_target(next_environment, "thread-linked", window, cx);
             });
         });
-        assert!(matches!(linked.try_recv(), Ok(Action::SelectThread(None))));
         assert!(matches!(
-            second.try_recv(),
-            Ok(Action::SelectThread(Some(id))) if id == "thread-linked"
+            recv_thread_action(&linked),
+            Some(Action::SelectThread(None))
+        ));
+        assert!(matches!(
+            recv_thread_action(&second),
+            Some(Action::SelectThread(Some(id))) if id == "thread-linked"
         ));
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
@@ -12774,7 +12977,10 @@ mod tests {
                 );
             });
         });
-        assert!(matches!(second.try_recv(), Ok(Action::SelectThread(None))));
+        assert!(matches!(
+            recv_thread_action(&second),
+            Some(Action::SelectThread(None))
+        ));
         publish(&view, cx, next_environment, "thread-linked", "stale data");
         assert!(cx.update(|_, cx| view.read(cx).linked_thread.is_none()));
         crate::environments::set_sender_for_test("linked-transcript", None);
@@ -14009,6 +14215,9 @@ mod tests {
             worktree_path: None,
             has_run: false,
             updated_at_ms: None,
+            unread: false,
+            issues: Vec::new(),
+            running_subagents: 0,
         }
     }
 
@@ -14018,6 +14227,62 @@ mod tests {
         thread.project = "own".to_owned();
         assert_eq!(project_name(&thread, Some(&entry("group", false))), "group");
         assert_eq!(project_name(&thread, None), "own");
+    }
+
+    #[gpui::test]
+    fn sidebar_rows_show_terminal_issue_subagent_and_unread_content(cx: &mut gpui::TestAppContext) {
+        let mut thread = row("project");
+        thread.id = "thread-1".into();
+        thread.title = "Native content".into();
+        thread.updated_at_ms = Some(1_700_000_000_000);
+        thread.unread = true;
+        thread.running_subagents = 3;
+        thread.issues = vec![ThreadIssue {
+            key: "#7".into(),
+            title: "Native bug".into(),
+            url: "https://example.invalid/issues/7".into(),
+        }];
+        let shell = ShellView {
+            rows: vec![thread],
+            project_entries: vec![entry("project", false)],
+            ..ShellView::default()
+        };
+        let (view, calls, cx) = view(cx, connected(shell));
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::TerminalMetadata {
+                        environment: "primary-real".into(),
+                        running_by_thread: std::collections::BTreeMap::from([(
+                            "thread-1".into(),
+                            2,
+                        )]),
+                    },
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("row-terminals-thread-1").is_some());
+        assert!(cx.debug_bounds("row-issues-thread-1").is_some());
+        assert!(cx.debug_bounds("row-subagents-thread-1").is_some());
+        assert!(cx.debug_bounds("row-unread-thread-1").is_some());
+
+        click(cx, "thread-1");
+        assert!(cx.debug_bounds("row-unread-thread-1").is_none());
+        let actions = std::iter::from_fn(|| calls.try_recv().ok()).collect::<Vec<_>>();
+        let visit = actions
+            .iter()
+            .find_map(|action| match action {
+                Action::Call { payload, .. } if payload["type"] == "thread.visit" => Some(payload),
+                _ => None,
+            })
+            .expect("opening the row records the visit");
+        assert_eq!(visit["threadId"], "thread-1");
+        assert_eq!(
+            visit["visitedAt"],
+            crate::connection_diagnosis::iso(1_700_000_000_000)
+        );
     }
 
     #[gpui::test]

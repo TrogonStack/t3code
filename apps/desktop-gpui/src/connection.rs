@@ -40,9 +40,9 @@ use crate::rpc::{
     ServerSignalProcess, ServerUpdateProvider, ServerUpdateServer, ServerUpdateServerWithProgress,
     ServerUpdateSettings, Session, ShellOpenInEditor, SourceControlPublishRepository,
     SubscribeDeviceState, SubscribeDiscoveredLocalServers, SubscribeResourceTelemetry,
-    SubscribeShell, SubscribeThread, SubscribeVcsStatus, TerminalAttach, TerminalClose,
-    TerminalResize, TerminalWrite, ToolsAgentMcpServers, VcsCreateRef, VcsListRefs, VcsPull,
-    VcsRefreshStatus, VcsSwitchRef,
+    SubscribeShell, SubscribeTerminalMetadata, SubscribeThread, SubscribeVcsStatus, TerminalAttach,
+    TerminalClose, TerminalResize, TerminalWrite, ToolsAgentMcpServers, VcsCreateRef, VcsListRefs,
+    VcsPull, VcsRefreshStatus, VcsSwitchRef,
 };
 use crate::rpc::{
     FilesystemBrowse, FilesystemGetMetadata, ProjectCloneRetry, ProjectCloneStart,
@@ -1989,6 +1989,15 @@ async fn serve(
     if let Err(error) = sink.send(Message::text(request)).await {
         return error.to_string();
     }
+    let mut terminal_metadata = crate::terminal_metadata::State::default();
+    let mut terminal_metadata_stream =
+        match session.request::<SubscribeTerminalMetadata>(&serde_json::json!({})) {
+            Ok((id, request)) => match sink.send(Message::text(request)).await {
+                Ok(()) => Some(id),
+                Err(error) => return error.to_string(),
+            },
+            Err(error) => return error,
+        };
     let mut config_request = match session.request::<ServerGetConfig>(&serde_json::json!({})) {
         Ok((id, frame)) => match sink.send(Message::text(frame)).await {
             Ok(()) => Some(id),
@@ -2830,6 +2839,42 @@ async fn serve(
                                 }
                                 _ => {}
                             }
+                        }
+                        if let Some(id) = &terminal_metadata_stream
+                            && request_id(&event) == Some(id.as_str())
+                        {
+                            match event {
+                                Event::Item { value, .. } => {
+                                    if let Ok(event) =
+                                        serde_json::from_value::<crate::terminal_metadata::Event>(
+                                            value,
+                                        )
+                                    {
+                                        terminal_metadata.apply(event);
+                                        publish(
+                                            status,
+                                            Status::TerminalMetadata {
+                                                environment: environment.id.clone(),
+                                                running_by_thread: terminal_metadata
+                                                    .running_by_thread(),
+                                            },
+                                        );
+                                    }
+                                }
+                                Event::Done { .. } | Event::Failed { .. } => {
+                                    terminal_metadata_stream = None;
+                                    terminal_metadata = Default::default();
+                                    publish(
+                                        status,
+                                        Status::TerminalMetadata {
+                                            environment: environment.id.clone(),
+                                            running_by_thread: Default::default(),
+                                        },
+                                    );
+                                }
+                                _ => {}
+                            }
+                            continue;
                         }
                         if config_request.as_ref().is_some_and(|id| request_id(&event) == Some(id)) {
                             config_request = None;

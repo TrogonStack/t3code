@@ -952,6 +952,9 @@ mod tests {
             worktree_path: None,
             has_run: false,
             updated_at_ms: None,
+            unread: false,
+            issues: Vec::new(),
+            running_subagents: 0,
         }
     }
 

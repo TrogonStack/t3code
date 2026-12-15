@@ -135,6 +135,11 @@ pub enum Status {
         terminal_id: String,
         event: terminal::Event,
     },
+    /// Running terminal counts from this environment's `subscribeTerminalMetadata` stream.
+    TerminalMetadata {
+        environment: String,
+        running_by_thread: std::collections::BTreeMap<String, usize>,
+    },
     Preview {
         environment: String,
         update: Box<crate::preview::Update>,
@@ -267,6 +272,19 @@ pub struct ThreadRow {
     pub has_run: bool,
     /// `updatedAt`, which the composer's Previous worktree row sorts by; `None` if unparseable.
     pub updated_at_ms: Option<i64>,
+    /// `hasUnseenCompletion`: the latest completed run is newer than the server's visit mark.
+    pub unread: bool,
+    /// Linked issue chips, already reduced to what the row and its tooltip show.
+    pub issues: Vec<ThreadIssue>,
+    /// The shell's live `runningSubagentCount`.
+    pub running_subagents: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadIssue {
+    pub key: String,
+    pub title: String,
+    pub url: String,
 }
 
 /// `ThreadGroup` from the shell wire: groups join across machines by id, not by name.
@@ -460,6 +478,7 @@ impl fmt::Display for Status {
                 terminal_id,
                 ..
             } => write!(f, "Terminal {terminal_id} of {thread_id} on {environment}"),
+            Self::TerminalMetadata { .. } => f.write_str("Terminal metadata"),
             Self::Preview { .. } => f.write_str("Preview"),
             Self::Diff { cwd, .. } => write!(f, "Diff of {cwd}"),
             Self::Call { token, .. } => write!(f, "Call {token}"),
