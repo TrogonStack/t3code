@@ -667,7 +667,7 @@ impl ProjectsPanel {
         let button = outline_button("projects-open-welcome", cx)
             .track_focus(&handle)
             .debug_selector(|| "projects-open-welcome".to_owned())
-            .child("Open")
+            .child(crate::localization::key_or_text("6d55f7af5d5b5d2c", "Open"))
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(ProjectsEvent::OpenWelcome {
                     environment: click_environment.clone(),
@@ -685,7 +685,7 @@ impl ProjectsPanel {
             }))
             .into_any_element();
         Some(row(
-            "Import projects and their threads",
+            tr("Import projects and their threads"),
             label.clone(),
             None,
             button,
@@ -2176,7 +2176,7 @@ impl ProjectsPanel {
             .into_any_element()
     }
 
-    fn callout(text: &'static str, cx: &App) -> AnyElement {
+    fn callout(text: impl IntoElement, cx: &App) -> AnyElement {
         // `Alert variant="info"`: `--info` is blue-500 in both themes.
         let theme = Tokens::of(cx);
         let info: Hsla = gpui::rgb(0x3b82f6).into();
@@ -2271,15 +2271,15 @@ impl ProjectsPanel {
                 div()
                     .px_4()
                     .py_2()
-                    .child(note(text, cx))
+                    .child(note(tr(text), cx))
                     .debug_selector(|| "project-permission-note".to_owned())
                     .into_any_element(),
             );
         }
         rows.push(
             row(
-                "Name",
-                "The shared name for this project group in the sidebar and thread lists.",
+                tr("Name"),
+                tr("The shared name for this project group in the sidebar and thread lists."),
                 name_reset,
                 name_field.into_any_element(),
                 wide,
@@ -2296,7 +2296,7 @@ impl ProjectsPanel {
                 }));
             rows.push(
                 row(
-                    "Location",
+                    tr("Location"),
                     div().child(entry.root.clone()),
                     None,
                     change.into_any_element(),
@@ -2324,20 +2324,21 @@ impl ProjectsPanel {
                 cx,
             )
         });
-        let icon_description = members
-            .first()
-            .map_or_else(|| "Automatic".to_owned(), model::icon_description);
+        let icon_description = members.first().map_or_else(
+            || tr("Automatic"),
+            |member| tr(&model::icon_description(member)),
+        );
         let choose = button("project-icon-choose", Variant::Outline, icon_editable, cx)
             .debug_selector(|| "project-icon-choose".to_owned())
             .occlude()
-            .child("Choose icon")
+            .child(tr("Choose icon"))
             .when(icon_editable, |button| {
                 button
                     .on_click(cx.listener(|this, _, window, cx| this.open_icon_picker(window, cx)))
             });
         let choose_file = button("project-file-choose", Variant::Outline, icon_editable, cx)
             .debug_selector(|| "project-file-choose".to_owned())
-            .child("Choose file")
+            .child(tr("Choose file"))
             .when(icon_editable, |button| {
                 button
                     .on_click(cx.listener(|this, _, window, cx| this.open_file_picker(window, cx)))
@@ -2350,7 +2351,7 @@ impl ProjectsPanel {
             .child(choose_file);
         rows.push(
             row(
-                "Project icon",
+                tr("Project icon"),
                 icon_description,
                 icon_reset,
                 icon_controls.into_any_element(),
@@ -2382,8 +2383,8 @@ impl ProjectsPanel {
             };
             rows.push(
                 row(
-                    "Pin",
-                    "Pinned projects come first in project pickers.",
+                    tr("Pin"),
+                    tr("Pinned projects come first in project pickers."),
                     None,
                     switch("project-pin", pinned, toggle, window, cx),
                     wide,
@@ -2393,7 +2394,11 @@ impl ProjectsPanel {
             );
             let members_for_archive = members.clone();
             let archive = button("project-archive", Variant::Outline, true, cx)
-                .child(if archived { "Unarchive" } else { "Archive" })
+                .child(if archived {
+                    tr("Unarchive")
+                } else {
+                    tr("Archive")
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let next = !archived;
                     this.update(
@@ -2409,11 +2414,11 @@ impl ProjectsPanel {
                 }));
             rows.push(
                 row(
-                    "Archive",
+                    tr("Archive"),
                     if archived {
-                        "Hidden from project pickers. Threads and files are kept."
+                        tr("Hidden from project pickers. Threads and files are kept.")
                     } else {
-                        "Hides the project from project pickers. Threads and files are kept."
+                        tr("Hides the project from project pickers. Threads and files are kept.")
                     },
                     None,
                     archive.into_any_element(),
@@ -2428,7 +2433,7 @@ impl ProjectsPanel {
         if let Some(welcome) = self.welcome_row(window, cx) {
             page = page.child(welcome);
         }
-        page = page.child(Self::callout(INFO, cx));
+        page = page.child(Self::callout(tr(INFO), cx));
         if let Some(error) = self.error.clone() {
             page = page.child(
                 div()
@@ -2458,7 +2463,7 @@ impl ProjectsPanel {
                 .debug_selector(|| "project-remove".to_owned())
                 .when(enabled, |button| button.track_focus(&focus))
                 .child(Icon::new(Icons::Trash).size(px(14.)))
-                .child(danger.button)
+                .child(tr(danger.button))
                 .when(enabled, |button| {
                     button
                         .on_click(cx.listener(|this, _, _, cx| this.confirm_scoped_removal(cx)))
@@ -2470,12 +2475,12 @@ impl ProjectsPanel {
                         }))
                 });
             page = page.child(section(
-                "Danger",
+                tr("Danger"),
                 group(
                     vec![
                         row(
-                            danger.title,
-                            danger.description,
+                            tr(danger.title),
+                            danger.description.clone(),
                             None,
                             remove.into_any_element(),
                             wide,
@@ -2576,7 +2581,7 @@ impl ProjectsPanel {
         let recovery = self.scope.read(cx).search().machine.is_some().then(|| {
             xs_button("project-show-all-environments", Variant::Outline, true, cx)
                 .child(Icon::new(Icons::Layers).size(px(14.)))
-                .child("Show all environments")
+                .child(tr("Show all environments"))
                 .debug_selector(|| "project-show-all-environments".to_owned())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.scope
@@ -2623,7 +2628,7 @@ impl Render for ProjectsPanel {
                         .text_size(px(14.))
                         .text_color(theme.muted_foreground)
                         .debug_selector(|| "project-scope-notice".to_owned())
-                        .child(CHOOSE),
+                        .child(tr(CHOOSE)),
                 )
                 .child(body);
             let mut column = v_flex().gap_6().child(actions);
@@ -2638,7 +2643,7 @@ impl Render for ProjectsPanel {
             self.workspace_files.clear();
             return div()
                 .px_4()
-                .child(note("This project is no longer available.", cx))
+                .child(note(tr("This project is no longer available."), cx))
                 .into_any_element();
         };
         self.read_project_file(&entry, cx);

@@ -366,7 +366,7 @@ pub(super) fn marker_row(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn marker_row_with(
     id: &'static str,
-    title: &'static str,
+    title: impl IntoElement,
     description: impl IntoElement,
     marker: Option<Marker>,
     reset: Option<AnyElement>,
@@ -395,7 +395,7 @@ pub(super) fn marker_row_with(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn marker_row_with_status(
     id: &'static str,
-    title: &'static str,
+    title: impl IntoElement,
     description: impl IntoElement,
     marker: Option<Marker>,
     reset: Option<AnyElement>,

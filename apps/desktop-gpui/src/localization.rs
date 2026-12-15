@@ -58,6 +58,14 @@ enum Part {
     Literal(String),
     Variable(String),
     Slot(usize),
+    Select(Choice),
+    Plural(Choice),
+}
+
+#[derive(Clone, Debug)]
+struct Choice {
+    variable: String,
+    cases: Vec<(String, Vec<Part>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -77,25 +85,19 @@ impl Message {
         }
     }
 
-    fn render(&self, variables: &[(&str, &str)], slots: &[&str]) -> Option<String> {
+    fn render(
+        &self,
+        locale: &str,
+        variables: &[(&str, &str)],
+        slots: &[&str],
+        counts: &[(&str, u64)],
+        selections: &[(&str, &str)],
+    ) -> Option<String> {
         let parts = match self {
             Self::Text(source) => return Some(source.clone()),
             Self::Template(parts) => parts,
         };
-        let mut rendered = String::new();
-        for part in parts {
-            match part {
-                Part::Literal(text) => rendered.push_str(text),
-                Part::Variable(name) => {
-                    let value = variables
-                        .iter()
-                        .find_map(|(key, value)| (*key == name).then_some(*value))?;
-                    rendered.push_str(value);
-                }
-                Part::Slot(index) => rendered.push_str(slots.get(index.checked_sub(1)?)?),
-            }
-        }
-        Some(rendered)
+        render_parts(parts, locale, variables, slots, counts, selections)
     }
 }
 
@@ -166,38 +168,178 @@ fn parse_message(value: &Value) -> Option<Message> {
     if let Some(source) = value.as_str() {
         return Some(Message::Text(source.to_owned()));
     }
-    let values = value.as_array()?;
-    let mut parts = Vec::new();
-    for value in values {
-        if let Some(literal) = value.as_str() {
-            parts.push(Part::Literal(literal.to_owned()));
-            continue;
+    Some(Message::Template(parse_parts(value.as_array()?)?))
+}
+
+fn parse_parts(values: &[Value]) -> Option<Vec<Part>> {
+    values.iter().map(parse_part).collect()
+}
+
+fn parse_part(value: &Value) -> Option<Part> {
+    if let Some(literal) = value.as_str() {
+        return Some(Part::Literal(literal.to_owned()));
+    }
+    if let Some(values) = value.as_array() {
+        if let [name] = values.as_slice()
+            && let Some(name) = name.as_str()
+        {
+            return Some(Part::Variable(name.to_owned()));
         }
-        if let Some(variable) = value.as_array() {
-            if let [name] = variable.as_slice()
-                && let Some(name) = name.as_str()
-            {
-                parts.push(Part::Variable(name.to_owned()));
-                continue;
-            }
-            return None;
-        }
-        if let Some(object) = value.as_object() {
-            if let Some(literal) = object.get("c").and_then(Value::as_str) {
-                parts.push(Part::Literal(literal.to_owned()));
-                continue;
-            }
-            if let (Some(index), Some(_)) = (
-                object.get("i").and_then(Value::as_u64),
-                object.get("v").and_then(Value::as_str),
-            ) {
-                parts.push(Part::Slot(usize::try_from(index).ok()?));
-                continue;
-            }
+        if let [name, kind, cases] = values.as_slice()
+            && let Some(name) = name.as_str()
+            && let Some(kind) = kind.as_str()
+        {
+            let choice = Choice {
+                variable: name.to_owned(),
+                cases: parse_cases(cases)?,
+            };
+            return match kind {
+                "select" => Some(Part::Select(choice)),
+                "plural" => Some(Part::Plural(choice)),
+                _ => None,
+            };
         }
         return None;
     }
-    Some(Message::Template(parts))
+    if let Some(object) = value.as_object() {
+        if let Some(literal) = object.get("c").and_then(Value::as_str) {
+            return Some(Part::Literal(literal.to_owned()));
+        }
+        if let (Some(index), Some(_)) = (
+            object.get("i").and_then(Value::as_u64),
+            object.get("v").and_then(Value::as_str),
+        ) {
+            return Some(Part::Slot(usize::try_from(index).ok()?));
+        }
+    }
+    None
+}
+
+fn parse_cases(value: &Value) -> Option<Vec<(String, Vec<Part>)>> {
+    value
+        .as_object()?
+        .iter()
+        .map(|(case, message)| Some((case.clone(), parse_case(message)?)))
+        .collect()
+}
+
+fn parse_case(value: &Value) -> Option<Vec<Part>> {
+    if let Some(literal) = value.as_str() {
+        return Some(vec![Part::Literal(literal.to_owned())]);
+    }
+    parse_parts(value.as_array()?)
+}
+
+fn render_parts(
+    parts: &[Part],
+    locale: &str,
+    variables: &[(&str, &str)],
+    slots: &[&str],
+    counts: &[(&str, u64)],
+    selections: &[(&str, &str)],
+) -> Option<String> {
+    let mut rendered = String::new();
+    for part in parts {
+        match part {
+            Part::Literal(text) => rendered.push_str(text),
+            Part::Variable(name) => {
+                if let Some(value) = variables
+                    .iter()
+                    .find_map(|(key, value)| (*key == name).then_some(*value))
+                {
+                    rendered.push_str(value);
+                } else {
+                    let count = counts
+                        .iter()
+                        .find_map(|(key, value)| (*key == name).then_some(*value))?;
+                    rendered.push_str(&count.to_string());
+                }
+            }
+            Part::Slot(index) => rendered.push_str(slots.get(index.checked_sub(1)?)?),
+            Part::Select(choice) => {
+                let selected = selections
+                    .iter()
+                    .find_map(|(key, value)| (*key == choice.variable).then_some(*value))?;
+                let case = choice
+                    .cases
+                    .iter()
+                    .find(|(case, _)| case.as_str() == selected)
+                    .or_else(|| {
+                        choice
+                            .cases
+                            .iter()
+                            .find(|(case, _)| case.as_str() == "other")
+                    })?;
+                rendered.push_str(&render_parts(
+                    &case.1, locale, variables, slots, counts, selections,
+                )?);
+            }
+            Part::Plural(choice) => {
+                let count = counts
+                    .iter()
+                    .find_map(|(key, value)| (*key == choice.variable).then_some(*value))
+                    .or_else(|| {
+                        variables
+                            .iter()
+                            .find_map(|(key, value)| (*key == choice.variable).then_some(*value))
+                            .and_then(|value| value.parse().ok())
+                    })?;
+                let exact = format!("={count}");
+                let category = plural_category(locale, count);
+                let case = choice
+                    .cases
+                    .iter()
+                    .find(|(case, _)| case.as_str() == exact)
+                    .or_else(|| {
+                        choice
+                            .cases
+                            .iter()
+                            .find(|(case, _)| case.as_str() == category)
+                    })
+                    .or_else(|| {
+                        choice
+                            .cases
+                            .iter()
+                            .find(|(case, _)| case.as_str() == "other")
+                    })?;
+                rendered.push_str(&render_parts(
+                    &case.1, locale, variables, slots, counts, selections,
+                )?);
+            }
+        }
+    }
+    Some(rendered)
+}
+
+fn plural_category(locale: &str, count: u64) -> &'static str {
+    match locale.split('-').next().unwrap_or(locale) {
+        "ja" | "ko" | "zh" => "other",
+        "fr" | "pt" => {
+            if count <= 1 {
+                "one"
+            } else {
+                "other"
+            }
+        }
+        "ru" => {
+            let last_two = count % 100;
+            let last = count % 10;
+            if last == 1 && last_two != 11 {
+                "one"
+            } else if (2..=4).contains(&last) && !(12..=14).contains(&last_two) {
+                "few"
+            } else {
+                "many"
+            }
+        }
+        _ => {
+            if count == 1 {
+                "one"
+            } else {
+                "other"
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,6 +436,17 @@ fn format_in(
     variables: &[(&str, &str)],
     slots: &[&str],
 ) -> Option<String> {
+    render_in(locale, key, variables, slots, &[], &[])
+}
+
+fn render_in(
+    locale: &str,
+    key: &str,
+    variables: &[(&str, &str)],
+    slots: &[&str],
+    counts: &[(&str, u64)],
+    selections: &[(&str, &str)],
+) -> Option<String> {
     let english = catalog(DEFAULT_LOCALE).by_key.get(key);
     let message = if locale == DEFAULT_LOCALE {
         english
@@ -301,8 +454,8 @@ fn format_in(
         catalog(locale).by_key.get(key).or(english)
     }?;
     message
-        .render(variables, slots)
-        .or_else(|| english?.render(variables, slots))
+        .render(locale, variables, slots, counts, selections)
+        .or_else(|| english?.render(DEFAULT_LOCALE, variables, slots, counts, selections))
 }
 
 /// Resolves an interpolated catalog message, leaving variable values exactly as supplied.
@@ -313,6 +466,40 @@ pub fn format(key: &str, variables: &[(&str, &str)]) -> Option<String> {
 /// Resolves a catalog message whose placeholders are positional, such as relative-time slots.
 pub fn format_slots(key: &str, slots: &[&str]) -> Option<String> {
     format_in(&selected_locale(), key, &[], slots)
+}
+
+/// Resolves a catalog message with a plural count, selecting the locale's plural category.
+pub fn format_count(
+    key: &str,
+    variable: &str,
+    count: u64,
+    variables: &[(&str, &str)],
+) -> Option<String> {
+    render_in(
+        &selected_locale(),
+        key,
+        variables,
+        &[],
+        &[(variable, count)],
+        &[],
+    )
+}
+
+/// Resolves a catalog message with a select value, such as a change-request term.
+pub fn format_select(
+    key: &str,
+    variable: &str,
+    value: &str,
+    variables: &[(&str, &str)],
+) -> Option<String> {
+    render_in(
+        &selected_locale(),
+        key,
+        variables,
+        &[],
+        &[],
+        &[(variable, value)],
+    )
 }
 
 /// Resolves an explicit key, falling back to source-based lookup when the key is unavailable.
@@ -449,6 +636,34 @@ mod tests {
     }
 
     #[test]
+    fn plural_and_select_messages_use_the_active_catalog_forms() {
+        assert_eq!(
+            render_in("de", "9d9449dceadb1b2c", &[], &[], &[("count", 1)], &[]).as_deref(),
+            Some("1 weiteren anzeigen")
+        );
+        assert_eq!(
+            render_in("de", "9d9449dceadb1b2c", &[], &[], &[("count", 3)], &[]).as_deref(),
+            Some("3 weitere anzeigen")
+        );
+        assert_eq!(
+            render_in("ru", "9d9449dceadb1b2c", &[], &[], &[("count", 2)], &[]).as_deref(),
+            Some("Показать ещё 2")
+        );
+        assert_eq!(
+            render_in("en", "e6283a02e2eee449", &[], &[], &[], &[("term", "mr")]).as_deref(),
+            Some(
+                "Detached HEAD: create and check out a branch to enable push and merge request actions."
+            )
+        );
+        assert_eq!(
+            render_in("de", "e6283a02e2eee449", &[], &[], &[], &[("term", "pr")]).as_deref(),
+            Some(
+                "Detached HEAD: Erstelle einen Branch und checke ihn aus, um Push- und Pull-Request-Aktionen zu aktivieren."
+            )
+        );
+    }
+
+    #[test]
     fn test_locale_is_scoped_to_the_current_thread() {
         assert_eq!(text("Settings"), "Settings");
         {
@@ -456,5 +671,67 @@ mod tests {
             assert_eq!(text("Settings"), "Einstellungen");
         }
         assert_eq!(text("Settings"), "Settings");
+    }
+
+    struct CatalogProbe;
+
+    impl gpui::Render for CatalogProbe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement as _, ParentElement as _, div};
+
+            let plural = format_count("9d9449dceadb1b2c", "count", 3, &[]).unwrap_or_default();
+            let select = format_select("e6283a02e2eee449", "term", "mr", &[]).unwrap_or_default();
+            let plural_selector = format!("catalog-plural-{plural}");
+            let select_selector = format!("catalog-select-{select}");
+            div()
+                .debug_selector(move || plural_selector.clone())
+                .child(plural)
+                .child(
+                    div()
+                        .debug_selector(move || select_selector.clone())
+                        .child(select),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn plural_and_select_follow_a_mounted_locale(cx: &mut gpui::TestAppContext) {
+        let _english = test_locale("en");
+        cx.update(gpui_component::init);
+        let (probe, cx) = cx.add_window_view(|_, _| CatalogProbe);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.activate_window();
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+            cx.run_until_parked();
+        };
+        draw(cx);
+        assert!(cx.debug_bounds("catalog-plural-Show 3 more").is_some());
+        assert!(
+            cx.debug_bounds(
+                "catalog-select-Detached HEAD: create and check out a branch to enable push and merge request actions."
+            )
+            .is_some()
+        );
+
+        let _german = test_locale("de");
+        cx.update(|_, cx| probe.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("catalog-plural-3 weitere anzeigen")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds(
+                "catalog-select-Detached HEAD: Erstelle einen Branch und checke ihn aus, um Push- und Merge-Request-Aktionen zu aktivieren."
+            )
+            .is_some()
+        );
     }
 }

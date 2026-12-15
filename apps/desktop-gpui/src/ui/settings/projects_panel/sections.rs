@@ -678,10 +678,10 @@ impl ProjectsPanel {
         kind: MenuKind,
         id: ElementId,
         item_id: &'static str,
-        labels: Vec<&'static str>,
+        labels: Vec<String>,
         selected: usize,
         width: f32,
-        shown: Option<&'static str>,
+        shown: Option<String>,
         debug: Option<&'static str>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -703,7 +703,8 @@ impl ProjectsPanel {
                 }
             })
         };
-        let label = shown.unwrap_or_else(|| labels.get(selected).copied().unwrap_or("Mixed"));
+        let label =
+            shown.unwrap_or_else(|| labels.get(selected).cloned().unwrap_or_else(|| tr("Mixed")));
         let mut trigger = SelectTrigger::new(id.clone(), label, width, handle, on_key);
         if let Some(debug) = debug {
             trigger = trigger.debug_id(debug);
@@ -1045,8 +1046,8 @@ impl ProjectsPanel {
             .mode
             .and_then(|mode| WORKSPACES.iter().position(|(wire, _)| *wire == mode))
             .unwrap_or(usize::MAX);
-        let labels = WORKSPACES.iter().map(|(_, label)| *label).collect();
-        let shown = (workspace.mixed || workspace.mode.is_none()).then_some(workspace.label);
+        let labels = WORKSPACES.iter().map(|(_, label)| tr(label)).collect();
+        let shown = (workspace.mixed || workspace.mode.is_none()).then(|| tr(workspace.label));
         let select = self.pick(
             MenuKind::Workspace,
             "project-workspace".into(),
@@ -1081,8 +1082,8 @@ impl ProjectsPanel {
         let workspace_marker = self.workspace_marker(&workspace, cx);
         let workspace_row = marker_row_with(
             "project-workspace",
-            "Workspace",
-            "Where new threads in this project start.",
+            tr("Workspace"),
+            tr("Where new threads in this project start."),
             Some(workspace_marker),
             workspace_reset,
             control,
@@ -1092,7 +1093,7 @@ impl ProjectsPanel {
             cx,
         )
         .into_any_element();
-        section("New threads", group(vec![model_row, workspace_row], cx)).into_any_element()
+        section(tr("New threads"), group(vec![model_row, workspace_row], cx)).into_any_element()
     }
 
     fn script_row(
@@ -1280,14 +1281,14 @@ impl ProjectsPanel {
         let add = xs_button("project-action-add", Variant::Outline, can_write, cx)
             .debug_selector(|| "project-action-add".to_owned())
             .child(Icon::new(Icons::Plus).size(px(14.)))
-            .child("Add action")
+            .child(tr("Add action"))
             .on_click(cx.listener(|this, _, window, cx| this.open_editor(None, window, cx)));
         let controls = h_flex().items_center().gap_2().children(import).child(add);
         let mut rows = vec![
             marker_row_with(
                 "project-actions",
-                "Actions",
-                "Commands that run in this project's checkout or its worktree, with optional shortcuts.",
+                tr("Actions"),
+                tr("Commands that run in this project's checkout or its worktree, with optional shortcuts."),
                 marker,
                 reset,
                 controls.into_any_element(),
@@ -1301,7 +1302,7 @@ impl ProjectsPanel {
         if mixed {
             rows.push(
                 row(
-                    "Different actions across checkouts",
+                    tr("Different actions across checkouts"),
                     "Narrow the selection above to one checkout to view its list. Importing an action here adds it to every selected checkout.",
                     None,
                     div().into_any_element(),
@@ -1313,7 +1314,7 @@ impl ProjectsPanel {
             );
         } else {
             if scripts.is_empty() {
-                rows.push(note_row("No actions configured.", false, cx).into_any_element());
+                rows.push(note_row(tr("No actions configured."), false, cx).into_any_element());
             }
             for (index, script) in scripts.iter().enumerate() {
                 rows.push(self.script_row(script, index, can_write, cx));
@@ -1324,8 +1325,8 @@ impl ProjectsPanel {
                 row(
                     div()
                         .text_color(warning(&Tokens::of(cx)))
-                        .child("t3.json is invalid"),
-                    "A t3.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values.",
+                        .child(tr("t3.json is invalid")),
+                    tr("A t3.json exists in this checkout but fails to parse, so every action and icon it declares is ignored. Check the JSON syntax and icon values."),
                     None,
                     div().into_any_element(),
                     self.wide,
@@ -1335,7 +1336,7 @@ impl ProjectsPanel {
                 .into_any_element(),
             );
         }
-        section("Actions", group(rows, cx)).into_any_element()
+        section(tr("Actions"), group(rows, cx)).into_any_element()
     }
 
     /// The no-project Actions section: the scope's environment-wide `defaultProjectScripts`,
@@ -1351,7 +1352,7 @@ impl ProjectsPanel {
         let add = xs_button("project-action-add", Variant::Outline, can_write, cx)
             .debug_selector(|| "project-action-add".to_owned())
             .child(Icon::new(Icons::Plus).size(px(14.)))
-            .child("Add action")
+            .child(tr("Add action"))
             .on_click(cx.listener(|this, _, window, cx| this.open_editor(None, window, cx)));
         let controls = h_flex()
             .items_center()
@@ -1377,8 +1378,8 @@ impl ProjectsPanel {
         let mut rows = vec![
             marker_row_with(
                 "project-actions",
-                "Actions",
-                "Commands that run in this project's checkout or its worktree, with optional shortcuts.",
+                tr("Actions"),
+                tr("Commands that run in this project's checkout or its worktree, with optional shortcuts."),
                 None,
                 None,
                 controls,
@@ -1392,7 +1393,7 @@ impl ProjectsPanel {
         if mixed {
             rows.push(
                 row(
-                    "Different actions across checkouts",
+                    tr("Different actions across checkouts"),
                     "Narrow the selection above to one checkout to view its list. Adding an action here adds it to every selected checkout.",
                     None,
                     div().into_any_element(),
@@ -1404,13 +1405,13 @@ impl ProjectsPanel {
             );
         } else {
             if scripts.is_empty() {
-                rows.push(note_row("No actions configured.", false, cx).into_any_element());
+                rows.push(note_row(tr("No actions configured."), false, cx).into_any_element());
             }
             for (index, script) in scripts.iter().enumerate() {
                 rows.push(self.script_row(script, index, can_write, cx));
             }
         }
-        section("Actions", group(rows, cx))
+        section(tr("Actions"), group(rows, cx))
             .debug_selector(|| "project-actions-section".to_owned())
             .into_any_element()
     }
@@ -1517,7 +1518,7 @@ impl ProjectsPanel {
         .into_any_element();
         let mut all = vec![intro];
         all.extend(rows);
-        section("Checkouts", group(all, cx)).into_any_element()
+        section(tr("Checkouts"), group(all, cx)).into_any_element()
     }
 
     fn checkout_row(
@@ -1613,7 +1614,7 @@ impl ProjectsPanel {
                     .appearance(false)
                     .bordered(false)
                     .disabled(disabled)
-                    .aria_label("Project instructions"),
+                    .aria_label(tr("Project instructions")),
             );
         let save = show_save.then(|| {
             let environment_id = environment_id.clone();
@@ -1625,7 +1626,7 @@ impl ProjectsPanel {
                 cx,
             )
             .debug_selector(|| format!("project-instructions-save-{index}"))
-            .child("Save instructions")
+            .child(tr("Save instructions"))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.save_instructions(environment_id.clone(), project_id.clone(), cx);
             }))
@@ -1637,7 +1638,7 @@ impl ProjectsPanel {
                 .items_start()
                 .pt_2()
                 .debug_selector(|| format!("project-instructions-{index}"))
-                .child(div().w_full().text_sm().child("Project instructions"))
+                .child(div().w_full().text_sm().child(tr("Project instructions")))
                 .child(field)
                 .children(save)
                 .into_any_element(),
@@ -1668,8 +1669,8 @@ impl ProjectsPanel {
         let theme = Tokens::of(cx);
         let key = model::grouping_key(&checkout.environment_id, &checkout.member.root);
         let own = self.grouping.get(&key).copied();
-        let mut labels = vec![default_label(self.global_grouping)];
-        labels.extend(GROUPINGS.iter().map(|mode| mode.label()));
+        let mut labels = vec![tr(default_label(self.global_grouping))];
+        labels.extend(GROUPINGS.iter().map(|mode| tr(mode.label())));
         let selected = own
             .and_then(|mode| GROUPINGS.iter().position(|m| *m == mode))
             .map_or(0, |i| i + 1);
@@ -1706,8 +1707,8 @@ impl ProjectsPanel {
                     format!("project-conversation-{index}")
                 }
             })
-            .child("Open project conversation")
-            .aria_label("Open project conversation");
+            .child(tr("Open project conversation"))
+            .aria_label(tr("Open project conversation"));
             if enabled {
                 let target = checkout.clone();
                 open = open.on_click(cx.listener(move |this, _, _, cx| {
