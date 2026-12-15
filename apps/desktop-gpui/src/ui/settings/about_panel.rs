@@ -5,6 +5,7 @@ use super::open_source_licenses::OpenSourceLicenses;
 use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::tokens::Tokens;
 use super::*;
+use crate::app_update::{self, UpdateAction, UpdateStatus};
 use crate::connection::ActionSender;
 use crate::server_maintenance::{
     self, NpmRelease, PlannedUpdate, ReleaseLookup, UpdateChannel, UpdatePlan,
@@ -17,7 +18,6 @@ use std::sync::Arc;
 // Keep the fork name in sync with packages/shared/src/desktopDistribution.ts.
 const FORK_NAME: &str = "TrogonAi Code Desktop";
 const FORK_DISCLOSURE: &str = "Unofficial fork of T3 Code, independently maintained. T3 Tools, Inc. has no affiliation with this project and does not endorse it.";
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 const APP_STORE_URL: &str = "https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824";
 const GOOGLE_PLAY_URL: &str = "https://play.google.com/store/apps/details?id=com.t3tools.t3code";
 const PRIVACY_POLICY_URL: &str = "https://t3.codes/privacy-policy";
@@ -73,6 +73,8 @@ pub struct AboutPanel {
     open_source_licenses: Option<Entity<OpenSourceLicenses>>,
     managed_policy: Option<crate::providers::ManagedPolicy>,
     store: Option<&'static str>,
+    update_state: app_update::State,
+    install_confirm: bool,
     wide: bool,
     actions: ActionSender,
     primary_environment_id: Option<String>,
@@ -93,6 +95,12 @@ struct Review {
     error: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LocalTrackAction {
+    Save,
+    Switch,
+}
+
 impl gpui::EventEmitter<Notice> for AboutPanel {}
 
 impl gpui::EventEmitter<AboutEvent> for AboutPanel {}
@@ -100,6 +108,7 @@ impl gpui::EventEmitter<AboutEvent> for AboutPanel {}
 impl AboutPanel {
     pub fn new(actions: ActionSender, cx: &mut Context<Self>) -> Self {
         let mut maintenance = server_maintenance::subscribe();
+        let mut app_updates = app_update::subscribe();
         if !cfg!(test) {
             cx.spawn(async move |this, cx| {
                 while maintenance.changed().await.is_ok() {
@@ -109,16 +118,39 @@ impl AboutPanel {
                 }
             })
             .detach();
+            cx.spawn(async move |this, cx| {
+                while app_updates.changed().await.is_ok() {
+                    let update_state = app_updates.borrow().clone();
+                    if this
+                        .update(cx, |this, cx| {
+                            this.channel = update_state.channel;
+                            let restart = update_state.restart_required;
+                            this.update_state = update_state;
+                            cx.notify();
+                            if restart {
+                                cx.quit();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
         }
+        let update_state = app_update::snapshot();
         Self {
             route: AboutRoute::Main,
             open_source_licenses: None,
             managed_policy: None,
             store: None,
+            channel: update_state.channel,
+            update_state,
+            install_confirm: false,
             wide: true,
             actions,
             primary_environment_id: None,
-            channel: UpdateChannel::Latest,
             review: None,
             #[cfg(unix)]
             cli: None,
@@ -339,6 +371,7 @@ impl AboutPanel {
         managed_policy: Option<crate::providers::ManagedPolicy>,
         cx: &mut Context<Self>,
     ) {
+        app_update::set_policy(managed_policy.clone());
         if self.managed_policy != managed_policy {
             self.managed_policy = managed_policy;
             cx.notify();
@@ -346,10 +379,12 @@ impl AboutPanel {
     }
 
     fn copy_version(&mut self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(VERSION.to_owned()));
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            app_update::current_version().to_owned(),
+        ));
         cx.emit(Notice {
             title: "Copied version".into(),
-            description: Some(VERSION.into()),
+            description: Some(app_update::current_version().into()),
             error: false,
         });
     }
@@ -380,8 +415,108 @@ impl AboutPanel {
                     view_key.update(cx, |this, cx| this.copy_version(cx));
                 }
             })
-            .child(VERSION)
+            .child(app_update::current_version())
             .into_any_element()
+    }
+
+    fn update_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let id = "about-update-action";
+        let enabled = !self.update_state.button_disabled()
+            && app_update::feed_available(self.update_state.channel) != Some(false);
+        let button = xs_button(id, Variant::Outline, enabled, cx)
+            .debug_selector(|| id.to_owned())
+            .child(self.update_state.button_label());
+        if !enabled {
+            return button.into_any_element();
+        }
+        let key = ElementId::Name(id.into());
+        let handle = tab_stop(&key, window, cx);
+        button
+            .track_focus(&handle)
+            .on_click(cx.listener(|this, _, _, cx| this.request_update_action(cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.request_update_action(cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn request_update_action(&mut self, cx: &mut Context<Self>) {
+        let Some(action) = self.update_state.action() else {
+            return;
+        };
+        match action {
+            UpdateAction::Check | UpdateAction::Download => self.run_update_action(action, cx),
+            UpdateAction::Install => {
+                self.install_confirm = true;
+                cx.notify();
+            }
+        }
+    }
+
+    fn run_update_action(&mut self, action: UpdateAction, cx: &mut Context<Self>) {
+        let channel = self.update_state.channel;
+        let result = match action {
+            UpdateAction::Check => app_update::check(channel),
+            UpdateAction::Download => {
+                let Some(version) = self.update_state.available_version.clone() else {
+                    return;
+                };
+                app_update::download(channel, &version)
+            }
+            UpdateAction::Install => {
+                let Some(version) = self.update_state.downloaded_version.clone() else {
+                    return;
+                };
+                app_update::install(channel, &version)
+            }
+        };
+        if let Err(message) = result {
+            cx.emit(Notice {
+                title: "Could not update T3 Code".into(),
+                description: Some(message.into()),
+                error: true,
+            });
+        }
+    }
+
+    fn version_description(&self) -> String {
+        let state = &self.update_state;
+        if let Some(policy) = &self.managed_policy {
+            if policy.updates_off() {
+                return format!("{} manages T3 Code updates.", policy.organization);
+            }
+            if state.channel == UpdateChannel::Nightly && policy.nightly_updates_denied() {
+                return format!(
+                    "{} manages T3 Code updates. Only stable releases can be installed.",
+                    policy.organization
+                );
+            }
+        }
+        if let Some(reason) = state.disabled_reason() {
+            return reason.to_owned();
+        }
+        if app_update::feed_available(state.channel) == Some(false) {
+            return format!(
+                "Automatic updates are not available because no {} update feed is configured.",
+                state.channel.label()
+            );
+        }
+        if state.status == UpdateStatus::Error {
+            return state
+                .message
+                .clone()
+                .unwrap_or_else(|| "The update could not be completed.".to_owned());
+        }
+        if let Some(version) = state.downloaded_version.as_deref() {
+            return format!("Version {version} is downloaded and ready to install.");
+        }
+        if let Some(version) = state.available_version.as_deref() {
+            return format!("Version {version} is available.");
+        }
+        "Current version of the application.".to_owned()
     }
 
     fn external_button(
@@ -434,7 +569,9 @@ impl AboutPanel {
     }
 
     pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
-        let closed = self.store.take().is_some() | self.review.take().is_some();
+        let closed = self.store.take().is_some()
+            | self.review.take().is_some()
+            | std::mem::take(&mut self.install_confirm);
         if closed {
             cx.notify();
         }
@@ -444,6 +581,47 @@ impl AboutPanel {
         } else {
             closed
         }
+    }
+
+    fn install_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.install_confirm {
+            return None;
+        }
+        let version = self
+            .update_state
+            .offered_version()
+            .unwrap_or("the downloaded update")
+            .to_owned();
+        let view = cx.entity();
+        let (accept, dismiss) = (view.clone(), view.clone());
+        Some(confirm_dialog(
+            ConfirmSpec::titled(
+                "app-update-install",
+                format!("Install {version}?"),
+                "T3 Code will replace this app and restart. Sessions running on this Mac will stop."
+                    .to_owned(),
+            )
+            .confirm_label("Install and Restart")
+            .confirm_enabled(self.update_state.action() == Some(UpdateAction::Install)),
+            move |_, cx| {
+                accept.update(cx, |this, cx| {
+                    this.install_confirm = false;
+                    this.run_update_action(UpdateAction::Install, cx);
+                });
+            },
+            move |_, cx| {
+                dismiss.update(cx, |this, cx| {
+                    this.install_confirm = false;
+                    cx.notify();
+                });
+            },
+            window,
+            cx,
+        ))
     }
 
     fn sender_for(&self, environment_id: &str) -> Option<ActionSender> {
@@ -511,19 +689,121 @@ impl AboutPanel {
         server_maintenance::plan_track_switch(&self.review_machines(), release, channel)
     }
 
+    fn local_review(&self, channel: UpdateChannel) -> (String, Option<LocalTrackAction>) {
+        let build = app_update::channel_of(&self.update_state.current_version);
+        if let Some(policy) = &self.managed_policy {
+            if policy.updates_off() {
+                return (
+                    format!("{} manages T3 Code updates.", policy.organization),
+                    None,
+                );
+            }
+            if channel == UpdateChannel::Nightly
+                && policy.nightly_updates_denied()
+                && build != channel
+            {
+                return (
+                    format!(
+                        "{} manages T3 Code updates. Only stable releases can be installed.",
+                        policy.organization
+                    ),
+                    None,
+                );
+            }
+        }
+        if build == channel {
+            if self.update_state.channel != channel {
+                return (
+                    format!("Use {} updates on this app.", channel.label()),
+                    Some(LocalTrackAction::Save),
+                );
+            }
+            return (format!("This app is already on {}.", channel.label()), None);
+        }
+        if !self.update_state.enabled {
+            let reason = self
+                .update_state
+                .disabled_reason()
+                .unwrap_or("Automatic updates are unavailable.");
+            return (
+                format!("This app stays on {}: {reason}", build.label()),
+                None,
+            );
+        }
+        if app_update::feed_available(channel) == Some(false) {
+            return (
+                format!(
+                    "No {} update feed is configured for this app.",
+                    channel.label()
+                ),
+                None,
+            );
+        }
+        if self.update_state.channel == channel {
+            match self.update_state.status {
+                UpdateStatus::Available | UpdateStatus::Downloaded => {
+                    let version = self
+                        .update_state
+                        .offered_version()
+                        .unwrap_or(channel.label());
+                    return (
+                        format!("Switch this app to {version}."),
+                        Some(LocalTrackAction::Switch),
+                    );
+                }
+                UpdateStatus::Error => {
+                    return (
+                        self.update_state
+                            .message
+                            .clone()
+                            .unwrap_or_else(|| "This app could not check for updates.".to_owned()),
+                        Some(LocalTrackAction::Switch),
+                    );
+                }
+                UpdateStatus::UpToDate => {
+                    return (
+                        format!("No {} release is available for this app.", channel.label()),
+                        None,
+                    );
+                }
+                UpdateStatus::Checking => return ("Checking releases…".to_owned(), None),
+                _ => {}
+            }
+        }
+        (
+            format!("Switch this app to {}.", channel.label()),
+            Some(LocalTrackAction::Switch),
+        )
+    }
+
     fn execute_review(
         &mut self,
-        release: &NpmRelease,
+        release: Option<&NpmRelease>,
         channel: UpdateChannel,
         reviewed: &[PlannedUpdate],
+        local_action: Option<LocalTrackAction>,
         cx: &mut Context<Self>,
     ) {
         if self.review.as_ref().map(|review| review.channel) != Some(channel) {
             return;
         }
-        let plan = self.review_plan(release, channel);
+        let plan = release
+            .map(|release| self.review_plan(release, channel))
+            .unwrap_or_default();
         let mut started = 0;
         let mut failure = None;
+        let mut local_started = false;
+        if let Some(action) = local_action {
+            app_update::set_channel(channel);
+            if action == LocalTrackAction::Switch {
+                match app_update::switch_track(channel) {
+                    Ok(()) => local_started = true,
+                    Err(error) => failure = Some(error),
+                }
+            } else {
+                local_started = true;
+            }
+        }
         for update in reviewed {
             if !plan.updates.contains(update) {
                 failure = Some("A reviewed machine changed. Review the release again.".to_owned());
@@ -539,14 +819,22 @@ impl AboutPanel {
             }
         }
         self.review = None;
+        let title = match (local_started, started) {
+            (true, 0) if local_action == Some(LocalTrackAction::Save) => {
+                "Update track saved".to_owned()
+            }
+            (true, 0) => "Updating this app".to_owned(),
+            (true, 1) => "Updating this app and 1 machine".to_owned(),
+            (true, count) => format!("Updating this app and {count} machines"),
+            (false, 0) => "Could not switch machines".to_owned(),
+            (false, 1) => "Updating 1 machine".to_owned(),
+            (false, count) => format!("Updating {count} machines"),
+        };
         cx.emit(Notice {
-            title: match started {
-                0 => "Could not switch machines".to_owned(),
-                1 => "Updating 1 machine".to_owned(),
-                _ => format!("Updating {started} machines"),
-            },
+            title,
             error: failure.is_some(),
             description: failure
+                .or_else(|| local_started.then(|| "This app's progress stays in About.".to_owned()))
                 .or_else(|| Some("Progress stays on each machine's row.".to_owned())),
         });
         cx.notify();
@@ -558,6 +846,27 @@ impl AboutPanel {
         let mut description: String;
         let mut extra = Vec::new();
         let mut confirmation = None;
+        let (local_note, local_action) = self.local_review(channel);
+        let theme = Tokens::of(cx);
+        extra.push(
+            h_flex()
+                .id("about-review-local-app")
+                .debug_selector(|| "about-review-local-app".to_owned())
+                .justify_between()
+                .gap_4()
+                .child(div().text_sm().child("This app"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if local_action.is_some() {
+                            theme.foreground
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(local_note),
+                )
+                .into_any_element(),
+        );
         if let Some(error) = review.error {
             description = error;
         } else {
@@ -582,7 +891,6 @@ impl AboutPanel {
                         description =
                             format!("Every connected machine is already on {}.", channel.label());
                     }
-                    let theme = Tokens::of(cx);
                     let mut rows = v_flex().gap_1();
                     for row in plan.rows {
                         rows = rows.child(
@@ -613,6 +921,12 @@ impl AboutPanel {
                 }
             }
         }
+        let can_confirm = confirmation.is_some() || local_action.is_some();
+        let reviewed = confirmation
+            .as_ref()
+            .map(|(_, reviewed)| reviewed.clone())
+            .unwrap_or_default();
+        let release = confirmation.as_ref().map(|(release, _)| release.clone());
         let view = cx.entity();
         let (accept, dismiss) = (view.clone(), view.clone());
         Some(confirm_dialog(
@@ -622,14 +936,12 @@ impl AboutPanel {
                 description,
             )
             .confirm_label(format!("Switch to {}", channel.label()))
-            .confirm_enabled(confirmation.is_some())
+            .confirm_enabled(can_confirm)
             .extra(extra),
             move |_, cx| {
-                if let Some((release, reviewed)) = confirmation.as_ref() {
-                    accept.update(cx, |this, cx| {
-                        this.execute_review(release, channel, reviewed, cx)
-                    });
-                }
+                accept.update(cx, |this, cx| {
+                    this.execute_review(release.as_ref(), channel, &reviewed, local_action, cx)
+                });
             },
             move |_, cx| {
                 dismiss.update(cx, |this, cx| {
@@ -647,17 +959,14 @@ impl AboutPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        self.review_dialog(window, cx)
+        if self.review.is_some() {
+            return self.review_dialog(window, cx);
+        }
+        self.install_dialog(window, cx)
     }
 
     fn update_track_section(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let machines = self.review_machines();
-        let has_machines = machines
-            .iter()
-            .any(|machine| machine.descriptor.server_version.is_some());
-        if !has_machines {
-            return None;
-        }
         let view = cx.entity();
         let channel = self.channel;
         let unswitched = machines
@@ -668,14 +977,48 @@ impl AboutPanel {
             UpdateChannel::Latest => UpdateChannel::Nightly,
             UpdateChannel::Nightly => UpdateChannel::Latest,
         };
+        let app_off_track = app_update::channel_of(&self.update_state.current_version) != channel;
+        let updates_off = self
+            .managed_policy
+            .as_ref()
+            .is_some_and(|policy| policy.updates_off());
+        let nightly_denied = self
+            .managed_policy
+            .as_ref()
+            .is_some_and(|policy| policy.nightly_updates_denied());
         let description = match unswitched {
-            0 => "Review the Stable or Nightly release and switch eligible connected machines."
-                .to_owned(),
+            _ if updates_off => format!(
+                "{} manages T3 Code updates.",
+                self.managed_policy
+                    .as_ref()
+                    .map(|policy| policy.organization.as_str())
+                    .unwrap_or("Your organization")
+            ),
+            _ if nightly_denied => format!(
+                "{} manages T3 Code updates. Nightly builds are not available.",
+                self.managed_policy
+                    .as_ref()
+                    .map(|policy| policy.organization.as_str())
+                    .unwrap_or("Your organization")
+            ),
+            0 if app_off_track => format!("This app still runs {}.", other_track.label()),
+            0 => "Switches this app and eligible connected machines.".to_owned(),
+            1 if app_off_track => {
+                format!("This app and 1 machine still run {}.", other_track.label())
+            }
             1 => format!("1 machine still runs {}.", other_track.label()),
+            count if app_off_track => format!(
+                "This app and {count} machines still run {}.",
+                other_track.label()
+            ),
             count => format!("{count} machines still run {}.", other_track.label()),
         };
         let channel_button = |target: UpdateChannel, cx: &mut Context<Self>| {
             let view = view.clone();
+            let enabled = !updates_off
+                && (target != UpdateChannel::Nightly
+                    || !nightly_denied
+                    || channel == UpdateChannel::Nightly);
             xs_button(
                 format!("about-track-{}", target.spec()),
                 if target == channel {
@@ -683,7 +1026,7 @@ impl AboutPanel {
                 } else {
                     Variant::Outline
                 },
-                true,
+                enabled,
                 cx,
             )
             .debug_selector({
@@ -691,21 +1034,25 @@ impl AboutPanel {
                 move || id.clone()
             })
             .child(target.label())
-            .on_click(move |_, _, cx| {
-                view.update(cx, |this, cx| {
-                    this.channel = target;
-                    cx.notify();
+            .when(enabled, |button| {
+                button.on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.channel = target;
+                        cx.notify();
+                    })
                 })
             })
             .into_any_element()
         };
         let review = {
             let view = view.clone();
-            xs_button("about-review-machines", Variant::Outline, true, cx)
+            xs_button("about-review-machines", Variant::Outline, !updates_off, cx)
                 .debug_selector(|| "about-review-machines".to_owned())
                 .child("Review")
-                .on_click(move |_, _, cx| {
-                    view.update(cx, |this, cx| this.open_review(channel, cx));
+                .when(!updates_off, |button| {
+                    button.on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| this.open_review(channel, cx));
+                    })
                 })
                 .into_any_element()
         };
@@ -717,7 +1064,7 @@ impl AboutPanel {
             .into_any_element();
         Some(
             section(
-                "Machines",
+                "Updates",
                 group(
                     vec![
                         row("Update track", description, None, controls, self.wide, cx)
@@ -855,9 +1202,14 @@ impl Render for AboutPanel {
 
         rows.push(row(
             "Version",
-            "Automatic app updates are unavailable in this build.",
+            self.version_description(),
             None,
-            self.version_pill(window, cx),
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(self.version_pill(window, cx))
+                .child(self.update_button(window, cx))
+                .into_any_element(),
             wide,
             cx,
         ));
@@ -972,6 +1324,79 @@ mod tests {
             } => (token, call, payload),
             other => panic!("expected a call, got {other:?}"),
         }
+    }
+
+    fn update_state(status: UpdateStatus) -> app_update::State {
+        app_update::State {
+            enabled: true,
+            status,
+            channel: UpdateChannel::Latest,
+            current_version: app_update::current_version().to_owned(),
+            available_version: None,
+            downloaded_version: None,
+            download_percent: None,
+            message: None,
+            error_context: None,
+            channel_blocked_by_policy: false,
+            restart_required: false,
+        }
+    }
+
+    #[gpui::test]
+    fn local_track_review_targets_this_app(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (actions, _) = async_channel::unbounded();
+        let (panel, cx) = cx.add_window_view(|_, cx| AboutPanel::new(actions, cx));
+        panel.update(cx, |panel, _| {
+            panel.update_state.channel = UpdateChannel::Nightly;
+            panel.update_state.status = UpdateStatus::Available;
+            panel.update_state.available_version = Some("2026.1215.1".to_owned());
+        });
+        let (note, action) =
+            panel.update(cx, |panel, _| panel.local_review(UpdateChannel::Nightly));
+        assert_eq!(action, Some(LocalTrackAction::Switch));
+        assert!(note.contains("2026.1215.1"));
+
+        panel.update(cx, |panel, _| {
+            panel.update_state.channel = UpdateChannel::Nightly;
+        });
+        let (_, action) = panel.update(cx, |panel, _| panel.local_review(UpdateChannel::Latest));
+        assert_eq!(action, Some(LocalTrackAction::Save));
+
+        panel.update(cx, |panel, _| {
+            panel.managed_policy = serde_json::from_value(serde_json::json!({
+                "organization": "Acme",
+                "limits": {"updates": {"mode": "off"}}
+            }))
+            .ok();
+        });
+        let (note, action) =
+            panel.update(cx, |panel, _| panel.local_review(UpdateChannel::Nightly));
+        assert_eq!(action, None);
+        assert!(note.contains("Acme"));
+    }
+
+    #[gpui::test]
+    fn downloaded_update_requires_install_confirmation(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (actions, _) = async_channel::unbounded();
+        let (host, cx) = cx.add_window_view(|_, cx| {
+            let panel = cx.new(|cx| {
+                let mut panel = AboutPanel::new(actions, cx);
+                panel.update_state = update_state(UpdateStatus::Downloaded);
+                panel.update_state.downloaded_version = Some("2026.1215.1".to_owned());
+                panel
+            });
+            AboutHost { panel }
+        });
+        draw(cx);
+        click(cx, "about-update-action");
+        draw(cx);
+        assert!(cx.debug_bounds("app-update-install-confirm").is_some());
+        click(cx, "app-update-install-cancel");
+        draw(cx);
+        assert!(cx.debug_bounds("app-update-install-confirm").is_none());
+        assert!(cx.update(|_, cx| !host.read(cx).panel.read(cx).install_confirm));
     }
 
     #[gpui::test]
@@ -1121,6 +1546,7 @@ mod tests {
         for calls in [&a_calls, &b_calls, &locked_calls] {
             assert!(calls.is_empty());
         }
+        assert!(cx.debug_bounds("about-review-local-app").is_some());
         assert!(cx.debug_bounds("machine-track-review-confirm").is_some());
         click(cx, "machine-track-review-cancel");
         for calls in [&a_calls, &b_calls, &locked_calls] {

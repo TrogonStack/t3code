@@ -7,9 +7,9 @@
 use crate::server_maintenance::UpdateChannel;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 #[cfg(test)]
 use p256::ecdsa::SigningKey;
+use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -91,6 +91,7 @@ pub struct State {
     pub message: Option<String>,
     pub error_context: Option<UpdateAction>,
     pub channel_blocked_by_policy: bool,
+    pub restart_required: bool,
 }
 
 impl State {
@@ -106,6 +107,7 @@ impl State {
             message: None,
             error_context: None,
             channel_blocked_by_policy: false,
+            restart_required: false,
         }
     }
 
@@ -153,7 +155,11 @@ impl State {
         (!self.enabled)
             .then_some(self.message.as_deref())
             .flatten()
-            .or_else(|| (self.status == UpdateStatus::Disabled).then_some(self.message.as_deref()).flatten())
+            .or_else(|| {
+                (self.status == UpdateStatus::Disabled)
+                    .then_some(self.message.as_deref())
+                    .flatten()
+            })
     }
 
     pub fn offered_version(&self) -> Option<&str> {
@@ -167,6 +173,7 @@ impl State {
         self.message = None;
         self.error_context = None;
         self.download_percent = None;
+        self.restart_required = false;
     }
 
     fn fail(&mut self, action: UpdateAction, message: String) {
@@ -328,7 +335,9 @@ fn disabled_env_reason() -> Option<String> {
     std::env::var("T3CODE_DISABLE_AUTO_UPDATE")
         .ok()
         .filter(|value| !value.trim().is_empty() && value != "0")
-        .map(|_| "Automatic updates are disabled by the T3CODE_DISABLE_AUTO_UPDATE setting.".to_owned())
+        .map(|_| {
+            "Automatic updates are disabled by the T3CODE_DISABLE_AUTO_UPDATE setting.".to_owned()
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -564,6 +573,7 @@ fn persist_channel(channel: UpdateChannel) {
 struct Runtime {
     commands: mpsc::UnboundedSender<Command>,
     state: watch::Sender<State>,
+    feeds: (bool, bool),
 }
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -605,6 +615,9 @@ enum Command {
         channel: UpdateChannel,
         version: String,
     },
+    SwitchTrack {
+        channel: UpdateChannel,
+    },
     SetChannel(UpdateChannel),
     SetPolicy(Option<crate::providers::ManagedPolicy>),
 }
@@ -615,6 +628,14 @@ pub fn start(runtime: &tokio::runtime::Handle) {
     }
     let channel = saved_channel();
     let config = UpdateConfig::load();
+    let feeds = (
+        config
+            .as_ref()
+            .is_some_and(|config| config.stable_feed.is_some()),
+        config
+            .as_ref()
+            .is_some_and(|config| config.nightly_feed.is_some()),
+    );
     let state = initial_state(channel, config.is_some(), &UpdatePolicy::default());
     let (commands, receiver) = mpsc::unbounded_channel();
     let (state_sender, _) = watch::channel(state);
@@ -622,6 +643,7 @@ pub fn start(runtime: &tokio::runtime::Handle) {
         .set(Runtime {
             commands,
             state: state_sender.clone(),
+            feeds,
         })
         .is_err()
     {
@@ -643,8 +665,10 @@ fn initial_state(channel: UpdateChannel, has_config: bool, policy: &UpdatePolicy
         .map(str::to_owned)
         .or_else(disabled_env_reason)
         .or_else(|| {
-            (!has_config)
-                .then(|| "Automatic updates are not available because no update feed is configured.".to_owned())
+            (!has_config).then(|| {
+                "Automatic updates are not available because no update feed is configured."
+                    .to_owned()
+            })
         });
     if let Some(reason) = base_reason {
         state.enabled = false;
@@ -711,6 +735,10 @@ pub fn install(channel: UpdateChannel, version: &str) -> Result<(), String> {
     })
 }
 
+pub fn switch_track(channel: UpdateChannel) -> Result<(), String> {
+    send(Command::SwitchTrack { channel })
+}
+
 pub fn set_channel(channel: UpdateChannel) {
     persist_channel(channel);
     if let Some(runtime) = RUNTIME.get() {
@@ -718,6 +746,15 @@ pub fn set_channel(channel: UpdateChannel) {
     } else if let Ok(mut state) = fallback_state().lock() {
         state.channel = channel;
     }
+}
+
+/// `None` before the native runtime starts, such as in a unit test.
+pub fn feed_available(channel: UpdateChannel) -> Option<bool> {
+    let runtime = RUNTIME.get()?;
+    Some(match channel {
+        UpdateChannel::Latest => runtime.feeds.0,
+        UpdateChannel::Nightly => runtime.feeds.1,
+    })
 }
 
 pub fn set_policy(policy: Option<crate::providers::ManagedPolicy>) {
@@ -759,6 +796,7 @@ impl Worker {
                     state.available_version = None;
                     state.downloaded_version = None;
                     state.download_percent = None;
+                    state.restart_required = false;
                     state.status = UpdateStatus::Idle;
                     state.message = None;
                     self.release = None;
@@ -791,7 +829,7 @@ impl Worker {
                     state.channel = channel;
                     state.start_check();
                     self.publish(state.clone());
-                    match self.check(channel).await {
+                    match self.check(channel, false).await {
                         Ok(release) => {
                             state.status = if release.as_ref().is_some_and(|release| {
                                 compare_versions(&release.version, current_version())
@@ -845,8 +883,7 @@ impl Worker {
                 }
                 Command::Install { channel, version } => {
                     let Some(download) = self.download.as_ref().filter(|download| {
-                        download.release.channel == channel
-                            && download.release.version == version
+                        download.release.channel == channel && download.release.version == version
                     }) else {
                         continue;
                     };
@@ -865,9 +902,67 @@ impl Worker {
                                 download.release.version
                             ));
                             state.status = UpdateStatus::Downloaded;
+                            state.restart_required = true;
                         }
                         Err(message) => state.fail(UpdateAction::Install, message),
                     }
+                    self.publish(state);
+                }
+                Command::SwitchTrack { channel } => {
+                    let mut state = self.state.borrow().clone();
+                    if !state.enabled {
+                        self.publish(state);
+                        continue;
+                    }
+                    state.channel = channel;
+                    state.start_check();
+                    self.publish(state.clone());
+                    let release = match self.check(channel, true).await {
+                        Ok(Some(release)) => release,
+                        Ok(None) => {
+                            state.fail(
+                                UpdateAction::Check,
+                                format!("No {} release is available.", channel.label()),
+                            );
+                            self.publish(state);
+                            continue;
+                        }
+                        Err(message) => {
+                            state.fail(UpdateAction::Check, message);
+                            self.publish(state);
+                            continue;
+                        }
+                    };
+                    state.available_version = Some(release.version.clone());
+                    state.status = UpdateStatus::Downloading;
+                    state.download_percent = Some(0);
+                    self.publish(state.clone());
+                    let archive = match download_release(&release).await {
+                        Ok(archive) => archive,
+                        Err(message) => {
+                            state.fail(UpdateAction::Download, message);
+                            self.publish(state);
+                            continue;
+                        }
+                    };
+                    state.downloaded_version = Some(release.version.clone());
+                    state.download_percent = Some(100);
+                    state.status = UpdateStatus::Installing;
+                    state.message = Some(format!("Installing {}…", release.version));
+                    self.publish(state.clone());
+                    let downloaded = DownloadedUpdate { release, archive };
+                    match install_release(&downloaded).await {
+                        Ok(()) => {
+                            state.message = Some(format!(
+                                "Installed {}. Restart T3 Code to use it.",
+                                downloaded.release.version
+                            ));
+                            state.status = UpdateStatus::Downloaded;
+                            state.restart_required = true;
+                        }
+                        Err(message) => state.fail(UpdateAction::Install, message),
+                    }
+                    self.download = Some(downloaded);
                     self.publish(state);
                 }
             }
@@ -877,6 +972,7 @@ impl Worker {
     async fn check(
         &mut self,
         channel: UpdateChannel,
+        allow_downgrade: bool,
     ) -> Result<Option<VerifiedRelease>, String> {
         if let Some(reason) = self
             .policy
@@ -886,10 +982,9 @@ impl Worker {
         {
             return Err(reason);
         }
-        let config = self
-            .config
-            .as_ref()
-            .ok_or_else(|| "Automatic updates are not available because no update feed is configured.".to_owned())?;
+        let config = self.config.as_ref().ok_or_else(|| {
+            "Automatic updates are not available because no update feed is configured.".to_owned()
+        })?;
         let feed = config.feed_url(channel).ok_or_else(|| {
             format!(
                 "Automatic updates are not available because no {} update feed is configured.",
@@ -898,7 +993,9 @@ impl Worker {
         })?;
         let bytes = fetch(feed, MAX_FEED_BYTES).await?;
         let release = verify_release_envelope(&bytes, &config.public_key, channel)?;
-        if compare_versions(&release.version, current_version()) == Ordering::Greater {
+        if allow_downgrade
+            || compare_versions(&release.version, current_version()) == Ordering::Greater
+        {
             Ok(Some(release))
         } else {
             Ok(None)
@@ -913,9 +1010,16 @@ impl Worker {
 async fn fetch(url: &str, limit: usize) -> Result<Vec<u8>, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.url().scheme() == "https" {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
         .build()
         .map_err(|_| "The updater could not start a network request.".to_owned())?;
-    let response = client
+    let mut response = client
         .get(url)
         .send()
         .await
@@ -932,14 +1036,18 @@ async fn fetch(url: &str, limit: usize) -> Result<Vec<u8>, String> {
     {
         return Err("The update response is too large.".to_owned());
     }
-    let bytes = response
-        .bytes()
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|_| "The update download was interrupted.".to_owned())?;
-    if bytes.len() > limit {
-        return Err("The update response is too large.".to_owned());
+        .map_err(|_| "The update download was interrupted.".to_owned())?
+    {
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return Err("The update response is too large.".to_owned());
+        }
+        bytes.extend_from_slice(&chunk);
     }
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 async fn download_release(release: &VerifiedRelease) -> Result<PathBuf, String> {
@@ -959,8 +1067,7 @@ async fn download_release(release: &VerifiedRelease) -> Result<PathBuf, String> 
     std::fs::create_dir(&directory)
         .map_err(|_| "Could not create an update staging folder.".to_owned())?;
     let path = directory.join("update.zip");
-    std::fs::write(&path, bytes)
-        .map_err(|_| "Could not save the downloaded update.".to_owned())?;
+    std::fs::write(&path, bytes).map_err(|_| "Could not save the downloaded update.".to_owned())?;
     Ok(path)
 }
 
@@ -989,12 +1096,32 @@ async fn install_release(download: &DownloadedUpdate) -> Result<(), String> {
         let app = single_app(&staging)?;
         verify_app(&app, &download.release)?;
         replace_app(&app, &bundle)?;
-        let _ = std::process::Command::new("/usr/bin/open")
-            .arg("-n")
-            .arg(&bundle)
-            .spawn();
+        let _ = schedule_relauncher(&bundle);
         Ok(())
     }
+}
+
+#[cfg(target_os = "macos")]
+fn schedule_relauncher(app: &Path) -> std::io::Result<std::process::Child> {
+    use std::process::{Command, Stdio};
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg("while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; /usr/bin/open -n \"$2\"")
+        .arg("t3-gpui-relaunch")
+        .arg(std::process::id().to_string())
+        .arg(app)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn schedule_relauncher(_app: &Path) -> std::io::Result<std::process::Child> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "relaunch is only supported on macOS",
+    ))
 }
 
 #[cfg(target_os = "macos")]
@@ -1020,6 +1147,7 @@ fn single_app(staging: &Path) -> Result<PathBuf, String> {
     let mut apps = std::fs::read_dir(staging)
         .map_err(|_| "Could not inspect the downloaded update.".to_owned())?
         .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "app"));
     let app = apps
@@ -1033,6 +1161,11 @@ fn single_app(staging: &Path) -> Result<PathBuf, String> {
 
 #[cfg(target_os = "macos")]
 fn verify_app(app: &Path, release: &VerifiedRelease) -> Result<(), String> {
+    run(
+        "/usr/bin/codesign",
+        &["--verify", "--deep", "--strict", path_arg(app)],
+        "The downloaded app's code signature did not verify.",
+    )?;
     let plist = app.join("Contents/Info.plist");
     let value = |key: &str| -> Result<String, String> {
         let output = std::process::Command::new("/usr/libexec/PlistBuddy")
@@ -1051,6 +1184,11 @@ fn verify_app(app: &Path, release: &VerifiedRelease) -> Result<(), String> {
         return Err("The downloaded app version does not match the signed release.".to_owned());
     }
     let cli = app.join("Contents/Resources/cli/t3");
+    run(
+        "/usr/bin/codesign",
+        &["--verify", "--strict", path_arg(&cli)],
+        "The downloaded app's t3 command signature did not verify.",
+    )?;
     let output = std::process::Command::new(&cli)
         .arg("--version")
         .output()
@@ -1058,17 +1196,30 @@ fn verify_app(app: &Path, release: &VerifiedRelease) -> Result<(), String> {
     if !output.status.success()
         || String::from_utf8_lossy(&output.stdout).trim() != release.asset.t3_version
     {
-        return Err("The downloaded app's t3 version does not match the signed release.".to_owned());
+        return Err(
+            "The downloaded app's t3 version does not match the signed release.".to_owned(),
+        );
     }
-    run(
-        "/usr/bin/codesign",
-        &["--verify", "--deep", "--strict", path_arg(app)],
-        "The downloaded app's code signature did not verify.",
-    )
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
 fn replace_app(new_app: &Path, installed: &Path) -> Result<(), String> {
+    replace_app_with(new_app, installed, |new_app, installed| {
+        run(
+            "/usr/bin/ditto",
+            &[path_arg(new_app), path_arg(installed)],
+            "The replacement app could not be installed.",
+        )
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn replace_app_with(
+    new_app: &Path,
+    installed: &Path,
+    install: impl FnOnce(&Path, &Path) -> Result<(), String>,
+) -> Result<(), String> {
     let parent = installed
         .parent()
         .ok_or_else(|| "The installed app has no parent folder.".to_owned())?;
@@ -1078,13 +1229,21 @@ fn replace_app(new_app: &Path, installed: &Path) -> Result<(), String> {
     ));
     std::fs::rename(installed, &backup)
         .map_err(|_| "T3 Code could not replace the running app.".to_owned())?;
-    let result = run(
-        "/usr/bin/ditto",
-        &[path_arg(new_app), path_arg(installed)],
-        "The replacement app could not be installed.",
-    );
-    if let Err(error) = result {
-        let _ = std::fs::rename(&backup, installed);
+    if let Err(error) = install(new_app, installed) {
+        let remove_partial = match std::fs::symlink_metadata(installed) {
+            Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(installed),
+            Ok(_) => std::fs::remove_file(installed),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(cleanup_error) = remove_partial {
+            return Err(format!(
+                "{error} The incomplete app could not be removed: {cleanup_error}"
+            ));
+        }
+        std::fs::rename(&backup, installed).map_err(|restore_error| {
+            format!("{error} The previous app could not be restored: {restore_error}")
+        })?;
         return Err(error);
     }
     let _ = std::fs::remove_dir_all(&backup);
@@ -1117,10 +1276,7 @@ mod tests {
     }
 
     fn public_key(key: &SigningKey) -> Vec<u8> {
-        key.verifying_key()
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec()
+        key.verifying_key().to_sec1_point(false).as_bytes().to_vec()
     }
 
     fn payload(channel: &str, version: &str) -> ReleasePayload {
@@ -1169,6 +1325,21 @@ mod tests {
     }
 
     #[test]
+    fn committed_fixture_signature_verifies() {
+        let public = B64
+            .decode(include_str!("../tests/fixtures/gpui-update-public-key.txt").trim())
+            .unwrap();
+        let release = verify_release_envelope(
+            include_bytes!("../tests/fixtures/gpui-update-stable-verified.json"),
+            &public,
+            UpdateChannel::Latest,
+        )
+        .unwrap();
+        assert_eq!(release.version, "2026.1215.0");
+        assert_eq!(release.asset.t3_version, "2026.1215.0");
+    }
+
+    #[test]
     fn config_requires_https_and_a_pinned_key() {
         let key = fixture_key(3);
         let config = format!(
@@ -1176,7 +1347,10 @@ mod tests {
             B64.encode(public_key(&key))
         );
         let parsed = UpdateConfig::parse(&config).unwrap();
-        assert_eq!(parsed.feed_url(UpdateChannel::Latest).unwrap(), "https://updates.example.test/stable.json");
+        assert_eq!(
+            parsed.feed_url(UpdateChannel::Latest).unwrap(),
+            "https://updates.example.test/stable.json"
+        );
         assert!(UpdateConfig::parse(&config.replace("https://", "http://")).is_err());
         assert!(UpdateConfig::parse(&config.replace("stable.json", "stable.json\"}")).is_err());
     }
@@ -1218,11 +1392,114 @@ mod tests {
         assert_eq!(stable.available_version.as_deref(), Some("2026.1215.1"));
     }
 
+    #[tokio::test]
+    async fn streaming_download_stops_at_the_limit_without_content_length() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n1\r\n!\r\n0\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+
+        let error = fetch(&format!("http://{address}/feed"), 4)
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert_eq!(error, "The update response is too large.");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn app_replacement_fixture(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "t3-gpui-{label}-{:016x}",
+            getrandom::u64().unwrap()
+        ));
+        let installed = root.join("T3 Code.app");
+        let new_app = root.join("new.app");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&installed).unwrap();
+        std::fs::create_dir(&new_app).unwrap();
+        std::fs::write(installed.join("version"), "old").unwrap();
+        (root, installed, new_app)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn backup_count(root: &Path) -> usize {
+        std::fs::read_dir(root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".t3-gpui-backup-")
+            })
+            .count()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn failed_app_replacement_removes_partial_output_and_restores_previous_app() {
+        let (root, installed, new_app) = app_replacement_fixture("failed-install");
+        let result = replace_app_with(&new_app, &installed, |_, destination| {
+            std::fs::create_dir(destination).unwrap();
+            std::fs::write(destination.join("partial"), "partial").unwrap();
+            Err("The replacement app could not be installed.".to_owned())
+        });
+
+        assert_eq!(
+            result.unwrap_err(),
+            "The replacement app could not be installed."
+        );
+        assert_eq!(
+            std::fs::read_to_string(installed.join("version")).unwrap(),
+            "old"
+        );
+        assert!(!installed.join("partial").exists());
+        assert_eq!(backup_count(&root), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn successful_app_replacement_keeps_new_app_and_removes_backup() {
+        let (root, installed, new_app) = app_replacement_fixture("successful-install");
+        replace_app_with(&new_app, &installed, |_, destination| {
+            std::fs::create_dir(destination).unwrap();
+            std::fs::write(destination.join("version"), "new").unwrap();
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(installed.join("version")).unwrap(),
+            "new"
+        );
+        assert_eq!(backup_count(&root), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn version_order_covers_calver_and_prereleases() {
-        assert_eq!(compare_versions("2026.1215.1", "2026.1215.0"), Ordering::Greater);
-        assert_eq!(compare_versions("1.0.0", "1.0.0-nightly.20261215.1"), Ordering::Greater);
-        assert_eq!(channel_of("1.0.0-nightly.20261215.1"), UpdateChannel::Nightly);
+        assert_eq!(
+            compare_versions("2026.1215.1", "2026.1215.0"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("1.0.0", "1.0.0-nightly.20261215.1"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            channel_of("1.0.0-nightly.20261215.1"),
+            UpdateChannel::Nightly
+        );
         assert_eq!(channel_of("2026.1215.0"), UpdateChannel::Latest);
     }
 }
