@@ -518,6 +518,8 @@ pub struct MainView {
     main_width: Cell<f32>,
     /// The transcript lane's available width, after the details card and row padding.
     main_lane: f32,
+    /// Additional insets for normal messages when HTML can use a wider lane beside the card.
+    main_chat_insets: (f32, f32),
     /// The right panel transcript lane's available width at the last render.
     panel_lane: f32,
     /// The send on its way to the server, which keeps the composer's text until it answers.
@@ -1074,6 +1076,7 @@ impl MainView {
             _window_closed: window_closed,
             main_width: Cell::new(0.),
             main_lane: CHAT_CONTENT_WIDTH,
+            main_chat_insets: (0., 0.),
             panel_lane: CHAT_CONTENT_WIDTH,
             sending: None,
             clear_composer: false,
@@ -7163,14 +7166,18 @@ impl MainView {
         } else {
             0.
         };
-        let content = self.main_content(viewport_height, cx);
         let card = self.details_card(viewport_height - TOPBAR_HEIGHT - drawer_height, cx);
-        let (lane_left, lane_right) = if card.is_some() {
-            details::lane_insets(self.main_width.get(), true, self.chat_width)
-        } else {
-            (0., 0.)
-        };
-        self.main_lane = (self.main_width.get() - lane_left - lane_right - 48.).max(0.);
+        let width = self.main_width.get();
+        let chat = details::lane_insets(width, card.is_some(), self.chat_width);
+        let lane =
+            if card.is_some() && (self.selected_thread.is_some() || self.linked_thread.is_some()) {
+                details::preview_lane_insets(width, chat, self.html_preview_width)
+            } else {
+                chat
+            };
+        self.main_chat_insets = (chat.0 - lane.0, chat.1 - lane.1);
+        self.main_lane = (width - lane.0 - lane.1 - details::TRANSCRIPT_ROW_PADDING * 2.).max(0.);
+        let content = self.main_content(viewport_height, cx);
         v_flex()
             .flex_1()
             .min_w_0()
@@ -7182,9 +7189,7 @@ impl MainView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .when(card.is_some(), |area| {
-                        area.pl(px(lane_left)).pr(px(lane_right))
-                    })
+                    .when(card.is_some(), |area| area.pl(px(lane.0)).pr(px(lane.1)))
                     .child(content)
                     .children(card)
                     .children(self.floating_preview(cx)),
@@ -7626,7 +7631,8 @@ impl MainView {
                         .left_0()
                         .right_0()
                         .items_center()
-                        .px_6()
+                        .pl(px(details::TRANSCRIPT_ROW_PADDING + self.main_chat_insets.0))
+                        .pr(px(details::TRANSCRIPT_ROW_PADDING + self.main_chat_insets.1))
                         .pb_4()
                         .child(
                             canvas(
@@ -7729,6 +7735,8 @@ impl MainView {
             .px_3()
             .gap_2()
             .items_center()
+            .ml(px(self.main_chat_insets.0))
+            .mr(px(self.main_chat_insets.1))
             .border_b_1()
             .border_color(border)
             .child(
@@ -7755,7 +7763,12 @@ impl MainView {
             .size_full()
             .child(header)
             .child(self.linked_transcript_view(cx))
-            .children(self.linked_subagent_bar(linked, cx))
+            .children(self.linked_subagent_bar(linked, cx).map(|bar| {
+                div()
+                    .pl(px(self.main_chat_insets.0))
+                    .pr(px(self.main_chat_insets.1))
+                    .child(bar)
+            }))
             .into_any_element()
     }
 
@@ -7948,7 +7961,7 @@ impl MainView {
         let count = items.len();
         let viewport = self.transcript_list.viewport_bounds();
         let (width, height) = (
-            f32::from(viewport.size.width),
+            f32::from(viewport.size.width) - self.main_chat_insets.0 - self.main_chat_insets.1,
             f32::from(viewport.size.height),
         );
         let hit_width = minimap::hit_strip_width(width);
@@ -8048,7 +8061,7 @@ impl MainView {
             div()
                 .id("transcript-minimap")
                 .absolute()
-                .left(px(minimap::HIT_STRIP_LEFT_PX))
+                .left(px(minimap::HIT_STRIP_LEFT_PX + self.main_chat_insets.0))
                 .top(px(rail_top))
                 .h(px(rail_height))
                 .w(px(if hover.is_some() { 352. } else { hit_width }))
@@ -8126,6 +8139,7 @@ impl MainView {
             &entry,
             ix + 1 == entries.len(),
             TranscriptSurface::Attached,
+            self.main_chat_insets,
             window,
             cx,
         )
@@ -8152,6 +8166,7 @@ impl MainView {
             &entry,
             ix + 1 == entries.len(),
             TranscriptSurface::Linked,
+            self.main_chat_insets,
             window,
             cx,
         )
@@ -8178,6 +8193,7 @@ impl MainView {
             &entry,
             ix + 1 == entries.len(),
             TranscriptSurface::SidePanel,
+            (0., 0.),
             window,
             cx,
         )
@@ -8188,6 +8204,7 @@ impl MainView {
         entry: &Entry,
         last: bool,
         surface: TranscriptSurface,
+        chat_insets: (f32, f32),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -8227,10 +8244,13 @@ impl MainView {
                 h_flex().child(self.html_source_row(entry, reference, surface, window, cx))
             }
         };
+        let html = matches!(&entry.kind, Kind::HtmlRender(_));
+        let (left, right) = if html { (0., 0.) } else { chat_insets };
         h_flex()
             .w_full()
             .justify_center()
-            .px_6()
+            .pl(px(details::TRANSCRIPT_ROW_PADDING + left))
+            .pr(px(details::TRANSCRIPT_ROW_PADDING + right))
             .py_2()
             .when(last, |row| {
                 row.pb(px(8.
@@ -8242,7 +8262,7 @@ impl MainView {
             })
             .child({
                 let lane = div().w_full().child(body);
-                if matches!(&entry.kind, Kind::HtmlRender(_)) {
+                if html {
                     let selector = format!("timeline-html-preview-{}", entry.id);
                     let lane = lane.debug_selector(move || selector.clone());
                     match self.html_preview_width.lane_max(self.chat_width) {
@@ -14852,7 +14872,7 @@ mod tests {
         }
     }
 
-    fn action_thread() -> ThreadRow {
+    pub(super) fn action_thread() -> ThreadRow {
         let mut row = row("project");
         row.id = "thread-1".into();
         row

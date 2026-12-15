@@ -139,6 +139,63 @@ mod tests {
     }
 
     #[gpui::test]
+    fn timeline_html_can_widen_beside_the_details_card(cx: &mut gpui::TestAppContext) {
+        use super::super::tests::{action_thread, connected, view};
+        use settings_appearance::{ChatWidth, HtmlPreviewWidth};
+
+        let mut thread = action_thread();
+        thread.worktree_path = Some("/work/app".to_owned());
+        let thread_id = thread.id.clone();
+        let shell = ShellView {
+            rows: vec![thread],
+            ..ShellView::default()
+        };
+        let (view, _calls, cx) = view(cx, connected(shell));
+        cx.update(|window, cx| {
+            window.resize(gpui::size(px(2240.), px(900.)));
+            window.bounds_changed(cx);
+            view.update(cx, |this, cx| {
+                this.selected_thread = Some(thread_id.clone());
+                this.details_closed.remove(&thread_id);
+                this.set_transcript(
+                    thread_id,
+                    Ok(vec![Entry {
+                        id: "html-beside-details".to_owned(),
+                        kind: Kind::HtmlRender("width-html".into()),
+                        text: "Report".into(),
+                    }]),
+                );
+                this.set_chat_width(ChatWidth::Comfortable, cx);
+                this.set_html_preview_width(HtmlPreviewWidth::Chat, cx);
+            });
+        });
+        draw(cx);
+
+        let selector = "timeline-html-preview-html-beside-details";
+        let composer = cx.debug_bounds("composer-box").expect("composer lane");
+        let card = cx
+            .debug_bounds("thread-details-card")
+            .expect("details card");
+        assert_eq!(
+            cx.debug_bounds(selector).unwrap().size.width,
+            composer.size.width
+        );
+        for mode in [HtmlPreviewWidth::Wide, HtmlPreviewWidth::Full] {
+            cx.update(|_, cx| view.update(cx, |this, cx| this.set_html_preview_width(mode, cx)));
+            draw(cx);
+            let preview = cx.debug_bounds(selector).expect("HTML preview lane");
+            assert!(preview.right() < card.left());
+            assert!(f32::from(preview.size.width) >= 1152.);
+            if mode == HtmlPreviewWidth::Full {
+                assert!(f32::from(preview.size.width) > 1152.);
+            }
+            let next_composer = cx.debug_bounds("composer-box").expect("composer lane");
+            assert_eq!(next_composer.origin.x, composer.origin.x);
+            assert_eq!(next_composer.size.width, composer.size.width);
+        }
+    }
+
+    #[gpui::test]
     fn html_source_stays_on_its_owning_environment_and_cancels_on_replacement(
         cx: &mut gpui::TestAppContext,
     ) {

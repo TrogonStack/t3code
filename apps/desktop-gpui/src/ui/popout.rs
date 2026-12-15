@@ -619,7 +619,14 @@ impl MainView {
                 })
                 .into_any_element();
         }
-        self.transcript_entry_row(&entry, false, TranscriptSurface::Attached, window, cx)
+        self.transcript_entry_row(
+            &entry,
+            false,
+            TranscriptSurface::Attached,
+            (0., 0.),
+            window,
+            cx,
+        )
     }
 
     pub(super) fn render_popout(
