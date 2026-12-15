@@ -25,9 +25,12 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// What the panel asks of the dialog.
+#[derive(Clone, Debug)]
 pub enum LabsEvent {
     /// An inline link to another section.
     OpenSection(Section),
+    /// The device setting changed, so the main window can update its menus.
+    PopoutWindowsChanged(bool),
 }
 
 struct PendingWrite {
@@ -469,8 +472,14 @@ impl LabsPanel {
     }
 
     fn update(&mut self, change: impl FnOnce(&mut LabsSettings), cx: &mut Context<Self>) {
+        let was_enabled = self.settings.thread_popout_windows;
         change(&mut self.settings);
         self.settings.save();
+        if self.settings.thread_popout_windows != was_enabled {
+            cx.emit(LabsEvent::PopoutWindowsChanged(
+                self.settings.thread_popout_windows,
+            ));
+        }
         cx.notify();
     }
 
@@ -1179,6 +1188,20 @@ impl Render for LabsPanel {
                 cx,
             ),
             row(
+                "Thread pop-out windows",
+                "Right-click a thread to open it in its own window.",
+                None,
+                self.flag(
+                    "settings-thread-popout-windows",
+                    s.thread_popout_windows,
+                    |s| s.thread_popout_windows = !s.thread_popout_windows,
+                    window,
+                    cx,
+                ),
+                wide,
+                cx,
+            ),
+            row(
                 "Guest links",
                 self.linked("settings-labs-guest-links", GUEST_LINKS, cx),
                 None,
@@ -1306,6 +1329,34 @@ mod tests {
             ScopeRequirement::OrchestrationRead.as_str().to_owned(),
             ScopeRequirement::SettingsWrite.as_str().to_owned(),
         ]))
+    }
+
+    #[gpui::test]
+    fn the_popout_switch_emits_its_device_change(cx: &mut gpui::TestAppContext) {
+        let (panel, _calls, cx) = open_panel(
+            cx,
+            data(vec![environment("primary", "Primary", read_write())]),
+            ScopeSearch {
+                project: None,
+                machine: None,
+            },
+            Vec::new(),
+        );
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let events = events.clone();
+            cx.subscribe(&panel, move |_, event: &LabsEvent, _| {
+                if let LabsEvent::PopoutWindowsChanged(enabled) = event {
+                    events.borrow_mut().push(*enabled);
+                }
+            })
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.update(|settings| settings.thread_popout_windows = true, cx);
+            });
+        });
+        assert_eq!(events.borrow().as_slice(), [true]);
     }
 
     fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {

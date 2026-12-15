@@ -5627,6 +5627,10 @@ mod tests {
                 project_scripts: Default::default(),
                 thread_scopes: Default::default(),
                 relationships: Default::default(),
+                thread_groups: false,
+                thread_groups_supported: false,
+                rows: Vec::new(),
+                group_threads: Default::default(),
             }],
             &HashMap::from([
                 ("env-1".to_owned(), operate()),

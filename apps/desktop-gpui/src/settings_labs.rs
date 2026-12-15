@@ -117,6 +117,7 @@ pub struct LabsSettings {
     pub boring_sidebar: bool,
     pub boring_multiline: bool,
     pub legacy_sidebar: bool,
+    pub thread_popout_windows: bool,
 }
 
 /// The document is bare or wrapped as `{"settings": {...}}` (`decodeClientSettingsJson`).
@@ -148,14 +149,19 @@ impl LabsSettings {
             boring_sidebar: flag("boringSidebarEnabled"),
             boring_multiline: flag("boringSidebarMultilineRows"),
             legacy_sidebar: flag("legacySidebarEnabled"),
+            thread_popout_windows: flag("threadPopoutWindowsEnabled"),
         })
     }
 
-    pub fn entries(self) -> [(&'static str, Value); 3] {
+    pub fn entries(self) -> [(&'static str, Value); 4] {
         [
             ("boringSidebarEnabled", json!(self.boring_sidebar)),
             ("boringSidebarMultilineRows", json!(self.boring_multiline)),
             ("legacySidebarEnabled", json!(self.legacy_sidebar)),
+            (
+                "threadPopoutWindowsEnabled",
+                json!(self.thread_popout_windows),
+            ),
         ]
     }
 
@@ -491,6 +497,13 @@ pub const LABS_ITEMS: &[SearchItem] = &[
         "Thread groups",
         "beta group related threads sidebar machines",
     ),
+    SearchItem {
+        id: "thread-popout-windows",
+        title: "Thread pop-out windows",
+        section: Section::Labs,
+        terms: "beta popout pop out detach floating standalone thread window",
+        desktop_only: true,
+    },
     item(
         "guest-links",
         "Guest links",
@@ -1105,21 +1118,24 @@ mod tests {
     fn defaults_match_the_contract() {
         let d = LabsSettings::default();
         assert!(!d.boring_sidebar && !d.boring_multiline && !d.legacy_sidebar);
+        assert!(!d.thread_popout_windows);
     }
 
     #[test]
     fn parses_bare_and_wrapped_documents_and_keeps_foreign_keys() {
         let wrapped = LabsSettings::parse(
-            r#"{"settings":{"boringSidebarEnabled":true,"toolCallVisibility":"zen","theme":"dark"}}"#,
+            r#"{"settings":{"boringSidebarEnabled":true,"threadPopoutWindowsEnabled":true,"toolCallVisibility":"zen","theme":"dark"}}"#,
         )
         .unwrap();
         assert!(wrapped.boring_sidebar);
+        assert!(wrapped.thread_popout_windows);
         assert!(LabsSettings::parse("[]").is_none());
         let existing = r#"{"settings":{"theme":"dark","toolCallVisibility":"zen"}}"#;
         let written = LabsSettings::default().to_json(Some(existing));
         let value: Value = serde_json::from_str(&written).unwrap();
         assert_eq!(value["settings"]["theme"], "dark");
         assert_eq!(value["settings"]["toolCallVisibility"], "zen");
+        assert_eq!(value["settings"]["threadPopoutWindowsEnabled"], false);
     }
 
     #[test]
@@ -1501,6 +1517,10 @@ mod tests {
             project_scripts: Default::default(),
             thread_scopes: Default::default(),
             relationships: Default::default(),
+            thread_groups: false,
+            thread_groups_supported: false,
+            rows: Vec::new(),
+            group_threads: Default::default(),
         };
         let data = scope_data(
             "env-1",
@@ -1545,6 +1565,10 @@ mod tests {
             project_scripts: Default::default(),
             thread_scopes: Default::default(),
             relationships: Default::default(),
+            thread_groups: false,
+            thread_groups_supported: false,
+            rows: Vec::new(),
+            group_threads: Default::default(),
         };
         let permissions = HashMap::from([
             (

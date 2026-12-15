@@ -120,6 +120,16 @@ pub struct EnvironmentProjects {
     pub thread_scopes: HashMap<String, ThreadScope>,
     /// Parent, child and side-chat threads from this environment's shell snapshot.
     pub relationships: HashMap<String, Vec<crate::status::RelatedThread>>,
+    /// This environment's own Labs switch and capability. Group writes and grouping follow the
+    /// machine that owns the thread, not the machine the window attaches to.
+    pub thread_groups: bool,
+    pub thread_groups_supported: bool,
+    /// The environment's sidebar rows, when its shell stream is up. Their `environment` field
+    /// is this environment's id.
+    pub rows: Vec<ThreadRow>,
+    /// Every active thread with the fields group rename/ungroup needs, including threads the
+    /// sidebar hides. Archived threads stay out of group writes.
+    pub group_threads: std::sync::Arc<[crate::settings_archive::Thread]>,
 }
 
 /// One picker row: a `ProjectGroup` of the web, seen from the attached environment.
@@ -935,6 +945,7 @@ mod tests {
 
     fn thread_in(project_id: &str) -> ThreadRow {
         ThreadRow {
+            environment: String::new(),
             id: format!("thread-{project_id}"),
             project_id: project_id.to_owned(),
             project: project_id.to_owned(),
@@ -1317,6 +1328,10 @@ mod tests {
             project_scripts: Default::default(),
             thread_scopes: Default::default(),
             relationships: Default::default(),
+            thread_groups: false,
+            thread_groups_supported: false,
+            rows: Vec::new(),
+            group_threads: Default::default(),
         };
         let others = [
             other("devbox1", MachineKind::Linux, "host/o/atlas"),

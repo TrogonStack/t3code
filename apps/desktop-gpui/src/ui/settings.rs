@@ -346,6 +346,7 @@ pub(super) enum SettingsEvent {
         environment: String,
         label: String,
     },
+    PopoutWindowsChanged(bool),
 }
 
 impl gpui::EventEmitter<SettingsEvent> for SettingsDialog {}
@@ -546,11 +547,16 @@ impl SettingsDialog {
                 ToolsEvent::OpenLabs => this.select_section(Section::Labs, window, cx),
             },
         );
-        let labs_events =
-            cx.subscribe_in(&labs, window, |this, _, event: &LabsEvent, window, cx| {
-                let LabsEvent::OpenSection(section) = event;
-                this.select_section(*section, window, cx);
-            });
+        let labs_events = cx.subscribe_in(
+            &labs,
+            window,
+            |this, _, event: &LabsEvent, window, cx| match event {
+                LabsEvent::OpenSection(section) => this.select_section(*section, window, cx),
+                LabsEvent::PopoutWindowsChanged(enabled) => {
+                    cx.emit(SettingsEvent::PopoutWindowsChanged(*enabled));
+                }
+            },
+        );
         let maintenance_events = cx.subscribe(&maintenance, |_, _, notice: &Notice, cx| {
             cx.emit(Notice {
                 title: notice.title.clone(),

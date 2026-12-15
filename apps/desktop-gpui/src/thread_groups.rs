@@ -105,7 +105,7 @@ pub fn items(
     all: Option<&[usize]>,
     enabled: bool,
     collapsed: &HashSet<String>,
-    selected: Option<&str>,
+    selected: Option<(&str, &str)>,
 ) -> Vec<Item> {
     let ordered = adjacent(rows, indices, enabled);
     let all = all.unwrap_or(indices);
@@ -146,11 +146,10 @@ pub fn items(
         });
         if !collapsed.contains(&collapse_key(row.section, &group.id)) {
             result.extend(ordered[at..end].iter().copied().map(Item::Thread));
-        } else if let Some(open) = ordered[at..end]
-            .iter()
-            .copied()
-            .find(|&member| selected == Some(rows[member].id.as_str()))
-        {
+        } else if let Some(open) = ordered[at..end].iter().copied().find(|&member| {
+            let row = &rows[member];
+            selected == Some((row.environment.as_str(), row.id.as_str()))
+        }) {
             // A collapsed group still reveals the open thread, as the web does.
             result.push(Item::Thread(open));
         }
@@ -173,6 +172,7 @@ mod tests {
 
     fn row(id: &str, section: Section, group: Option<ThreadGroup>) -> ThreadRow {
         ThreadRow {
+            environment: String::new(),
             id: id.to_owned(),
             project_id: "project".to_owned(),
             project: "Project".to_owned(),
@@ -287,7 +287,7 @@ mod tests {
             None,
             true,
             &HashSet::from([collapse_key(Section::Active, "g")]),
-            Some("g2"),
+            Some(("", "g2")),
         );
         assert_eq!(
             collapsed,

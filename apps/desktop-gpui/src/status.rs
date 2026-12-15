@@ -73,6 +73,8 @@ pub enum Status {
     Keybindings(Box<Keybindings>),
     /// The selected thread's transcript, or why it could not be loaded.
     Thread {
+        /// The subscription this transcript belongs to. 0 is the main window.
+        key: u64,
         id: String,
         transcript: Result<Vec<Entry>, String>,
     },
@@ -83,6 +85,8 @@ pub enum Status {
     },
     /// The open thread's details-card task list and context usage, from the same subscription.
     ThreadDetails {
+        /// The subscription this detail belongs to. 0 is the main window.
+        key: u64,
         id: String,
         details: ThreadDetails,
     },
@@ -249,6 +253,8 @@ pub struct RelatedThread {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadRow {
+    /// The environment that owns this thread. Thread ids are only unique within it.
+    pub environment: String,
     pub id: String,
     pub project_id: String,
     pub project: String,

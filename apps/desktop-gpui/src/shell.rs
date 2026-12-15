@@ -439,6 +439,7 @@ impl ShellState {
         sort_snoozed(snoozed);
         sort_settled(settled);
         let row = |thread: &Thread, section| ThreadRow {
+            environment: String::new(),
             id: thread.id.clone(),
             project_id: thread.project_id.clone(),
             project: self
