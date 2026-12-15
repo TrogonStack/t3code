@@ -25,8 +25,8 @@ pub struct TranscriptionOptions {
 impl TranscriptionOptions {
     pub fn from_settings(settings: &VoiceSettings) -> Self {
         Self {
-            language: "auto".to_owned(),
-            translate_to_english: false,
+            language: settings.language.clone(),
+            translate_to_english: settings.translate_to_english,
             custom_words: settings.words.clone(),
             hints: Vec::new(),
             remove_filler_words: settings.remove_fillers,

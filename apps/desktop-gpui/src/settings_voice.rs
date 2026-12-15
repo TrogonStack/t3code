@@ -18,6 +18,9 @@ pub const ALIASES_MAX: usize = 8;
 pub const WORDS_MAX: usize = 100;
 pub const INSTRUCTIONS_MAX: usize = 10_000;
 
+/// `DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL` (contracts/speech.ts).
+pub const DEFAULT_OPENROUTER_MODEL: &str = "openai/whisper-large-v3-turbo";
+
 /// `DEFAULT_SPEECH_POST_PROCESSING_PROMPT` (contracts/speech.ts).
 pub const DEFAULT_PROMPT: &str = r#"Clean this speech-to-text transcript. Fix punctuation, capitalization, and obvious spelling errors. Convert spoken numbers and punctuation where appropriate. Remove hesitation sounds and filler words, except when they contribute to the speaker's meaning. For example, keep words such as "like" when they serve a purpose in the sentence, and keep repetition used for emphasis.
 
@@ -148,6 +151,141 @@ pub struct InputDevice {
     pub id: String,
     pub label: String,
     pub is_default: bool,
+}
+
+/// The providers the environment can forward microphone audio to (`CloudSpeechProvider`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudSpeechProvider {
+    OpenAi,
+    Xai,
+    OpenRouter,
+    ElevenLabs,
+}
+
+impl CloudSpeechProvider {
+    pub const ALL: [Self; 4] = [Self::OpenAi, Self::Xai, Self::OpenRouter, Self::ElevenLabs];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Xai => "xai",
+            Self::OpenRouter => "openrouter",
+            Self::ElevenLabs => "elevenlabs",
+        }
+    }
+
+    pub fn from_wire(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|provider| provider.wire() == value)
+    }
+
+    /// `CLOUD_SPEECH_LABELS`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenAi => "OpenAI",
+            Self::Xai => "Grok Voice Transcribe",
+            Self::OpenRouter => "OpenRouter",
+            Self::ElevenLabs => "ElevenLabs",
+        }
+    }
+
+    /// `CLOUD_SPEECH_PROVIDER_NAMES`.
+    pub fn company(self) -> &'static str {
+        match self {
+            Self::OpenAi => "OpenAI",
+            Self::Xai => "xAI",
+            Self::OpenRouter => "OpenRouter",
+            Self::ElevenLabs => "ElevenLabs",
+        }
+    }
+
+    pub fn supports_synthesis(self) -> bool {
+        !matches!(self, Self::OpenAi)
+    }
+}
+
+/// Where this device sends microphone audio (`VoiceTranscriptionDestination` plus Apple Speech).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Environment {
+        id: String,
+    },
+    Device,
+    Cloud {
+        environment: String,
+        provider: CloudSpeechProvider,
+        model: Option<String>,
+    },
+}
+
+impl Destination {
+    pub fn environment(&self) -> Option<&str> {
+        match self {
+            Self::Environment { id } => Some(id),
+            Self::Cloud { environment, .. } => Some(environment),
+            Self::Device => None,
+        }
+    }
+
+    pub fn provider(&self) -> Option<CloudSpeechProvider> {
+        match self {
+            Self::Cloud { provider, .. } => Some(*provider),
+            _ => None,
+        }
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        match self {
+            Self::Cloud { model, .. } => model.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn decode(value: &Value) -> Option<Self> {
+        match value.get("kind")?.as_str()? {
+            "device" => Some(Self::Device),
+            "environment" => Some(Self::Environment {
+                id: value.get("environmentId")?.as_str()?.to_owned(),
+            }),
+            "cloud" => {
+                let provider = CloudSpeechProvider::from_wire(value.get("provider")?.as_str()?)?;
+                let model = value
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|model| !model.is_empty())
+                    .map(str::to_owned);
+                Some(Self::Cloud {
+                    environment: value.get("environmentId")?.as_str()?.to_owned(),
+                    provider,
+                    model,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn encode(&self) -> Value {
+        match self {
+            Self::Device => json!({"kind": "device"}),
+            Self::Environment { id } => json!({"kind": "environment", "environmentId": id}),
+            Self::Cloud {
+                environment,
+                provider,
+                model,
+            } => {
+                let mut value = json!({
+                    "kind": "cloud",
+                    "environmentId": environment,
+                    "provider": provider.wire(),
+                });
+                if let Some(model) = model {
+                    value["model"] = json!(model);
+                }
+                value
+            }
+        }
+    }
 }
 
 impl Mic {
@@ -403,6 +541,103 @@ pub fn forget_microphone(order: &[Mic], key: &str) -> Vec<Mic> {
         .collect()
 }
 
+/// The read-aloud choice (`ReadAloudSettings`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadAloudSettings {
+    pub provider: String,
+    pub environment: Option<String>,
+    pub model: String,
+    pub voice: String,
+    pub speed: f64,
+    pub language: String,
+    pub skip_code_blocks: bool,
+    pub background_playback: bool,
+}
+
+impl Default for ReadAloudSettings {
+    fn default() -> Self {
+        Self {
+            provider: "off".to_owned(),
+            environment: None,
+            model: String::new(),
+            voice: String::new(),
+            speed: 1.,
+            language: "auto".to_owned(),
+            skip_code_blocks: true,
+            background_playback: true,
+        }
+    }
+}
+
+impl ReadAloudSettings {
+    fn decode(value: Option<&Value>) -> Self {
+        let defaults = Self::default();
+        let Some(map) = value.and_then(Value::as_object) else {
+            return defaults;
+        };
+        let text = |key: &str, fallback: &str| {
+            map.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or(fallback)
+                .to_owned()
+        };
+        let provider = match text("provider", "off").as_str() {
+            "system" => "system",
+            "local" => "local",
+            "xai" => "xai",
+            "openrouter" => "openrouter",
+            "elevenlabs" => "elevenlabs",
+            // The web maps retired hosted providers to Off.
+            _ => "off",
+        }
+        .to_owned();
+        let speed = map
+            .get("speed")
+            .and_then(Value::as_f64)
+            .filter(|speed| (0.7..=1.5).contains(speed))
+            .unwrap_or(defaults.speed);
+        let language = text("language", "auto");
+        let language = if (2..=16).contains(&language.chars().count()) {
+            language
+        } else {
+            "auto".to_owned()
+        };
+        Self {
+            provider,
+            environment: map
+                .get("environmentId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
+            model: text("model", "").chars().take(160).collect(),
+            voice: text("voice", "").chars().take(160).collect(),
+            speed,
+            language,
+            skip_code_blocks: map
+                .get("skipCodeBlocks")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            background_playback: map
+                .get("backgroundPlayback")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+        }
+    }
+
+    fn encode(&self) -> Value {
+        json!({
+            "provider": self.provider,
+            "environmentId": self.environment,
+            "model": self.model,
+            "voice": self.voice,
+            "speed": self.speed,
+            "language": self.language,
+            "skipCodeBlocks": self.skip_code_blocks,
+            "backgroundPlayback": self.background_playback,
+        })
+    }
+}
+
 /// The device settings of the tab (`ClientSettingsSchema`'s voice and speech keys).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoiceSettings {
@@ -413,10 +648,13 @@ pub struct VoiceSettings {
     pub silence_filtering: bool,
     /// `speechStreaming`. The web voice session reads this when a recording starts.
     pub speech_streaming: bool,
+    pub language: String,
+    pub translate_to_english: bool,
     pub remove_fillers: bool,
     pub custom_prompt: bool,
     pub instructions: String,
     pub correction_word: String,
+    pub read_aloud: ReadAloudSettings,
 }
 
 impl Default for VoiceSettings {
@@ -428,10 +666,13 @@ impl Default for VoiceSettings {
             words: Vec::new(),
             silence_filtering: true,
             speech_streaming: true,
+            language: "auto".to_owned(),
+            translate_to_english: false,
             remove_fillers: true,
             custom_prompt: false,
             instructions: String::new(),
             correction_word: String::new(),
+            read_aloud: ReadAloudSettings::default(),
         }
     }
 }
@@ -473,6 +714,13 @@ impl VoiceSettings {
                 .unwrap_or_default(),
             silence_filtering: flag("speechSilenceFiltering", defaults.silence_filtering),
             speech_streaming: flag("speechStreaming", defaults.speech_streaming),
+            language: map
+                .get("speechLanguage")
+                .and_then(Value::as_str)
+                .filter(|language| (2..=16).contains(&language.chars().count()))
+                .unwrap_or("auto")
+                .to_owned(),
+            translate_to_english: flag("speechTranslateToEnglish", defaults.translate_to_english),
             remove_fillers: flag("speechRemoveFillerWords", defaults.remove_fillers),
             custom_prompt: prompt
                 .and_then(|p| p.get("mode")?.as_str())
@@ -484,6 +732,7 @@ impl VoiceSettings {
                 .filter(|text| text.chars().count() <= TERM_MAX)
                 .unwrap_or_default()
                 .to_owned(),
+            read_aloud: ReadAloudSettings::decode(map.get("readAloud")),
         })
     }
 
@@ -497,6 +746,8 @@ impl VoiceSettings {
             ("speechCustomWords", encode_words(&self.words)),
             ("speechSilenceFiltering", json!(self.silence_filtering)),
             ("speechStreaming", json!(self.speech_streaming)),
+            ("speechLanguage", json!(self.language)),
+            ("speechTranslateToEnglish", json!(self.translate_to_english)),
             ("speechRemoveFillerWords", json!(self.remove_fillers)),
             (
                 "speechPostProcessingPrompt",
@@ -506,6 +757,7 @@ impl VoiceSettings {
                 }),
             ),
             ("speechCorrectionWord", json!(self.correction_word)),
+            ("readAloud", self.read_aloud.encode()),
         ]
     }
 
@@ -559,8 +811,8 @@ pub(crate) fn home() -> Option<PathBuf> {
 /// browser storage: here, a file beside the client settings, with the same shapes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Grants {
-    /// The environment that transcribes; `None` is Off.
-    pub destination: Option<String>,
+    /// Where dictation goes; `None` is Off.
+    pub destination: Option<Destination>,
     pub cleanup: bool,
 }
 
@@ -588,11 +840,7 @@ impl Grants {
         let destination = map
             .get("audio")
             .and_then(|grant| grant.get("destination"))
-            .filter(|destination| {
-                destination.get("kind").and_then(Value::as_str) == Some("environment")
-            })
-            .and_then(|destination| destination.get("environmentId")?.as_str())
-            .map(str::to_owned);
+            .and_then(Destination::decode);
         Self {
             destination,
             cleanup: map.get("cleanup").is_some_and(Value::is_string),
@@ -601,9 +849,9 @@ impl Grants {
 
     pub fn to_json(&self) -> String {
         let audio = match &self.destination {
-            Some(id) => json!({
+            Some(destination) => json!({
                 "id": uuid(),
-                "destination": {"kind": "environment", "environmentId": id},
+                "destination": destination.encode(),
             }),
             None => json!("off"),
         };
@@ -1700,10 +1948,19 @@ mod tests {
         let settings = VoiceSettings {
             microphones: vec![device("a", "A"), Mic::Default],
             words: vec![word("Zed", &["said"])],
+            language: "fr".to_owned(),
+            translate_to_english: true,
             custom_prompt: true,
             instructions: "Be terse".to_owned(),
             correction_word: "sorry".to_owned(),
             shortcut: "toggle".to_owned(),
+            read_aloud: ReadAloudSettings {
+                provider: "xai".to_owned(),
+                environment: Some("env-1".to_owned()),
+                voice: "eve".to_owned(),
+                speed: 1.25,
+                ..ReadAloudSettings::default()
+            },
             ..VoiceSettings::default()
         };
         let existing = r#"{"settings":{"theme":"dark","speechLanguage":"fr"}}"#;
@@ -1713,6 +1970,9 @@ mod tests {
         assert_eq!(value["settings"]["speechLanguage"], "fr");
         assert_eq!(value["settings"]["voiceShortcutMode"], "toggle");
         assert_eq!(value["settings"]["speechStreaming"], true);
+        assert_eq!(value["settings"]["speechTranslateToEnglish"], true);
+        assert_eq!(value["settings"]["readAloud"]["provider"], "xai");
+        assert_eq!(value["settings"]["readAloud"]["speed"], 1.25);
         assert_eq!(VoiceSettings::parse(&text).unwrap(), settings);
         let bare: Value = serde_json::from_str(&settings.to_json(None)).unwrap();
         assert_eq!(bare["speechPostProcessingPrompt"]["mode"], "custom");
@@ -1722,7 +1982,9 @@ mod tests {
     fn grants_keep_the_web_shapes() {
         assert_eq!(Grants::parse("nonsense"), Grants::default());
         let on = Grants {
-            destination: Some("env-1".to_owned()),
+            destination: Some(Destination::Environment {
+                id: "env-1".to_owned(),
+            }),
             cleanup: true,
         };
         let text = on.to_json();
@@ -1733,6 +1995,49 @@ mod tests {
         let off = Grants::default().to_json();
         assert_eq!(Grants::parse(&off), Grants::default());
         assert!(off.contains(r#""audio":"off""#));
+    }
+
+    #[test]
+    fn grants_keep_device_and_cloud_destinations() {
+        let device = Grants {
+            destination: Some(Destination::Device),
+            cleanup: false,
+        };
+        let text = device.to_json();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["audio"]["destination"], json!({"kind": "device"}));
+        assert_eq!(Grants::parse(&text), device);
+
+        let cloud = Grants {
+            destination: Some(Destination::Cloud {
+                environment: "env-1".to_owned(),
+                provider: CloudSpeechProvider::OpenRouter,
+                model: Some(DEFAULT_OPENROUTER_MODEL.to_owned()),
+            }),
+            cleanup: false,
+        };
+        let text = cloud.to_json();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["audio"]["destination"]["kind"], "cloud");
+        assert_eq!(value["audio"]["destination"]["provider"], "openrouter");
+        assert_eq!(
+            value["audio"]["destination"]["model"],
+            DEFAULT_OPENROUTER_MODEL
+        );
+        assert_eq!(Grants::parse(&text), cloud);
+
+        let openai = json!({"audio": {"id": "grant", "destination": {
+            "kind": "cloud", "environmentId": "env-1", "provider": "openai"
+        }}});
+        assert_eq!(
+            Grants::parse(&openai.to_string()).destination,
+            Some(Destination::Cloud {
+                environment: "env-1".to_owned(),
+                provider: CloudSpeechProvider::OpenAi,
+                model: None,
+            })
+        );
+        assert_eq!(Grants::parse(r#"{"audio":"off"}"#), Grants::default());
     }
 
     #[test]

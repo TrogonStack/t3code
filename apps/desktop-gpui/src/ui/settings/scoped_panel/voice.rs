@@ -10,7 +10,9 @@ use super::super::secret_field::sm_field;
 use super::*;
 use crate::connection::{Action, Call};
 use crate::permissions::ScopeRequirement;
-use crate::settings_voice::{self as voice, Mic, ModelSort, PendingKind, Word};
+use crate::settings_voice::{
+    self as voice, CloudSpeechProvider, Destination, Mic, ModelSort, PendingKind, Word,
+};
 use crate::voice_audio::{self, CaptureEvent, PlaybackEvent, Recording};
 use gpui::relative;
 use serde_json::{Value, json};
@@ -103,7 +105,9 @@ impl ScopedPanel {
                 .into_iter()
                 .map(|(id, label)| match id {
                     None => Some(Icons::MicOff),
-                    Some(_) if label == UNAVAILABLE => None,
+                    Some(Destination::Device) => Some(Icons::Laptop),
+                    Some(Destination::Cloud { .. }) => Some(Icons::Cloud),
+                    Some(Destination::Environment { .. }) if label == UNAVAILABLE => None,
                     Some(_) => Some(Icons::Monitor),
                 })
                 .collect(),
@@ -114,9 +118,7 @@ impl ScopedPanel {
 
     pub(super) fn menu_headings(&self, pick: Pick, cx: &App) -> Vec<(usize, SharedString)> {
         match pick {
-            Pick::Destination if self.destinations(cx).len() > 1 => {
-                vec![(1, "On an environment".into())]
-            }
+            Pick::Destination => self.destination_headings(cx),
             Pick::Viewport => vec![(2, "Standard".into())],
             _ => Vec::new(),
         }
@@ -171,22 +173,91 @@ impl ScopedPanel {
         }
     }
 
-    /// Off, then each environment; a chosen environment that is gone stays as a last item.
-    fn destinations(&self, cx: &App) -> Vec<(Option<String>, String)> {
+    /// Off, Apple Speech, each environment, then each cloud route.
+    fn destinations(&self, cx: &App) -> Vec<(Option<Destination>, String)> {
         let environments = &self.scope.read(cx).data().environments;
         let mut out = vec![(None, "Off".to_owned())];
-        out.extend(
-            environments
-                .iter()
-                .map(|e| (Some(e.id.clone()), e.label.clone())),
-        );
-        if let Some(chosen) = &self.grants.destination
-            && !environments.iter().any(|e| &e.id == chosen)
+        if !self.voice_apple_locales.is_empty()
+            || matches!(self.grants.destination, Some(Destination::Device))
+        {
+            out.push((Some(Destination::Device), "Apple Speech".to_owned()));
+        }
+        out.extend(environments.iter().map(|environment| {
+            (
+                Some(Destination::Environment {
+                    id: environment.id.clone(),
+                }),
+                environment.label.clone(),
+            )
+        }));
+        if let Some(chosen @ Destination::Environment { id }) = &self.grants.destination
+            && !environments.iter().any(|e| &e.id == id)
         {
             out.push((Some(chosen.clone()), UNAVAILABLE.to_owned()));
         }
+        for environment in environments {
+            for provider in CloudSpeechProvider::ALL {
+                out.push((
+                    Some(Destination::Cloud {
+                        environment: environment.id.clone(),
+                        provider,
+                        model: (provider == CloudSpeechProvider::OpenRouter)
+                            .then(|| voice::DEFAULT_OPENROUTER_MODEL.to_owned()),
+                    }),
+                    provider.label().to_owned(),
+                ));
+            }
+        }
         out
     }
+
+    fn destination_headings(&self, cx: &App) -> Vec<(usize, SharedString)> {
+        let environments = &self.scope.read(cx).data().environments;
+        let device = !self.voice_apple_locales.is_empty()
+            || matches!(self.grants.destination, Some(Destination::Device));
+        let mut headings = Vec::new();
+        let mut index = 1;
+        if device {
+            headings.push((index, "On this Mac".into()));
+            index += 1;
+        }
+        if !environments.is_empty() {
+            headings.push((index, "On an environment".into()));
+            index += environments.len();
+        }
+        if self
+            .grants
+            .destination
+            .as_ref()
+            .is_some_and(|destination| {
+                matches!(destination, Destination::Environment { id } if !environments.iter().any(|e| &e.id == id))
+            })
+        {
+            index += 1;
+        }
+        for environment in environments {
+            headings.push((index, format!("Cloud via {}", environment.label).into()));
+            index += CloudSpeechProvider::ALL.len();
+        }
+        headings
+    }
+
+    pub(in crate::ui::settings) fn voice_destination_environment(&self) -> Option<String> {
+        self.grants
+            .destination
+            .as_ref()
+            .and_then(Destination::environment)
+            .map(str::to_owned)
+    }
+
+    fn voice_local_environment(&self) -> Option<String> {
+        match &self.grants.destination {
+            Some(Destination::Environment { id }) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    fn load_cloud_voice(&mut self, _cx: &mut Context<Self>) {}
 
     pub(super) fn pick_voice(
         &mut self,
@@ -213,6 +284,9 @@ impl ScopedPanel {
                     self.voice_search_clear = true;
                     self.voice_link_clear = true;
                     self.reset_voice_models();
+                    if matches!(self.grants.destination, Some(Destination::Cloud { .. })) {
+                        self.load_cloud_voice(cx);
+                    }
                 }
             }
             Pick::Acceleration => {
@@ -1554,26 +1628,20 @@ impl ScopedPanel {
     }
 
     fn voice_can_manage(&self, cx: &App) -> bool {
-        self.grants
-            .destination
-            .as_deref()
-            .is_some_and(|environment| {
-                self.voice_grants(environment, ScopeRequirement::OrchestrationOperate, cx)
-                    && self.voice_grants(environment, ScopeRequirement::SettingsWrite, cx)
-            })
+        self.voice_local_environment().is_some_and(|environment| {
+            self.voice_grants(&environment, ScopeRequirement::OrchestrationOperate, cx)
+                && self.voice_grants(&environment, ScopeRequirement::SettingsWrite, cx)
+        })
     }
 
     fn voice_can_read_files(&self, cx: &App) -> bool {
-        self.grants
-            .destination
-            .as_deref()
-            .is_some_and(|environment| {
-                self.scope.read(cx).data().environments.iter().any(|env| {
-                    env.id == environment
-                        && env.connected
-                        && env.permission.grants_named(FILESYSTEM_READ)
-                })
+        self.voice_local_environment().is_some_and(|environment| {
+            self.scope.read(cx).data().environments.iter().any(|env| {
+                env.id == environment
+                    && env.connected
+                    && env.permission.grants_named(FILESYSTEM_READ)
             })
+        })
     }
 
     fn voice_linking_supported(&self) -> bool {
@@ -1602,7 +1670,7 @@ impl ScopedPanel {
     }
 
     fn ensure_voice_models(&mut self, cx: &App) {
-        let Some(environment) = self.grants.destination.clone() else {
+        let Some(environment) = self.voice_local_environment() else {
             return;
         };
         if !self.voice_connected(&environment, cx)
@@ -1679,9 +1747,7 @@ impl ScopedPanel {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let environment = self
-            .grants
-            .destination
-            .clone()
+            .voice_local_environment()
             .ok_or_else(|| "Voice transcription is off.".to_owned())?;
         let status = self
             .voice_catalog
@@ -1796,7 +1862,7 @@ impl ScopedPanel {
     }
 
     fn poll_voice_memory(&mut self, cx: &mut Context<Self>) {
-        let Some(environment) = self.grants.destination.clone() else {
+        let Some(environment) = self.voice_local_environment() else {
             return;
         };
         if !self.voice_active
@@ -1889,7 +1955,7 @@ impl ScopedPanel {
         } else if self.voice_controls_locked() {
             return;
         }
-        let Some(environment) = self.grants.destination.clone() else {
+        let Some(environment) = self.voice_local_environment() else {
             return;
         };
         self.voice_pending
@@ -1937,7 +2003,7 @@ impl ScopedPanel {
         {
             return false;
         }
-        let Some(environment) = self.grants.destination.clone() else {
+        let Some(environment) = self.voice_local_environment() else {
             return false;
         };
         if !self.voice_connected(&environment, cx)
@@ -1998,7 +2064,7 @@ impl ScopedPanel {
         let Some(pending) = self.voice_pending.remove(&token) else {
             return false;
         };
-        if self.grants.destination.as_deref() != Some(pending.environment.as_str()) {
+        if self.voice_destination_environment().as_deref() != Some(pending.environment.as_str()) {
             cx.notify();
             return true;
         }
@@ -2195,10 +2261,9 @@ impl ScopedPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.grants.destination.is_none() {
+        let Some(environment) = self.voice_local_environment() else {
             return None;
-        }
-        let environment = self.grants.destination.clone().unwrap_or_default();
+        };
         let row = if !self.voice_connected(&environment, cx) {
             row(
                 "Models",
@@ -2916,6 +2981,7 @@ mod tests {
     use crate::permissions::{PermissionState, SessionGrants};
     use crate::projects::MachineKind;
     use crate::settings_labs::{Environment, ScopeData};
+    use crate::settings_voice::Destination;
     use crate::settings_voice::InputDevice;
     use crate::status::CallEvent;
     use crate::voice_audio::{
@@ -3230,7 +3296,9 @@ mod tests {
         });
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
-                panel.grants.destination = Some(environment_id.to_owned());
+                panel.grants.destination = Some(Destination::Environment {
+                    id: environment_id.to_owned(),
+                });
                 panel.set_voice_active(true);
                 cx.notify();
             });
@@ -3276,7 +3344,9 @@ mod tests {
         });
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
-                panel.grants.destination = Some(environment_id.to_owned());
+                panel.grants.destination = Some(Destination::Environment {
+                    id: environment_id.to_owned(),
+                });
                 panel.set_voice_active(true);
                 cx.notify();
             });
