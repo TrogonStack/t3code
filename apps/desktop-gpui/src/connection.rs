@@ -1106,13 +1106,15 @@ fn socket_url_with(
     .map_err(|error| error.to_string())
 }
 
-/// Why `run` stopped: only a saved session the server no longer honors ends it.
+/// Why a connection stopped retrying on its current route.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ended {
     /// The server answered 401 to a saved session (revoked or expired); pairing again is the fix.
     SessionRejected,
     /// The saved route was removed or another route became preferred; the follower chooses again.
     RouteUnavailable,
+    /// The direct transport failed and a T3 Connect fallback is available.
+    DirectTransportLost,
 }
 
 /// Connects and stays connected until cancelled, reporting through `status`. A saved
@@ -1137,6 +1139,13 @@ pub async fn run(
     let retry = retry_signal(&environment.id);
     let reconnect = reconnect_signal(&environment.id);
     let route_order = route.map(|_| crate::environment_prefs::load().route_order(&environment.id));
+    let may_fall_back = || {
+        route == Some(crate::routes::Route::Direct)
+            && crate::environments::has_relay_fallback(
+                &environment.id,
+                crate::cloud::service().subscribe().borrow().signed_in,
+            )
+    };
     loop {
         let generation = permissions::next_connection_generation();
         publish(status, Status::Connecting);
@@ -1150,7 +1159,19 @@ pub async fn run(
                 state: PermissionState::Unknown,
             },
         );
-        let failure = match connect(&client, http_base, credential, &mut bearer).await {
+        let attempt = connect(&client, http_base, credential, &mut bearer);
+        let connected = if may_fall_back() {
+            tokio::time::timeout(crate::routes::DIRECT_TIMEOUT, attempt)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(ConnectError::Failed(
+                        "the direct connection timed out".into(),
+                    ))
+                })
+        } else {
+            attempt.await
+        };
+        let failure = match connected {
             Ok(socket) => {
                 publish(
                     status,
@@ -1216,6 +1237,9 @@ pub async fn run(
                 && preferred.first().is_some_and(|first| first != route.id());
             if !prefs.route_visible(&environment.id, route.id()) || no_longer_preferred {
                 return Ended::RouteUnavailable;
+            }
+            if may_fall_back() {
+                return Ended::DirectTransportLost;
             }
         }
         tokio::select! {

@@ -72,6 +72,19 @@ pub fn connect_discovery_snapshot() -> Arc<Vec<RelayEnvironment>> {
     connect_discovery().borrow().clone()
 }
 
+fn relay_listing(id: &str) -> Option<RelayEnvironment> {
+    connect_discovery_snapshot()
+        .iter()
+        .find(|listed| listed.environment_id == id)
+        .cloned()
+}
+
+pub fn has_relay_fallback(id: &str, signed_in: bool) -> bool {
+    signed_in
+        && environment_prefs::load().route_visible(id, Route::Relay.id())
+        && relay_listing(id).is_some()
+}
+
 /// Wakes the environment service so it re-lists the account inventory. The service owns the
 /// network call; callers only ask for a refresh.
 pub fn refresh_connect_discovery() {
@@ -83,13 +96,27 @@ pub fn subscribe_connect_discovery() -> tokio::sync::watch::Receiver<Arc<Vec<Rel
 }
 
 fn publish_connect_discovery(environments: Vec<RelayEnvironment>) {
-    connect_discovery().send_if_modified(|current| {
+    let discovery = connect_discovery();
+    if !discovery.send_if_modified(|current| {
         if current.as_ref() == &environments {
             return false;
         }
         *current = Arc::new(environments);
         true
-    });
+    }) {
+        return;
+    }
+    let listed = connect_discovery_snapshot();
+    for state in environment_state::snapshot() {
+        let address = listed
+            .iter()
+            .find(|entry| entry.environment_id == state.id)
+            .map(|entry| entry.endpoint.http_base_url.clone());
+        environment_state::update(&state.id, |state| {
+            state.relay_listed = address.is_some();
+            state.relay_url = address;
+        });
+    }
 }
 
 /// Replaces one listed environment in tests without disturbing unrelated synthetic entries.
@@ -210,15 +237,10 @@ pub fn attach(credential: StoredCredential) {
     {
         return;
     }
-    let relay = connect_discovery_snapshot()
-        .iter()
-        .find(|listed| listed.environment_id == credential.environment_id)
-        .cloned();
     let target = Target {
         id: credential.environment_id.clone(),
         label: credential.label.clone(),
         saved: Some(credential),
-        relay,
     };
     context.runtime.spawn(follow(
         context.store.clone(),
@@ -243,7 +265,6 @@ struct Target {
     id: String,
     label: String,
     saved: Option<StoredCredential>,
-    relay: Option<RelayEnvironment>,
 }
 
 /// Keeps a connection to every environment other than `primary_id` that this app is paired with
@@ -280,7 +301,6 @@ pub async fn run(primary_id: String, store: Arc<dyn CredentialStore>, status: St
     }
     loop {
         let signed_in = account_state.borrow_and_update().signed_in;
-        publish_connect_discovery(Vec::new());
         let relay = if signed_in {
             tokio::select! {
                 biased;
@@ -288,6 +308,7 @@ pub async fn run(primary_id: String, store: Arc<dyn CredentialStore>, status: St
                     if changed.is_err() {
                         return;
                     }
+                    publish_connect_discovery(Vec::new());
                     continue;
                 }
                 environments = discover() => environments,
@@ -298,15 +319,10 @@ pub async fn run(primary_id: String, store: Arc<dyn CredentialStore>, status: St
         publish_connect_discovery(relay.clone());
         let mut targets: Vec<Target> = Vec::new();
         for credential in saved.drain(..) {
-            let relay = relay
-                .iter()
-                .find(|listed| listed.environment_id == credential.environment_id)
-                .cloned();
             targets.push(Target {
                 id: credential.environment_id.clone(),
                 label: credential.label.clone(),
                 saved: Some(credential),
-                relay,
             });
         }
         for listed in relay {
@@ -315,10 +331,9 @@ pub async fn run(primary_id: String, store: Arc<dyn CredentialStore>, status: St
                 .any(|target| target.id == listed.environment_id)
             {
                 targets.push(Target {
-                    id: listed.environment_id.clone(),
-                    label: listed.label.clone(),
+                    id: listed.environment_id,
+                    label: listed.label,
                     saved: None,
-                    relay: Some(listed),
                 });
             }
         }
@@ -337,6 +352,7 @@ pub async fn run(primary_id: String, store: Arc<dyn CredentialStore>, status: St
                 if changed.is_err() {
                     return;
                 }
+                publish_connect_discovery(Vec::new());
             }
             _ = discovery_wake().notified() => {}
         }
@@ -450,7 +466,7 @@ async fn open(
             )
         }
         Route::Relay => {
-            let listed = target.relay.as_ref().ok_or_else(|| {
+            let listed = relay_listing(&target.id).ok_or_else(|| {
                 fail(
                     Hop::Relay,
                     Reason::Configuration,
@@ -607,17 +623,13 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
     let machine = Arc::new(Mutex::new(MachineKind::Server));
     let id = target.id.clone();
     let label = Arc::new(Mutex::new(target.label.clone()));
+    let relay_url = relay_listing(&id).map(|listed| listed.endpoint.http_base_url);
     let url = Arc::new(Mutex::new(
         target
             .saved
             .as_ref()
             .map(|saved| saved.http_base.clone())
-            .or_else(|| {
-                target
-                    .relay
-                    .as_ref()
-                    .map(|listed| listed.endpoint.http_base_url.clone())
-            })
+            .or_else(|| relay_url.clone())
             .unwrap_or_default(),
     ));
     let mut initial = EnvState::new(
@@ -627,11 +639,8 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
     initial.url = url.lock().map(|url| url.clone()).unwrap_or_default();
     initial.saved = target.saved.is_some();
     initial.direct_url = target.saved.as_ref().map(|saved| saved.http_base.clone());
-    initial.relay_listed = target.relay.is_some();
-    initial.relay_url = target
-        .relay
-        .as_ref()
-        .map(|listed| listed.endpoint.http_base_url.clone());
+    initial.relay_listed = relay_url.is_some();
+    initial.relay_url = relay_url;
     if !environment_prefs::load().enabled(&id) {
         initial.phase = Phase::Available;
     }
@@ -992,6 +1001,8 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
         let mut backoff = connection::Backoff::new();
         let mut last_error: Option<String> = None;
         let retry = connection::retry_signal(&id);
+        let mut discovery = subscribe_connect_discovery();
+        let mut route_prefs = environment_prefs::subscribe();
         loop {
             let mut pause = None;
             if environment_state::get(&id).is_none() {
@@ -1048,6 +1059,8 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 }
             }
             let signed_in = cloud::service().subscribe().borrow().signed_in;
+            drop(discovery.borrow_and_update());
+            drop(route_prefs.borrow_and_update());
             let prefs = environment_prefs::load();
             let hidden: std::collections::BTreeSet<String> = ["direct", "relay"]
                 .into_iter()
@@ -1056,13 +1069,18 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 .collect();
             let routes = routes::select_with_prefs(
                 target.saved.is_some(),
-                target.relay.is_some(),
+                relay_listing(&id).is_some(),
                 signed_in,
                 &prefs.route_order(&id),
                 &hidden,
             );
             if routes.is_empty() {
-                break;
+                tokio::select! {
+                    _ = discovery.changed() => {}
+                    _ = route_prefs.changed() => {}
+                    _ = stopped(&id) => {}
+                }
+                continue;
             }
             for route in routes {
                 environment_state::update(&id, |state| {
@@ -1145,6 +1163,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                             Some(Ended::RouteUnavailable) => {
                                 pause = Some(std::time::Duration::ZERO);
                             }
+                            Some(Ended::DirectTransportLost) => continue,
                             // Switched off or removed: the loop head handles which.
                             None => {}
                         }
@@ -1188,4 +1207,53 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
         drop(actions_tx);
     };
     tokio::join!(forward, session);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_discovery_updates_an_already_followed_direct_environment() {
+        let id = "late-relay-listing";
+        environment_prefs::forget(id);
+        let mut state = EnvState::new(id.into(), "Saved machine".into());
+        state.saved = true;
+        state.direct_url = Some("https://direct.example.test".into());
+        environment_state::put(state);
+
+        let previous = connect_discovery_snapshot();
+        assert!(!has_relay_fallback(id, true));
+        let mut inventory = previous.as_ref().clone();
+        inventory.push(RelayEnvironment {
+            environment_id: id.into(),
+            label: "Saved machine".into(),
+            endpoint: crate::relay::ManagedEndpoint {
+                http_base_url: "https://relay.example.test".into(),
+                ws_base_url: "wss://relay.example.test".into(),
+            },
+        });
+        publish_connect_discovery(inventory);
+
+        assert!(has_relay_fallback(id, true));
+        assert!(!has_relay_fallback(id, false));
+        let state = environment_state::get(id).expect("existing follower");
+        assert_eq!(
+            state.relay_url.as_deref(),
+            Some("https://relay.example.test")
+        );
+        assert_eq!(
+            state.direct_url.as_deref(),
+            Some("https://direct.example.test")
+        );
+        environment_prefs::set_route_hidden(id, Route::Relay.id(), true);
+        assert!(!has_relay_fallback(id, true));
+
+        publish_connect_discovery(previous.as_ref().clone());
+        let state = environment_state::get(id).expect("existing follower");
+        assert!(state.relay_url.is_none());
+        assert!(!state.relay_listed);
+        environment_prefs::forget(id);
+        environment_state::remove(id);
+    }
 }

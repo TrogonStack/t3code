@@ -110,7 +110,7 @@ pub async fn run(
                         }
                         rejected = true;
                     }
-                    Ended::RouteUnavailable => {}
+                    Ended::RouteUnavailable | Ended::DirectTransportLost => {}
                 }
             }
             Step::Pair(token) => {
