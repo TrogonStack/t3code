@@ -2,7 +2,7 @@
 //! what the quick action button says and does, and the default ref confirmation wording.
 
 use crate::details::VcsStatus;
-use crate::localization::{format as localized, key_or_text};
+use crate::localization::{format as localized, format_select, key_or_text};
 
 /// `GitStackedAction`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,38 +313,70 @@ pub fn default_branch_dialog_copy(
     includes_commit: bool,
     terminology: Terminology,
 ) -> DialogCopy {
-    let suffix = format!(
-        " on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
-    );
     if matches!(action, Action::Push | Action::CommitPush) {
         return if includes_commit {
             DialogCopy {
-                title: "Commit & push to default ref?".to_owned(),
-                description: format!("This action will commit and push changes{suffix}"),
-                continue_label: format!("Commit & push to {branch}"),
+                title: key_or_text("8d21a36c50817d28", "Commit & push to default ref?"),
+                description: localized("af57c02fba4796eb", &[("branch", branch)])
+                    .unwrap_or_else(|| {
+                        format!(
+                            "This action will commit and push changes on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
+                        )
+                    }),
+                continue_label: localized("cf48122cc0de72b7", &[("branch", branch)])
+                    .unwrap_or_else(|| format!("Commit & push to {branch}")),
             }
         } else {
             DialogCopy {
-                title: "Push to default ref?".to_owned(),
-                description: format!("This action will push local commits{suffix}"),
-                continue_label: format!("Push to {branch}"),
+                title: key_or_text("5f4980dd0a7a9aaf", "Push to default ref?"),
+                description: localized("732da04597899d56", &[("branch", branch)])
+                    .unwrap_or_else(|| {
+                        format!(
+                            "This action will push local commits on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
+                        )
+                    }),
+                continue_label: localized("3e12875cfcd4c782", &[("branch", branch)])
+                    .unwrap_or_else(|| format!("Push to {branch}")),
             }
         };
     }
     let (short, singular) = (terminology.short, terminology.singular);
+    let term = if short == "MR" { "mr" } else { "pr" };
     if includes_commit {
         DialogCopy {
-            title: format!("Commit, push & create {short} from default ref?"),
-            description: format!("This action will commit, push, and create a {singular}{suffix}"),
-            continue_label: format!("Commit, push & create {short}"),
+            title: format_select("50530ad975161ce8", "term", term, &[])
+                .unwrap_or_else(|| format!("Commit, push & create {short} from default ref?")),
+            description: format_select(
+                "a4f25ab910bc2f7d",
+                "term",
+                term,
+                &[("branch", branch), ("changeRequest", singular)],
+            )
+            .unwrap_or_else(|| {
+                format!(
+                    "This action will commit, push, and create a {singular} on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
+                )
+            }),
+            continue_label: format_select("18592efd7024bc8e", "term", term, &[])
+                .unwrap_or_else(|| format!("Commit, push & create {short}")),
         }
     } else {
         DialogCopy {
-            title: format!("Push & create {short} from default ref?"),
-            description: format!(
-                "This action will push local commits and create a {singular}{suffix}"
-            ),
-            continue_label: format!("Push & create {short}"),
+            title: format_select("65af7e4aff7b9ddf", "term", term, &[])
+                .unwrap_or_else(|| format!("Push & create {short} from default ref?")),
+            description: format_select(
+                "69977e7278a417ed",
+                "term",
+                term,
+                &[("branch", branch), ("changeRequest", singular)],
+            )
+            .unwrap_or_else(|| {
+                format!(
+                    "This action will push local commits and create a {singular} on \"{branch}\". You can continue on this ref or create a feature ref and run the same action there."
+                )
+            }),
+            continue_label: format_select("7f15d170cbbd82d3", "term", term, &[])
+                .unwrap_or_else(|| format!("Push & create {short}")),
         }
     }
 }
@@ -352,9 +384,11 @@ pub fn default_branch_dialog_copy(
 /// `resolveFeatureBranchUnavailableReason`: clean trees cannot name a feature branch.
 pub fn feature_branch_unavailable_reason(branch: &str, has_changes: bool) -> Option<String> {
     (!has_changes).then(|| {
-        format!(
-            "There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
-        )
+        localized("4baef1042216985d", &[("branch", branch)]).unwrap_or_else(|| {
+            format!(
+                "There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
+            )
+        })
     })
 }
 
@@ -383,9 +417,10 @@ impl Progress {
     /// The status line: a running hook, else the phase.
     pub fn label(&self) -> String {
         match (&self.hook, &self.phase) {
-            (Some(hook), _) => format!("Running {hook}..."),
+            (Some(hook), _) => localized("826ca2fdfddfd546", &[("hook", hook)])
+                .unwrap_or_else(|| format!("Running {hook}...")),
             (None, Some(phase)) => phase.clone(),
-            (None, None) => Self::STARTING.to_owned(),
+            (None, None) => key_or_text("d200c02e56cb9211", Self::STARTING),
         }
     }
 
@@ -422,7 +457,9 @@ impl Progress {
     pub fn finished(result: &serde_json::Value) -> Outcome {
         let toast = &result["toast"];
         Outcome::Success {
-            title: toast["title"].as_str().unwrap_or("Done").to_owned(),
+            title: toast["title"]
+                .as_str()
+                .map_or_else(|| key_or_text("3289313a9cc92802", "Done"), str::to_owned),
             description: toast["description"].as_str().map(str::to_owned),
         }
     }
@@ -443,13 +480,19 @@ pub fn pull_outcome(result: &serde_json::Value) -> Outcome {
     if result["status"] == "pulled" {
         let from = result["upstreamRef"].as_str().unwrap_or("upstream");
         Outcome::Success {
-            title: "Pulled".to_owned(),
-            description: Some(format!("Updated {name} from {from}")),
+            title: key_or_text("3e45feb875ee8e83", "Pulled"),
+            description: Some(
+                localized("c4349d7feb8bdf24", &[("ref", name), ("upstream", from)])
+                    .unwrap_or_else(|| format!("Updated {name} from {from}")),
+            ),
         }
     } else {
         Outcome::Success {
-            title: "Already up to date".to_owned(),
-            description: Some(format!("{name} is already synchronized.")),
+            title: key_or_text("629d11d746318d75", "Already up to date"),
+            description: Some(
+                localized("bb7f9afc193947ad", &[("ref", name)])
+                    .unwrap_or_else(|| format!("{name} is already synchronized.")),
+            ),
         }
     }
 }
@@ -602,6 +645,33 @@ mod tests {
         assert_eq!(publish.kind, QuickKind::Publish);
         assert_eq!(publish.label, "Publish repository");
         assert!(!publish.disabled);
+    }
+
+    #[test]
+    fn action_copy_uses_the_selected_catalog_language() {
+        let _spanish = crate::localization::test_locale("es");
+        let ahead = status(json!({}), json!({"hasUpstream": false, "aheadCount": 2}));
+        let publish = resolve_quick_action(Some(&ahead), false, false, false);
+        assert_eq!(publish.label, "Publicar repositorio");
+
+        let copy = default_branch_dialog_copy(
+            Action::CommitPushPr,
+            "main",
+            true,
+            Terminology {
+                short: "PR",
+                singular: "pull request",
+            },
+        );
+        assert_eq!(
+            copy.title,
+            "¿Hacer commit, push y crear PR desde la ref predeterminada?"
+        );
+        assert_eq!(copy.continue_label, "Commit, push y crear PR");
+        assert!(
+            copy.description
+                .contains("Esta acción hará commit, push y creará una pull request")
+        );
     }
 
     #[test]
