@@ -38,11 +38,14 @@ impl std::fmt::Debug for DpopSession {
 /// A freshly exchanged token. It lives an hour; a rejected one is replaced by a new exchange.
 pub struct DpopToken {
     pub access_token: String,
+    pub expires_in_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
 struct TokenResult {
     access_token: String,
+    #[serde(default)]
+    expires_in: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -89,6 +92,39 @@ pub async fn exchange_dpop_token(
     let result: TokenResult = response.error_for_status()?.json().await?;
     Ok(DpopToken {
         access_token: result.access_token,
+        expires_in_secs: result.expires_in,
+    })
+}
+
+/// Renews a direct-paired session with the same device key (`accessTokenRenewal`).
+pub async fn renew_dpop_token(
+    client: &reqwest::Client,
+    http_base: &str,
+    key: &DpopKey,
+    access_token: &str,
+) -> Result<DpopToken, AuthError> {
+    let url = format!("{}/oauth/token", http_base.trim_end_matches('/'));
+    let response = client
+        .post(&url)
+        .header("dpop", proof(key, "POST", &url, None)?)
+        .form(&[
+            ("grant_type", GRANT_TYPE),
+            ("subject_token", access_token),
+            ("subject_token_type", ACCESS_TOKEN_TYPE),
+            ("requested_token_type", ACCESS_TOKEN_TYPE),
+            ("client_label", "T3 Code Desktop (GPUI)"),
+            ("client_device_type", "desktop"),
+        ])
+        .send()
+        .await?;
+    let status = response.status();
+    if status.is_client_error() {
+        return Err(AuthError::Rejected(status.as_u16()));
+    }
+    let result: TokenResult = response.error_for_status()?.json().await?;
+    Ok(DpopToken {
+        access_token: result.access_token,
+        expires_in_secs: result.expires_in,
     })
 }
 

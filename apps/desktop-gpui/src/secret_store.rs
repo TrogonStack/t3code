@@ -9,20 +9,109 @@
 //! Keychain-held key that encrypts a secrets file, like `apps/desktop`'s `ElectronSafeStorage`.
 
 pub fn get(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
-    imp::get(service, account)
+    if crate::client_storage::memory_only() {
+        memory::get(service, account)
+    } else {
+        imp::get(service, account)
+    }
 }
 
 pub fn set(service: &str, account: &str, secret: &[u8]) -> Result<(), String> {
-    imp::set(service, account, secret)
+    if crate::client_storage::memory_only() {
+        memory::set(service, account, secret)
+    } else {
+        imp::set(service, account, secret)
+    }
 }
 
 /// Deleting what is not there succeeds.
 pub fn delete(service: &str, account: &str) -> Result<(), String> {
-    imp::delete(service, account)
+    if crate::client_storage::memory_only() {
+        memory::delete(service, account)
+    } else {
+        imp::delete(service, account)
+    }
 }
 
 pub fn accounts(service: &str) -> Result<Vec<String>, String> {
-    imp::accounts(service)
+    if crate::client_storage::memory_only() {
+        memory::accounts(service)
+    } else {
+        imp::accounts(service)
+    }
+}
+
+/// The memory-only profile. It never reads or writes the Keychain or the dev secrets file, and it
+/// starts empty so the normal profile's credentials are not imported.
+mod memory {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    type Items = BTreeMap<String, BTreeMap<String, Vec<u8>>>;
+
+    fn items() -> &'static Mutex<Items> {
+        static ITEMS: Mutex<Items> = Mutex::new(BTreeMap::new());
+        &ITEMS
+    }
+
+    pub fn get(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(items()
+            .lock()
+            .map_err(|_| "the memory secret store is unavailable".to_owned())?
+            .get(service)
+            .and_then(|accounts| accounts.get(account))
+            .cloned())
+    }
+
+    pub fn set(service: &str, account: &str, secret: &[u8]) -> Result<(), String> {
+        items()
+            .lock()
+            .map_err(|_| "the memory secret store is unavailable".to_owned())?
+            .entry(service.to_owned())
+            .or_default()
+            .insert(account.to_owned(), secret.to_vec());
+        Ok(())
+    }
+
+    pub fn delete(service: &str, account: &str) -> Result<(), String> {
+        if let Ok(mut items) = items().lock()
+            && let Some(accounts) = items.get_mut(service)
+        {
+            accounts.remove(account);
+        }
+        Ok(())
+    }
+
+    pub fn accounts(service: &str) -> Result<Vec<String>, String> {
+        Ok(items()
+            .lock()
+            .map_err(|_| "the memory secret store is unavailable".to_owned())?
+            .get(service)
+            .map(|accounts| accounts.keys().cloned().collect())
+            .unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    #[test]
+    fn the_memory_profile_is_independent_and_starts_empty() {
+        let service = "test-service";
+        let account = "test-account";
+        let _ = super::memory::delete(service, account);
+        assert_eq!(super::memory::get(service, account), Ok(None));
+        super::memory::set(service, account, b"secret").expect("set");
+        assert_eq!(
+            super::memory::get(service, account),
+            Ok(Some(b"secret".to_vec()))
+        );
+        assert_eq!(
+            super::memory::accounts(service),
+            Ok(vec![account.to_owned()])
+        );
+        super::memory::delete(service, account).expect("delete");
+        assert_eq!(super::memory::get(service, account), Ok(None));
+    }
 }
 
 #[cfg(all(target_os = "macos", not(debug_assertions)))]

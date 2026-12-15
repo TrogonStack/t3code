@@ -10,6 +10,7 @@ mod browser_import;
 mod browser_import_platform;
 #[cfg(unix)]
 mod cli_command;
+mod client_storage;
 mod clone_flow;
 mod cloud;
 mod codex_accounts;
@@ -23,6 +24,7 @@ mod details;
 mod details_card;
 mod diff;
 mod dpop;
+mod environment_map;
 mod environment_prefs;
 mod environment_presentation;
 mod environment_state;
@@ -150,7 +152,8 @@ fn main() {
     let (status_tx, status_rx) = async_channel::unbounded();
     let (action_tx, action_rx) = async_channel::unbounded();
     let attach = Attach::from_env();
-    let supervisor = if attach.is_some() {
+    let local_environment = crate::client_storage::local_environment_enabled();
+    let supervisor = if attach.is_some() || !local_environment {
         None
     } else {
         Config::from_env().map(|config| {
@@ -162,6 +165,10 @@ fn main() {
             ))
         })
     };
+    if attach.is_none() && !local_environment {
+        let store: Arc<dyn credentials::CredentialStore> = Arc::new(credentials::Keychain);
+        runtime.spawn(environments::run(String::new(), store, status_tx.clone()));
+    }
     let initial = if let Some(attach) = attach {
         runtime.spawn(async move {
             let client = auth::http_client();
@@ -215,10 +222,18 @@ fn main() {
         ]);
         // The web's defaults until the server sends its keybindings.
         ui::apply_default_keybindings(cx);
-        if let Some(supervisor) = supervisor {
+        {
             // The grace period outlasts gpui's quit timeout, so block here instead of awaiting.
+            // A settings relaunch starts only after the server has released its state directory.
             cx.on_app_quit(move |_| {
-                supervisor.stop();
+                if let Some(supervisor) = &supervisor {
+                    supervisor.stop();
+                }
+                if crate::client_storage::take_relaunch_request()
+                    && let Err(message) = crate::client_storage::relaunch()
+                {
+                    eprintln!("[app] could not relaunch: {message}");
+                }
                 async {}
             })
             .detach();

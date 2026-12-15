@@ -93,7 +93,7 @@ pub async fn run(
         };
         match next_step(saved, pairing_token.clone()) {
             Step::UseSaved(saved) => {
-                let credential = Credential::Bearer(saved.token);
+                let credential = saved.connection_credential();
                 let ended = connection::run(
                     &attach.http_base,
                     &credential,
@@ -132,6 +132,7 @@ pub async fn run(
                             token: session.token,
                             saved_at_ms: now,
                             expires_at_ms: session.expires_in_secs.map(|s| now + s * 1000),
+                            dpop: None,
                         };
                         let to_save = credential.clone();
                         match blocking(&store, move |store| store.save(&to_save)).await {
@@ -177,6 +178,7 @@ mod tests {
             token: "t".to_owned(),
             saved_at_ms: 1,
             expires_at_ms: None,
+            dpop: None,
         }
     }
 

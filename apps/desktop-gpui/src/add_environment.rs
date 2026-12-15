@@ -65,11 +65,22 @@ pub fn parse_pairing_url_fields(input: &str) -> Option<(String, String)> {
 /// A machine chosen elsewhere (`AddEnvironmentPrefill`). The address is where it must answer;
 /// this carries no session.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PrefillSource {
+    /// A direct address the user can pair at.
+    Direct,
+    /// The account's T3 Connect endpoint for this machine.
+    Relay,
+    /// An SSH host chosen from local discovery.
+    Ssh(SshTarget),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MachinePrefill {
     pub(crate) environment_id: String,
     pub(crate) label: String,
     /// `None` when the machine was named without an address (`host: null`).
     pub(crate) host: Option<String>,
+    pub(crate) source: PrefillSource,
 }
 
 /// `That address reaches {label}...` when the descriptor is a different machine. `None` when it
@@ -177,11 +188,83 @@ pub async fn pair_remote(
         token: session.token,
         saved_at_ms: now,
         expires_at_ms: session.expires_in_secs.map(|secs| now + secs * 1000),
+        dpop: None,
     };
     let to_save = credential.clone();
     tokio::task::spawn_blocking(move || store.save(&to_save))
         .await
         .map_err(|error| error.to_string())??;
+    crate::credentials::mark_credential_changed(&credential.environment_id);
+    Ok(credential)
+}
+
+/// Pairs through a T3 Connect-only listing. The code is redeemed with this device's DPoP key,
+/// the same identity the relay uses, and the descriptor is checked before the code is spent.
+pub async fn pair_remote_dpop(
+    store: Arc<dyn CredentialStore>,
+    host: String,
+    code: String,
+    expected_environment_id: Option<String>,
+) -> Result<StoredCredential, String> {
+    pair_remote_dpop_with_key(
+        store,
+        host,
+        code,
+        expected_environment_id,
+        crate::cloud::device_key(),
+    )
+    .await
+}
+
+async fn pair_remote_dpop_with_key(
+    store: Arc<dyn CredentialStore>,
+    host: String,
+    code: String,
+    expected_environment_id: Option<String>,
+    key: Arc<crate::dpop::DpopKey>,
+) -> Result<StoredCredential, String> {
+    let http_base = http_base(&host)?;
+    let client = auth::http_client();
+    let environment = crate::server::fetch_environment(&client, &http_base)
+        .await
+        .map_err(|message| format!("Could not reach {http_base}: {message}"))?;
+    if let Some(expected) = expected_environment_id.as_deref()
+        && let Some(message) = different_machine(expected, &environment.id, &environment.label)
+    {
+        return Err(message);
+    }
+    if !environment.access_token_renewal {
+        return pair_remote(store, host, code, expected_environment_id).await;
+    }
+    let token = crate::auth_dpop::exchange_dpop_token(&client, &http_base, &key, &code)
+        .await
+        .map_err(|error| match error {
+            AuthError::Rejected(_) => {
+                "The pairing code was rejected. It works only once and expires.".to_owned()
+            }
+            error => format!("Pairing failed: {error}"),
+        })?;
+    let now = auth::now_ms();
+    let expires_at_ms = token.expires_in_secs.map(|secs| now + secs * 1000);
+    let credential = StoredCredential {
+        environment_id: environment.id,
+        label: environment.label,
+        http_base,
+        token: String::new(),
+        saved_at_ms: now,
+        expires_at_ms,
+        dpop: Some(crate::credentials::StoredDpop {
+            access_token: token.access_token,
+            expires_at_ms,
+            ws_base: None,
+            connection_method: "relay".to_owned(),
+        }),
+    };
+    let to_save = credential.clone();
+    tokio::task::spawn_blocking(move || store.save(&to_save))
+        .await
+        .map_err(|error| error.to_string())??;
+    crate::credentials::mark_credential_changed(&credential.environment_id);
     Ok(credential)
 }
 
@@ -494,6 +577,7 @@ mod tests {
             environment_id: "vm".into(),
             label: "vm".into(),
             host: Some("https://vm.example.ts.net".into()),
+            source: PrefillSource::Direct,
         };
         let rendered = format!("{prefill:?}");
         assert!(!rendered.contains("token"));
@@ -561,7 +645,9 @@ mod tests {
                     hits.fetch_add(1, Ordering::SeqCst);
                     format!(r#"{{"access_token":"{FRESH_SESSION}","expires_in":60}}"#)
                 } else {
-                    format!(r#"{{"environmentId":"{environment_id}","label":"{label}"}}"#)
+                    format!(
+                        r#"{{"environmentId":"{environment_id}","label":"{label}","capabilities":{{"accessTokenRenewal":true}}}}"#
+                    )
                 };
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -589,6 +675,7 @@ mod tests {
             token: token.to_owned(),
             saved_at_ms: 1,
             expires_at_ms: None,
+            dpop: None,
         }
     }
 
@@ -652,6 +739,30 @@ mod tests {
         assert_eq!(stored.token, FRESH_SESSION);
         let other = store.load("other-env").expect("load").expect("other");
         assert_eq!(other.token, OTHER_SECRET);
+        assert_eq!(stub.token_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn connect_prefill_uses_the_device_key_and_saves_a_dpop_session() {
+        let stub = serve("vm", "vm");
+        let store = Arc::new(crate::credentials::MemoryStore::default());
+        let key = Arc::new(crate::dpop::DpopKey::generate().expect("key"));
+        let saved = pair_remote_dpop_with_key(
+            store.clone(),
+            stub.base.clone(),
+            PAIRING_CODE.to_owned(),
+            Some("vm".to_owned()),
+            key,
+        )
+        .await
+        .expect("paired");
+        assert_eq!(saved.environment_id, "vm");
+        assert!(saved.token.is_empty());
+        let dpop = saved.dpop.expect("dpop");
+        assert_eq!(dpop.access_token, FRESH_SESSION);
+        assert_eq!(dpop.connection_method, "relay");
+        let stored = store.load("vm").expect("load").expect("vm");
+        assert!(stored.dpop.is_some());
         assert_eq!(stub.token_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

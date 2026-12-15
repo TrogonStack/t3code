@@ -7,7 +7,7 @@ use gpui::Subscription;
 use gpui_component::input::{InputEvent, InputState};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub(super) enum Mode {
     Remote,
     Ssh,
 }
@@ -16,7 +16,11 @@ enum Mode {
 #[derive(Clone, PartialEq, Eq)]
 enum Intent {
     Environment,
-    Route { id: String, label: String },
+    Route {
+        id: String,
+        label: String,
+        relay_offer: bool,
+    },
     Connect(add_environment::MachinePrefill),
 }
 
@@ -47,6 +51,16 @@ impl AddDialog {
     }
 
     #[cfg(test)]
+    pub(super) fn ssh_host(&self, cx: &App) -> String {
+        self.ssh_host.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
+    pub(super) fn ssh_mode(&self) -> bool {
+        self.mode == Mode::Ssh
+    }
+
+    #[cfg(test)]
     pub(super) fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -58,6 +72,14 @@ impl AddDialog {
             Intent::Route { id, .. } => Some(id.clone()),
             Intent::Connect(prefill) => Some(prefill.environment_id.clone()),
         }
+    }
+
+    fn pairs_through_connect(&self) -> bool {
+        matches!(
+            &self.intent,
+            Intent::Connect(prefill)
+                if prefill.source == add_environment::PrefillSource::Relay
+        )
     }
 
     fn route_label(&self) -> Option<String> {
@@ -102,7 +124,15 @@ impl ConnectionsPanel {
         cx: &mut Context<Self>,
     ) {
         let intent = match target {
-            Some((id, label)) => Intent::Route { id, label },
+            Some((id, label)) => {
+                let relay_offer = environment_state::get(&id)
+                    .is_some_and(|env| env.relay_listed && env.relay_url.is_some());
+                Intent::Route {
+                    id,
+                    label,
+                    relay_offer,
+                }
+            }
             None => Intent::Environment,
         };
         self.open_intent(intent, window, cx);
@@ -119,6 +149,18 @@ impl ConnectionsPanel {
     }
 
     fn open_intent(&mut self, intent: Intent, window: &mut Window, cx: &mut Context<Self>) {
+        let ssh_target = match &intent {
+            Intent::Connect(prefill) => match &prefill.source {
+                add_environment::PrefillSource::Ssh(target) => Some(target.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let mode = if ssh_target.is_some() {
+            Mode::Ssh
+        } else {
+            Mode::Remote
+        };
         let host_value = match &intent {
             Intent::Connect(prefill) => prefill.host.clone().unwrap_or_default(),
             Intent::Environment | Intent::Route { .. } => String::new(),
@@ -132,9 +174,42 @@ impl ConnectionsPanel {
             }
         });
         let code = input("PAIRCODE", window, cx);
-        let ssh_host = input("Search hosts or type devbox", window, cx);
-        let ssh_user = input("root", window, cx);
-        let ssh_port = input("22", window, cx);
+        let ssh_value = |value: Option<String>| {
+            let value = value.unwrap_or_default();
+            if value.is_empty() { None } else { Some(value) }
+        };
+        let ssh_host_value = ssh_value(ssh_target.as_ref().map(|target| target.alias.clone()));
+        let ssh_host = cx.new(|cx| {
+            let state = InputState::new(window, cx).placeholder("Search hosts or type devbox");
+            match ssh_host_value {
+                Some(value) => state.default_value(value),
+                None => state,
+            }
+        });
+        let ssh_user_value = ssh_value(
+            ssh_target
+                .as_ref()
+                .and_then(|target| target.username.clone()),
+        );
+        let ssh_user = cx.new(|cx| {
+            let state = InputState::new(window, cx).placeholder("root");
+            match ssh_user_value {
+                Some(value) => state.default_value(value),
+                None => state,
+            }
+        });
+        let ssh_port_value = ssh_value(
+            ssh_target
+                .as_ref()
+                .and_then(|target| target.port.map(|port| port.to_string())),
+        );
+        let ssh_port = cx.new(|cx| {
+            let state = InputState::new(window, cx).placeholder("22");
+            match ssh_port_value {
+                Some(value) => state.default_value(value),
+                None => state,
+            }
+        });
         let mut subscriptions = Vec::new();
         // Pasting a full pairing URL into Host fills both fields.
         subscriptions.push(cx.subscribe_in(&host, window, {
@@ -181,10 +256,16 @@ impl ConnectionsPanel {
             &intent,
             Intent::Connect(prefill) if prefill.host.as_ref().is_some_and(|host| !host.is_empty())
         );
-        let focus = if focus_code { &code } else { &host };
+        let focus = if mode == Mode::Ssh {
+            &ssh_host
+        } else if focus_code {
+            &code
+        } else {
+            &host
+        };
         window.focus(&focus.read(cx).focus_handle(cx), cx);
         self.add = Some(AddDialog {
-            mode: Mode::Remote,
+            mode,
             host,
             code,
             ssh_host,
@@ -196,6 +277,9 @@ impl ConnectionsPanel {
             hosts: None,
             _subscriptions: subscriptions,
         });
+        if mode == Mode::Ssh && !cfg!(test) {
+            self.set_add_mode(Mode::Ssh, cx);
+        }
         self.menu = None;
         cx.notify();
     }
@@ -244,6 +328,7 @@ impl ConnectionsPanel {
                     Err(message) => return self.add_failed(message, cx),
                 };
                 let expected = add.expected_environment();
+                let through_connect = add.pairs_through_connect();
                 let route_label = add.route_label();
                 #[cfg(test)]
                 if let Some(result) = pair_hook(&host, &code, &expected) {
@@ -257,8 +342,12 @@ impl ConnectionsPanel {
                 add.error = None;
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 runtime.spawn(async move {
-                    let _ =
-                        tx.send(add_environment::pair_remote(store, host, code, expected).await);
+                    let result = if through_connect {
+                        add_environment::pair_remote_dpop(store, host, code, expected).await
+                    } else {
+                        add_environment::pair_remote(store, host, code, expected).await
+                    };
+                    let _ = tx.send(result);
                 });
                 cx.spawn(async move |this, cx| {
                     let result = rx
@@ -330,6 +419,21 @@ impl ConnectionsPanel {
         cx.notify();
     }
 
+    /// `addRelayRoute`: the account's T3 Connect listing becomes the fallback route.
+    fn add_relay_route(&mut self, environment: String, label: String, cx: &mut Context<Self>) {
+        environment_prefs::set_route_hidden(&environment, "relay", false);
+        self.add = None;
+        self.notice(
+            "Route added",
+            Some(format!(
+                "{label} falls back to T3 Connect when its other routes are unreachable."
+            )),
+            false,
+            cx,
+        );
+        self.refresh(cx);
+    }
+
     pub(super) fn add_view(
         &mut self,
         view: &Entity<Self>,
@@ -358,6 +462,14 @@ impl ConnectionsPanel {
             ),
         };
         let routing = matches!(add.intent, Intent::Route { .. });
+        let relay_offer = match &add.intent {
+            Intent::Route {
+                id,
+                label,
+                relay_offer: true,
+            } => Some((id.clone(), label.clone())),
+            _ => None,
+        };
         let card =
             |id: &'static str, mode: Mode, icon: Icons, label: &'static str, text: &'static str| {
                 let selected = add.mode == mode;
@@ -478,6 +590,38 @@ impl ConnectionsPanel {
         });
         let fields = match add.mode {
             Mode::Remote => {
+                let relay = relay_offer.clone().map(|(id, label)| {
+                    let panel = view.clone();
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    "This machine is on your T3 Connect account. Use it as a fallback route.",
+                                ),
+                        )
+                        .child(
+                            button("add-route-connect", Variant::Outline, !busy, cx)
+                                .debug_selector(|| "add-route-connect".to_owned())
+                                .child("Add T3 Connect")
+                                .on_click(move |_, _, cx| {
+                                    panel.update(cx, |this, cx| {
+                                        this.add_relay_route(id.clone(), label.clone(), cx)
+                                    })
+                                }),
+                        )
+                        .into_any_element()
+                });
                 let helper = note(
                     "Paste a full pairing URL here to fill both fields automatically.",
                     cx,
@@ -486,6 +630,7 @@ impl ConnectionsPanel {
                 .line_height(px(14.));
                 v_flex()
                     .gap_2()
+                    .children(relay)
                     .child(
                         h_flex()
                             .gap_3()

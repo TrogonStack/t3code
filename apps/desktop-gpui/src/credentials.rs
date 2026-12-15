@@ -8,6 +8,25 @@
 
 use serde::{Deserialize, Serialize};
 
+fn changed_credentials() -> &'static std::sync::Mutex<std::collections::BTreeSet<String>> {
+    static CHANGED: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<String>>> =
+        std::sync::OnceLock::new();
+    CHANGED.get_or_init(std::sync::Mutex::default)
+}
+
+/// Marks a saved credential as changed so a running follower reloads it once.
+pub fn mark_credential_changed(environment_id: &str) {
+    if let Ok(mut changed) = changed_credentials().lock() {
+        changed.insert(environment_id.to_owned());
+    }
+}
+
+pub fn take_credential_changed(environment_id: &str) -> bool {
+    changed_credentials()
+        .lock()
+        .is_ok_and(|mut changed| changed.remove(environment_id))
+}
+
 /// Secret-store service every item is stored under; the account is the environment id.
 const SERVICE: &str = "T3 Code (GPUI) Environment Sessions";
 
@@ -22,6 +41,31 @@ pub struct StoredCredential {
     /// When the server says the session ends; informational, the server decides.
     #[serde(default)]
     pub expires_at_ms: Option<u64>,
+    /// A DPoP-bound session from direct pairing, instead of a bearer token.
+    #[serde(default)]
+    pub dpop: Option<StoredDpop>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredDpop {
+    pub access_token: String,
+    #[serde(default)]
+    pub expires_at_ms: Option<u64>,
+    #[serde(default)]
+    pub ws_base: Option<String>,
+    #[serde(default)]
+    pub connection_method: String,
+}
+
+impl std::fmt::Debug for StoredDpop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredDpop")
+            .field("access_token", &"<redacted>")
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("ws_base", &self.ws_base)
+            .field("connection_method", &self.connection_method)
+            .finish()
+    }
 }
 
 impl std::fmt::Debug for StoredCredential {
@@ -33,11 +77,28 @@ impl std::fmt::Debug for StoredCredential {
             .field("token", &"<redacted>")
             .field("saved_at_ms", &self.saved_at_ms)
             .field("expires_at_ms", &self.expires_at_ms)
+            .field("dpop", &self.dpop)
             .finish()
     }
 }
 
 impl StoredCredential {
+    pub fn connection_credential(&self) -> crate::auth::Credential {
+        match &self.dpop {
+            Some(dpop) => crate::auth::Credential::Dpop(crate::auth_dpop::DpopSession {
+                key: crate::cloud::device_key(),
+                access_token: dpop.access_token.clone(),
+                ws_base: dpop.ws_base.clone(),
+                connection_method: if dpop.connection_method == "relay" {
+                    "relay"
+                } else {
+                    "direct"
+                },
+            }),
+            None => crate::auth::Credential::Bearer(self.token.clone()),
+        }
+    }
+
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         serde_json::to_vec(self)
             .map_err(|error| format!("could not encode the credential: {error}"))
@@ -139,6 +200,7 @@ mod tests {
             token: "secret-token".to_owned(),
             saved_at_ms: 10,
             expires_at_ms: Some(20),
+            dpop: None,
         }
     }
 

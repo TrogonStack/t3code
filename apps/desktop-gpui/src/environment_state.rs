@@ -39,6 +39,8 @@ pub struct EnvState {
     pub environment_name: bool,
     /// The descriptor's `capabilities.environmentIcon`.
     pub environment_icon: bool,
+    /// The host can bind a pairing code to this device's key and renew the session.
+    pub direct_pairing: bool,
     pub phase: Phase,
     pub failure: Option<Failure>,
     /// Routes in this environment whose host refused this device's sign-in.
@@ -73,6 +75,7 @@ impl EnvState {
             detected_machine: None,
             environment_name: false,
             environment_icon: false,
+            direct_pairing: false,
             phase: Phase::Connecting,
             failure: None,
             refused_route_ids: BTreeSet::new(),

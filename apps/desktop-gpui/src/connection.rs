@@ -4,6 +4,7 @@ use crate::asset_fetch::Fetcher;
 use crate::auth::{self, AuthError, ConnectionAuth, Credential};
 use crate::details::VcsStatus;
 use crate::diff;
+use crate::environment_prefs;
 use crate::keybindings::Keybindings;
 use crate::permissions::{self, PermissionState};
 use crate::preview::{self, BrowserEvent, BrowserList, DeviceSnapshot};
@@ -88,6 +89,11 @@ fn retry_signals() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Notify>>> 
     SIGNALS.get_or_init(Mutex::default)
 }
 
+fn reconnect_signals() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Notify>>> {
+    static SIGNALS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Notify>>>> = OnceLock::new();
+    SIGNALS.get_or_init(Mutex::default)
+}
+
 #[cfg(test)]
 fn retry_log() -> &'static Mutex<Vec<String>> {
     static LOG: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
@@ -103,6 +109,25 @@ pub(crate) fn retry_signal(environment_id: &str) -> Arc<tokio::sync::Notify> {
         .entry(environment_id.to_owned())
         .or_default()
         .clone()
+}
+
+fn reconnect_signal(environment_id: &str) -> Arc<tokio::sync::Notify> {
+    reconnect_signals()
+        .lock()
+        .expect("reconnect signals")
+        .entry(environment_id.to_owned())
+        .or_default()
+        .clone()
+}
+
+/// Drops the live connection so the environment loop picks its preferred route again, after a
+/// direct pairing added a route or a route's credential changed.
+pub fn reconnect(environment_id: &str) {
+    if let Ok(signals) = reconnect_signals().lock()
+        && let Some(signal) = signals.get(environment_id)
+    {
+        signal.notify_one();
+    }
 }
 
 /// `EnvironmentRegistry.retryNow`: skip the remaining backoff and dial again. A live session is
@@ -142,6 +167,16 @@ pub struct Environment {
     /// The server keeps `pinned` from `project.update` (`capabilities.projectOrganization`).
     pub project_organization: bool,
     pub peer_link_pairing_codes: bool,
+    /// `capabilities.sessionKeyPairing`: a code can be bound to this device's key.
+    pub session_key_pairing: bool,
+    /// `capabilities.accessTokenRenewal`: a key-bound session can renew itself.
+    pub access_token_renewal: bool,
+}
+
+impl Environment {
+    pub fn supports_direct_pairing(&self) -> bool {
+        self.session_key_pairing && self.access_token_renewal
+    }
 }
 
 /// A request from the window that the connection sends as an RPC.
@@ -243,6 +278,12 @@ pub enum Action {
     AccessMutation {
         token: u64,
         mutation: AccessMutation,
+    },
+    /// Pairs a T3 Connect-learned address directly, using a code the live session mints.
+    PairRouteDirect {
+        token: u64,
+        route_id: String,
+        url: String,
     },
     CompleteMcpSignIn {
         token: u64,
@@ -474,6 +515,7 @@ impl Action {
             Self::Upload { .. } => "upload the attachment",
             Self::Call { call, .. } => call.describe(),
             Self::AccessMutation { .. } => "update sharing and access",
+            Self::PairRouteDirect { .. } => "pair the route directly",
             Self::CompleteMcpSignIn { .. } => "finish the MCP sign-in",
             Self::EndCall { .. } => "end the request",
         }
@@ -1093,6 +1135,7 @@ pub async fn run(
     let mut terminal: Vec<Target> = Vec::new();
     let mut backoff = Backoff::new();
     let retry = retry_signal(&environment.id);
+    let reconnect = reconnect_signal(&environment.id);
     let route_order = route.map(|_| crate::environment_prefs::load().route_order(&environment.id));
     loop {
         let generation = permissions::next_connection_generation();
@@ -1139,12 +1182,16 @@ pub async fn run(
                     tokio::pin!(socket);
                     tokio::select! {
                         failure = &mut socket => failure,
+                        () = reconnect.notified() => return Ended::RouteUnavailable,
                         () = permissions::follow(&client, http_base, &auth, &environment.id, generation, status) => {
                             socket.await
                         }
                     }
                 } else {
-                    socket.await
+                    tokio::select! {
+                        failure = socket => failure,
+                        () = reconnect.notified() => return Ended::RouteUnavailable,
+                    }
                 };
                 PreviewWatches::publish(&environment.id, preview::Update::BrowserReset, status);
                 crate::server_maintenance::on_transport_loss(&environment.id, &failure);
@@ -1174,6 +1221,7 @@ pub async fn run(
         tokio::select! {
             _ = sleep(backoff.next_delay()) => {}
             _ = retry.notified() => {}
+            _ = reconnect.notified() => return Ended::RouteUnavailable,
         }
     }
 }
@@ -1359,6 +1407,137 @@ impl EnvironmentHttp {
             };
             publish(&status, Status::PeerLinkCall { token, event });
         });
+    }
+}
+
+/// Pairs a T3 Connect-learned address using a code the live session mints and binds to this
+/// device's key. The code is redeemed as a DPoP session for the direct address.
+async fn pair_route_direct(
+    http: &EnvironmentHttp,
+    store: Option<std::sync::Arc<dyn crate::credentials::CredentialStore>>,
+    environment_id: &str,
+    route_id: &str,
+    url: &str,
+) -> Result<serde_json::Value, String> {
+    pair_route_direct_with_key(
+        http,
+        store,
+        environment_id,
+        route_id,
+        url,
+        crate::cloud::device_key(),
+    )
+    .await
+}
+
+async fn pair_route_direct_with_key(
+    http: &EnvironmentHttp,
+    store: Option<std::sync::Arc<dyn crate::credentials::CredentialStore>>,
+    environment_id: &str,
+    route_id: &str,
+    url: &str,
+    key: std::sync::Arc<crate::dpop::DpopKey>,
+) -> Result<serde_json::Value, String> {
+    let store = store.ok_or_else(|| "This app cannot save the direct pairing.".to_owned())?;
+    let payload = serde_json::json!({ "bindToSessionKey": true });
+    let mint = async {
+        let response = http
+            .auth
+            .post_json(
+                &http.client,
+                &http.base,
+                "/api/auth/pairing-token",
+                Some(&payload),
+            )
+            .await
+            .map_err(|_| "The environment could not issue a pairing code.".to_owned())?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!(
+                "The pairing code could not be created (HTTP {status})."
+            ));
+        }
+        response
+            .json::<crate::settings_links::MintedPairingCode>()
+            .await
+            .map_err(|_| "The pairing code response could not be read.".to_owned())
+    };
+    let minted = tokio::time::timeout(Duration::from_secs(8), mint)
+        .await
+        .map_err(|_| "The pairing code request timed out.".to_owned())??;
+    let revoke = || {
+        let http = http.clone();
+        let id = minted.id.clone();
+        async move {
+            let _ = http
+                .auth
+                .post_json(
+                    &http.client,
+                    &http.base,
+                    "/api/auth/pairing-links/revoke",
+                    Some(&serde_json::json!({ "id": id })),
+                )
+                .await;
+        }
+    };
+    let paired = async {
+        let base = crate::add_environment::http_base(url)?;
+        let client = auth::http_client();
+        let environment = crate::server::fetch_environment(&client, &base)
+            .await
+            .map_err(|message| format!("Could not reach {base}: {message}"))?;
+        if let Some(message) = crate::add_environment::different_machine(
+            environment_id,
+            &environment.id,
+            &environment.label,
+        ) {
+            return Err(message);
+        }
+        let token = crate::auth_dpop::exchange_dpop_token(&client, &base, &key, &minted.credential)
+            .await
+            .map_err(|error| match error {
+                AuthError::Rejected(_) => {
+                    "The pairing code was rejected. It works only once and expires.".to_owned()
+                }
+                error => format!("Pairing failed: {error}"),
+            })?;
+        let now = auth::now_ms();
+        let expires_at_ms = token.expires_in_secs.map(|secs| now + secs * 1000);
+        let credential = crate::credentials::StoredCredential {
+            environment_id: environment.id,
+            label: environment.label,
+            http_base: base,
+            token: String::new(),
+            saved_at_ms: now,
+            expires_at_ms,
+            dpop: Some(crate::credentials::StoredDpop {
+                access_token: token.access_token,
+                expires_at_ms,
+                ws_base: None,
+                connection_method: "direct".to_owned(),
+            }),
+        };
+        let to_save = credential.clone();
+        tokio::task::spawn_blocking(move || store.save(&to_save))
+            .await
+            .map_err(|error| error.to_string())??;
+        crate::credentials::mark_credential_changed(environment_id);
+        if !cfg!(test) {
+            environment_prefs::record_direct_pairing(environment_id, route_id);
+        }
+        crate::connection::reconnect(environment_id);
+        Ok(credential)
+    }
+    .await;
+    match paired {
+        Ok(credential) => Ok(serde_json::json!({
+            "environmentId": credential.environment_id,
+            "routeId": route_id,
+        })),
+        Err(message) => {
+            revoke().await;
+            Err(message)
+        }
     }
 }
 
@@ -2211,6 +2390,61 @@ async fn serve(
                     }
                     continue;
                 }
+                if let Action::PairRouteDirect {
+                    token,
+                    route_id,
+                    url,
+                } = &action
+                {
+                    let token = *token;
+                    if !environment.supports_direct_pairing() {
+                        publish(
+                            status,
+                            Status::Call {
+                                token,
+                                event: CallEvent::Failed(
+                                    "Update T3 Code on this environment to pair directly."
+                                        .to_owned(),
+                                ),
+                            },
+                        );
+                        continue;
+                    }
+                    match environment_http.clone() {
+                        Some(http) => {
+                            let status = status.clone();
+                            let store = crate::environments::services().map(|(store, _)| store);
+                            let environment_id = environment.id.clone();
+                            let route_id = route_id.clone();
+                            let url = url.clone();
+                            tokio::spawn(async move {
+                                let event = match pair_route_direct(
+                                    &http,
+                                    store,
+                                    &environment_id,
+                                    &route_id,
+                                    &url,
+                                )
+                                .await
+                                {
+                                    Ok(value) => CallEvent::Done(value),
+                                    Err(message) => CallEvent::Failed(message),
+                                };
+                                publish(&status, Status::Call { token, event });
+                            });
+                        }
+                        None => publish(
+                            status,
+                            Status::Call {
+                                token,
+                                event: CallEvent::Failed(
+                                    "The environment's connection is unavailable.".to_owned(),
+                                ),
+                            },
+                        ),
+                    }
+                    continue;
+                }
                 if let Action::Call {
                     token,
                     call: Call::MintPeerLinkCode,
@@ -2713,6 +2947,7 @@ async fn serve(
                         .map(|(id, frame)| (id, frame, Some(root.clone()))),
                     Action::Call { .. }
                     | Action::AccessMutation { .. }
+                    | Action::PairRouteDirect { .. }
                     | Action::CompleteMcpSignIn { .. }
                     | Action::EndCall { .. } => continue,
                 };
@@ -3855,8 +4090,144 @@ fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::credentials::CredentialStore;
     use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct DirectPairingStub {
+        base: String,
+        token_hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        stop: std::sync::mpsc::Sender<()>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for DirectPairingStub {
+        fn drop(&mut self) {
+            let _ = self.stop.send(());
+            let _ = std::net::TcpStream::connect(self.base.trim_start_matches("http://"));
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn direct_pairing_stub(environment_id: &str, label: &str) -> DirectPairingStub {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        let token_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits = token_hits.clone();
+        let (stop, stop_rx) = std::sync::mpsc::channel();
+        let environment_id = environment_id.to_owned();
+        let label = label.to_owned();
+        let thread = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop_rx.try_recv().is_ok() {
+                    break;
+                }
+                let Ok(mut stream) = stream else { break };
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while !buf.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let request = String::from_utf8_lossy(&buf);
+                let body = if request.starts_with("GET /.well-known/t3/environment") {
+                    format!(r#"{{"environmentId":"{environment_id}","label":"{label}"}}"#)
+                } else if request.starts_with("POST /api/auth/pairing-token") {
+                    r#"{"id":"code-id","credential":"one-time","expiresAt":"2099-01-01T00:00:00Z"}"#
+                        .to_owned()
+                } else if request.starts_with("POST /oauth/token") {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    r#"{"access_token":"dpop-token","expires_in":3600}"#.to_owned()
+                } else {
+                    let body = "not found";
+                    let response = format!(
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    continue;
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                if stop_rx.try_recv().is_ok() {
+                    break;
+                }
+            }
+        });
+        DirectPairingStub {
+            base,
+            token_hits,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_pairing_mints_redeems_and_saves_a_dpop_session() {
+        let stub = direct_pairing_stub("env-direct", "Direct");
+        let store = std::sync::Arc::new(crate::credentials::MemoryStore::default());
+        let http = EnvironmentHttp {
+            client: auth::http_client(),
+            base: stub.base.clone(),
+            auth: ConnectionAuth::Bearer("live-session".into()),
+        };
+        let key = std::sync::Arc::new(crate::dpop::DpopKey::generate().expect("key"));
+        let value = pair_route_direct_with_key(
+            &http,
+            Some(store.clone()),
+            "env-direct",
+            "learned:env-direct:https://box.example",
+            &stub.base,
+            key,
+        )
+        .await
+        .expect("paired");
+        assert_eq!(value["environmentId"], "env-direct");
+        assert_eq!(stub.token_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let saved = store.load("env-direct").expect("load").expect("saved");
+        let dpop = saved.dpop.expect("dpop");
+        assert_eq!(dpop.access_token, "dpop-token");
+        assert!(dpop.expires_at_ms.is_some());
+        assert_eq!(saved.http_base, stub.base);
+        assert!(saved.token.is_empty());
+    }
+
+    #[tokio::test]
+    async fn direct_pairing_checks_the_machine_before_redeeming_the_code() {
+        let stub = direct_pairing_stub("other", "Other");
+        let store = std::sync::Arc::new(crate::credentials::MemoryStore::default());
+        let http = EnvironmentHttp {
+            client: auth::http_client(),
+            base: stub.base.clone(),
+            auth: ConnectionAuth::Bearer("live-session".into()),
+        };
+        let key = std::sync::Arc::new(crate::dpop::DpopKey::generate().expect("key"));
+        let error = pair_route_direct_with_key(
+            &http,
+            Some(store.clone()),
+            "env-direct",
+            "learned:env-direct:https://box.example",
+            &stub.base,
+            key,
+        )
+        .await
+        .expect_err("different machine");
+        assert_eq!(
+            error,
+            "That address reaches Other, a different machine. Add it as its own environment instead."
+        );
+        assert_eq!(stub.token_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(store.load("env-direct").expect("load").is_none());
+    }
 
     #[test]
     fn lifecycle_events_do_not_end_the_shell_subscription() {
@@ -3888,6 +4259,8 @@ mod tests {
             environment_icon: false,
             project_organization: false,
             peer_link_pairing_codes: false,
+            session_key_pairing: false,
+            access_token_renewal: false,
         };
         assert!(handle(lifecycle, &shell_id, &mut shell, &environment, &status).is_none());
         assert!(updates.is_empty());
@@ -4309,6 +4682,8 @@ mod tests {
                     environment_icon: false,
                     project_organization: false,
                     peer_link_pairing_codes: false,
+                    session_key_pairing: false,
+                    access_token_renewal: false,
                 },
                 None,
                 &requests,
