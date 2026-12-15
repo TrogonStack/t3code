@@ -6,11 +6,13 @@
 mod connect;
 mod endpoints;
 mod network;
+mod tailscale_status;
 pub(crate) use endpoints::is_loopback_url;
 
 pub(crate) use connect::*;
 pub use endpoints::*;
 pub use network::*;
+pub use tailscale_status::*;
 
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings::{SearchItem, Section};
