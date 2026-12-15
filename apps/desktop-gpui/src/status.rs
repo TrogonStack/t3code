@@ -10,7 +10,7 @@ use crate::settings_projects::Script;
 use crate::slow_requests::SlowRequest;
 use crate::strip::Branch;
 use crate::terminal;
-use crate::thread::Entry;
+use crate::thread::{Entry, ThreadDetails};
 use crate::thread_card::PrLine;
 use crate::wire::generated::{ThreadsEntryLastErrorClass, ThreadsEntryStatus};
 use std::collections::HashMap;
@@ -75,6 +75,11 @@ pub enum Status {
     Thread {
         id: String,
         transcript: Result<Vec<Entry>, String>,
+    },
+    /// The open thread's details-card task list and context usage, from the same subscription.
+    ThreadDetails {
+        id: String,
+        details: ThreadDetails,
     },
     /// A linked environment's selected thread, read through its own connection.
     EnvironmentThread {
@@ -180,6 +185,38 @@ pub struct ShellView {
     pub rows: Vec<ThreadRow>,
     /// Each project's own `scripts`, keyed by project id. Settings overrides are applied later.
     pub project_scripts: HashMap<String, Vec<Script>>,
+    /// Parent, child and side-chat threads from the same shell snapshot, by thread id.
+    pub relationships: HashMap<String, Vec<RelatedThread>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelationshipKind {
+    Parent,
+    Fork,
+    Subagent,
+    SideChat,
+}
+
+impl RelationshipKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Parent => "Parent",
+            Self::Fork => "Fork",
+            Self::Subagent => "Subagent",
+            Self::SideChat => "Side chat",
+        }
+    }
+}
+
+/// One row in the details card's Lineage or Side chats section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelatedThread {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub kind: RelationshipKind,
+    pub active: bool,
+    pub failed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -365,6 +402,7 @@ impl fmt::Display for Status {
             Self::ArchiveChanged { .. } => f.write_str("Archive changed"),
             Self::Providers(_) => f.write_str("Providers"),
             Self::Thread { id, .. } => write!(f, "Thread {id}"),
+            Self::ThreadDetails { id, .. } => write!(f, "Details of thread {id}"),
             Self::EnvironmentThread {
                 environment,
                 thread_id,

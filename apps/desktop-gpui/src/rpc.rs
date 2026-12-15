@@ -510,6 +510,34 @@ impl Method for SubscribeResourceTelemetry {
     type Success = Value;
 }
 
+/// `server.getHostResources`, the CPU, memory and disk sample behind Machine load.
+pub struct ServerGetHostResources;
+
+impl Method for ServerGetHostResources {
+    const TAG: &'static str = "server.getHostResources";
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `subscribeDiscoveredLocalServers`, a stream of local dev servers.
+pub struct SubscribeDiscoveredLocalServers;
+
+impl Method for SubscribeDiscoveredLocalServers {
+    const TAG: &'static str = "subscribeDiscoveredLocalServers";
+    const STREAMING: bool = true;
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `preview.stopLocalServer`, which stops a server the thread's terminal or agent started.
+pub struct PreviewStopLocalServer;
+
+impl Method for PreviewStopLocalServer {
+    const TAG: &'static str = "preview.stopLocalServer";
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `server.signalProcess`, the same identity-checked process action as the web.
 pub struct ServerSignalProcess;
 

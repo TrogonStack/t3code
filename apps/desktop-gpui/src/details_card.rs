@@ -6,7 +6,7 @@
 
 use crate::assets::editor_icon;
 use crate::connection::{Action, ActionSender, Call};
-use crate::details::{self, ChangedFile, Density, Inputs, Show, VcsStatus};
+use crate::details::{self, ChangedFile, Density, Inputs, Repository, Show, VcsStatus};
 use crate::git_actions::{
     self, Action as GitAction, MenuId, Outcome, Progress, QuickKind, Terminology,
 };
@@ -14,7 +14,11 @@ use crate::ref_picker::RefMenu;
 use crate::refs::Page;
 use crate::settings::DeviceSettings;
 use crate::settings_appearance::{RuntimeAppearance, THREAD_BLOCKS, THREAD_ITEMS};
+use crate::settings_projects::Script;
+use crate::settings_scheduled_tasks::{self, Task};
 use crate::status::CallEvent;
+use crate::status::{RelatedThread, RelationshipKind};
+use crate::thread::ThreadDetails;
 use crate::usage::{self, Limits, Tone};
 use gpui::{
     Anchor, AnyElement, App, Context, Entity, EventEmitter, FontWeight, Hsla,
@@ -61,6 +65,21 @@ pub struct Props {
     pub can_publish: bool,
     pub max_height: f32,
     pub appearance: Arc<RuntimeAppearance>,
+    /// The environment whose connection and permissions own every row below.
+    pub sender: ActionSender,
+    pub environment_id: String,
+    pub environment_label: String,
+    pub environment_is_local: bool,
+    pub live_generation: Option<u64>,
+    pub project_name: Option<String>,
+    pub scripts: Vec<Script>,
+    pub repositories: Vec<Repository>,
+    pub relationships: Vec<RelatedThread>,
+    pub thread_details: ThreadDetails,
+    pub can_operate: bool,
+    pub can_run_scripts: bool,
+    pub can_open_servers: bool,
+    pub can_stop_servers: bool,
 }
 
 enum Pending {
@@ -70,7 +89,154 @@ enum Pending {
     Pull,
     Stacked,
     Refresh,
+    AutomationWatch,
+    AutomationSetEnabled,
+    AutomationRunNow,
+    ServerWatch,
+    ServerStop,
+    HostResources,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LiveKey {
+    environment: String,
+    generation: Option<u64>,
+    thread_id: Option<String>,
+    automations: bool,
+    servers: bool,
+    machine_load: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+enum Load<T> {
+    #[default]
+    Idle,
+    Loading,
+    Loaded(T),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalServer {
+    pub host: String,
+    pub port: u64,
+    pub url: String,
+    pub process_name: Option<String>,
+    pub pid: Option<u64>,
+    pub terminal_thread: Option<String>,
+    pub agent_thread: Option<String>,
+}
+
+impl LocalServer {
+    fn decode(value: &Value) -> Option<Self> {
+        Some(Self {
+            host: value.get("host")?.as_str()?.to_owned(),
+            port: value.get("port")?.as_u64()?,
+            url: value.get("url")?.as_str()?.to_owned(),
+            process_name: value
+                .get("processName")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            pid: value.get("pid").and_then(Value::as_u64),
+            terminal_thread: value
+                .get("terminal")
+                .and_then(|terminal| terminal.get("threadId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            agent_thread: value
+                .get("agent")
+                .and_then(|agent| agent.get("threadId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        })
+    }
+
+    fn belongs_to(&self, thread_id: &str) -> bool {
+        self.terminal_thread.as_deref() == Some(thread_id)
+            || self.agent_thread.as_deref() == Some(thread_id)
+    }
+
+    fn browser_url(&self, props: &Props) -> Option<url::Url> {
+        let url = url::Url::parse(&self.url).ok()?;
+        (props.can_open_servers
+            && props.environment_is_local
+            && matches!(url.scheme(), "http" | "https")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none())
+        .then_some(url)
+    }
+}
+
+pub(super) fn is_loopback(host: url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(name) => name.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(address) => address.is_loopback(),
+        url::Host::Ipv6(address) => address.is_loopback(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostResources {
+    pub cpu_utilization: Option<f64>,
+    pub cpu_count: u64,
+    pub available_memory_bytes: u64,
+    pub total_memory_bytes: u64,
+    pub disk_free_bytes: Option<u64>,
+    pub disk_total_bytes: Option<u64>,
+}
+
+impl HostResources {
+    fn decode(value: &Value) -> Option<Self> {
+        let disks = value
+            .get("disks")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        let mut first_disk = None;
+        let mut t3_disk = None;
+        for disk in disks {
+            let free = disk.get("freeBytes").and_then(Value::as_u64);
+            let total = disk.get("totalBytes").and_then(Value::as_u64);
+            if let (Some(free), Some(total)) = (free, total) {
+                if first_disk.is_none() {
+                    first_disk = Some((free, total));
+                }
+                if disk.get("isT3Storage").and_then(Value::as_bool) == Some(true) {
+                    t3_disk = Some((free, total));
+                }
+            }
+        }
+        let (disk_free_bytes, disk_total_bytes) = t3_disk.or(first_disk).unzip();
+        Some(Self {
+            cpu_utilization: value.get("cpuUtilization").and_then(Value::as_f64),
+            cpu_count: value.get("cpuCount").and_then(Value::as_u64)?,
+            available_memory_bytes: value.get("availableMemoryBytes").and_then(Value::as_u64)?,
+            total_memory_bytes: value.get("totalMemoryBytes").and_then(Value::as_u64)?,
+            disk_free_bytes: value
+                .get("diskFreeBytes")
+                .and_then(Value::as_u64)
+                .or(disk_free_bytes),
+            disk_total_bytes: value
+                .get("diskTotalBytes")
+                .and_then(Value::as_u64)
+                .or(disk_total_bytes),
+        })
+    }
+}
+
+/// Opens a related thread on the environment that owns it.
+pub struct OpenThread {
+    pub environment: String,
+    pub thread_id: String,
+}
+
+impl EventEmitter<OpenThread> for DetailsCard {}
+
+/// Runs a project script in the owning environment's terminal.
+pub struct RunProjectScript(pub String);
+
+impl EventEmitter<RunProjectScript> for DetailsCard {}
 
 /// A git action in flight: the primary button shows its progress.
 struct Run {
@@ -98,6 +264,15 @@ impl EventEmitter<OpenPublish> for DetailsCard {}
 pub struct DetailsCard {
     actions: ActionSender,
     props: Option<Props>,
+    live_key: Option<LiveKey>,
+    automations: Load<Vec<Task>>,
+    servers: Load<Vec<LocalServer>>,
+    host_resources: Load<HostResources>,
+    automation_watch: Option<u64>,
+    server_watch: Option<u64>,
+    host_request: Option<u64>,
+    host_poll: Option<gpui::Task<()>>,
+    tasks_expanded: bool,
     /// The editor last picked or launched, in place of the web's `t3code:last-editor`.
     pick: Option<String>,
     editor_open: bool,
@@ -128,6 +303,15 @@ impl DetailsCard {
         Self {
             actions,
             props: None,
+            live_key: None,
+            automations: Load::Idle,
+            servers: Load::Idle,
+            host_resources: Load::Idle,
+            automation_watch: None,
+            server_watch: None,
+            host_request: None,
+            host_poll: None,
+            tasks_expanded: false,
             pick: DeviceSettings::last_editor(),
             editor_open: false,
             ref_open: false,
@@ -147,15 +331,137 @@ impl DetailsCard {
     }
 
     /// Takes the thread's current state; a new directory drops what was loaded for the last one.
-    pub fn sync(&mut self, props: Props) {
-        if self.props.as_ref().is_none_or(|old| old.cwd != props.cwd) {
+    pub fn sync(&mut self, props: Props, cx: &mut Context<Self>) {
+        if self
+            .props
+            .as_ref()
+            .is_none_or(|old| old.cwd != props.cwd || old.thread_id != props.thread_id)
+        {
             self.refs = Page::default();
             self.refs_query.clear();
             self.refs_error = None;
             self.notice = None;
             self.close_popovers();
         }
+        let visible = |key: &str| {
+            THREAD_ITEMS
+                .iter()
+                .find(|item| item.key == key)
+                .is_some_and(|item| props.appearance.item_on(item))
+        };
+        let key = LiveKey {
+            environment: props.environment_id.clone(),
+            generation: props.live_generation,
+            thread_id: props.thread_id.clone(),
+            automations: props.live_generation.is_some() && visible("automations"),
+            servers: props.live_generation.is_some() && visible("servers"),
+            machine_load: props.live_generation.is_some() && visible("machineLoad"),
+        };
+        if self.live_key.as_ref() != Some(&key) {
+            self.stop_live();
+            self.live_key = Some(key.clone());
+            self.host_request = None;
+            self.automations = if key.automations && key.thread_id.is_some() {
+                Load::Loading
+            } else {
+                Load::Idle
+            };
+            self.servers = if key.servers && key.thread_id.is_some() {
+                Load::Loading
+            } else {
+                Load::Idle
+            };
+            self.host_resources = if key.machine_load {
+                Load::Loading
+            } else {
+                Load::Idle
+            };
+            self.actions = props.sender.clone();
+            self.props = Some(props);
+            self.start_live(key, cx);
+            return;
+        }
+        self.actions = props.sender.clone();
         self.props = Some(props);
+    }
+
+    fn stop_live(&mut self) {
+        self.host_poll = None;
+        for token in [self.automation_watch.take(), self.server_watch.take()]
+            .into_iter()
+            .flatten()
+        {
+            self.pending.remove(&token);
+            let _ = self.actions.try_send(Action::EndCall { token });
+        }
+        if let Some(token) = self.host_request.take() {
+            self.pending.remove(&token);
+        }
+        self.pending.retain(|_, request| {
+            !matches!(
+                request,
+                Pending::AutomationSetEnabled | Pending::AutomationRunNow | Pending::ServerStop
+            )
+        });
+    }
+
+    /// Stops the card's environment subscriptions while the card is closed or has no room.
+    pub fn suspend(&mut self) {
+        if self.live_key.take().is_some() {
+            self.stop_live();
+        }
+    }
+
+    fn start_live(&mut self, key: LiveKey, _cx: &mut Context<Self>) {
+        if key.automations && key.thread_id.is_some() {
+            self.automation_watch = self.call(
+                Call::WatchScheduledTasks,
+                json!({}),
+                Pending::AutomationWatch,
+            );
+            if self.automation_watch.is_none() {
+                self.automations = Load::Failed("The connection is not ready.".to_owned());
+            }
+        }
+        if key.servers && key.thread_id.is_some() {
+            self.server_watch = self.call(
+                Call::SubscribeDiscoveredLocalServers,
+                json!({}),
+                Pending::ServerWatch,
+            );
+            if self.server_watch.is_none() {
+                self.servers = Load::Failed("The connection is not ready.".to_owned());
+            }
+        }
+        if key.machine_load {
+            self.request_host_resources();
+            #[cfg(not(test))]
+            {
+                self.host_poll = Some(_cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_secs(15))
+                            .await;
+                        if this
+                            .update(cx, |this, _| this.request_host_resources())
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }));
+            }
+        }
+    }
+
+    fn request_host_resources(&mut self) {
+        if self.host_request.is_none() {
+            self.host_request =
+                self.call(Call::GetHostResources, json!({}), Pending::HostResources);
+            if self.host_request.is_none() && !matches!(self.host_resources, Load::Loaded(_)) {
+                self.host_resources = Load::Failed("The connection is not ready.".to_owned());
+            }
+        }
     }
 
     pub fn close_popovers(&mut self) {
@@ -197,7 +503,7 @@ impl DetailsCard {
         }
     }
 
-    fn call(&mut self, call: Call, payload: Value, pending: Pending) {
+    fn call(&mut self, call: Call, payload: Value, pending: Pending) -> Option<u64> {
         self.next_token += 1;
         let token = self.next_token;
         self.pending.insert(token, pending);
@@ -206,9 +512,12 @@ impl DetailsCard {
             call,
             payload,
         };
-        if self.actions.try_send(action).is_err() {
+        if self.actions.try_send(action).is_ok() {
+            Some(token)
+        } else {
             self.pending.remove(&token);
             eprintln!("[details] could not send the request");
+            None
         }
     }
 
@@ -394,17 +703,47 @@ impl DetailsCard {
 
     /// The outcome of a call the card sent.
     pub fn on_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        let thread_id = self
+            .props
+            .as_ref()
+            .and_then(|props| props.thread_id.clone());
         match event {
-            CallEvent::Progress(value) => {
-                if matches!(self.pending.get(&token), Some(Pending::Stacked))
-                    && let Some(run) = &mut self.run
-                    && let Some(outcome) = run.progress.apply(&value)
-                {
-                    self.pending.remove(&token);
-                    self.finish(outcome, cx);
-                    return;
+            CallEvent::Progress(value) => match self.pending.get(&token) {
+                Some(Pending::Stacked) => {
+                    if let Some(run) = &mut self.run
+                        && let Some(outcome) = run.progress.apply(&value)
+                    {
+                        self.pending.remove(&token);
+                        self.finish(outcome, cx);
+                        return;
+                    }
                 }
-            }
+                Some(Pending::AutomationWatch) => {
+                    let tasks = settings_scheduled_tasks::decode_tasks(&value);
+                    self.automations = Load::Loaded(
+                        tasks
+                            .into_iter()
+                            .filter(|task| task.thread_id == thread_id)
+                            .collect(),
+                    );
+                }
+                Some(Pending::ServerWatch) => {
+                    let servers = value
+                        .get("servers")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(LocalServer::decode)
+                        .filter(|server| {
+                            thread_id
+                                .as_deref()
+                                .is_some_and(|thread_id| server.belongs_to(thread_id))
+                        })
+                        .collect();
+                    self.servers = Load::Loaded(servers);
+                }
+                _ => {}
+            },
             CallEvent::Done(value) => match self.pending.remove(&token) {
                 Some(Pending::Refs { query, append }) => {
                     if query == self.refs_query {
@@ -431,7 +770,40 @@ impl DetailsCard {
                         return;
                     }
                 }
-                Some(Pending::Refresh) | None => {}
+                Some(Pending::AutomationWatch) => {
+                    if self.automation_watch != Some(token) {
+                        return;
+                    }
+                    self.automation_watch = None;
+                    if !matches!(self.automations, Load::Loaded(_)) {
+                        self.automations = Load::Failed("The connection closed.".to_owned());
+                    }
+                }
+                Some(Pending::ServerWatch) => {
+                    if self.server_watch != Some(token) {
+                        return;
+                    }
+                    self.server_watch = None;
+                    if !matches!(self.servers, Load::Loaded(_)) {
+                        self.servers = Load::Failed("The connection closed.".to_owned());
+                    }
+                }
+                Some(Pending::HostResources) => {
+                    if self.host_request == Some(token) {
+                        self.host_request = None;
+                        self.host_resources = HostResources::decode(&value).map_or_else(
+                            || Load::Failed("Machine load is unavailable.".to_owned()),
+                            Load::Loaded,
+                        );
+                    }
+                }
+                Some(
+                    Pending::Refresh
+                    | Pending::AutomationSetEnabled
+                    | Pending::AutomationRunNow
+                    | Pending::ServerStop,
+                )
+                | None => {}
             },
             CallEvent::Failed(message) => match self.pending.remove(&token) {
                 Some(Pending::Refs { query, .. }) => {
@@ -447,10 +819,99 @@ impl DetailsCard {
                     self.finish(Outcome::Failed(message), cx);
                     return;
                 }
+                Some(Pending::AutomationWatch) => {
+                    if self.automation_watch == Some(token) {
+                        self.automation_watch = None;
+                        self.automations = Load::Failed(message);
+                    }
+                }
+                Some(Pending::ServerWatch) => {
+                    if self.server_watch == Some(token) {
+                        self.server_watch = None;
+                        self.servers = Load::Failed(message);
+                    }
+                }
+                Some(Pending::HostResources) => {
+                    if self.host_request == Some(token) {
+                        self.host_request = None;
+                        self.host_resources = Load::Failed(message);
+                    }
+                }
+                Some(Pending::AutomationSetEnabled | Pending::AutomationRunNow) => {
+                    self.notice = Some(Notice::Error(message));
+                }
+                Some(Pending::ServerStop) => {
+                    self.notice = Some(Notice::Error(message));
+                }
                 Some(Pending::Refresh) | None => {}
             },
         }
         cx.notify();
+    }
+
+    fn set_automation_enabled(&mut self, task: &Task, cx: &mut Context<Self>) {
+        if !self.props.as_ref().is_some_and(|props| props.can_operate) {
+            return;
+        }
+        self.call(
+            Call::SetScheduledTaskEnabled,
+            json!({"id": task.id, "enabled": !task.enabled}),
+            Pending::AutomationSetEnabled,
+        );
+        cx.notify();
+    }
+
+    fn run_automation(&mut self, task: &Task, cx: &mut Context<Self>) {
+        if !self.props.as_ref().is_some_and(|props| props.can_operate) || task.is_webhook() {
+            return;
+        }
+        self.call(
+            Call::RunScheduledTask,
+            json!({"id": task.id}),
+            Pending::AutomationRunNow,
+        );
+        cx.notify();
+    }
+
+    fn stop_server(&mut self, server: &LocalServer, cx: &mut Context<Self>) {
+        let Some(pid) = server.pid else { return };
+        if !self
+            .props
+            .as_ref()
+            .is_some_and(|props| props.can_stop_servers)
+        {
+            return;
+        }
+        self.call(
+            Call::StopLocalServer,
+            json!({"pid": pid, "port": server.port}),
+            Pending::ServerStop,
+        );
+        cx.notify();
+    }
+
+    fn open_server(&mut self, server: &LocalServer, cx: &mut Context<Self>) {
+        if let Some(url) = self
+            .props
+            .as_ref()
+            .and_then(|props| server.browser_url(props))
+        {
+            cx.open_url(url.as_str());
+        }
+    }
+
+    fn open_related(&mut self, related: &RelatedThread, cx: &mut Context<Self>) {
+        let Some(environment) = self
+            .props
+            .as_ref()
+            .map(|props| props.environment_id.clone())
+        else {
+            return;
+        };
+        cx.emit(OpenThread {
+            environment,
+            thread_id: related.id.clone(),
+        });
     }
 
     /// A quick or menu action: the default ref confirms first, a commit with a dialog.
@@ -1237,6 +1698,709 @@ impl DetailsCard {
             }))
             .into_any_element()
     }
+
+    fn heading(title: &str, cx: &App) -> AnyElement {
+        div()
+            .h_6()
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(title.to_owned())
+            .into_any_element()
+    }
+
+    fn environment_section(&self, status: Option<&VcsStatus>, cx: &App) -> AnyElement {
+        let Some(props) = self.props.as_ref() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let workspace = if props.cwd == props.project_cwd {
+            "Local workspace"
+        } else {
+            "Worktree"
+        };
+        let branch = status
+            .and_then(|status| status.local.ref_name.clone())
+            .unwrap_or_else(|| props.project_name.clone().unwrap_or_default());
+        v_flex()
+            .child(
+                panel_row("details-environment", cx)
+                    .debug_selector(|| "details-environment".to_owned())
+                    .child(row_icon(Icons::Server, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(props.environment_label.clone()),
+                    ),
+            )
+            .child(
+                panel_row("details-worktree", cx)
+                    .debug_selector(|| "details-worktree".to_owned())
+                    .child(row_icon(Icons::GitBranch, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(if branch.is_empty() {
+                                workspace.to_owned()
+                            } else {
+                                format!("{workspace} · {branch}")
+                            }),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(90.))
+                            .truncate()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(props.project_name.clone().unwrap_or_default()),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn scripts_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(props) = self.props.as_ref() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let rows = props.scripts.iter().map(|script| {
+            let id = format!("details-script-{}", script.id);
+            let run_id = format!("details-script-run-{}", script.id);
+            let selector = id.clone();
+            let run_selector = run_id.clone();
+            let script_id = script.id.clone();
+            h_flex()
+                .id(id)
+                .debug_selector(move || selector.clone())
+                .h_8()
+                .px(px(10.))
+                .gap(px(10.))
+                .rounded(px(8.))
+                .hover(|style| style.bg(hover_fill(theme.is_dark())))
+                .child(row_icon(Icons::SquareTerminal, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground.opacity(0.8))
+                        .child(script.name.clone()),
+                )
+                .child(
+                    Button::new(run_id)
+                        .debug_selector(move || run_selector.clone())
+                        .label("Run")
+                        .ghost()
+                        .xsmall()
+                        .disabled(!props.can_run_scripts)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(RunProjectScript(script_id.clone()));
+                        })),
+                )
+        });
+        v_flex()
+            .child(Self::heading("Project scripts", cx))
+            .children(rows)
+            .child(div().h_0().text_color(muted))
+            .into_any_element()
+    }
+
+    fn repositories_section(&self, cx: &App) -> AnyElement {
+        let Some(props) = self.props.as_ref() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let rows = props.repositories.iter().map(|repository| {
+            let path = repository.path.clone();
+            let branch = repository.branch.clone();
+            let selector = format!("details-repository-{}", repository.path);
+            h_flex()
+                .id(format!("details-repository-{}", repository.path))
+                .debug_selector(move || selector.clone())
+                .h_8()
+                .px(px(10.))
+                .gap(px(10.))
+                .rounded(px(8.))
+                .hover(|style| style.bg(hover_fill(theme.is_dark())))
+                .tooltip(tip(path.clone()))
+                .child(row_icon(Icons::FolderGit, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground.opacity(0.8))
+                        .child(repository.name.clone()),
+                )
+                .child(
+                    div()
+                        .max_w(px(100.))
+                        .truncate()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(branch.unwrap_or(path)),
+                )
+        });
+        v_flex()
+            .child(Self::heading("Repositories", cx))
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn servers_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(props) = self.props.as_ref() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let body: AnyElement = match &self.servers {
+            Load::Idle | Load::Loading => div().into_any_element(),
+            Load::Failed(message) => div()
+                .px(px(10.))
+                .py_1()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(message.clone())
+                .into_any_element(),
+            Load::Loaded(servers) if servers.is_empty() => div().into_any_element(),
+            Load::Loaded(servers) => v_flex()
+                .children(servers.iter().map(|server| {
+                    let label = format!("localhost:{}", server.port);
+                    let detail = [
+                        server
+                            .terminal_thread
+                            .as_ref()
+                            .map(|_| "Terminal".to_owned()),
+                        server.agent_thread.as_ref().map(|_| "Agent".to_owned()),
+                        server.process_name.clone(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    let stoppable = server.pid.is_some() && props.can_stop_servers;
+                    let openable = server.browser_url(props).is_some();
+                    let stop = server.clone();
+                    let open = server.clone();
+                    let selector = format!("details-server-{}", server.port);
+                    let mut row = h_flex()
+                        .id(format!("details-server-{}", server.port))
+                        .debug_selector(move || selector.clone())
+                        .h_8()
+                        .px(px(10.))
+                        .gap(px(10.))
+                        .rounded(px(8.))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground.opacity(0.8))
+                        .hover(|style| style.bg(hover_fill(theme.is_dark())))
+                        .child(row_icon(Icons::Globe, cx))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().truncate().child(label))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(muted)
+                                        .child(detail),
+                                ),
+                        );
+                    if openable {
+                        row = row.cursor_pointer().on_click(
+                            cx.listener(move |this, _, _, cx| this.open_server(&open, cx)),
+                        );
+                    }
+                    if stoppable {
+                        let stop_selector = format!("details-server-stop-{}", server.port);
+                        row = row.child(
+                            Button::new(format!("details-server-stop-{}", server.port))
+                                .debug_selector(move || stop_selector.clone())
+                                .label("Stop")
+                                .ghost()
+                                .xsmall()
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.stop_server(&stop, cx)),
+                                ),
+                        );
+                    }
+                    row
+                }))
+                .into_any_element(),
+        };
+        if matches!(self.servers, Load::Loaded(ref servers) if servers.is_empty())
+            || matches!(self.servers, Load::Idle)
+        {
+            return div().into_any_element();
+        }
+        v_flex()
+            .child(Self::heading("Servers", cx))
+            .child(body)
+            .into_any_element()
+    }
+
+    fn automations_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(props) = self.props.as_ref() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let zone = crate::usage_data::Zone::detect();
+        let now = now_ms();
+        let body: AnyElement = match &self.automations {
+            Load::Idle | Load::Loading => div().into_any_element(),
+            Load::Failed(message) => div()
+                .px(px(10.))
+                .py_1()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(message.clone())
+                .into_any_element(),
+            Load::Loaded(tasks) if tasks.is_empty() => div().into_any_element(),
+            Load::Loaded(tasks) => v_flex()
+                .children(tasks.iter().map(|task| {
+                    let toggle = task.clone();
+                    let run = task.clone();
+                    let selector = format!("details-automation-{}", task.id);
+                    let toggle_selector = format!("details-automation-toggle-{}", task.id);
+                    let run_selector = format!("details-automation-run-{}", task.id);
+                    h_flex()
+                        .id(format!("details-automation-{}", task.id))
+                        .debug_selector(move || selector.clone())
+                        .h_8()
+                        .px(px(10.))
+                        .gap(px(10.))
+                        .rounded(px(8.))
+                        .hover(|style| style.bg(hover_fill(theme.is_dark())))
+                        .child(row_icon(Icons::CalendarClock, cx))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.foreground.opacity(0.8))
+                                        .child(task.title.clone()),
+                                )
+                                .child(div().truncate().text_xs().text_color(muted).child(
+                                    settings_scheduled_tasks::summary_line(task, now, &zone),
+                                )),
+                        )
+                        .child(
+                            Button::new(format!("details-automation-toggle-{}", task.id))
+                                .debug_selector(move || toggle_selector.clone())
+                                .label(if task.enabled { "Pause" } else { "Resume" })
+                                .ghost()
+                                .xsmall()
+                                .disabled(!props.can_operate)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_automation_enabled(&toggle, cx)
+                                })),
+                        )
+                        .when(!task.is_webhook(), |row| {
+                            row.child(
+                                Button::new(format!("details-automation-run-{}", task.id))
+                                    .debug_selector(move || run_selector.clone())
+                                    .label("Run")
+                                    .ghost()
+                                    .xsmall()
+                                    .disabled(!props.can_operate)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.run_automation(&run, cx)
+                                    })),
+                            )
+                        })
+                }))
+                .into_any_element(),
+        };
+        if matches!(self.automations, Load::Loaded(ref tasks) if tasks.is_empty())
+            || matches!(self.automations, Load::Idle)
+        {
+            return div().into_any_element();
+        }
+        v_flex()
+            .child(Self::heading("Automations", cx))
+            .child(body)
+            .into_any_element()
+    }
+
+    fn relationships_section(&self, side_chats: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(props) = self.props.as_ref() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let rows: Vec<AnyElement> = props
+            .relationships
+            .iter()
+            .filter(|related| (related.kind == RelationshipKind::SideChat) == side_chats)
+            .map(|related| {
+                let open = related.clone();
+                let selector = format!("details-related-{}", related.id);
+                let icon = match related.kind {
+                    RelationshipKind::Parent => Icons::GitBranch,
+                    RelationshipKind::Fork => Icons::GitBranch,
+                    RelationshipKind::Subagent => Icons::Bot,
+                    RelationshipKind::SideChat => Icons::MessagesSquare,
+                };
+                let status = if related.failed {
+                    "Failed"
+                } else if related.active {
+                    "Running"
+                } else {
+                    "Idle"
+                };
+                h_flex()
+                    .id(format!("details-related-{}", related.id))
+                    .debug_selector(move || selector.clone())
+                    .h_8()
+                    .px(px(10.))
+                    .gap(px(10.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(hover_fill(theme.is_dark())))
+                    .child(row_icon(icon, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.foreground.opacity(0.8))
+                            .child(related.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if related.failed { theme.danger } else { muted })
+                            .child(status),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_related(&open, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        if rows.is_empty() {
+            return div().into_any_element();
+        }
+        v_flex()
+            .child(Self::heading(
+                if side_chats { "Side chats" } else { "Lineage" },
+                cx,
+            ))
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn tasks_section(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(props) = self.props.as_ref() else {
+            return div().into_any_element();
+        };
+        let Some(plan) = props.thread_details.tasks.as_ref() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let done = plan.done();
+        let count = format!("{done}/{}", plan.steps.len());
+        let current = plan.current();
+        let expanded = self.tasks_expanded && !compact;
+        let shown: Vec<_> = if expanded {
+            plan.steps.iter().collect()
+        } else {
+            current.into_iter().collect()
+        };
+        let rows = shown.into_iter().map(|step| {
+            let (icon, color) = match step.status {
+                crate::thread::TaskStepStatus::Completed => (Icons::Check, theme.success),
+                crate::thread::TaskStepStatus::Running => (Icons::Play, theme.foreground),
+                crate::thread::TaskStepStatus::Pending => (Icons::CircleDashed, muted),
+            };
+            h_flex()
+                .h_6()
+                .px(px(10.))
+                .gap_2()
+                .text_xs()
+                .child(Icon::new(icon).size_3p5().text_color(color))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(if step.status == crate::thread::TaskStepStatus::Completed {
+                            muted
+                        } else {
+                            theme.foreground.opacity(0.8)
+                        })
+                        .child(step.text.clone()),
+                )
+                .children(
+                    step.duration_ms.map(|duration| {
+                        div().text_color(muted).child(format_duration_ms(duration))
+                    }),
+                )
+        });
+        let mut header = h_flex()
+            .id("details-tasks-toggle")
+            .debug_selector(|| "details-tasks-toggle".to_owned())
+            .h_6()
+            .px(px(10.))
+            .gap_2()
+            .child(div().flex_1().text_xs().text_color(muted).child("Tasks"))
+            .child(div().text_xs().text_color(muted).child(count))
+            .child(
+                Icon::new(if expanded {
+                    Icons::ChevronDown
+                } else {
+                    Icons::ChevronRight
+                })
+                .size_3()
+                .text_color(muted),
+            );
+        if !compact {
+            header = header
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tasks_expanded = !this.tasks_expanded;
+                    cx.notify();
+                }));
+        }
+        let mut section = v_flex().child(header);
+        if !compact || expanded {
+            section = section.children(rows);
+        } else if let Some(step) = current {
+            section = section.child(
+                div()
+                    .px(px(10.))
+                    .pb_1()
+                    .text_xs()
+                    .text_color(theme.foreground.opacity(0.8))
+                    .child(step.text.clone()),
+            );
+        } else {
+            section = section.child(
+                div()
+                    .px(px(10.))
+                    .pb_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("All done"),
+            );
+        }
+        section.into_any_element()
+    }
+
+    fn context_section(&self, cx: &App) -> AnyElement {
+        let Some(usage) = self
+            .props
+            .as_ref()
+            .and_then(|props| props.thread_details.context.as_ref())
+        else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let used = usage.used_percentage.map(|value| value as f32);
+        let value = match usage.max_tokens {
+            Some(max) => format!(
+                "{} / {}",
+                format_tokens(usage.used_tokens),
+                format_tokens(max)
+            ),
+            None => format_tokens(usage.used_tokens),
+        };
+        let tone = used.map_or(theme.foreground.opacity(0.8), |used| {
+            if used >= 90. {
+                theme.danger
+            } else if used >= 80. {
+                theme.warning
+            } else {
+                theme.foreground.opacity(0.8)
+            }
+        });
+        meter_row(
+            "Context",
+            used,
+            value,
+            tone,
+            format!(
+                "Context: {}",
+                used.map_or_else(
+                    || format!("{} tokens used", usage.used_tokens),
+                    |used| format!("{used:.0}% used")
+                )
+            ),
+            cx,
+        )
+    }
+
+    fn machine_load_section(&self, cx: &App) -> AnyElement {
+        let Load::Loaded(resources) = &self.host_resources else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let mut rows = vec![
+            meter_row(
+                "CPU",
+                resources.cpu_utilization.map(|value| (value * 100.) as f32),
+                resources.cpu_utilization.map_or_else(
+                    || "Unavailable".to_owned(),
+                    |value| format!("{:.0}%", value * 100.),
+                ),
+                theme.foreground.opacity(0.8),
+                format!("{} CPUs", resources.cpu_count),
+                cx,
+            ),
+            meter_row(
+                "Memory",
+                (resources.total_memory_bytes > 0).then(|| {
+                    resources
+                        .total_memory_bytes
+                        .saturating_sub(resources.available_memory_bytes) as f32
+                        / resources.total_memory_bytes as f32
+                        * 100.
+                }),
+                format!(
+                    "{} / {}",
+                    format_bytes(
+                        resources
+                            .total_memory_bytes
+                            .saturating_sub(resources.available_memory_bytes),
+                    ),
+                    format_bytes(resources.total_memory_bytes)
+                ),
+                theme.foreground.opacity(0.8),
+                format!(
+                    "{} available",
+                    format_bytes(resources.available_memory_bytes)
+                ),
+                cx,
+            ),
+        ];
+        if let (Some(free), Some(total)) = (resources.disk_free_bytes, resources.disk_total_bytes)
+            && total > 0
+        {
+            rows.push(meter_row(
+                "Disk",
+                Some(total.saturating_sub(free) as f32 / total as f32 * 100.),
+                format!(
+                    "{} / {}",
+                    format_bytes(total.saturating_sub(free)),
+                    format_bytes(total)
+                ),
+                theme.foreground.opacity(0.8),
+                format!("{} free", format_bytes(free)),
+                cx,
+            ));
+        }
+        v_flex().children(rows).into_any_element()
+    }
+}
+
+fn format_tokens(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        format!("{:.1}M", tokens as f64 / 1_000_000.)
+    } else if tokens >= 1_000 {
+        format!("{:.1}k", tokens as f64 / 1_000.)
+    } else {
+        tokens.to_string()
+    }
+}
+
+fn format_duration_ms(duration_ms: u64) -> String {
+    let seconds = duration_ms / 1000;
+    if seconds < 60 {
+        return format!("{seconds}s");
+    }
+    let minutes = seconds / 60;
+    if minutes < 60 {
+        return format!("{minutes}m");
+    }
+    format!("{}h", minutes / 60)
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const GIB: f64 = 1024. * 1024. * 1024.;
+    const MIB: f64 = 1024. * 1024.;
+    let bytes = bytes as f64;
+    if bytes >= GIB {
+        format!("{:.1} GB", bytes / GIB)
+    } else {
+        format!("{:.0} MB", bytes / MIB)
+    }
+}
+
+fn meter_row(
+    label: &'static str,
+    fill: Option<f32>,
+    value: String,
+    tone: Hsla,
+    tooltip: String,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    h_flex()
+        .id(label)
+        .debug_selector(|| label.to_owned())
+        .h_6()
+        .px(px(10.))
+        .gap_2()
+        .rounded(px(6.))
+        .text_xs()
+        .hover(|style| style.bg(hover_fill(theme.is_dark())))
+        .tooltip(tip(tooltip))
+        .child(
+            div()
+                .w(px(72.))
+                .flex_shrink_0()
+                .text_color(muted)
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(px(3.))
+                .rounded_full()
+                .bg(muted.opacity(0.3))
+                .child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(tone)
+                        .min_w(px(if fill.is_some() { 6. } else { 0. }))
+                        .w(relative(fill.unwrap_or(0.).clamp(0., 100.) / 100.)),
+                ),
+        )
+        .child(
+            div()
+                .min_w(px(80.))
+                .text_right()
+                .text_color(theme.foreground.opacity(0.8))
+                .child(value),
+        )
+        .into_any_element()
 }
 
 /// The warning under the menu: a detached HEAD or a branch behind its upstream.
@@ -1264,6 +2428,26 @@ impl Render for DetailsCard {
                 limits.windows.len()
             }
         });
+        let lineage_rows = props
+            .relationships
+            .iter()
+            .filter(|related| related.kind != RelationshipKind::SideChat)
+            .count();
+        let side_chat_rows = props
+            .relationships
+            .iter()
+            .filter(|related| related.kind == RelationshipKind::SideChat)
+            .count();
+        let automation_rows = match &self.automations {
+            Load::Loaded(tasks) => tasks.len(),
+            Load::Failed(_) => 1,
+            _ => 0,
+        };
+        let server_rows = match &self.servers {
+            Load::Loaded(servers) => servers.len(),
+            Load::Failed(_) => 1,
+            _ => 0,
+        };
         let inputs = Inputs {
             has_cwd: true,
             is_repo: status.is_some_and(|status| status.local.is_repo),
@@ -1272,6 +2456,20 @@ impl Render for DetailsCard {
                 && details::quiet_empty_draft(props.has_run, status),
             git_activity: self.run.is_some() || matches!(self.notice, Some(Notice::Success { .. })),
             usage_rows,
+            environment_rows: (!props.environment_label.is_empty()) as usize * 2,
+            scripts_rows: props.scripts.len(),
+            repositories_rows: props.repositories.len(),
+            servers_rows: server_rows,
+            automations_rows: automation_rows,
+            lineage_rows,
+            side_chat_rows,
+            task_rows: props
+                .thread_details
+                .tasks
+                .as_ref()
+                .map_or(0, |plan| plan.steps.len().max(1)),
+            context_rows: props.thread_details.context.is_some() as usize,
+            machine_load_rows: matches!(self.host_resources, Load::Loaded(_)) as usize * 3,
         };
         let density = details::density_for(props.max_height, inputs);
         let appearance = props.appearance.clone();
@@ -1287,6 +2485,16 @@ impl Render for DetailsCard {
         show.git_actions &= visible("gitActions");
         show.changes &= visible("changes");
         show.usage &= visible("usage");
+        show.environment &= visible("environment");
+        show.scripts &= visible("scripts");
+        show.repositories &= visible("repositories");
+        show.servers &= visible("servers");
+        show.automations &= visible("automations");
+        show.lineage &= visible("lineage");
+        show.side_chats &= visible("sideChats");
+        show.tasks &= visible("tasks");
+        show.context &= visible("context");
+        show.machine_load &= visible("machineLoad");
         if show.is_empty() {
             return div().into_any_element();
         }
@@ -1297,65 +2505,77 @@ impl Render for DetailsCard {
                 .find(|candidate| candidate.id == block)
                 .map_or("", |candidate| candidate.group)
         };
-        let version_available =
-            status.is_some() && (show.branch || show.git_actions || show.changes);
-        let version_rows = |order: &[String], cx: &mut Context<Self>| {
-            let mut rows: Vec<AnyElement> = Vec::new();
-            for block in order {
-                match block.as_str() {
-                    "branch" if show.branch => {
-                        if let Some(status) = status {
-                            rows.push(self.branch_row(status, cx));
-                        }
-                    }
-                    "git" => {
-                        if let Some(status) = status {
-                            if show.git_actions {
-                                rows.push(self.git_row(status, cx));
-                            }
-                            if show.changes {
-                                rows.push(self.changes_row(status, cx).into_any_element());
-                            }
-                        }
-                    }
-                    _ => {}
+        let mut blocks: Vec<(&str, AnyElement)> = Vec::new();
+        for block in &order {
+            let element = match block.as_str() {
+                "environment" if show.environment => Some(self.environment_section(status, cx)),
+                "openIn" if show.open_in => {
+                    Some(self.open_in_section(&props.editors, cx).into_any_element())
                 }
-            }
-            rows
-        };
-        let mut sections: Vec<AnyElement> = Vec::new();
-        let mut last_group: Option<&'static str> = None;
-        for (index, block) in order.iter().enumerate() {
-            let group = group_of(block);
-            let has_content = match group {
-                "workspace" => block == "openIn" && show.open_in,
-                "versionControl" => version_available,
-                _ => block == "usage" && show.usage && props.limits.is_some(),
+                "scripts" if show.scripts => Some(self.scripts_section(cx)),
+                "branch" if show.branch => status.map(|status| self.branch_row(status, cx)),
+                "git" if status.is_some() && (show.git_actions || show.changes) => {
+                    let status = status.expect("checked above");
+                    let mut rows = Vec::new();
+                    if show.git_actions {
+                        rows.push(self.git_row(status, cx));
+                    }
+                    if show.changes {
+                        rows.push(self.changes_row(status, cx).into_any_element());
+                    }
+                    Some(v_flex().children(rows).into_any_element())
+                }
+                "repositories" if show.repositories => Some(self.repositories_section(cx)),
+                "servers" if show.servers => Some(self.servers_section(cx)),
+                "automations" if show.automations => Some(self.automations_section(cx)),
+                "relationships" if show.lineage || show.side_chats => {
+                    let mut rows = Vec::new();
+                    if show.lineage {
+                        rows.push(self.relationships_section(false, cx));
+                    }
+                    if show.side_chats {
+                        rows.push(self.relationships_section(true, cx));
+                    }
+                    Some(v_flex().children(rows).into_any_element())
+                }
+                "tasks" if show.tasks => Some(self.tasks_section(density != Density::Full, cx)),
+                "usage" if show.usage => props
+                    .limits
+                    .as_ref()
+                    .map(|limits| self.usage_section(limits, cx)),
+                "context" if show.context => Some(self.context_section(cx)),
+                "machineLoad" if show.machine_load => Some(self.machine_load_section(cx)),
+                _ => None,
             };
-            if !has_content {
+            if let Some(element) = element {
+                blocks.push((group_of(block), element));
+            }
+        }
+        let mut sections: Vec<AnyElement> = Vec::new();
+        let mut group: Option<&'static str> = None;
+        let mut grouped: Vec<AnyElement> = Vec::new();
+        for (block_group, element) in blocks {
+            if !block_group.is_empty() && group == Some(block_group) {
+                grouped.push(element);
                 continue;
             }
-            if group == "versionControl" {
-                if last_group == Some(group) {
-                    continue;
-                }
-                let end = order[index..]
-                    .iter()
-                    .take_while(|block| group_of(block) == group)
-                    .count();
-                let rows = version_rows(&order[index..index + end], cx);
-                if rows.is_empty() {
-                    continue;
-                }
-                sections.push(v_flex().children(rows).into_any_element());
-            } else if group == "workspace" {
-                sections.push(self.open_in_section(&props.editors, cx).into_any_element());
-            } else if block == "usage"
-                && let Some(limits) = props.limits.as_ref()
-            {
-                sections.push(self.usage_section(limits, cx));
+            if !grouped.is_empty() {
+                sections.push(
+                    v_flex()
+                        .children(std::mem::take(&mut grouped))
+                        .into_any_element(),
+                );
             }
-            last_group = Some(group);
+            if block_group.is_empty() {
+                sections.push(element);
+                group = None;
+            } else {
+                group = Some(block_group);
+                grouped.push(element);
+            }
+        }
+        if !grouped.is_empty() {
+            sections.push(v_flex().children(grouped).into_any_element());
         }
         let theme = cx.theme();
         let divider = theme.border;
@@ -1588,6 +2808,416 @@ impl Render for CommitDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings_appearance::{EnvironmentIdentification, THREAD_ITEMS};
+    use crate::sidebar_row_layout::Layout;
+    use crate::thread::{ContextUsage, TaskPlan, TaskStep, TaskStepStatus};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn appearance(enabled: &[&str]) -> Arc<RuntimeAppearance> {
+        Arc::new(RuntimeAppearance {
+            environment_identification: EnvironmentIdentification::Artwork,
+            thread_items: THREAD_ITEMS
+                .iter()
+                .map(|item| (item.key.to_owned(), enabled.contains(&item.key)))
+                .collect(),
+            thread_usage_flag: false,
+            thread_order: crate::settings_appearance::default_thread_order(),
+            sidebar_row_layout: Layout::default(),
+        })
+    }
+
+    fn script() -> Script {
+        Script {
+            id: "build".to_owned(),
+            name: "Build".to_owned(),
+            command: "bun run build".to_owned(),
+            icon: "play".to_owned(),
+            run_on_worktree_create: false,
+            wait_for_setup: false,
+            run_on_settle: false,
+            stop_on_settle: false,
+            preview_url: String::new(),
+            auto_open_preview: false,
+            close_on_success: false,
+        }
+    }
+
+    fn props(actions: ActionSender, enabled: &[&str]) -> Props {
+        Props {
+            cwd: "/work/app".to_owned(),
+            project_cwd: "/work/app".to_owned(),
+            status: None,
+            editors: vec!["vscode"],
+            limits: None,
+            thread_id: Some("thread-1".to_owned()),
+            project_id: Some("project".to_owned()),
+            has_run: true,
+            can_publish: true,
+            max_height: 1200.,
+            appearance: appearance(enabled),
+            sender: actions,
+            environment_id: "environment-1".to_owned(),
+            environment_label: "Studio".to_owned(),
+            environment_is_local: true,
+            live_generation: Some(1),
+            project_name: Some("App".to_owned()),
+            scripts: vec![script()],
+            repositories: vec![Repository {
+                name: "app".to_owned(),
+                path: "/work/app".to_owned(),
+                branch: Some("main".to_owned()),
+            }],
+            relationships: vec![
+                RelatedThread {
+                    id: "parent-1".to_owned(),
+                    project_id: "project".to_owned(),
+                    title: "Parent thread".to_owned(),
+                    kind: RelationshipKind::Parent,
+                    active: false,
+                    failed: false,
+                },
+                RelatedThread {
+                    id: "side-1".to_owned(),
+                    project_id: "project".to_owned(),
+                    title: "Side chat".to_owned(),
+                    kind: RelationshipKind::SideChat,
+                    active: true,
+                    failed: false,
+                },
+            ],
+            thread_details: ThreadDetails {
+                tasks: Some(TaskPlan {
+                    steps: vec![
+                        TaskStep {
+                            text: "Inspect the card".to_owned(),
+                            status: TaskStepStatus::Completed,
+                            duration_ms: Some(1200),
+                        },
+                        TaskStep {
+                            text: "Render the sections".to_owned(),
+                            status: TaskStepStatus::Running,
+                            duration_ms: None,
+                        },
+                    ],
+                }),
+                context: Some(ContextUsage {
+                    used_tokens: 42_000,
+                    max_tokens: Some(128_000),
+                    used_percentage: Some(32.8),
+                    auto_compact_threshold: Some(100_000),
+                    updated_at: "2026-12-14T00:00:00Z".to_owned(),
+                }),
+            },
+            can_operate: true,
+            can_run_scripts: true,
+            can_open_servers: true,
+            can_stop_servers: true,
+        }
+    }
+
+    fn mount(
+        cx: &mut TestAppContext,
+        props: Props,
+    ) -> (Entity<DetailsCard>, &mut VisualTestContext) {
+        cx.update(gpui_component::init);
+        let (card, cx) =
+            cx.add_window_view(|window, cx| DetailsCard::new(props.sender.clone(), window, cx));
+        cx.update(|_, cx| card.update(cx, |card, cx| card.sync(props, cx)));
+        (card, cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_click(point, Modifiers::default());
+        draw(cx);
+    }
+
+    fn take_calls(receiver: &async_channel::Receiver<Action>) -> Vec<(u64, Call, Value)> {
+        std::iter::from_fn(|| receiver.try_recv().ok())
+            .filter_map(|action| match action {
+                Action::Call {
+                    token,
+                    call,
+                    payload,
+                } => Some((token, call, payload)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn token_for(calls: &[(u64, Call, Value)], wanted: Call) -> u64 {
+        calls
+            .iter()
+            .find_map(|(token, call, _)| (*call == wanted).then_some(*token))
+            .unwrap_or_else(|| panic!("missing {wanted:?} call"))
+    }
+
+    fn feed(card: &Entity<DetailsCard>, cx: &mut VisualTestContext, token: u64, event: CallEvent) {
+        cx.update(|_, cx| card.update(cx, |card, cx| card.on_call(token, event, cx)));
+        draw(cx);
+    }
+
+    fn feed_live(
+        card: &Entity<DetailsCard>,
+        cx: &mut VisualTestContext,
+        calls: &async_channel::Receiver<Action>,
+    ) {
+        let calls = take_calls(calls);
+        feed(
+            card,
+            cx,
+            token_for(&calls, Call::WatchScheduledTasks),
+            CallEvent::Progress(json!({"tasks": [{
+                "id": "task-1",
+                "title": "Nightly checks",
+                "prompt": "Check the build",
+                "enabled": true,
+                "schedule": {"type": "interval", "everyMs": 60000},
+                "projectId": "project",
+                "threadId": "thread-1",
+                "nextRunAt": null,
+                "lastRunStatus": "never"
+            }]})),
+        );
+        feed(
+            card,
+            cx,
+            token_for(&calls, Call::SubscribeDiscoveredLocalServers),
+            CallEvent::Progress(json!({"servers": [{
+                "host": "127.0.0.1",
+                "port": 3000,
+                "url": "http://127.0.0.1:3000",
+                "processName": "vite",
+                "pid": 1234,
+                "terminal": {"threadId": "thread-1", "terminalId": "terminal-1"}
+            }]})),
+        );
+        feed(
+            card,
+            cx,
+            token_for(&calls, Call::GetHostResources),
+            CallEvent::Done(json!({
+                "cpuUtilization": 0.25,
+                "cpuCount": 8,
+                "availableMemoryBytes": 8u64 * 1024 * 1024 * 1024,
+                "totalMemoryBytes": 16u64 * 1024 * 1024 * 1024,
+                "diskFreeBytes": 100u64 * 1024 * 1024 * 1024,
+                "diskTotalBytes": 500u64 * 1024 * 1024 * 1024
+            })),
+        );
+    }
+
+    #[gpui::test]
+    fn the_mounted_card_renders_every_available_section_in_order(cx: &mut TestAppContext) {
+        let (actions, receiver) = async_channel::unbounded();
+        let (card, cx) = mount(
+            cx,
+            props(
+                actions,
+                &[
+                    "environment",
+                    "openIn",
+                    "scripts",
+                    "repositories",
+                    "servers",
+                    "automations",
+                    "lineage",
+                    "sideChats",
+                    "tasks",
+                    "context",
+                    "machineLoad",
+                ],
+            ),
+        );
+        feed_live(&card, cx, &receiver);
+        for selector in [
+            "details-environment",
+            "details-worktree",
+            "details-script-build",
+            "details-repository-/work/app",
+            "details-server-3000",
+            "details-automation-task-1",
+            "details-related-parent-1",
+            "details-related-side-1",
+            "details-tasks-toggle",
+            "Context",
+            "CPU",
+            "Memory",
+            "Disk",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "missing {selector}");
+        }
+        let mut top = |selector: &'static str| cx.debug_bounds(selector).unwrap().top();
+        assert!(top("details-environment") < top("details-script-build"));
+        assert!(top("details-script-build") < top("details-repository-/work/app"));
+        assert!(top("details-repository-/work/app") < top("details-server-3000"));
+        assert!(top("details-server-3000") < top("details-automation-task-1"));
+        assert!(top("details-automation-task-1") < top("details-tasks-toggle"));
+        assert!(top("details-tasks-toggle") < top("Context"));
+        assert!(top("Context") < top("CPU"));
+    }
+
+    #[gpui::test]
+    fn empty_sections_stay_unmounted(cx: &mut TestAppContext) {
+        let (actions, _receiver) = async_channel::unbounded();
+        let mut props = props(
+            actions,
+            &["environment", "scripts", "servers", "machineLoad"],
+        );
+        props.thread_id = None;
+        props.environment_label.clear();
+        props.editors.clear();
+        props.scripts.clear();
+        props.repositories.clear();
+        props.relationships.clear();
+        props.thread_details = ThreadDetails::default();
+        let (_card, cx) = mount(cx, props);
+        draw(cx);
+        assert!(cx.debug_bounds("details-environment").is_none());
+        assert!(cx.debug_bounds("details-script-build").is_none());
+        assert!(cx.debug_bounds("details-server-3000").is_none());
+        assert!(cx.debug_bounds("CPU").is_none());
+    }
+
+    #[gpui::test]
+    fn mounted_rows_emit_owning_actions(cx: &mut TestAppContext) {
+        let (actions, receiver) = async_channel::unbounded();
+        let (card, cx) = mount(
+            cx,
+            props(
+                actions,
+                &[
+                    "openIn",
+                    "scripts",
+                    "servers",
+                    "automations",
+                    "lineage",
+                    "sideChats",
+                    "tasks",
+                    "machineLoad",
+                ],
+            ),
+        );
+        feed_live(&card, cx, &receiver);
+        let scripts = Rc::new(RefCell::new(Vec::new()));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            cx.subscribe(&card, {
+                let scripts = scripts.clone();
+                move |_, event: &RunProjectScript, _| scripts.borrow_mut().push(event.0.clone())
+            })
+            .detach();
+            cx.subscribe(&card, {
+                let opened = opened.clone();
+                move |_, event: &OpenThread, _| {
+                    opened
+                        .borrow_mut()
+                        .push((event.environment.clone(), event.thread_id.clone()))
+                }
+            })
+            .detach();
+        });
+
+        click(cx, "details-script-run-build");
+        assert_eq!(scripts.borrow().as_slice(), ["build"]);
+
+        let before = take_calls(&receiver).len();
+        click(cx, "details-automation-toggle-task-1");
+        let calls = take_calls(&receiver);
+        assert!(calls.len() > before);
+        let (_, call, payload) = calls.last().unwrap();
+        assert_eq!(*call, Call::SetScheduledTaskEnabled);
+        assert_eq!(payload, &json!({"id": "task-1", "enabled": false}));
+
+        click(cx, "details-automation-run-task-1");
+        let calls = take_calls(&receiver);
+        let (_, call, payload) = calls.last().unwrap();
+        assert_eq!(*call, Call::RunScheduledTask);
+        assert_eq!(payload, &json!({"id": "task-1"}));
+
+        click(cx, "details-server-stop-3000");
+        let calls = take_calls(&receiver);
+        let (_, call, payload) = calls.last().unwrap();
+        assert_eq!(*call, Call::StopLocalServer);
+        assert_eq!(payload, &json!({"pid": 1234, "port": 3000}));
+
+        click(cx, "details-related-parent-1");
+        assert_eq!(
+            opened.borrow().as_slice(),
+            [("environment-1".to_owned(), "parent-1".to_owned())]
+        );
+    }
+
+    #[gpui::test]
+    fn mounted_actions_stay_disabled_without_their_permissions(cx: &mut TestAppContext) {
+        let (actions, receiver) = async_channel::unbounded();
+        let mut props = props(
+            actions,
+            &[
+                "openIn",
+                "scripts",
+                "servers",
+                "automations",
+                "lineage",
+                "sideChats",
+                "machineLoad",
+            ],
+        );
+        props.can_operate = false;
+        props.can_run_scripts = false;
+        props.can_open_servers = false;
+        props.can_stop_servers = false;
+        let (card, cx) = mount(cx, props);
+        feed_live(&card, cx, &receiver);
+        let scripts = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            cx.subscribe(&card, {
+                let scripts = scripts.clone();
+                move |_, event: &RunProjectScript, _| scripts.borrow_mut().push(event.0.clone())
+            })
+            .detach();
+        });
+        assert!(take_calls(&receiver).is_empty());
+
+        click(cx, "details-script-run-build");
+        click(cx, "details-automation-toggle-task-1");
+        click(cx, "details-automation-run-task-1");
+        assert!(cx.debug_bounds("details-server-stop-3000").is_none());
+
+        assert!(scripts.borrow().is_empty());
+        assert!(take_calls(&receiver).is_empty());
+
+        cx.update(|_, cx| {
+            card.update(cx, |card, cx| {
+                let mut props = card.props.clone().unwrap();
+                props.live_generation = None;
+                card.sync(props, cx);
+                assert!(matches!(card.servers, Load::Idle));
+                assert!(matches!(card.automations, Load::Idle));
+            });
+        });
+        let stopped: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
+        assert_eq!(stopped.len(), 2);
+        assert!(
+            stopped
+                .iter()
+                .all(|action| matches!(action, Action::EndCall { .. }))
+        );
+    }
 
     #[test]
     fn action_ids_are_version_four_uuids() {

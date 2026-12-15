@@ -22,22 +22,24 @@ use crate::rpc::{
     IssuesDetail, IssuesList, McpGatewayServerInput, McpGatewayServers, McpGatewaySignInComplete,
     McpGatewaySignInCompleteInput, McpGatewaySignInStart, McpGatewaySignOut,
     OrchestrationDispatchCommand, OrchestrationLaunchThread, OrchestrationOpenProjectCoordinator,
-    PING_FRAME, PreviewClearProfile, ProjectsMutate, ProviderAuthCancel, ProviderAuthComplete,
-    ProviderAuthLogout, ProviderAuthRespond, ProviderAuthStart, ProviderAuthSubscribe,
-    ProviderConsumeResetCredit, ProviderInstallCancel, ProviderInstallRemove, ProviderInstallStart,
-    ProviderInstallSubscribe, ReviewGetDiffPreview, SandboxesCreate, SandboxesList,
-    SandboxesListConversations, SandboxesStartConversation, ServerAcceptAcpRegistryUrlAuth,
-    ServerCheckOtlpEndpoint, ServerCheckSecretSource, ServerCommitDesktopUpdate,
-    ServerDiscoverSourceControl, ServerGetConfig, ServerGetDatabaseStorage, ServerGetNpmRelease,
+    PING_FRAME, PreviewClearProfile, PreviewStopLocalServer, ProjectsMutate, ProviderAuthCancel,
+    ProviderAuthComplete, ProviderAuthLogout, ProviderAuthRespond, ProviderAuthStart,
+    ProviderAuthSubscribe, ProviderConsumeResetCredit, ProviderInstallCancel,
+    ProviderInstallRemove, ProviderInstallStart, ProviderInstallSubscribe, ReviewGetDiffPreview,
+    SandboxesCreate, SandboxesList, SandboxesListConversations, SandboxesStartConversation,
+    ServerAcceptAcpRegistryUrlAuth, ServerCheckOtlpEndpoint, ServerCheckSecretSource,
+    ServerCommitDesktopUpdate, ServerDiscoverSourceControl, ServerGetConfig,
+    ServerGetDatabaseStorage, ServerGetHostResources, ServerGetNpmRelease,
     ServerGetResourceTelemetryHistory, ServerGetStorageCleanupReport, ServerGetUsageSummary,
     ServerListOnePasswordAccounts, ServerListTextGeneratorModels, ServerPrepareAcpRegistryAgent,
     ServerReclaimDatabaseSpace, ServerRefreshProviders, ServerRefreshUsageRates,
     ServerRetryResourceTelemetry, ServerRunStorageCleanup, ServerSearchAcpRegistry,
     ServerSignalProcess, ServerUpdateProvider, ServerUpdateServer, ServerUpdateServerWithProgress,
     ServerUpdateSettings, Session, ShellOpenInEditor, SourceControlPublishRepository,
-    SubscribeDeviceState, SubscribeResourceTelemetry, SubscribeShell, SubscribeThread,
-    SubscribeVcsStatus, TerminalAttach, TerminalClose, TerminalResize, TerminalWrite,
-    ToolsAgentMcpServers, VcsCreateRef, VcsListRefs, VcsPull, VcsRefreshStatus, VcsSwitchRef,
+    SubscribeDeviceState, SubscribeDiscoveredLocalServers, SubscribeResourceTelemetry,
+    SubscribeShell, SubscribeThread, SubscribeVcsStatus, TerminalAttach, TerminalClose,
+    TerminalResize, TerminalWrite, ToolsAgentMcpServers, VcsCreateRef, VcsListRefs, VcsPull,
+    VcsRefreshStatus, VcsSwitchRef,
 };
 use crate::rpc::{
     FilesystemBrowse, FilesystemGetMetadata, ProjectCloneRetry, ProjectCloneStart,
@@ -339,6 +341,9 @@ pub enum Call {
     GetResourceTelemetryHistory,
     RetryResourceTelemetry,
     SubscribeResourceTelemetry,
+    GetHostResources,
+    SubscribeDiscoveredLocalServers,
+    StopLocalServer,
     GetProcessDiagnostics,
     GetProcessResourceHistory,
     SignalProcess,
@@ -522,6 +527,9 @@ impl Call {
             Self::GetResourceTelemetryHistory => "load resource history",
             Self::RetryResourceTelemetry => "retry the resource monitor",
             Self::SubscribeResourceTelemetry => "watch resource telemetry",
+            Self::GetHostResources => "load machine load",
+            Self::SubscribeDiscoveredLocalServers => "watch local servers",
+            Self::StopLocalServer => "stop the local server",
             Self::GetProcessDiagnostics => "load process diagnostics",
             Self::GetProcessResourceHistory => "load process resource history",
             Self::SignalProcess => "signal the process",
@@ -718,6 +726,11 @@ impl Call {
             Self::SubscribeResourceTelemetry => {
                 session.request::<SubscribeResourceTelemetry>(payload)
             }
+            Self::GetHostResources => session.request::<ServerGetHostResources>(payload),
+            Self::SubscribeDiscoveredLocalServers => {
+                session.request::<SubscribeDiscoveredLocalServers>(payload)
+            }
+            Self::StopLocalServer => session.request::<PreviewStopLocalServer>(payload),
             Self::GetProcessDiagnostics => {
                 session.request::<crate::rpc::ServerGetProcessDiagnostics>(payload)
             }
@@ -3094,14 +3107,28 @@ impl Threads {
         let thread_id = open.thread_id.clone();
         match event {
             Event::Item { value, .. } => {
-                if open.state.apply(&value) && open.state.is_seeded() {
-                    publish(
-                        status,
-                        Status::Thread {
-                            id: thread_id,
-                            transcript: Ok(open.state.entries()),
-                        },
-                    );
+                let seeded = open.state.is_seeded();
+                let revision = open.state.details_revision();
+                let entries_changed = open.state.apply(&value);
+                if open.state.is_seeded() {
+                    if entries_changed {
+                        publish(
+                            status,
+                            Status::Thread {
+                                id: thread_id.clone(),
+                                transcript: Ok(open.state.entries()),
+                            },
+                        );
+                    }
+                    if !seeded || open.state.details_revision() != revision {
+                        publish(
+                            status,
+                            Status::ThreadDetails {
+                                id: thread_id,
+                                details: open.state.details().clone(),
+                            },
+                        );
+                    }
                 }
             }
             Event::Failed { message, .. } => {
@@ -4645,6 +4672,11 @@ mod tests {
             (id.as_str(), transcript.map(|rows| rows.len())),
             ("t1", Ok(1))
         );
+        let Ok(Status::ThreadDetails { id, details }) = published.try_recv() else {
+            panic!("the first snapshot also publishes empty details");
+        };
+        assert_eq!(id, "t1");
+        assert_eq!(details, crate::thread::ThreadDetails::default());
         let failed = Event::Failed {
             request_id: "5".to_owned(),
             message: "gone".to_owned(),

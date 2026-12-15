@@ -4,7 +4,221 @@
 //! so items are read straight from the JSON and anything unreadable is skipped.
 
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskStepStatus {
+    Pending,
+    Running,
+    Completed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskStep {
+    pub text: String,
+    pub status: TaskStepStatus,
+    pub duration_ms: Option<u64>,
+}
+
+/// The newest non-superseded `todo_list` artifact in a thread projection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskPlan {
+    pub steps: Vec<TaskStep>,
+}
+
+impl TaskPlan {
+    pub fn done(&self) -> usize {
+        self.steps
+            .iter()
+            .filter(|step| step.status == TaskStepStatus::Completed)
+            .count()
+    }
+
+    pub fn current(&self) -> Option<&TaskStep> {
+        self.steps
+            .iter()
+            .find(|step| step.status == TaskStepStatus::Running)
+            .or_else(|| {
+                self.steps
+                    .iter()
+                    .find(|step| step.status == TaskStepStatus::Pending)
+            })
+    }
+}
+
+/// The context-window row's data, mirroring the web's `ContextWindowSnapshot` fields the card uses.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContextUsage {
+    pub used_tokens: u64,
+    pub max_tokens: Option<u64>,
+    pub used_percentage: Option<f64>,
+    pub auto_compact_threshold: Option<u64>,
+    pub updated_at: String,
+}
+
+/// The details card's task and context data from `orchestration.subscribeThread`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThreadDetails {
+    pub tasks: Option<TaskPlan>,
+    pub context: Option<ContextUsage>,
+}
+
+fn upsert_detailed_item(items: &mut Vec<Value>, item: &Value) {
+    let Some(id) = item.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    if let Some(previous) = items
+        .iter_mut()
+        .find(|value| value["id"].as_str() == Some(id))
+    {
+        *previous = item.clone();
+    } else {
+        items.push(item.clone());
+    }
+}
+
+fn task_plan(plans: &[Value], run_ordinals: &HashMap<String, i64>) -> Option<TaskPlan> {
+    let run_ordinal = |id: Option<&str>| {
+        id.and_then(|id| run_ordinals.get(id))
+            .copied()
+            .unwrap_or(-1)
+    };
+    let mut latest: Option<(i64, TaskPlan)> = None;
+    for plan in plans {
+        if plan.get("kind").and_then(Value::as_str) != Some("todo_list")
+            || plan.get("status").and_then(Value::as_str) == Some("superseded")
+        {
+            continue;
+        }
+        let steps: Vec<TaskStep> = plan
+            .get("steps")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|step| {
+                let status = match step.get("status").and_then(Value::as_str)? {
+                    "pending" => TaskStepStatus::Pending,
+                    "running" => TaskStepStatus::Running,
+                    "completed" => TaskStepStatus::Completed,
+                    _ => return None,
+                };
+                Some(TaskStep {
+                    text: step.get("text").and_then(Value::as_str)?.to_owned(),
+                    status,
+                    duration_ms: step.get("durationMs").and_then(Value::as_u64),
+                })
+            })
+            .collect();
+        if steps.is_empty() {
+            continue;
+        }
+        let ordinal = run_ordinal(plan.get("runId").and_then(Value::as_str));
+        if latest
+            .as_ref()
+            .is_none_or(|(current, _)| ordinal >= *current)
+        {
+            latest = Some((ordinal, TaskPlan { steps }));
+        }
+    }
+    latest.map(|(_, plan)| plan)
+}
+
+fn context_usage(
+    thread: &Value,
+    provider_threads: &[Value],
+    provider_usage: &HashMap<String, Value>,
+    compactions: &[Value],
+) -> Option<ContextUsage> {
+    let active = thread.get("activeProviderThreadId").and_then(Value::as_str);
+    let active_thread = provider_threads
+        .iter()
+        .find(|candidate| candidate.get("id").and_then(Value::as_str) == active);
+    let live = if active_thread.is_some() {
+        active.and_then(|id| provider_usage.get(id))
+    } else {
+        provider_usage.values().max_by(|left, right| {
+            left.get("updatedAt")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .cmp(
+                    right
+                        .get("updatedAt")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                )
+        })
+    };
+    let provider_usage = active_thread
+        .and_then(|thread| thread.get("contextUsage"))
+        .filter(|usage| usage.is_object());
+    let provider_updated = active_thread
+        .and_then(|thread| thread.get("updatedAt").and_then(Value::as_str))
+        .unwrap_or_default();
+
+    let mut compacted: Option<(Value, String)> = None;
+    for item in compactions {
+        if item.get("type").and_then(Value::as_str) != Some("compaction")
+            || item.get("status").and_then(Value::as_str) != Some("completed")
+            || item
+                .get("afterTokenCount")
+                .and_then(Value::as_u64)
+                .is_none()
+            || (active_thread.is_some()
+                && item.get("providerThreadId").and_then(Value::as_str) != active)
+        {
+            continue;
+        }
+        let at = item
+            .get("completedAt")
+            .and_then(Value::as_str)
+            .or_else(|| item.get("updatedAt").and_then(Value::as_str))
+            .unwrap_or_default();
+        if compacted
+            .as_ref()
+            .is_none_or(|(_, current)| at >= current.as_str())
+        {
+            compacted = Some((item.clone(), at.to_owned()));
+        }
+    }
+    let usage_updated = live
+        .and_then(|usage| usage.get("updatedAt").and_then(Value::as_str))
+        .unwrap_or(provider_updated);
+    if let Some((compaction, at)) = &compacted
+        && (usage_updated.is_empty() || at.as_str() > usage_updated)
+    {
+        let used = compaction.get("afterTokenCount").and_then(Value::as_u64)?;
+        let max = live
+            .and_then(|usage| usage.get("maxTokens").and_then(Value::as_u64))
+            .or_else(|| {
+                provider_usage.and_then(|usage| usage.get("maxTokens").and_then(Value::as_u64))
+            });
+        return Some(ContextUsage {
+            used_tokens: used,
+            max_tokens: max,
+            used_percentage: max
+                .filter(|max| *max > 0)
+                .map(|max| (used as f64 / max as f64 * 100.).min(100.)),
+            auto_compact_threshold: None,
+            updated_at: at.clone(),
+        });
+    }
+    let usage = live.or(provider_usage)?;
+    let used = usage.get("usedTokens").and_then(Value::as_u64)?;
+    let max = usage.get("maxTokens").and_then(Value::as_u64);
+    Some(ContextUsage {
+        used_tokens: used,
+        max_tokens: max,
+        used_percentage: max
+            .filter(|max| *max > 0)
+            .map(|max| (used as f64 / max as f64 * 100.).min(100.)),
+        auto_compact_threshold: usage.get("autoCompactThreshold").and_then(Value::as_u64),
+        updated_at: usage
+            .get("updatedAt")
+            .and_then(Value::as_str)
+            .unwrap_or(provider_updated)
+            .to_owned(),
+    })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -34,6 +248,40 @@ pub struct ThreadState {
     rows: Vec<Row>,
     sequence: i64,
     seeded: bool,
+    plans: Vec<Value>,
+    run_ordinals: HashMap<String, i64>,
+    provider_threads: Vec<Value>,
+    provider_usage: HashMap<String, Value>,
+    compactions: Vec<Value>,
+    thread: Value,
+    details: ThreadDetails,
+    details_revision: u64,
+}
+
+impl ThreadState {
+    pub fn details(&self) -> &ThreadDetails {
+        &self.details
+    }
+
+    pub fn details_revision(&self) -> u64 {
+        self.details_revision
+    }
+
+    fn refresh_details(&mut self) {
+        let next = ThreadDetails {
+            tasks: task_plan(&self.plans, &self.run_ordinals),
+            context: context_usage(
+                &self.thread,
+                &self.provider_threads,
+                &self.provider_usage,
+                &self.compactions,
+            ),
+        };
+        if next != self.details {
+            self.details = next;
+            self.details_revision = self.details_revision.wrapping_add(1);
+        }
+    }
 }
 
 fn first_line(text: &str) -> &str {
@@ -111,8 +359,54 @@ impl ThreadState {
                         row_of(row.get("item")?, local)
                     })
                     .collect();
+                let projection = &item["projection"];
+                self.thread = projection.get("thread").cloned().unwrap_or(Value::Null);
+                self.plans = projection
+                    .get("plans")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                self.run_ordinals = projection
+                    .get("runs")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|run| {
+                        Some((
+                            run.get("id")?.as_str()?.to_owned(),
+                            run.get("ordinal")?.as_i64()?,
+                        ))
+                    })
+                    .collect();
+                self.provider_threads = projection
+                    .get("providerThreads")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                self.provider_usage = projection
+                    .get("providerTurns")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|turn| {
+                        Some((
+                            turn.get("providerThreadId")?.as_str()?.to_owned(),
+                            turn.get("tokenUsage")?.clone(),
+                        ))
+                    })
+                    .collect();
+                self.compactions = projection
+                    .get("visibleTurnItems")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|row| row.get("item"))
+                    .filter(|item| item.get("type").and_then(Value::as_str) == Some("compaction"))
+                    .cloned()
+                    .collect();
                 self.sequence = sequence;
                 self.seeded = true;
+                self.refresh_details();
                 true
             }
             Some("event") => {
@@ -123,11 +417,80 @@ impl ThreadState {
                     return false;
                 }
                 let event = &item["event"];
+                match event.get("type").and_then(Value::as_str) {
+                    Some("run.created" | "run.updated") => {
+                        let run = &event["payload"];
+                        if let (Some(id), Some(ordinal)) =
+                            (run["id"].as_str(), run["ordinal"].as_i64())
+                        {
+                            self.run_ordinals.insert(id.to_owned(), ordinal);
+                            self.refresh_details();
+                        }
+                        return false;
+                    }
+                    Some("plan.updated") => {
+                        if let Some(plan) = event.get("payload") {
+                            upsert_detailed_item(&mut self.plans, plan);
+                            self.refresh_details();
+                        }
+                        return false;
+                    }
+                    Some("provider-turn.updated") => {
+                        if let Some(turn) = event.get("payload") {
+                            if let (Some(provider_thread), Some(usage)) = (
+                                turn.get("providerThreadId").and_then(Value::as_str),
+                                turn.get("tokenUsage"),
+                            ) {
+                                let updated = usage
+                                    .get("updatedAt")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default();
+                                let newer = self.provider_usage.get(provider_thread).is_none_or(
+                                    |current| {
+                                        updated
+                                            >= current
+                                                .get("updatedAt")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or_default()
+                                    },
+                                );
+                                if newer {
+                                    self.provider_usage
+                                        .insert(provider_thread.to_owned(), usage.clone());
+                                }
+                            }
+                            self.refresh_details();
+                        }
+                        return false;
+                    }
+                    Some("provider-thread.updated") => {
+                        if let Some(thread) = event.get("payload") {
+                            upsert_detailed_item(&mut self.provider_threads, thread);
+                            let queued = thread["status"].as_str() == Some("not_loaded")
+                                && thread["firstRunOrdinal"].is_null()
+                                && thread["nativeThreadRef"].is_null()
+                                && thread["providerSessionId"].is_null();
+                            if !queued
+                                && let Some(app_thread) = self.thread["id"].as_str()
+                                && thread["appThreadId"].as_str() == Some(app_thread)
+                            {
+                                self.thread["activeProviderThreadId"] = thread["id"].clone();
+                            }
+                            self.refresh_details();
+                        }
+                        return false;
+                    }
+                    _ => {}
+                }
                 // Streaming text arrives as whole-item updates, not deltas.
                 if event.get("type").and_then(Value::as_str) != Some("turn-item.updated") {
                     return false;
                 }
                 let payload = &event["payload"];
+                if payload.get("type").and_then(Value::as_str) == Some("compaction") {
+                    upsert_detailed_item(&mut self.compactions, payload);
+                    self.refresh_details();
+                }
                 if let Some(row) = row_of(payload, true) {
                     return self.upsert(row);
                 }
@@ -410,5 +773,75 @@ mod tests {
         ));
         state.apply(&updated(2, item("a1", 2, "assistant_message", "first")));
         assert_eq!(texts(&state), vec!["parent", "first", "child"]);
+    }
+
+    #[test]
+    fn the_projection_supplies_the_latest_task_list_and_context_window() {
+        let mut state = ThreadState::default();
+        state.apply(&json!({
+            "kind": "snapshot",
+            "snapshotSequence": 1,
+            "projection": {
+                "thread": {"activeProviderThreadId": "provider-thread"},
+                "runs": [{"id": "run-1", "ordinal": 2}],
+                "plans": [{
+                    "id": "plan-1",
+                    "kind": "todo_list",
+                    "status": "active",
+                    "runId": "run-1",
+                    "steps": [
+                        {"id": "one", "text": "Read the code", "status": "completed", "durationMs": 1200},
+                        {"id": "two", "text": "Render the card", "status": "running"}
+                    ]
+                }],
+                "providerThreads": [{
+                    "id": "provider-thread",
+                    "contextUsage": {"usedTokens": 42000, "maxTokens": 128000},
+                    "updatedAt": "2026-12-14T00:00:00Z"
+                }],
+                "providerTurns": [],
+                "visibleTurnItems": []
+            }
+        }));
+        assert_eq!(
+            state.details().tasks,
+            Some(TaskPlan {
+                steps: vec![
+                    TaskStep {
+                        text: "Read the code".to_owned(),
+                        status: TaskStepStatus::Completed,
+                        duration_ms: Some(1200),
+                    },
+                    TaskStep {
+                        text: "Render the card".to_owned(),
+                        status: TaskStepStatus::Running,
+                        duration_ms: None,
+                    },
+                ],
+            })
+        );
+        let context = state.details().context.as_ref().expect("context");
+        assert_eq!(context.used_tokens, 42_000);
+        assert_eq!(context.max_tokens, Some(128_000));
+        assert_eq!(context.used_percentage, Some(32.8125));
+
+        state.apply(&json!({
+            "kind": "event",
+            "sequence": 2,
+            "event": {
+                "type": "plan.updated",
+                "payload": {
+                    "id": "plan-2",
+                    "kind": "todo_list",
+                    "status": "active",
+                    "runId": "run-1",
+                    "steps": [{"id": "three", "text": "Verify", "status": "pending"}]
+                }
+            }
+        }));
+        assert_eq!(
+            state.details().tasks.as_ref().unwrap().steps[0].text,
+            "Verify"
+        );
     }
 }
