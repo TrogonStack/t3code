@@ -781,6 +781,7 @@ impl MainView {
         sheet: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        self.panel_lane = (width - 48.).max(0.);
         let theme = cx.theme();
         let (border, foreground) = (theme.border, theme.foreground);
         let active = self.active_surface();

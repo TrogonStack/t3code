@@ -35,6 +35,7 @@ pub struct ThreadPane {
     actions: ActionSender,
     entries: Vec<Entry>,
     list: ListState,
+    chat_width: crate::settings_appearance::ChatWidth,
     composer: Entity<TextareaState>,
     sending: Option<u64>,
     clear_composer: bool,
@@ -51,6 +52,7 @@ impl ThreadPane {
         title: String,
         kind: Option<SideThreadKind>,
         actions: ActionSender,
+        chat_width: crate::settings_appearance::ChatWidth,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -72,6 +74,7 @@ impl ThreadPane {
             actions,
             entries: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
+            chat_width,
             composer,
             sending: None,
             clear_composer: false,
@@ -97,6 +100,22 @@ impl ThreadPane {
             self.kind = kind;
             cx.notify();
         }
+    }
+
+    pub fn set_chat_width(
+        &mut self,
+        width: crate::settings_appearance::ChatWidth,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat_width == width {
+            return;
+        }
+        self.chat_width = width;
+        let count = self.list.item_count();
+        if count > 0 {
+            self.list.remeasure_items(0..count);
+        }
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -234,12 +253,12 @@ impl ThreadPane {
                     .child(text),
             ),
         };
-        div()
-            .w_full()
-            .px_6()
-            .py_2()
-            .child(div().w_full().max_w(px(CHAT_CONTENT_WIDTH)).child(body))
-            .into_any_element()
+        let lane = div().w_full().child(body);
+        let lane = match self.chat_width.lane_max() {
+            Some(max) => lane.max_w(px(max)),
+            None => lane,
+        };
+        div().w_full().px_6().py_2().child(lane).into_any_element()
     }
 
     fn composer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -269,10 +288,9 @@ impl ThreadPane {
         }
         let send_enabled =
             !self.composer.read(cx).value().trim().is_empty() && self.sending.is_none();
-        v_flex()
+        let column = v_flex()
             .w_full()
-            .px_4()
-            .pb_4()
+            .when_some(self.chat_width.lane_max(), |this, max| this.max_w(px(max)))
             .gap_2()
             .when_some(self.error.clone(), |column, error| {
                 column.child(div().text_xs().text_color(cx.theme().danger).child(error))
@@ -314,7 +332,13 @@ impl ThreadPane {
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     ),
-            )
+            );
+        v_flex()
+            .w_full()
+            .px_4()
+            .pb_4()
+            .items_center()
+            .child(column)
             .into_any_element()
     }
 }

@@ -43,6 +43,11 @@ mod tests {
         cx.update(|window, _| {
             window.resize(gpui::size(px(1600.), px(900.)));
         });
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_chat_width(settings_appearance::ChatWidth::Comfortable, cx);
+            });
+        });
         let lane = "timeline-html-preview-html-width-row";
         for mode in settings_appearance::HtmlPreviewWidth::ALL {
             cx.update(|_, cx| {
@@ -62,6 +67,75 @@ mod tests {
             };
             assert_eq!(width(cx, lane), expected);
         }
+    }
+
+    #[gpui::test]
+    fn timeline_html_match_chat_follows_the_chat_width(cx: &mut gpui::TestAppContext) {
+        let (view, _calls, cx) =
+            super::super::tests::view(cx, super::super::tests::connected(ShellView::default()));
+        let entry = Entry {
+            id: "html-width-row".to_owned(),
+            kind: Kind::HtmlRender("width-html".into()),
+            text: "Report".into(),
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |this, _cx| {
+                this.selected_thread = Some("thread".to_owned());
+                this.set_transcript("thread".to_owned(), Ok(vec![entry]));
+            });
+        });
+        cx.update(|window, cx| {
+            window.resize(gpui::size(px(1600.), px(900.)));
+            window.bounds_changed(cx);
+        });
+        let lane = "timeline-html-preview-html-width-row";
+        let mut full = 0.;
+        for chat in settings_appearance::ChatWidth::ALL {
+            cx.update(|_, cx| {
+                view.update(cx, |this, cx| {
+                    this.set_chat_width(*chat, cx);
+                    this.set_html_preview_width(settings_appearance::HtmlPreviewWidth::Chat, cx);
+                });
+            });
+            draw(cx);
+            let expected = match chat {
+                settings_appearance::ChatWidth::Comfortable => 736.,
+                settings_appearance::ChatWidth::Wide => 1152.,
+                settings_appearance::ChatWidth::Full => {
+                    full = width(cx, lane);
+                    assert!(full > 1152., "Full uses the wider lane ({full})");
+                    full
+                }
+            };
+            assert_eq!(width(cx, lane), expected);
+            assert_eq!(width(cx, "composer-box"), expected);
+        }
+
+        // Wide never narrows below a Full chat lane, and narrow windows clamp both to the lane.
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_html_preview_width(settings_appearance::HtmlPreviewWidth::Wide, cx);
+            });
+        });
+        draw(cx);
+        assert_eq!(width(cx, lane), full);
+        cx.update(|window, cx| {
+            window.resize(gpui::size(px(900.), px(780.)));
+            window.bounds_changed(cx);
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_chat_width(settings_appearance::ChatWidth::Wide, cx);
+                this.set_html_preview_width(settings_appearance::HtmlPreviewWidth::Chat, cx);
+            });
+        });
+        draw(cx);
+        let narrow = width(cx, "composer-box");
+        assert!(
+            narrow < 1152.,
+            "the narrow window clamps the lane ({narrow})"
+        );
+        assert_eq!(width(cx, lane), narrow);
     }
 
     #[gpui::test]

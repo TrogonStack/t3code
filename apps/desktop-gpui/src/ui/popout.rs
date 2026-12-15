@@ -607,13 +607,16 @@ impl MainView {
                 .justify_center()
                 .px_6()
                 .py_2()
-                .child(
-                    div()
-                        .max_w(px(CHAT_CONTENT_WIDTH))
+                .child({
+                    let lane = div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("An HTML render opens in the main window."),
-                )
+                        .child("An HTML render opens in the main window.");
+                    match self.chat_width.lane_max() {
+                        Some(max) => lane.max_w(px(max)),
+                        None => lane,
+                    }
+                })
                 .into_any_element();
         }
         self.transcript_entry_row(&entry, false, TranscriptSurface::Attached, window, cx)
@@ -729,44 +732,50 @@ impl MainView {
                 layout.child(
                     v_flex()
                         .flex_shrink_0()
-                        .gap_2()
+                        .items_center()
                         .p_3()
                         .border_t_1()
                         .border_color(border)
                         .child(
-                            div()
+                            v_flex()
                                 .w_full()
-                                .min_h(px(64.))
-                                .max_h(px(160.))
-                                .rounded(px(10.))
-                                .border_1()
-                                .border_color(input)
-                                .bg(background)
-                                .px_2()
-                                .py_1()
+                                .when_some(self.chat_width.lane_max(), |this, max| {
+                                    this.max_w(px(max))
+                                })
+                                .gap_2()
                                 .child(
-                                    Textarea::new(&composer)
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .h(px(60.)),
-                                ),
-                        )
-                        .children(
-                            error.map(|error| div().text_xs().text_color(destructive).child(error)),
-                        )
-                        .child(
-                            h_flex().justify_end().child(
-                                Button::new("popout-send")
-                                    .small()
-                                    .primary()
-                                    .label(if sending { "Sending..." } else { "Send" })
-                                    .disabled(sending || !can_send)
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.popout_send(key, cx)
-                                        }),
+                                    div()
+                                        .w_full()
+                                        .min_h(px(64.))
+                                        .max_h(px(160.))
+                                        .rounded(px(10.))
+                                        .border_1()
+                                        .border_color(input)
+                                        .bg(background)
+                                        .px_2()
+                                        .py_1()
+                                        .child(
+                                            Textarea::new(&composer)
+                                                .appearance(false)
+                                                .bordered(false)
+                                                .h(px(60.)),
+                                        ),
+                                )
+                                .children(error.map(|error| {
+                                    div().text_xs().text_color(destructive).child(error)
+                                }))
+                                .child(
+                                    h_flex().justify_end().child(
+                                        Button::new("popout-send")
+                                            .small()
+                                            .primary()
+                                            .label(if sending { "Sending..." } else { "Send" })
+                                            .disabled(sending || !can_send)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.popout_send(key, cx)
+                                            })),
                                     ),
-                            ),
+                                ),
                         ),
                 )
             })
