@@ -29,6 +29,15 @@ impl AccessPanel {
         self.desktop_managed && self.can_view_local_backend(environment)
     }
 
+    fn remote_clients_denial(&self, cx: &App) -> Option<String> {
+        self.devices
+            .read(cx)
+            .config_facts()
+            .managed_policy
+            .as_ref()
+            .and_then(crate::providers::ManagedPolicy::remote_clients_denial)
+    }
+
     pub(super) fn network_access_rows(
         &self,
         environment: &Environment,
@@ -64,7 +73,14 @@ impl AccessPanel {
         let toggle: Toggle = Rc::new(move |_, cx| {
             view.update(cx, |this, cx| this.open_network_access_confirm(cx));
         });
-        let enabled = !self.exposure.updating;
+        let denial = (!self
+            .exposure
+            .desired
+            .server_exposure_mode
+            .is_network_accessible())
+        .then(|| self.remote_clients_denial(cx))
+        .flatten();
+        let enabled = !self.exposure.updating && denial.is_none();
         let control = div()
             .id("settings-access-network-access-switch")
             .debug_selector(|| "settings-access-network-access-switch".to_owned())
@@ -83,13 +99,13 @@ impl AccessPanel {
         let theme = Tokens::of(cx);
         let mut container =
             v_flex().child(row("Network access", description, None, control, true, cx));
-        if let Some(error) = &self.exposure.error {
+        if let Some(error) = self.exposure.error.clone().or(denial) {
             container = container.child(
                 div()
                     .px_4()
                     .pb_3()
                     .debug_selector(|| "settings-access-network-access-error".to_owned())
-                    .child(problem(error.clone(), cx)),
+                    .child(problem(error, cx)),
             );
         } else if self.exposure.restart_required() {
             container = container.child(
@@ -162,6 +178,9 @@ impl AccessPanel {
             ServerExposureMode::LocalOnly => ServerExposureMode::NetworkAccessible,
             ServerExposureMode::NetworkAccessible => ServerExposureMode::LocalOnly,
         };
+        if next.is_network_accessible() && self.remote_clients_denial(cx).is_some() {
+            return;
+        }
         self.confirm = Some(AccessConfirm::NetworkAccess(next));
         cx.notify();
     }
@@ -179,6 +198,24 @@ impl AccessPanel {
     }
 
     pub(super) fn save_exposure(&mut self, settings: DesktopSettings, cx: &mut Context<Self>) {
+        if !self
+            .selected_environment(cx)
+            .is_some_and(|environment| self.can_manage_local_backend(&environment))
+        {
+            return;
+        }
+        let opens_network = settings.server_exposure_mode.is_network_accessible()
+            && settings.server_exposure_mode != self.exposure.desired.server_exposure_mode;
+        let changes_serve = settings.tailscale_serve_enabled
+            && (!self.exposure.desired.tailscale_serve_enabled
+                || settings.tailscale_serve_port != self.exposure.desired.tailscale_serve_port);
+        if (opens_network || changes_serve)
+            && let Some(denial) = self.remote_clients_denial(cx)
+        {
+            self.exposure.error = Some(denial);
+            cx.notify();
+            return;
+        }
         self.exposure.updating = true;
         match self.desktop_settings_path.as_deref() {
             Some(path) => match settings.save_to(path) {
@@ -293,6 +330,14 @@ impl AccessPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.exposure.updating
+            || !self
+                .selected_environment(cx)
+                .is_some_and(|environment| self.can_manage_local_backend(&environment))
+            || self.remote_clients_denial(cx).is_some()
+        {
+            return;
+        }
         let port = self.exposure.desired.tailscale_serve_port;
         let input = cx.new(|cx| InputState::new(window, cx));
         input.update(cx, |state, cx| {
@@ -389,7 +434,7 @@ impl AccessPanel {
             )
             .debug_selector(|| "settings-access-tailscale-setup-enable".to_owned())
             .child(if self.exposure.updating {
-                "Restarting…"
+                "Saving…"
             } else {
                 "Enable"
             })
@@ -402,7 +447,7 @@ impl AccessPanel {
             "settings-access-tailscale-setup",
             448.,
             "Set up Tailscale HTTPS?",
-            "T3 Code will restart the local backend with Tailscale Serve enabled and ask Tailscale to proxy HTTPS traffic to this backend.",
+            "Restart T3 Code after saving to enable Tailscale Serve and proxy HTTPS traffic to this backend.",
             body,
             footer,
             move |_, cx| {

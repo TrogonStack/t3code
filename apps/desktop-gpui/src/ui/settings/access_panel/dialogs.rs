@@ -107,25 +107,25 @@ impl AccessPanel {
                 },
                 match mode {
                     ServerExposureMode::NetworkAccessible => {
-                        "Let your other devices connect to T3 Code over the network. Pair devices to give them access. T3 Code will restart."
+                        "After you restart T3 Code, other devices on your network can connect. Pair each device to give it access."
                     }
                     ServerExposureMode::LocalOnly => {
-                        "Devices connected over your local network will disconnect. Existing tunnels, such as T3 Connect or Tailscale HTTPS, keep working. T3 Code will restart."
+                        "After you restart T3 Code, devices on your local network will lose direct access. Existing tunnels can still connect."
                     }
                 },
             )
             .confirm_label(match mode {
-                ServerExposureMode::NetworkAccessible => "Restart and enable",
-                ServerExposureMode::LocalOnly => "Restart and disable",
+                ServerExposureMode::NetworkAccessible => "Enable on restart",
+                ServerExposureMode::LocalOnly => "Disable on restart",
             })
             .busy(self.exposure.updating),
             AccessConfirm::TailscaleDisable => ConfirmSpec::titled(
                 "tailscale-disable-confirm",
                 "Disable Tailscale HTTPS?",
-                "T3 Code will restart the local backend without Tailscale Serve.",
+                "Restart T3 Code after saving to run the local backend without Tailscale Serve.",
             )
             .destructive()
-            .confirm_label("Restart and disable")
+            .confirm_label("Disable on restart")
             .busy(self.exposure.updating),
         };
         let accept = cx.entity();
