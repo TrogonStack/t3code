@@ -32,6 +32,7 @@ use std::rc::Rc;
 
 mod accent;
 mod add_provider;
+mod codex_account;
 mod extras;
 mod models;
 mod sessions;
@@ -244,6 +245,8 @@ pub struct ProvidersPanel {
     setup_sessions: HashMap<String, setup::Session>,
     /// Tokens of those streams and of the commands they drive.
     setup_tokens: HashMap<u64, setup::Token>,
+    /// Managed Codex account rows, their add dialog, and ChatGPT profile handoffs.
+    codex_accounts: codex_account::CodexAccounts,
     scope_key: Option<ScopeKey>,
     extras: extras::Extras,
     models: models::Models,
@@ -360,6 +363,7 @@ impl ProvidersPanel {
             linked_refreshing: HashMap::new(),
             setup_sessions: HashMap::new(),
             setup_tokens: HashMap::new(),
+            codex_accounts: codex_account::CodexAccounts::default(),
             scope_key: None,
             extras,
             models,
@@ -527,6 +531,7 @@ impl ProvidersPanel {
         self.setup_target = None;
         self.creating = None;
         self.reset_setup();
+        self.reset_codex_accounts();
         self.reseed = true;
         self.extras_reload(cx);
         self.models.reset();
@@ -616,6 +621,7 @@ impl ProvidersPanel {
         self.creating = None;
         self.sessions.reset();
         self.reset_setup();
+        self.reset_codex_accounts();
         self.clear_usage_dialogs();
         self.selected = None;
         if self.live_setup_target(cx).is_none() {
@@ -1465,6 +1471,10 @@ impl ProvidersPanel {
         if self.scope_key != self.current_scope_key(cx) {
             self.scope_changed(cx);
         }
+        if self.owns_codex_account_token(token) {
+            self.on_codex_account_call(token, event, cx);
+            return;
+        }
         if self.on_add_call(token, &event, cx) {
             cx.notify();
             return;
@@ -1474,6 +1484,7 @@ impl ProvidersPanel {
         }
         if self.setup_tokens.contains_key(&token) {
             self.on_setup_call(token, event, cx);
+            self.codex_account_setup_changed(cx);
             cx.notify();
             return;
         }
@@ -3459,7 +3470,9 @@ impl ProvidersPanel {
         let editable = self.can_manage_custom_models_for(environment, cx);
         self.ensure_setup_session(environment, instance, cx);
         let models = self.models_section_for(environment, instance, editable, window, cx);
-        let setup = self.setup_section(environment, instance, editable, false, window, cx);
+        let setup = self
+            .codex_account_section(environment, instance, editable, window, cx)
+            .or_else(|| self.setup_section(environment, instance, editable, false, window, cx));
         let runtime = self.managed_codex_runtime(environment, instance, cx);
         let sessions = self.sessions_sections(environment, instance, window, cx);
         let mut sections = Vec::new();
@@ -3785,7 +3798,9 @@ impl ProvidersPanel {
                 .into_any_element()
         });
         self.ensure_setup_session("primary", instance, cx);
-        let setup = self.setup_section("primary", instance, editable, true, window, cx);
+        let setup = self
+            .codex_account_section("primary", instance, editable, window, cx)
+            .or_else(|| self.setup_section("primary", instance, editable, true, window, cx));
         let runtime = self.runtime_section(instance, editable, locks.as_ref(), window, cx);
         let models = self.models_section(instance, editable, window, cx);
         let sessions = self.sessions_sections("primary", instance, window, cx);
@@ -4399,6 +4414,9 @@ impl ProvidersPanel {
             self.confirm = None;
             return None;
         }
+        if let Some(overlay) = self.codex_account_overlay(window, cx) {
+            return Some(overlay);
+        }
         if let Some(confirm) = self.confirm.take()
             && self.confirm_allowed(&confirm, cx)
         {
@@ -4730,7 +4748,7 @@ mod tests {
     use crate::settings_labs::{Environment, ScopeData};
     use gpui::{Entity, VisualTestContext};
 
-    fn environment(id: &str, permission: PermissionState) -> Environment {
+    pub(super) fn environment(id: &str, permission: PermissionState) -> Environment {
         Environment {
             id: id.to_owned(),
             label: id.to_owned(),
@@ -4743,7 +4761,7 @@ mod tests {
         }
     }
 
-    fn scope(permission: PermissionState) -> ScopeData {
+    pub(super) fn scope(permission: PermissionState) -> ScopeData {
         ScopeData {
             ready: true,
             environments: vec![environment("primary", permission)],
@@ -4751,7 +4769,7 @@ mod tests {
         }
     }
 
-    fn open(
+    pub(super) fn open(
         cx: &mut gpui::TestAppContext,
         data: ScopeData,
     ) -> (
@@ -4785,7 +4803,7 @@ mod tests {
         }
     }
 
-    fn open_with_overlay(
+    pub(super) fn open_with_overlay(
         cx: &mut gpui::TestAppContext,
         data: ScopeData,
     ) -> (
@@ -4809,7 +4827,7 @@ mod tests {
         (panel, calls, cx)
     }
 
-    fn seed(
+    pub(super) fn seed(
         panel: &Entity<ProvidersPanel>,
         cx: &mut VisualTestContext,
         providers: Value,
@@ -4833,7 +4851,7 @@ mod tests {
         });
     }
 
-    fn draw(cx: &mut VisualTestContext) {
+    pub(super) fn draw(cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
@@ -4841,7 +4859,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    pub(super) fn click(cx: &mut VisualTestContext, selector: &'static str) {
         draw(cx);
         let point = cx
             .debug_bounds(selector)
@@ -4853,7 +4871,7 @@ mod tests {
     }
 
     #[track_caller]
-    fn expect_call(calls: &async_channel::Receiver<Action>) -> (u64, Call, Value) {
+    pub(super) fn expect_call(calls: &async_channel::Receiver<Action>) -> (u64, Call, Value) {
         match calls.try_recv() {
             Ok(Action::Call {
                 token,
@@ -4887,7 +4905,12 @@ mod tests {
         receiver
     }
 
-    fn provider(instance: &str, driver: &str, display_name: &str, advisory: Value) -> Value {
+    pub(super) fn provider(
+        instance: &str,
+        driver: &str,
+        display_name: &str,
+        advisory: Value,
+    ) -> Value {
         json!({
             "instanceId": instance,
             "driver": driver,
@@ -4916,7 +4939,7 @@ mod tests {
         provider
     }
 
-    fn permissions(scopes: &[ScopeRequirement]) -> PermissionState {
+    pub(super) fn permissions(scopes: &[ScopeRequirement]) -> PermissionState {
         PermissionState::Known(crate::permissions::SessionGrants::from_permissions(
             scopes
                 .iter()
@@ -5043,7 +5066,7 @@ mod tests {
         assert!(calls.try_recv().is_err());
     }
 
-    fn scope_data(environments: Vec<Environment>) -> ScopeData {
+    pub(super) fn scope_data(environments: Vec<Environment>) -> ScopeData {
         ScopeData {
             ready: true,
             environments,
@@ -5116,7 +5139,7 @@ mod tests {
         });
     }
 
-    fn select_environment(
+    pub(super) fn select_environment(
         panel: &Entity<ProvidersPanel>,
         cx: &mut gpui::VisualTestContext,
         id: &str,
@@ -7743,10 +7766,9 @@ mod tests {
         let (token, call, payload) = expect_call(&calls);
         assert_eq!(call, Call::ProviderInstallSubscribe);
         assert_eq!(payload, json!({"instanceId": "codex"}));
-        assert!(
-            calls.try_recv().is_err(),
-            "managed Codex does not subscribe auth"
-        );
+        let (_, auth_call, auth_payload) = expect_call(&calls);
+        assert_eq!(auth_call, Call::ProviderAuthSubscribe);
+        assert_eq!(auth_payload, json!({"instanceId": "codex"}));
         assert!(cx.debug_bounds("provider-codex-binary-path").is_some());
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
