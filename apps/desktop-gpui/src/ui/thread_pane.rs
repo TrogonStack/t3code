@@ -9,8 +9,8 @@ use crate::thread::{Entry, Kind};
 use gpui::{EventEmitter, ListAlignment, ListState, Subscription, list};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Above the settings and panel token ranges; routed before the details card.
-pub const TOKEN_BASE: u64 = 1 << 63;
+/// Routed before the project-source dialog, which starts at `1 << 63`.
+const TOKEN_BASE: u64 = 3 << 62;
 
 pub fn owns(token: u64) -> bool {
     token >= TOKEN_BASE
