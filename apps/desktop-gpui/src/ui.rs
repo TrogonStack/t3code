@@ -45,6 +45,7 @@ use crate::thread_notifications::{
 use crate::toast::{Action as ToastAction, Kind as ToastKind, Toast, ToastHost, ToastId};
 use crate::ui::project_icon::project_icon;
 use crate::ui::settings::confirm_dialog::{ConfirmSpec, confirm_dialog};
+use crate::ui::thread_pane::{ThreadPane, ThreadPaneEvent};
 use crate::workspace::{self, Choice, Draft};
 use gpui::{
     Anchor, Animation, AnimationExt as _, AnyElement, App, Bounds, Context, DragMoveEvent, Entity,
@@ -98,6 +99,7 @@ mod pull_requests_page;
 mod right_panel;
 mod run_on_menu;
 mod settings;
+mod thread_pane;
 mod usage_dialog;
 mod welcome_view;
 mod workspace_menu;
@@ -424,6 +426,11 @@ pub struct MainView {
     /// The pull request tabs opened per thread, and the surface each panel shows.
     pull_request_tabs: HashMap<crate::preview::Thread, Vec<right_panel::PullRequestTab>>,
     right_panel_active: HashMap<crate::preview::Thread, right_panel::Active>,
+    /// Attached side threads open in the right panel, keyed by the thread that hosts them.
+    right_panel_thread_tabs: HashMap<crate::preview::Thread, Vec<String>>,
+    panel_panes: HashMap<String, Entity<ThreadPane>>,
+    /// Attached panel subscriptions, shared when a pane is referenced more than once.
+    watched_threads: HashMap<String, usize>,
     pull_request_panel: Entity<pull_request_panel::PullRequestPanel>,
     /// The pull requests page, in place of the thread area while open.
     pull_requests_open: bool,
@@ -730,6 +737,21 @@ impl MainView {
         cx.subscribe_in(
             &card,
             window,
+            |this, _, event: &crate::details_card::OpenRelated, window, cx| {
+                this.open_side_thread_target(
+                    &event.environment,
+                    &event.thread_id,
+                    &event.title,
+                    crate::settings::SideThreadOpenIntent::Primary,
+                    window,
+                    cx,
+                );
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &card,
+            window,
             |this, _, script: &crate::details_card::RunProjectScript, window, cx| {
                 this.launch_project_action(&script.0, window, cx);
             },
@@ -905,6 +927,9 @@ impl MainView {
             diff_list: cx.new(|_| right_panel::DiffList::new()),
             pull_request_tabs: HashMap::new(),
             right_panel_active: HashMap::new(),
+            right_panel_thread_tabs: HashMap::new(),
+            panel_panes: HashMap::new(),
+            watched_threads: HashMap::new(),
             pull_request_panel: pull_request_panel.clone(),
             pull_requests_open: false,
             pull_requests_page: cx.new({
@@ -2096,6 +2121,167 @@ impl MainView {
         cx.open_url(url.as_str());
     }
 
+    /// Opens a subagent or side chat using the Chat setting. Linked targets keep their
+    /// environment-scoped route; attached targets can use a secondary panel subscription.
+    fn open_side_thread_target(
+        &mut self,
+        environment: &str,
+        thread_id: &str,
+        title: &str,
+        intent: crate::settings::SideThreadOpenIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let attached =
+            environment == "primary" || self.primary_environment_id.as_deref() == Some(environment);
+        if !attached {
+            self.open_thread_target_with_intent(environment, thread_id, intent, window, cx);
+            return;
+        }
+        let host = self
+            .selected_thread
+            .clone()
+            .filter(|host| host != thread_id);
+        let panel_host = host
+            .as_ref()
+            .and_then(|_| self.preview_thread())
+            .filter(|target| target.id != thread_id);
+        let target = crate::settings::resolve_side_thread_open_target(
+            self.settings.read(cx).side_thread_open_target(),
+            intent,
+            panel_host.is_some() && self.side_panel_available(),
+        );
+        if target == crate::settings::SideThreadOpenTarget::Panel
+            && let Some(host) = panel_host
+        {
+            self.open_attached_thread_in_panel(host, thread_id.to_owned(), title, window, cx);
+            return;
+        }
+        self.open_thread(Some(thread_id.to_owned()), cx);
+    }
+
+    fn retain_thread(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        let count = self
+            .watched_threads
+            .entry(thread_id.to_owned())
+            .or_insert(0);
+        *count += 1;
+        if *count == 1 {
+            let action = Action::WatchThread {
+                thread_id: thread_id.to_owned(),
+                watch: true,
+            };
+            if self.actions.try_send(action).is_err() {
+                eprintln!("[ui] could not watch the thread");
+            }
+        }
+        cx.notify();
+    }
+
+    fn release_thread(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        let Some(count) = self.watched_threads.get_mut(thread_id) else {
+            return;
+        };
+        *count = count.saturating_sub(1);
+        if *count > 0 {
+            return;
+        }
+        self.watched_threads.remove(thread_id);
+        let action = Action::WatchThread {
+            thread_id: thread_id.to_owned(),
+            watch: false,
+        };
+        if self.actions.try_send(action).is_err() {
+            eprintln!("[ui] could not stop watching the thread");
+        }
+        cx.notify();
+    }
+
+    fn new_thread_pane(
+        &mut self,
+        thread_id: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ThreadPane> {
+        let pane = cx
+            .new(|cx| ThreadPane::new(thread_id.clone(), title, self.actions.clone(), window, cx));
+        cx.subscribe(&pane, |this, _, event: &ThreadPaneEvent, cx| {
+            let ThreadPaneEvent::OpenInMain(id) = event;
+            this.close_thread_pane(id, cx);
+            this.open_thread(Some(id.clone()), cx);
+        })
+        .detach();
+        self.retain_thread(&thread_id, cx);
+        pane
+    }
+
+    fn open_attached_thread_in_panel(
+        &mut self,
+        host: crate::preview::Thread,
+        thread_id: String,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_panel_linked_thread();
+        let pane = match self.panel_panes.get(&thread_id) {
+            Some(pane) => {
+                pane.update(cx, |pane, cx| pane.set_title(title.to_owned(), cx));
+                pane.clone()
+            }
+            None => self.new_thread_pane(thread_id.clone(), title.to_owned(), window, cx),
+        };
+        self.panel_panes.insert(thread_id.clone(), pane);
+        let tabs = self
+            .right_panel_thread_tabs
+            .entry(host.clone())
+            .or_default();
+        if !tabs.contains(&thread_id) {
+            tabs.push(thread_id.clone());
+        }
+        self.right_panel_active
+            .insert(host.clone(), right_panel::Active::Thread(thread_id));
+        self.right_panel_open.insert(host);
+        self.sync_diff();
+        cx.notify();
+    }
+
+    /// Removes a tab and releases its secondary subscription once nothing references the pane.
+    fn release_thread_pane(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        let still_open = self
+            .right_panel_thread_tabs
+            .values()
+            .any(|tabs| tabs.iter().any(|id| id == thread_id));
+        if still_open {
+            return;
+        }
+        if self.panel_panes.remove(thread_id).is_some() {
+            self.release_thread(thread_id, cx);
+        }
+    }
+
+    fn close_thread_pane(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        for tabs in self.right_panel_thread_tabs.values_mut() {
+            tabs.retain(|id| id != thread_id);
+        }
+        self.release_thread_pane(thread_id, cx);
+        cx.notify();
+    }
+
+    fn rewatch_threads(&mut self, cx: &mut Context<Self>) {
+        for thread_id in self.watched_threads.keys() {
+            let action = Action::WatchThread {
+                thread_id: thread_id.clone(),
+                watch: true,
+            };
+            if self.actions.try_send(action).is_err() {
+                eprintln!("[ui] could not rewatch the thread");
+            }
+        }
+        cx.notify();
+    }
+
     fn side_panel_available(&self) -> bool {
         !self.pull_requests_open
             && !self.issues_open
@@ -2596,6 +2782,12 @@ impl MainView {
             self.set_transcript(id, transcript);
             return cx.notify();
         }
+        if let Status::ThreadWatch { id, transcript } = status {
+            if let Some(pane) = self.panel_panes.get(&id) {
+                pane.update(cx, |pane, cx| pane.set_transcript(transcript, cx));
+            }
+            return;
+        }
         if let Status::ThreadDetails { id, details } = status {
             if self.selected_thread.as_deref() == Some(id.as_str()) {
                 self.thread_details = Some((id, details));
@@ -2680,6 +2872,12 @@ impl MainView {
             return;
         }
         if let Status::Call { token, event } = status {
+            if crate::ui::thread_pane::owns(token) {
+                for pane in self.panel_panes.values() {
+                    pane.update(cx, |pane, cx| pane.on_call(token, event.clone(), cx));
+                }
+                return;
+            }
             if group_menu::owns(token) {
                 self.on_group_call(token, event, cx);
                 return;
@@ -2931,6 +3129,7 @@ impl MainView {
         };
         let projects_changed = status.projects_changed(&self.status);
         let connected = matches!(status, Status::Connected { .. });
+        let was_connected = matches!(self.status, Status::Connected { .. });
         let project_source_connection_changed = match (&self.status, &status) {
             (
                 Status::Connected {
@@ -2959,6 +3158,9 @@ impl MainView {
                 self.draft_group = None;
                 self.collapsed_groups.clear();
                 self.thread_details = None;
+                self.right_panel_thread_tabs.clear();
+                self.panel_panes.clear();
+                self.watched_threads.clear();
                 self.settings.update(cx, |settings, cx| {
                     settings.set_environment_themes(Vec::new(), cx)
                 });
@@ -2977,6 +3179,9 @@ impl MainView {
         self.status = status;
         self.reconcile_html_source();
         self.refresh_welcome_access(cx);
+        if connected && !was_connected {
+            self.rewatch_threads(cx);
+        }
         if project_source_connection_changed {
             self.refresh_project_sources(cx);
         }
@@ -11702,6 +11907,169 @@ mod tests {
         assert_eq!(linked_environment.as_deref(), Some("linked-identity"));
         assert!(cx.opened_url().is_none());
         crate::environments::set_sender_for_test("linked-identity", None);
+    }
+
+    fn attached_side_thread_view(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<MainView>,
+        async_channel::Receiver<Action>,
+        &mut gpui::VisualTestContext,
+    ) {
+        let mut parent = row("project");
+        parent.id = "parent".to_owned();
+        parent.title = "Parent".to_owned();
+        parent.worktree_path = Some("/synthetic/parent".to_owned());
+        let (view, calls, cx) = view(
+            cx,
+            connected(ShellView {
+                project_entries: vec![entry("project", false)],
+                rows: vec![parent],
+                ..ShellView::default()
+            }),
+        );
+        cx.update(|_, cx| {
+            view.read(cx).settings.clone().update(cx, |settings, _| {
+                settings.set_side_thread_open_target_for_test(
+                    crate::settings::SideThreadOpenTarget::Panel,
+                );
+            });
+        });
+        cx.update(|_, cx| view.update(cx, |this, cx| this.open_thread(Some("parent".into()), cx)));
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.primary_environment_id = Some("primary-real".to_owned());
+            });
+        });
+        (view, calls, cx)
+    }
+
+    #[gpui::test]
+    fn attached_side_threads_open_in_the_panel_and_keep_their_own_subscription(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, primary, cx) = attached_side_thread_view(cx);
+        drain(&primary);
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_side_thread_target(
+                    "primary-real",
+                    "child",
+                    "Child",
+                    crate::settings::SideThreadOpenIntent::Primary,
+                    window,
+                    cx,
+                )
+            });
+        });
+
+        let host = crate::preview::Thread {
+            environment: "primary-real".to_owned(),
+            id: "parent".to_owned(),
+        };
+        assert!(cx.update(|_, cx| {
+            let view = view.read(cx);
+            view.panel_panes.contains_key("child")
+                && view.right_panel_thread_tabs.get(&host) == Some(&vec!["child".to_owned()])
+                && view.active_surface() == Some(right_panel::Active::Thread("child".to_owned()))
+        }));
+        assert!(
+            std::iter::from_fn(|| primary.try_recv().ok()).any(|action| {
+                action
+                    == Action::WatchThread {
+                        thread_id: "child".to_owned(),
+                        watch: true,
+                    }
+            })
+        );
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::ThreadWatch {
+                        id: "child".to_owned(),
+                        transcript: Ok(vec![Entry {
+                            id: "entry-1".to_owned(),
+                            kind: Kind::Assistant,
+                            text: "child answer".into(),
+                        }]),
+                    },
+                    cx,
+                )
+            });
+        });
+        let answer = cx.update(|_, cx| {
+            view.read(cx).panel_panes["child"]
+                .read(cx)
+                .entries_for_test()[0]
+                .text
+                .to_string()
+        });
+        assert_eq!(answer, "child answer");
+    }
+
+    #[gpui::test]
+    fn attached_side_threads_follow_main_preference_and_fall_back_without_a_host(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, primary, cx) = attached_side_thread_view(cx);
+        drain(&primary);
+        cx.update(|_, cx| {
+            view.read(cx).settings.clone().update(cx, |settings, _| {
+                settings.set_side_thread_open_target_for_test(
+                    crate::settings::SideThreadOpenTarget::Main,
+                );
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_side_thread_target(
+                    "primary-real",
+                    "child",
+                    "Child",
+                    crate::settings::SideThreadOpenIntent::Primary,
+                    window,
+                    cx,
+                )
+            });
+        });
+        assert!(cx.update(|_, cx| {
+            let view = view.read(cx);
+            view.selected_thread.as_deref() == Some("child") && view.panel_panes.is_empty()
+        }));
+        assert!(
+            !std::iter::from_fn(|| primary.try_recv().ok())
+                .any(|action| matches!(action, Action::WatchThread { .. }))
+        );
+
+        // With no host thread, the panel preference resolves to the main view, as on web.
+        cx.update(|_, cx| {
+            view.read(cx).settings.clone().update(cx, |settings, _| {
+                settings.set_side_thread_open_target_for_test(
+                    crate::settings::SideThreadOpenTarget::Panel,
+                );
+            });
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| this.selected_thread = None);
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_side_thread_target(
+                    "primary-real",
+                    "another",
+                    "Another",
+                    crate::settings::SideThreadOpenIntent::Primary,
+                    window,
+                    cx,
+                )
+            });
+        });
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).selected_thread.clone()),
+            Some("another".to_owned())
+        );
     }
 
     #[gpui::test]

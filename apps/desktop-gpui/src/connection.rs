@@ -164,6 +164,11 @@ pub enum Action {
     },
     /// The thread whose transcript the window shows; `None` closes the subscription.
     SelectThread(Option<String>),
+    /// A secondary thread shown in a side panel; `watch` false closes its subscription.
+    WatchThread {
+        thread_id: String,
+        watch: bool,
+    },
     ViewBrowserPreview {
         environment_id: String,
         thread_id: String,
@@ -454,6 +459,8 @@ impl Action {
             Self::VoiceTranscribe { .. } => "transcribe voice input",
             Self::VoiceStream { .. } => "stream voice input",
             Self::SelectThread(_) => "open the thread",
+            Self::WatchThread { watch: true, .. } => "watch the thread",
+            Self::WatchThread { watch: false, .. } => "stop watching the thread",
             Self::ViewBrowserPreview { .. } => "view the browser preview",
             Self::ViewDevicePreview { .. } => "view the device preview",
             Self::FetchHtmlSource { .. } => "load HTML source",
@@ -2572,6 +2579,15 @@ async fn serve(
                         }
                         continue;
                     }
+                    Action::WatchThread { thread_id, watch } => {
+                        if let Err(error) = threads
+                            .watch(thread_id, *watch, &mut session, &mut sink)
+                            .await
+                        {
+                            return error;
+                        }
+                        continue;
+                    }
                     Action::WatchVcs(cwd) => {
                         *watched = cwd.clone();
                         if let Err(error) =
@@ -3094,6 +3110,8 @@ impl PreviewWatches {
 #[derive(Default)]
 struct Threads {
     open: Option<OpenThread>,
+    /// Secondary subscriptions for attached side-panel threads.
+    extra: HashMap<String, OpenThread>,
     stale: HashSet<String>,
 }
 
@@ -3149,6 +3167,55 @@ impl Threads {
             .map_err(|error| error.to_string())
     }
 
+    /// Adds or removes a secondary subscription without disturbing the main thread.
+    async fn watch(
+        &mut self,
+        thread_id: &str,
+        watch: bool,
+        session: &mut Session,
+        sink: &mut Sink,
+    ) -> Result<(), String> {
+        if !watch {
+            if let Some(open) = self.extra.remove(thread_id) {
+                let frame = session.interrupt(&open.request_id);
+                self.stale.insert(open.request_id);
+                sink.send(Message::text(frame))
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            return Ok(());
+        }
+        if self.extra.contains_key(thread_id) {
+            return Ok(());
+        }
+        let payload = SubscribeThreadPayload {
+            accept_bounded_snapshot: None,
+            accept_compact_ids: None,
+            accept_compact_item_bodies: None,
+            accept_compact_turn_items: None,
+            accept_deduped_bodies: None,
+            accept_deferred_turns: None,
+            accept_deferred_work: None,
+            accept_pruned_off_window_messages: None,
+            accept_text_deltas: None,
+            after_sequence: None,
+            request_completion_marker: None,
+            thread_id: thread_id.to_owned(),
+        };
+        let (request_id, frame) = session.request::<SubscribeThread>(&payload)?;
+        self.extra.insert(
+            thread_id.to_owned(),
+            OpenThread {
+                thread_id: thread_id.to_owned(),
+                request_id,
+                state: ThreadState::default(),
+            },
+        );
+        sink.send(Message::text(frame))
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     /// Consumes the events of thread requests, publishing the transcript; hands back the rest.
     fn route(&mut self, event: Event, status: &StatusSender) -> Option<Event> {
         let id = match &event {
@@ -3160,6 +3227,38 @@ impl Threads {
         if self.stale.contains(&id) {
             if !matches!(event, Event::Item { .. }) {
                 self.stale.remove(&id);
+            }
+            return None;
+        }
+        if let Some(open) = self.extra.values_mut().find(|open| open.request_id == id) {
+            let thread_id = open.thread_id.clone();
+            let mut remove = false;
+            match event {
+                Event::Item { value, .. } => {
+                    if open.state.apply(&value) && open.state.is_seeded() {
+                        publish(
+                            status,
+                            Status::ThreadWatch {
+                                id: thread_id.clone(),
+                                transcript: Ok(open.state.entries()),
+                            },
+                        );
+                    }
+                }
+                Event::Failed { message, .. } => {
+                    remove = true;
+                    publish(
+                        status,
+                        Status::ThreadWatch {
+                            id: thread_id.clone(),
+                            transcript: Err(message),
+                        },
+                    );
+                }
+                _ => remove = true,
+            }
+            if remove {
+                self.extra.remove(&thread_id);
             }
             return None;
         }
@@ -4706,6 +4805,7 @@ mod tests {
                 request_id: "5".to_owned(),
                 state: ThreadState::default(),
             }),
+            extra: HashMap::new(),
             stale: HashSet::from(["4".to_owned()]),
         };
         // Other requests pass through, and a stale stream's frames never reach the shell.

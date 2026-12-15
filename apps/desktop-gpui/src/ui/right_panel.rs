@@ -39,6 +39,7 @@ pub(super) enum Active {
     Diff,
     PullRequest(String),
     Preview(Source),
+    Thread(String),
     LinkedThread {
         environment: String,
         thread_id: String,
@@ -502,6 +503,7 @@ impl MainView {
     pub(super) fn right_panel_available(&self) -> bool {
         self.preview_thread().is_some()
             && (self.panel_diff_available()
+                || matches!(self.active_surface(), Some(Active::Thread(_)))
                 || matches!(self.active_surface(), Some(Active::LinkedThread { .. }))
                 || self
                     .current_previews()
@@ -610,6 +612,14 @@ impl MainView {
                     thread_id: thread_id.clone(),
                 })
             }
+            Some(Active::Thread(thread_id))
+                if self
+                    .preview_thread()
+                    .and_then(|thread| self.right_panel_thread_tabs.get(&thread))
+                    .is_some_and(|tabs| tabs.contains(thread_id)) =>
+            {
+                Some(Active::Thread(thread_id.clone()))
+            }
             Some(Active::Preview(source))
                 if previews.is_some_and(|previews| previews.metadata(source).is_some()) =>
             {
@@ -643,6 +653,24 @@ impl MainView {
             tabs.retain(|tab| tab.reference.key() != reference);
             cx.notify();
         }
+    }
+
+    fn close_thread_tab(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        let Some(host) = self.preview_thread() else {
+            return;
+        };
+        if let Some(tabs) = self.right_panel_thread_tabs.get_mut(&host) {
+            tabs.retain(|tab| tab != thread_id);
+        }
+        if self
+            .right_panel_active
+            .get(&host)
+            .is_some_and(|active| *active == Active::Thread(thread_id.to_owned()))
+        {
+            self.right_panel_active.insert(host, Active::Diff);
+        }
+        self.release_thread_pane(thread_id, cx);
+        cx.notify();
     }
 
     /// Asks for the diff of the open panel's directory once per connection.
@@ -839,6 +867,39 @@ impl MainView {
                 )
             })
             .collect::<Vec<_>>();
+        let thread_tabs = self
+            .preview_thread()
+            .and_then(|host| self.right_panel_thread_tabs.get(&host))
+            .cloned()
+            .unwrap_or_default();
+        let thread_tabs = thread_tabs.iter().enumerate().map(|(index, thread_id)| {
+            let title = self
+                .panel_panes
+                .get(thread_id)
+                .map(|pane| pane.read(cx).title().to_owned())
+                .unwrap_or_else(|| "Thread".to_owned());
+            let selected = active == Some(Active::Thread(thread_id.clone()));
+            let (select, close) = (thread_id.clone(), thread_id.clone());
+            tab(
+                ("right-panel-tab-thread", index).into(),
+                Icons::MessagesSquare,
+                title,
+                selected,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.select_surface(Active::Thread(select.clone()), cx)
+            }))
+            .child(
+                div()
+                    .id(("right-panel-tab-thread-close", index))
+                    .cursor_pointer()
+                    .child(Icon::new(IconName::Close).size(px(10.)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.close_thread_tab(&close, cx)
+                    })),
+            )
+        });
         let linked_tab = self.panel_linked_thread.as_ref().map(|linked| {
             let selected = matches!(&active, Some(Active::LinkedThread { .. }));
             let target = Active::LinkedThread {
@@ -880,6 +941,7 @@ impl MainView {
                     .when(self.panel_diff_available(), |strip| strip.child(diff_tab))
                     .children(pull_request_tabs)
                     .children(preview_tabs)
+                    .children(thread_tabs)
                     .children(linked_tab),
             )
             .child(div().flex_1())
@@ -916,6 +978,12 @@ impl MainView {
                 .p_4()
                 .size_full()
                 .into_any_element(),
+            Some(Active::Thread(thread_id)) => self
+                .panel_panes
+                .get(&thread_id)
+                .cloned()
+                .map(IntoElement::into_any_element)
+                .unwrap_or_else(|| div().into_any_element()),
             Some(Active::LinkedThread { .. }) => self.linked_panel_content(cx),
             None => div().into_any_element(),
         };
