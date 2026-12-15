@@ -11,6 +11,7 @@ mod browser_import_platform;
 mod cli_command;
 mod clone_flow;
 mod cloud;
+mod codex_accounts;
 mod config;
 mod confirm;
 mod connection;

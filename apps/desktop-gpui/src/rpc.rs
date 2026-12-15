@@ -895,6 +895,21 @@ untyped_method!(
     "provider.auth.logout"
 );
 untyped_method!(
+    /// `provider.auth.removeMethod`: removes one incomplete saved account connection.
+    ProviderAuthRemoveMethod,
+    "provider.auth.removeMethod"
+);
+untyped_method!(
+    /// `provider.chatgpt.reconnect-profile`: exports a saved registration for handoff.
+    ChatGptReconnectProfile,
+    "provider.chatgpt.reconnect-profile"
+);
+untyped_method!(
+    /// `provider.chatgpt.import-profile`: imports a finished handoff profile.
+    ChatGptImportProfile,
+    "provider.chatgpt.import-profile"
+);
+untyped_method!(
     /// `provider.install.start`: installs or updates a provider runtime.
     ProviderInstallStart,
     "provider.install.start"
@@ -925,6 +940,16 @@ pub struct ProviderInstallSubscribe;
 
 impl Method for ProviderInstallSubscribe {
     const TAG: &'static str = "provider.install.subscribe";
+    const STREAMING: bool = true;
+    type Payload = Value;
+    type Success = Value;
+}
+
+/// `provider.chatgpt.handoff.subscribe`: runs a ChatGPT sign-in on the primary environment.
+pub struct ChatGptHandoffSubscribe;
+
+impl Method for ChatGptHandoffSubscribe {
+    const TAG: &'static str = "provider.chatgpt.handoff.subscribe";
     const STREAMING: bool = true;
     type Payload = Value;
     type Success = Value;
