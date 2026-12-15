@@ -381,6 +381,7 @@ impl MainView {
 
     fn popout_can_send(&self, popout: &Popout) -> bool {
         self.connected_environment_id() == Some(popout.environment.as_str())
+            && self.attached_thread_accepts_messages(&popout.thread_id)
             && self
                 .session_permissions
                 .get(&popout.environment)
@@ -480,6 +481,7 @@ impl MainView {
             return div().into_any_element();
         };
         let theme = cx.theme();
+        let (background, border, input) = (theme.background, theme.border, theme.input);
         let destructive = crate::ui::settings::tokens::Tokens::of(cx).destructive;
         let title = popout.title.clone();
         let transcript = popout.transcript.clone();
@@ -487,6 +489,9 @@ impl MainView {
         let composer = popout.composer.clone();
         let sending = popout.sending;
         let can_send = self.popout_can_send(popout);
+        let provider_subagent = self
+            .attached_side_thread_kind(&popout.thread_id)
+            .is_some_and(|kind| !kind.accepts_messages());
         let error = popout.error.clone();
         let key = popout.key;
         let thread_id = popout.thread_id.clone();
@@ -569,47 +574,50 @@ impl MainView {
                     ),
             )
             .child(content)
-            .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .p_3()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .w_full()
-                            .min_h(px(64.))
-                            .max_h(px(160.))
-                            .rounded(px(10.))
-                            .border_1()
-                            .border_color(theme.input)
-                            .bg(theme.background)
-                            .px_2()
-                            .py_1()
-                            .child(
-                                Textarea::new(&composer)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .h(px(60.)),
-                            ),
-                    )
-                    .children(
-                        error.map(|error| div().text_xs().text_color(destructive).child(error)),
-                    )
-                    .child(
-                        h_flex().justify_end().child(
-                            Button::new("popout-send")
-                                .small()
-                                .primary()
-                                .label(if sending { "Sending..." } else { "Send" })
-                                .disabled(sending || !can_send)
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.popout_send(index, cx)),
+            .children(provider_subagent.then(|| self.provider_subagent_bar(cx)))
+            .when(!provider_subagent, |layout| {
+                layout.child(
+                    v_flex()
+                        .flex_shrink_0()
+                        .gap_2()
+                        .p_3()
+                        .border_t_1()
+                        .border_color(border)
+                        .child(
+                            div()
+                                .w_full()
+                                .min_h(px(64.))
+                                .max_h(px(160.))
+                                .rounded(px(10.))
+                                .border_1()
+                                .border_color(input)
+                                .bg(background)
+                                .px_2()
+                                .py_1()
+                                .child(
+                                    Textarea::new(&composer)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .h(px(60.)),
                                 ),
+                        )
+                        .children(
+                            error.map(|error| div().text_xs().text_color(destructive).child(error)),
+                        )
+                        .child(
+                            h_flex().justify_end().child(
+                                Button::new("popout-send")
+                                    .small()
+                                    .primary()
+                                    .label(if sending { "Sending..." } else { "Send" })
+                                    .disabled(sending || !can_send)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.popout_send(index, cx)
+                                    })),
+                            ),
                         ),
-                    ),
-            )
+                )
+            })
             .into_any_element()
     }
 }

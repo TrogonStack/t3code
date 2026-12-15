@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::connection::{Action, ActionSender, Call, command_id};
+use crate::side_thread::Kind as SideThreadKind;
 use crate::status::CallEvent;
 use crate::thread::{Entry, Kind};
 use gpui::{EventEmitter, ListAlignment, ListState, Subscription, list};
@@ -29,6 +30,8 @@ pub enum ThreadPaneEvent {
 pub struct ThreadPane {
     thread_id: String,
     title: String,
+    /// `None` for an ordinary thread, which has the normal composer.
+    kind: Option<SideThreadKind>,
     actions: ActionSender,
     entries: Vec<Entry>,
     list: ListState,
@@ -46,6 +49,7 @@ impl ThreadPane {
     pub fn new(
         thread_id: String,
         title: String,
+        kind: Option<SideThreadKind>,
         actions: ActionSender,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -64,6 +68,7 @@ impl ThreadPane {
         Self {
             thread_id,
             title,
+            kind,
             actions,
             entries: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
@@ -85,6 +90,38 @@ impl ThreadPane {
             self.title = title;
             cx.notify();
         }
+    }
+
+    pub fn set_kind(&mut self, kind: Option<SideThreadKind>, cx: &mut Context<Self>) {
+        if self.kind != kind {
+            self.kind = kind;
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn read_only_for_test(&self) -> bool {
+        !self.accepts_messages()
+    }
+
+    #[cfg(test)]
+    pub fn set_composer_for_test(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer
+            .update(cx, |composer, cx| composer.set_value(text, window, cx));
+    }
+
+    #[cfg(test)]
+    pub fn submit_for_test(&mut self, cx: &mut Context<Self>) {
+        self.submit(cx);
+    }
+
+    fn accepts_messages(&self) -> bool {
+        self.kind.is_none_or(SideThreadKind::accepts_messages)
     }
 
     #[cfg(test)]
@@ -133,7 +170,7 @@ impl ThreadPane {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
-        if self.sending.is_some() {
+        if self.sending.is_some() || !self.accepts_messages() {
             return;
         }
         let text = self.composer.read(cx).value().to_string();
@@ -206,6 +243,30 @@ impl ThreadPane {
     }
 
     fn composer(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.accepts_messages() {
+            return v_flex()
+                .w_full()
+                .px_4()
+                .pb_4()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px_4()
+                        .py_3()
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().background)
+                        .debug_selector(|| "thread-pane-provider-subagent".to_owned())
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Runs on its own"),
+                        ),
+                )
+                .into_any_element();
+        }
         let send_enabled =
             !self.composer.read(cx).value().trim().is_empty() && self.sending.is_none();
         v_flex()

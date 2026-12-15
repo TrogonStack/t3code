@@ -130,6 +130,8 @@ pub struct EnvironmentProjects {
     /// Every active thread with the fields group rename/ungroup needs, including threads the
     /// sidebar hides. Archived threads stay out of group writes.
     pub group_threads: std::sync::Arc<[crate::settings_archive::Thread]>,
+    /// Side-thread semantics by thread id, from this environment's shell snapshot.
+    pub side_threads: HashMap<String, crate::side_thread::Kind>,
 }
 
 /// One picker row: a `ProjectGroup` of the web, seen from the attached environment.
@@ -1332,6 +1334,7 @@ mod tests {
             thread_groups_supported: false,
             rows: Vec::new(),
             group_threads: Default::default(),
+            side_threads: Default::default(),
         };
         let others = [
             other("devbox1", MachineKind::Linux, "host/o/atlas"),
