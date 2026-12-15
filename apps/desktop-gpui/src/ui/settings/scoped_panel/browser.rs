@@ -50,8 +50,8 @@ fn format_skipped_domains(domains: &[String]) -> String {
 mod tests {
     use super::*;
     use crate::browser_import::{
-        CookieBatch, CookieTarget, CookieValue, ImportOutcome, ImportSource, ImportedCookie,
-        SameSite, SourceProfile, TargetCapability, UnavailableReason,
+        CookieBatch, CookieTarget, CookieValue, ImportSource, ImportedCookie, SameSite,
+        SourceProfile, TargetCapability, UnavailableReason,
     };
     use crate::permissions::{PermissionState, ScopeRequirement};
     use crate::settings_labs::{Environment, ScopeData};
