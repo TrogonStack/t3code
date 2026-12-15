@@ -43,11 +43,23 @@ const MAX_CHAT_WIDTH: f32 = 768.;
 /// The chat lane's left and right insets in the main area (`resolveChatCanvasLayout`). The lane
 /// stays centered in the full width, and only slides left, as little as it must, to keep
 /// `CARD_CLEARANCE` between it and the floating card.
-pub fn lane_insets(container_width: f32, card_shown: bool) -> (f32, f32) {
+pub fn lane_insets(
+    container_width: f32,
+    card_shown: bool,
+    chat_width: crate::settings_appearance::ChatWidth,
+) -> (f32, f32) {
     if !card_shown {
         return (0., 0.);
     }
-    let centered = (container_width - LANE_PADDING * 2.).clamp(0., MAX_CHAT_WIDTH);
+    let max_chat = match chat_width {
+        crate::settings_appearance::ChatWidth::Comfortable => MAX_CHAT_WIDTH,
+        crate::settings_appearance::ChatWidth::Wide => {
+            MAX_CHAT_WIDTH + crate::settings_appearance::ChatWidth::WIDE_MAX
+                - crate::settings_appearance::ChatWidth::COMFORTABLE_MAX
+        }
+        crate::settings_appearance::ChatWidth::Full => f32::INFINITY,
+    };
+    let centered = (container_width - LANE_PADDING * 2.).clamp(0., max_chat);
     let lane_right = container_width - CARD_WIDTH - CARD_GAP - CARD_CLEARANCE;
     let width = centered.min(lane_right - LANE_PADDING).max(0.);
     let center_left = (container_width - width) / 2.;
@@ -525,11 +537,26 @@ mod tests {
 
     #[test]
     fn lane_stays_centered_until_the_card_forces_it_left() {
-        assert_eq!(lane_insets(1200., false), (0., 0.));
-        assert_eq!(lane_insets(1600., true), (416., 416.));
-        assert_eq!(lane_insets(1416., true), (324., 324.));
-        assert_eq!(lane_insets(1208., true), (116., 324.));
-        assert_eq!(lane_insets(1012., true), (48., 324.));
+        use crate::settings_appearance::ChatWidth;
+        assert_eq!(lane_insets(1200., false, ChatWidth::Comfortable), (0., 0.));
+        assert_eq!(
+            lane_insets(1600., true, ChatWidth::Comfortable),
+            (416., 416.)
+        );
+        assert_eq!(
+            lane_insets(1416., true, ChatWidth::Comfortable),
+            (324., 324.)
+        );
+        assert_eq!(
+            lane_insets(1208., true, ChatWidth::Comfortable),
+            (116., 324.)
+        );
+        assert_eq!(
+            lane_insets(1012., true, ChatWidth::Comfortable),
+            (48., 324.)
+        );
+        assert_eq!(lane_insets(1600., true, ChatWidth::Wide), (92., 324.));
+        assert_eq!(lane_insets(1600., true, ChatWidth::Full), (48., 324.));
     }
 
     fn inputs() -> Inputs {

@@ -207,17 +207,12 @@ impl MainView {
             return None;
         }
         let native = native?;
-        let lane = match self.html_preview_width {
-            settings_appearance::HtmlPreviewWidth::Chat => {
-                settings_appearance::HtmlPreviewWidth::Chat
-                    .resolve(CHAT_CONTENT_WIDTH, f32::INFINITY)
-            }
-            settings_appearance::HtmlPreviewWidth::Wide => {
-                settings_appearance::HtmlPreviewWidth::Wide
-                    .resolve(CHAT_CONTENT_WIDTH, f32::INFINITY)
-            }
-            settings_appearance::HtmlPreviewWidth::Full => (self.main_width.get() - 48.).max(0.),
+        let lane = match surface {
+            TranscriptSurface::Attached | TranscriptSurface::Linked => self.main_lane,
+            TranscriptSurface::SidePanel => self.panel_lane,
         };
+        let chat = self.chat_width.resolve(lane);
+        let lane = self.html_preview_width.resolve(chat, lane);
         let height = reference.frame_height(lane.max(1.));
         Some(
             div()

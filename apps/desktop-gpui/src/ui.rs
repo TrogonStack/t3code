@@ -376,6 +376,7 @@ pub struct MainView {
     transcript_list: ListState,
     html_source: Option<html_source::Preview>,
     html_artifacts: HashMap<(html_artifact::Target, TranscriptSurface), html_artifact::Preview>,
+    chat_width: settings_appearance::ChatWidth,
     html_preview_width: settings_appearance::HtmlPreviewWidth,
     /// A linked environment's thread, open in this window without changing the attached
     /// environment's selection or route.
@@ -515,6 +516,10 @@ pub struct MainView {
     _window_closed: gpui::Subscription,
     /// The main area's width at the last render, for fitting the details card.
     main_width: Cell<f32>,
+    /// The transcript lane's available width, after the details card and row padding.
+    main_lane: f32,
+    /// The right panel transcript lane's available width at the last render.
+    panel_lane: f32,
     /// The send on its way to the server, which keeps the composer's text until it answers.
     sending: Option<Sending>,
     /// Set when a send succeeded; the next render empties the composer, which needs a window.
@@ -751,10 +756,7 @@ impl MainView {
                     this.invalidate_notification_delivery();
                 }
                 settings::SettingsEvent::AppearanceChanged => {
-                    this.set_html_preview_width(
-                        settings_appearance::runtime().html_preview_width,
-                        cx,
-                    );
+                    this.apply_appearance_widths(cx);
                 }
                 settings::SettingsEvent::NavigationEntriesChanged(entries) => {
                     this.set_navigation_entries(*entries, cx)
@@ -972,6 +974,7 @@ impl MainView {
             thread_details: None,
             html_source: None,
             html_artifacts: HashMap::new(),
+            chat_width: settings_appearance::runtime().chat_width,
             html_preview_width: settings_appearance::runtime().html_preview_width,
             // Overdraw keeps a screenful of rows measured beyond each edge.
             transcript_list: ListState::new(0, ListAlignment::Top, px(600.)),
@@ -1070,6 +1073,8 @@ impl MainView {
                 .thread_popout_windows,
             _window_closed: window_closed,
             main_width: Cell::new(0.),
+            main_lane: CHAT_CONTENT_WIDTH,
+            panel_lane: CHAT_CONTENT_WIDTH,
             sending: None,
             clear_composer: false,
             attachments: Vec::new(),
@@ -1143,10 +1148,7 @@ impl MainView {
                     this.invalidate_notification_delivery();
                 }
                 settings::SettingsEvent::AppearanceChanged => {
-                    this.set_html_preview_width(
-                        settings_appearance::runtime().html_preview_width,
-                        cx,
-                    );
+                    this.apply_appearance_widths(cx);
                 }
                 settings::SettingsEvent::NavigationEntriesChanged(entries) => {
                     this.set_navigation_entries(*entries, cx)
@@ -2366,6 +2368,39 @@ impl MainView {
         cx.notify();
     }
 
+    fn apply_appearance_widths(&mut self, cx: &mut Context<Self>) {
+        let runtime = settings_appearance::runtime();
+        self.set_chat_width(runtime.chat_width, cx);
+        self.set_html_preview_width(runtime.html_preview_width, cx);
+    }
+
+    fn set_chat_width(&mut self, width: settings_appearance::ChatWidth, cx: &mut Context<Self>) {
+        if self.chat_width == width {
+            return;
+        }
+        self.chat_width = width;
+        for list in [
+            &self.transcript_list,
+            &self.linked_transcript_list,
+            &self.panel_linked_transcript_list,
+        ] {
+            let count = list.item_count();
+            if count > 0 {
+                list.remeasure_items(0..count);
+            }
+        }
+        for popout in &self.popouts {
+            let count = popout.list.item_count();
+            if count > 0 {
+                popout.list.remeasure_items(0..count);
+            }
+        }
+        for pane in self.panel_panes.values() {
+            pane.update(cx, |pane, cx| pane.set_chat_width(width, cx));
+        }
+        cx.notify();
+    }
+
     fn new_thread_pane(
         &mut self,
         thread_id: String,
@@ -2380,6 +2415,7 @@ impl MainView {
                 title,
                 kind,
                 self.actions.clone(),
+                self.chat_width,
                 window,
                 cx,
             )
@@ -7129,6 +7165,12 @@ impl MainView {
         };
         let content = self.main_content(viewport_height, cx);
         let card = self.details_card(viewport_height - TOPBAR_HEIGHT - drawer_height, cx);
+        let (lane_left, lane_right) = if card.is_some() {
+            details::lane_insets(self.main_width.get(), true, self.chat_width)
+        } else {
+            (0., 0.)
+        };
+        self.main_lane = (self.main_width.get() - lane_left - lane_right - 48.).max(0.);
         v_flex()
             .flex_1()
             .min_w_0()
@@ -7141,8 +7183,7 @@ impl MainView {
                     .min_h_0()
                     .w_full()
                     .when(card.is_some(), |area| {
-                        let (left, right) = details::lane_insets(self.main_width.get(), true);
-                        area.pl(px(left)).pr(px(right))
+                        area.pl(px(lane_left)).pr(px(lane_right))
                     })
                     .child(content)
                     .children(card)
@@ -7620,8 +7661,8 @@ impl MainView {
                     ))
                     .child(
                         v_flex()
-                            .w(px(CHAT_CONTENT_WIDTH))
-                            .max_w_full()
+                            .w_full()
+                            .when_some(self.chat_width.lane_max(), |this, max| this.max_w(px(max)))
                             .child(self.composer_box(cx))
                             .children(active.and_then(|entry| self.context_strip(entry, cx))),
                     ),
@@ -8204,12 +8245,15 @@ impl MainView {
                 if matches!(&entry.kind, Kind::HtmlRender(_)) {
                     let selector = format!("timeline-html-preview-{}", entry.id);
                     let lane = lane.debug_selector(move || selector.clone());
-                    match self.html_preview_width {
-                        settings_appearance::HtmlPreviewWidth::Full => lane,
-                        width => lane.max_w(px(width.resolve(CHAT_CONTENT_WIDTH, f32::INFINITY))),
+                    match self.html_preview_width.lane_max(self.chat_width) {
+                        Some(max) => lane.max_w(px(max)),
+                        None => lane,
                     }
                 } else {
-                    lane.max_w(px(CHAT_CONTENT_WIDTH))
+                    match self.chat_width.lane_max() {
+                        Some(max) => lane.max_w(px(max)),
+                        None => lane,
+                    }
                 }
             })
             .into_any_element()
@@ -9601,8 +9645,8 @@ impl MainView {
         });
         v_flex()
             .debug_selector(|| "composer-box".to_owned())
-            .w(px(CHAT_CONTENT_WIDTH))
-            .max_w_full()
+            .w_full()
+            .when_some(self.chat_width.lane_max(), |this, max| this.max_w(px(max)))
             .p_px()
             .rounded(px(16.))
             .border_1()
@@ -9691,8 +9735,8 @@ impl MainView {
     fn provider_subagent_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         h_flex()
-            .w(px(CHAT_CONTENT_WIDTH))
-            .max_w_full()
+            .w_full()
+            .when_some(self.chat_width.lane_max(), |this, max| this.max_w(px(max)))
             .px_4()
             .py_3()
             .rounded(px(16.))

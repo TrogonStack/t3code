@@ -21,6 +21,10 @@ pub enum ChatWidth {
 
 impl ChatWidth {
     pub const ALL: &'static [Self] = &[Self::Comfortable, Self::Wide, Self::Full];
+    /// The web's `--chat-content-max-width` for `comfortable` (`46rem`).
+    pub const COMFORTABLE_MAX: f32 = 736.;
+    /// The web's `--chat-content-max-width` for `wide` (`72rem`).
+    pub const WIDE_MAX: f32 = 1152.;
 
     pub fn wire(self) -> &'static str {
         match self {
@@ -48,6 +52,21 @@ impl ChatWidth {
     pub fn from_wire(value: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|v| v.wire() == value)
     }
+
+    /// The normal message/composer lane's max width. `None` is Full, which fills the lane.
+    pub fn lane_max(self) -> Option<f32> {
+        match self {
+            Self::Comfortable => Some(Self::COMFORTABLE_MAX),
+            Self::Wide => Some(Self::WIDE_MAX),
+            Self::Full => None,
+        }
+    }
+
+    /// `lane_max` clamped to the room available, as the web's flex column does.
+    pub fn resolve(self, lane: f32) -> f32 {
+        let lane = lane.max(0.);
+        self.lane_max().map_or(lane, |max| max.min(lane))
+    }
 }
 
 /// `htmlPreviewWidth` (settings.ts:373), labels from `HTML_PREVIEW_WIDTH_LABELS`.
@@ -62,7 +81,7 @@ impl HtmlPreviewWidth {
     pub const ALL: &'static [Self] = &[Self::Chat, Self::Wide, Self::Full];
     /// The web's `--html-preview-max-width` for `wide` (`72rem`). Chat and Full follow the
     /// chat column and available lane respectively.
-    pub const WIDE_MAX: f32 = 1152.;
+    pub const WIDE_MAX: f32 = ChatWidth::WIDE_MAX;
 
     pub fn wire(self) -> &'static str {
         match self {
@@ -89,6 +108,16 @@ impl HtmlPreviewWidth {
 
     pub fn from_wire(value: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|v| v.wire() == value)
+    }
+
+    /// The preview lane's max width for the active Chat width. `None` is Full, which fills the
+    /// available lane. Wide never narrows below the chat column, as `chatCanvasLayout` does.
+    pub fn lane_max(self, chat: ChatWidth) -> Option<f32> {
+        match self {
+            Self::Chat => chat.lane_max(),
+            Self::Wide => chat.lane_max().map(|max| max.max(Self::WIDE_MAX)),
+            Self::Full => None,
+        }
     }
 
     /// The web's `chatCanvasLayout`: Wide and Full never make the preview narrower than the
@@ -743,6 +772,7 @@ impl AppearanceSettings {
 /// this when it saves, so a change applies without rereading the settings file per frame.
 #[derive(Clone, Debug)]
 pub struct RuntimeAppearance {
+    pub chat_width: ChatWidth,
     pub html_preview_width: HtmlPreviewWidth,
     pub environment_identification: EnvironmentIdentification,
     pub thread_items: BTreeMap<String, bool>,
@@ -777,6 +807,7 @@ pub fn runtime() -> Arc<RuntimeAppearance> {
 
 fn runtime_from(settings: &AppearanceSettings) -> RuntimeAppearance {
     RuntimeAppearance {
+        chat_width: settings.chat_width,
         html_preview_width: settings.html_preview_width,
         environment_identification: settings.environment_identification,
         thread_items: settings.thread_items.clone(),
@@ -1422,6 +1453,34 @@ mod tests {
         assert_eq!(Wide.resolve(1200., 2000.), 1200.);
         assert_eq!(Full.resolve(1200., 2000.), 2000.);
         assert_eq!(Chat.resolve(736., 600.), 600.);
+    }
+
+    #[test]
+    fn html_preview_lane_follows_the_chat_width() {
+        use ChatWidth::{Comfortable, Full as ChatFull, Wide as ChatWide};
+        use HtmlPreviewWidth::{Chat, Full, Wide};
+        assert_eq!(Chat.lane_max(Comfortable), Some(736.));
+        assert_eq!(Chat.lane_max(ChatWide), Some(1152.));
+        assert_eq!(Chat.lane_max(ChatFull), None);
+        assert_eq!(Wide.lane_max(Comfortable), Some(1152.));
+        assert_eq!(Wide.lane_max(ChatWide), Some(1152.));
+        assert_eq!(Wide.lane_max(ChatFull), None);
+        assert_eq!(Full.lane_max(Comfortable), None);
+        assert_eq!(Full.lane_max(ChatFull), None);
+    }
+
+    #[test]
+    fn chat_width_matches_the_web_lane() {
+        use ChatWidth::*;
+        assert_eq!(Comfortable.resolve(2000.), 736.);
+        assert_eq!(Wide.resolve(2000.), 1152.);
+        assert_eq!(Full.resolve(2000.), 2000.);
+        assert_eq!(Wide.resolve(1000.), 1000.);
+        assert_eq!(Comfortable.resolve(600.), 600.);
+        assert_eq!(Full.resolve(0.), 0.);
+        assert_eq!(Comfortable.lane_max(), Some(736.));
+        assert_eq!(Wide.lane_max(), Some(1152.));
+        assert_eq!(Full.lane_max(), None);
     }
 
     #[test]
