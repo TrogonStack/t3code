@@ -347,6 +347,25 @@ pub fn stop_payload(command_id: &str, thread_id: &str) -> Value {
     json!({"type": "thread.stop", "commandId": command_id, "threadId": thread_id})
 }
 
+/// `thread.group.set`: the group to join, or null to leave. `expected_group` is the group the
+/// caller observed, so the server rejects a write that would overwrite a concurrent change.
+pub fn group_payload(
+    command_id: &str,
+    thread_id: &str,
+    group: Option<&ThreadGroup>,
+    expected_group: Option<&ThreadGroup>,
+) -> Value {
+    let group = group.map(|group| json!({"id": group.id, "name": group.name}));
+    let expected_group = expected_group.map(|group| json!({"id": group.id, "name": group.name}));
+    json!({
+        "type": "thread.group.set",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "group": group,
+        "expectedGroup": expected_group,
+    })
+}
+
 /// `server.updateSettings` starring or unstarring one model, as the web's `setModelFavorites`.
 pub fn favorite_payload(instance_id: &str, slug: &str, favorite: bool) -> Value {
     json!({"patch": {"setModelFavorites": [
@@ -488,6 +507,41 @@ mod tests {
             json!({"id": "launch", "name": "Launch week"})
         );
         assert_matches_contract("orchestration.launchThread", &plan.payload);
+    }
+
+    #[test]
+    fn a_group_change_carries_the_group_it_observed() {
+        let launch = ThreadGroup {
+            id: "launch".to_owned(),
+            name: "Launch week".to_owned(),
+        };
+        let renamed = ThreadGroup {
+            id: "launch".to_owned(),
+            name: "Launch".to_owned(),
+        };
+        let join = group_payload("c", "t", Some(&launch), None);
+        assert_eq!(
+            join,
+            json!({
+                "type": "thread.group.set",
+                "commandId": "c",
+                "threadId": "t",
+                "group": {"id": "launch", "name": "Launch week"},
+                "expectedGroup": null,
+            })
+        );
+        assert_matches_contract("orchestration.dispatchCommand", &join);
+
+        let rename = group_payload("c2", "t", Some(&renamed), Some(&launch));
+        assert_eq!(
+            rename["expectedGroup"],
+            json!({"id": "launch", "name": "Launch week"})
+        );
+        assert_matches_contract("orchestration.dispatchCommand", &rename);
+
+        let leave = group_payload("c3", "t", None, Some(&renamed));
+        assert_eq!(leave["group"], Value::Null);
+        assert_matches_contract("orchestration.dispatchCommand", &leave);
     }
 
     #[test]

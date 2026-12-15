@@ -2,6 +2,7 @@ use crate::projects::ProjectIcon;
 use crate::settings::{SearchItem, Section};
 use crate::settings_labs::{Environment, Scope, ScopeData};
 use crate::settings_scheduled_tasks::{ProjectsByEnvironment, environments_in_scope};
+use crate::status::ThreadGroup;
 use crate::wire::generated::{
     LineageRelationshipToParent, OrchestrationGetArchivedShellSnapshotSuccess, ThreadsEntry,
 };
@@ -44,6 +45,7 @@ pub struct Thread {
     pub id: String,
     pub project_id: String,
     pub title: String,
+    pub group: Option<ThreadGroup>,
     pub archived_at: Option<String>,
     pub created_at: String,
     pub tags: Vec<String>,
@@ -88,6 +90,10 @@ impl From<&ThreadsEntry> for Thread {
             id: thread.id.clone(),
             project_id: thread.project_id.clone(),
             title: thread.title.clone(),
+            group: thread.group.as_ref().map(|group| ThreadGroup {
+                id: group.id.clone(),
+                name: group.name.clone(),
+            }),
             archived_at: thread.archived_at.clone(),
             created_at: thread.created_at.clone(),
             tags: thread.tags.clone().unwrap_or_default(),
