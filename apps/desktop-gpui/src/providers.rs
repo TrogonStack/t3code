@@ -192,6 +192,10 @@ struct Provider {
     #[serde(default)]
     setup: Option<Setup>,
     #[serde(default)]
+    native_sessions: Option<NativeSessions>,
+    #[serde(default)]
+    configurable_providers: bool,
+    #[serde(default)]
     update_state: Option<UpdateState>,
     #[serde(default)]
     unavailable_reason: Option<String>,
@@ -220,6 +224,26 @@ pub struct Setup {
     pub can_install: bool,
     #[serde(default)]
     pub documentation_url: Option<String>,
+}
+
+/// `ServerProvider.nativeSessions`: the ACP session operations the agent advertises.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSessions {
+    #[serde(default)]
+    pub can_list: bool,
+    #[serde(default)]
+    pub can_load: bool,
+    #[serde(default)]
+    pub can_resume: bool,
+    #[serde(default)]
+    pub can_delete: bool,
+}
+
+impl NativeSessions {
+    pub fn can_import(&self) -> bool {
+        self.can_load || self.can_resume
+    }
 }
 
 /// `ServerProviderUpdateState`.
@@ -798,6 +822,8 @@ pub struct InstanceRow {
     pub installed_version: Option<Option<String>>,
     pub badge_label: Option<String>,
     pub setup: Option<Setup>,
+    pub native_sessions: Option<NativeSessions>,
+    pub configurable_providers: bool,
     pub update_state: Option<UpdateState>,
     pub unavailable_reason: Option<String>,
     pub version_advisory: Option<VersionAdvisory>,
@@ -1412,6 +1438,8 @@ fn instance_rows_of(providers: &[Provider], settings: &Settings) -> Vec<Instance
             installed_version: entry.provider.installed_version.clone(),
             badge_label: entry.provider.badge_label.clone(),
             setup: entry.provider.setup.clone(),
+            native_sessions: entry.provider.native_sessions.clone(),
+            configurable_providers: entry.provider.configurable_providers,
             update_state: entry.provider.update_state.clone(),
             unavailable_reason: entry.provider.unavailable_reason.clone(),
             version_advisory: entry.provider.version_advisory.clone(),
@@ -1468,6 +1496,10 @@ impl Catalog {
             providers_restricted: !value["managedPolicy"]["limits"]["providers"]["allowedDrivers"]
                 .is_null(),
             managed_policy: None,
+            project_provider_overrides: value
+                .pointer("/environment/capabilities/projectProviderInstanceOverrides")
+                .and_then(Value::as_bool)
+                == Some(true),
         };
         let maintenance = crate::settings_maintenance::ServerConfig::from_config(&value);
         let tools = crate::settings_tools::ToolsConfig::from_settings(&value["settings"]);

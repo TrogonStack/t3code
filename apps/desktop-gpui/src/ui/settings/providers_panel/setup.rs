@@ -159,7 +159,7 @@ impl ProvidersPanel {
                 })
     }
 
-    fn driver_allowed_for(&self, environment: &str, driver: &str) -> bool {
+    pub(super) fn driver_allowed_for(&self, environment: &str, driver: &str) -> bool {
         self.environment_policy(environment)
             .is_none_or(|policy| policy.driver_allowed(driver))
     }

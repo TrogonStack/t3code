@@ -21,6 +21,9 @@ pub struct Config {
     pub providers_restricted: bool,
     /// The policy this environment enforces, for locked provider controls.
     pub managed_policy: Option<crate::providers::ManagedPolicy>,
+    /// `environment.capabilities.projectProviderInstanceOverrides`: an older server can silently
+    /// drop the project override patch, so the controls stay hidden.
+    pub project_provider_overrides: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -840,6 +840,12 @@ fn merge(target: &mut Value, patch: &Value, key: Option<&str>) {
     if key == Some("overrides") || !target.is_object() {
         *target = json!({});
     }
+    if key == Some("providerInstances") {
+        // Project overrides and the environment's instance map are replaced as whole maps: an
+        // empty object is how the web clears the last entry.
+        *target = patch.clone();
+        return;
+    }
     let Some(map) = target.as_object_mut() else {
         return;
     };
@@ -1248,6 +1254,26 @@ mod tests {
         assert_eq!(
             settings["usageLimitSources"]["http-new"]["managementKey"],
             ""
+        );
+    }
+
+    #[test]
+    fn project_provider_overrides_replace_the_instance_map() {
+        let mut settings = json!({
+            "projectSettingsOverrides": {
+                "p1": {
+                    "projectInstructions": "keep",
+                    "providerInstances": {"codex": {"enabled": false}}
+                }
+            }
+        });
+        apply_patch(
+            &mut settings,
+            &json!({"projectSettingsOverrides": {"p1": {"providerInstances": {}}}}),
+        );
+        assert_eq!(
+            settings["projectSettingsOverrides"]["p1"],
+            json!({"projectInstructions": "keep", "providerInstances": {}})
         );
     }
 }

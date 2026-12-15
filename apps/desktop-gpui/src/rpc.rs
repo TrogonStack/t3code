@@ -825,6 +825,41 @@ untyped_method!(
     "server.updateProvider"
 );
 untyped_method!(
+    /// `server.listAcpRegistrySessions`: lists an ACP agent's native sessions for a project.
+    ServerListAcpRegistrySessions,
+    "server.listAcpRegistrySessions"
+);
+untyped_method!(
+    /// `server.importAcpRegistrySession`: imports one native session into a T3 thread.
+    ServerImportAcpRegistrySession,
+    "server.importAcpRegistrySession"
+);
+untyped_method!(
+    /// `server.deleteAcpRegistrySession`: permanently deletes an unimported native session.
+    ServerDeleteAcpRegistrySession,
+    "server.deleteAcpRegistrySession"
+);
+untyped_method!(
+    /// `server.listAcpRegistryProviders`: lists the agent's configurable model providers.
+    ServerListAcpRegistryProviders,
+    "server.listAcpRegistryProviders"
+);
+untyped_method!(
+    /// `server.setAcpRegistryProvider`: writes non-secret routing and optional write-only headers.
+    ServerSetAcpRegistryProvider,
+    "server.setAcpRegistryProvider"
+);
+untyped_method!(
+    /// `server.disableAcpRegistryProvider`: disables one configurable model provider.
+    ServerDisableAcpRegistryProvider,
+    "server.disableAcpRegistryProvider"
+);
+untyped_method!(
+    /// `server.logoutAcpRegistry`: signs out of the ACP agent.
+    ServerLogoutAcpRegistry,
+    "server.logoutAcpRegistry"
+);
+untyped_method!(
     /// `server.searchAcpRegistry`: the compatible agents in the official registry.
     ServerSearchAcpRegistry,
     "server.searchAcpRegistry"
