@@ -143,7 +143,7 @@ pub(super) fn plain_body(icon: Icons, label: impl IntoElement, cx: &App) -> gpui
 /// The popup: `dropdown-glass` painted opaque on a `rounded-lg` shell, a `p-1` list, the group
 /// label (when there is one), then the rows. `width` is a fixed width; otherwise `min-w-[150px]`.
 pub(super) fn popup(
-    group: Option<&'static str>,
+    group: Option<String>,
     width: Option<Pixels>,
     rows: Vec<Row>,
     cx: &App,

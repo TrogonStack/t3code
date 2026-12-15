@@ -654,7 +654,7 @@ impl MainView {
         crate::favicon::init(actions.clone(), cx);
         crate::localization::set_language(crate::settings::DeviceSettings::load().language);
         let project_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search projects..."));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search projects...")));
         cx.subscribe(&project_search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -662,7 +662,7 @@ impl MainView {
         })
         .detach();
         let scope_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search projects..."));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search projects...")));
         cx.subscribe(&scope_search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -671,7 +671,7 @@ impl MainView {
         .detach();
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Ask anything. @ files, $ skills, / commands")
+                .placeholder(tr("Ask anything. @ files, $ skills, / commands"))
                 // The web's `min-h-[2lh]` and `max-h-52`.
                 .auto_grow(2, 9)
                 // Enter sends; Shift+Enter inserts a newline.
@@ -690,7 +690,8 @@ impl MainView {
             selected: RuntimeMode::FullAccess,
             preview: None,
         });
-        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models..."));
+        let model_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search models...")));
         cx.subscribe(&model_search, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.model_ui.highlight = 0;
@@ -8544,6 +8545,11 @@ impl MainView {
         let branch = if !is_repo {
             None
         } else if let Some(label) = draft.branch_label() {
+            let label = if label == "Select ref" {
+                tr("Select ref")
+            } else {
+                label
+            };
             Some(
                 strip_control("branch", Icons::GitBranch, label.clone(), label, false, cx)
                     .into_any_element(),
@@ -9300,7 +9306,7 @@ impl MainView {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("No provider available")
+                    .child(tr("No provider available"))
                     .into_any_element(),
             );
         };
@@ -9311,7 +9317,7 @@ impl MainView {
                     Button::new("composer-open-provider-settings")
                         .ghost()
                         .small()
-                        .label("Open provider settings")
+                        .label(tr("Open provider settings"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_settings(window, cx);
                             this.settings.update(cx, |settings, cx| {
@@ -9702,7 +9708,7 @@ impl MainView {
                                 header_icon_button(
                                     "attach",
                                     gpui_kit_assets::IconName::Paperclip,
-                                    "Attach files".into(),
+                                    tr("Attach files").into(),
                                     true,
                                     cx,
                                 )
@@ -9768,7 +9774,7 @@ impl MainView {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Runs on its own"),
+                    .child(tr("Runs on its own")),
             )
     }
 }
@@ -9961,12 +9967,12 @@ impl RenderOnce for PermissionsTrigger {
         let tip = if self.open {
             String::new()
         } else {
-            strip::tooltip_text("Permissions", Some(PERMISSIONS_SHORTCUT))
+            strip::tooltip_text(&tr("Permissions"), Some(PERMISSIONS_SHORTCUT))
         };
         let control = strip_control(
             "permissions",
             runtime_icon(self.mode),
-            self.mode.label().to_owned(),
+            tr(self.mode.label()),
             tip,
             true,
             cx,
@@ -10061,7 +10067,7 @@ impl Render for PermissionsPanel {
                         div()
                             .text_sm()
                             .text_color(if is_selected { foreground } else { muted })
-                            .child(shown.label()),
+                            .child(tr(shown.label())),
                     )
                     .child(
                         div()
@@ -10069,7 +10075,7 @@ impl Render for PermissionsPanel {
                             .text_xs()
                             .line_height(px(16.))
                             .text_color(muted)
-                            .child(shown.description()),
+                            .child(tr(shown.description())),
                     ),
             )
     }
@@ -10675,9 +10681,9 @@ fn send_button(primary: Primary, hovered: bool, cx: &App) -> gpui::Stateful<gpui
         .size(px(32.))
         .when(enabled, |slot| {
             slot.cursor_pointer().tooltip(tooltip(if stop {
-                "Stop generation"
+                tr("Stop generation")
             } else {
-                "Submit message"
+                tr("Submit message")
             }))
         })
         .child(

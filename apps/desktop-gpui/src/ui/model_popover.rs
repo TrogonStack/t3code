@@ -140,7 +140,7 @@ impl Panel {
             "model-tab-favorites",
             searching,
             self.tab == Tab::Favorites,
-            "Favorites".to_owned(),
+            tr("Favorites"),
             true,
             None,
             Tab::Favorites,
@@ -299,15 +299,19 @@ impl Panel {
                 })
                 .hover(move |style| style.bg(palette.hover).text_color(palette.foreground))
                 .on_click(move |_, window, cx| host(Act::Older, window, cx))
-                .child(if expanded { "Show less" } else { "Show more" })
+                .child(if expanded {
+                    tr("Show less")
+                } else {
+                    tr("Show more")
+                })
         });
         let empty = listing.rows.is_empty().then(|| {
             let text = if searching {
-                "No models found"
+                tr("No models found")
             } else if self.tab == Tab::Favorites {
-                "No favorites yet"
+                tr("No favorites yet")
             } else {
-                "No models"
+                "No models".to_owned()
             };
             div()
                 .px_2()
@@ -396,9 +400,9 @@ impl Panel {
             // A starred model shows its star, except in the favorites tab where it is hover-only.
             let resting = favorite && self.tab != Tab::Favorites;
             let tip = if favorite {
-                "Remove from favorites"
+                tr("Remove from favorites")
             } else {
-                "Add to favorites"
+                tr("Add to favorites")
             };
             div()
                 .id(("model-star", index))
@@ -559,7 +563,7 @@ impl Panel {
                         .px_2()
                         .text_sm()
                         .text_color(palette.muted)
-                        .child("No effort levels")
+                        .child(tr("No effort levels"))
                         .into_any_element(),
                 );
             }
@@ -672,7 +676,7 @@ impl Panel {
                     div()
                         .text_xs()
                         .text_color(palette.muted.opacity(0.7))
-                        .child("Default"),
+                        .child(tr("Default")),
                 )
             })
             .when(level.selected, |row| {
@@ -858,7 +862,7 @@ impl RenderOnce for FooterPermissions {
                 button.bg(hover).text_color(foreground)
             })
             .child(Icon::new(runtime_icon(self.mode)).size(px(14.)))
-            .child(self.mode.label())
+            .child(tr(self.mode.label()))
             .child(Icon::new(Icons::ChevronUp).size(px(12.)))
     }
 }
