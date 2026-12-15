@@ -158,6 +158,8 @@ impl LocalServer {
 
     fn browser_url(&self, props: &Props) -> Option<url::Url> {
         let url = url::Url::parse(&self.url).ok()?;
+        // A linked environment's loopback needs an authorized forward or preview.open. GPUI has
+        // neither, so linked server rows stay stop-only until that support exists.
         (props.can_open_servers
             && props.environment_is_local
             && matches!(url.scheme(), "http" | "https")
@@ -3452,6 +3454,45 @@ mod tests {
         click(cx, "details-servers-more");
         assert!(cx.debug_bounds("details-repository-/work/repo-5").is_some());
         assert!(cx.debug_bounds("details-server-3005").is_some());
+    }
+
+    #[test]
+    fn linked_loopback_urls_do_not_open_without_forwarding() {
+        let (actions, _) = async_channel::unbounded();
+        let mut props = props(actions, &["servers"]);
+        props.environment_is_local = false;
+        props.can_open_servers = true;
+        assert!(server(0).browser_url(&props).is_none());
+    }
+
+    #[gpui::test]
+    fn linked_server_stop_uses_the_owning_sender(cx: &mut TestAppContext) {
+        let (actions, calls) = async_channel::unbounded();
+        let mut props = props(actions, &["servers"]);
+        props.environment_id = "linked".to_owned();
+        props.environment_is_local = false;
+        props.can_open_servers = false;
+        props.can_stop_servers = true;
+        let (card, cx) = mount(cx, props);
+        let token = token_for(&take_calls(&calls), Call::SubscribeDiscoveredLocalServers);
+        feed(
+            &card,
+            cx,
+            token,
+            CallEvent::Progress(json!({"servers": [{
+                "host": "127.0.0.1",
+                "port": 3000,
+                "url": "http://127.0.0.1:3000",
+                "processName": "vite",
+                "pid": 1234,
+                "terminal": {"threadId": "thread-1", "terminalId": "terminal-1"}
+            }]})),
+        );
+        click(cx, "details-server-stop-3000");
+        let calls = take_calls(&calls);
+        let (_, call, payload) = calls.last().unwrap();
+        assert_eq!(*call, Call::StopLocalServer);
+        assert_eq!(payload, &json!({"pid": 1234, "port": 3000}));
     }
 
     #[gpui::test]

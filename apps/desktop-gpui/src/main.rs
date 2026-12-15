@@ -99,6 +99,7 @@ mod settings_voice;
 mod settings_welcome;
 mod settings_worktrees;
 mod shell;
+mod side_thread;
 mod sidebar_row_layout;
 mod slow_request_tracker;
 mod slow_requests;

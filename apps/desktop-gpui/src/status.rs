@@ -219,6 +219,8 @@ pub struct ShellView {
     pub project_scripts: HashMap<String, Vec<Script>>,
     /// Parent, child and side-chat threads from the same shell snapshot, by thread id.
     pub relationships: HashMap<String, Vec<RelatedThread>>,
+    /// Side-thread semantics by thread id, from the shell's lineage and creation source.
+    pub side_threads: HashMap<String, crate::side_thread::Kind>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -5631,6 +5631,7 @@ mod tests {
                 thread_groups_supported: false,
                 rows: Vec::new(),
                 group_threads: Default::default(),
+                side_threads: Default::default(),
             }],
             &HashMap::from([
                 ("env-1".to_owned(), operate()),

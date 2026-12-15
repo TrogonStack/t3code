@@ -693,6 +693,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 project_scripts,
                 thread_scopes,
                 relationships,
+                side_threads,
                 connected,
                 next_rows,
                 next_group_threads,
@@ -860,6 +861,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         })
                         .collect();
                     let relationships = shell.relationships.clone();
+                    let side_threads = shell.side_threads.clone();
                     (
                         projects,
                         shell.thread_titles,
@@ -867,6 +869,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         shell.project_scripts,
                         thread_scopes,
                         relationships,
+                        side_threads,
                         true,
                         rows.clone(),
                         shell.archive_threads.clone(),
@@ -900,6 +903,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         Default::default(),
                         Default::default(),
                         Default::default(),
+                        Default::default(),
                         false,
                         Vec::new(),
                         Arc::default(),
@@ -915,6 +919,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         Vec::new(),
                         Default::default(),
                         Vec::new(),
+                        Default::default(),
                         Default::default(),
                         Default::default(),
                         Default::default(),
@@ -1038,6 +1043,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 thread_groups_supported: thread_groups.1,
                 rows: rows.clone(),
                 group_threads: group_threads.clone(),
+                side_threads,
             };
             if last.as_ref() != Some(&next) {
                 publish(&status, Status::Environment(next.clone()));
@@ -1086,6 +1092,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         thread_groups_supported: false,
                         rows: Vec::new(),
                         group_threads: Arc::default(),
+                        side_threads: Default::default(),
                     }),
                 );
                 if !resumed(&id).await {

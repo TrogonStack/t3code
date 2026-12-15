@@ -536,6 +536,13 @@ impl ShellState {
                     .push(related_row(parent, RelationshipKind::Parent));
             }
         }
+        let side_threads = self
+            .threads
+            .values()
+            .filter_map(|thread| {
+                crate::side_thread::Kind::of(thread).map(|kind| (thread.id.clone(), kind))
+            })
+            .collect();
         for related in relationships.values_mut() {
             related.sort_by(|left, right| {
                 (left.kind == RelationshipKind::SideChat)
@@ -589,6 +596,7 @@ impl ShellState {
                 })
                 .collect(),
             relationships,
+            side_threads,
         }
     }
 

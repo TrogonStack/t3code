@@ -2202,6 +2202,39 @@ impl MainView {
         cx.open_url(url.as_str());
     }
 
+    fn attached_side_thread_kind(&self, thread_id: &str) -> Option<crate::side_thread::Kind> {
+        self.shell()?.side_threads.get(thread_id).copied()
+    }
+
+    fn attached_thread_accepts_messages(&self, thread_id: &str) -> bool {
+        self.shell().is_some_and(|shell| {
+            shell
+                .side_threads
+                .get(thread_id)
+                .is_none_or(|kind| kind.accepts_messages())
+        })
+    }
+
+    fn selected_thread_accepts_messages(&self) -> bool {
+        self.selected_thread
+            .as_deref()
+            .is_none_or(|thread_id| self.attached_thread_accepts_messages(thread_id))
+    }
+
+    fn sync_side_thread_panes(&mut self, cx: &mut Context<Self>) {
+        let Some(shell) = self.shell() else {
+            return;
+        };
+        let updates: Vec<_> = self
+            .panel_panes
+            .iter()
+            .map(|(id, pane)| (pane.clone(), shell.side_threads.get(id).copied()))
+            .collect();
+        for (pane, kind) in updates {
+            pane.update(cx, |pane, cx| pane.set_kind(kind, cx));
+        }
+    }
+
     /// Opens a subagent or side chat using the Chat setting. Linked targets keep their
     /// environment-scoped route; attached targets can use a secondary panel subscription.
     fn open_side_thread_target(
@@ -2282,11 +2315,20 @@ impl MainView {
         &mut self,
         thread_id: String,
         title: String,
+        kind: Option<crate::side_thread::Kind>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ThreadPane> {
-        let pane = cx
-            .new(|cx| ThreadPane::new(thread_id.clone(), title, self.actions.clone(), window, cx));
+        let pane = cx.new(|cx| {
+            ThreadPane::new(
+                thread_id.clone(),
+                title,
+                kind,
+                self.actions.clone(),
+                window,
+                cx,
+            )
+        });
         cx.subscribe(&pane, |this, _, event: &ThreadPaneEvent, cx| {
             let ThreadPaneEvent::OpenInMain(id) = event;
             this.close_thread_pane(id, cx);
@@ -2306,14 +2348,18 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         self.close_panel_linked_thread();
+        let kind = self.attached_side_thread_kind(&thread_id);
         let pane = match self.panel_panes.get(&thread_id) {
             Some(pane) => {
-                pane.update(cx, |pane, cx| pane.set_title(title.to_owned(), cx));
+                pane.update(cx, |pane, cx| {
+                    pane.set_title(title.to_owned(), cx);
+                    pane.set_kind(kind, cx);
+                });
                 pane.clone()
             }
             None => {
                 self.mark_thread_visited(&thread_id);
-                self.new_thread_pane(thread_id.clone(), title.to_owned(), window, cx)
+                self.new_thread_pane(thread_id.clone(), title.to_owned(), kind, window, cx)
             }
         };
         self.panel_panes.insert(thread_id.clone(), pane);
@@ -3375,6 +3421,7 @@ impl MainView {
             }
         }
         self.status = status;
+        self.sync_side_thread_panes(cx);
         self.reconcile_html_source();
         self.refresh_welcome_access(cx);
         if connected && !was_connected {
@@ -3420,6 +3467,9 @@ impl MainView {
     /// Sends the composer: a draft launches its thread, an open thread takes a message.
     fn submit(&mut self, cx: &mut Context<Self>) {
         if self.linked_thread.is_some() {
+            return;
+        }
+        if !self.selected_thread_accepts_messages() {
             return;
         }
         let text = self.composer.read(cx).value().to_string();
@@ -5875,7 +5925,9 @@ impl MainView {
             can_operate: permission
                 .is_some_and(|state| state.grants(ScopeRequirement::OrchestrationOperate)),
             can_run_scripts: can_terminal,
-            can_open_servers: permission.is_some_and(|state| state.grants_named("preview:operate")),
+            // GPUI has neither the desktop port-forward bridge nor a preview.open RPC/tab, so a
+            // linked environment's loopback cannot be opened even with `preview:operate`.
+            can_open_servers: false,
             can_stop_servers: catalog.is_some_and(Catalog::local_server_stop) && can_terminal,
             cwd,
         })
@@ -7405,6 +7457,11 @@ impl MainView {
             // The web's `persistComposerContextStrip` defaults off, so open threads show no strip,
             // and the composer floats over the transcript, which scrolls beneath it.
             let measured = self.composer_height.clone();
+            let composer = if self.selected_thread_accepts_messages() {
+                self.composer_box(cx).into_any_element()
+            } else {
+                self.provider_subagent_bar(cx).into_any_element()
+            };
             return v_flex()
                 .relative()
                 .flex_1()
@@ -7433,7 +7490,7 @@ impl MainView {
                             .absolute()
                             .inset_0(),
                         )
-                        .child(self.composer_box(cx)),
+                        .child(composer),
                 )
                 .into_any_element();
         }
@@ -7547,6 +7604,7 @@ impl MainView {
             .size_full()
             .child(header)
             .child(self.linked_transcript_view(cx))
+            .children(self.linked_subagent_bar(linked, cx))
             .into_any_element()
     }
 
@@ -7620,7 +7678,21 @@ impl MainView {
             .size_full()
             .child(header)
             .child(self.linked_panel_transcript_view(cx))
+            .children(self.linked_subagent_bar(linked, cx))
             .into_any_element()
+    }
+
+    fn linked_subagent_bar(
+        &self,
+        linked: &LinkedThread,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.environments
+            .iter()
+            .find(|environment| environment.id == linked.environment)
+            .and_then(|environment| environment.side_threads.get(&linked.thread_id))
+            .is_some_and(|kind| !kind.accepts_messages())
+            .then(|| self.provider_subagent_bar(cx).into_any_element())
     }
 
     fn linked_panel_transcript_view(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -9080,6 +9152,7 @@ impl MainView {
             body.debug_selector(move || selector.clone())
         });
         v_flex()
+            .debug_selector(|| "composer-box".to_owned())
             .w(px(CHAT_CONTENT_WIDTH))
             .max_w_full()
             .p_px()
@@ -9133,6 +9206,28 @@ impl MainView {
                                 })),
                         ),
                     ),
+            )
+    }
+
+    /// The web's `ProviderSubagentBar`: provider-native children run on their own and take no
+    /// messages, so no composer is mounted for them.
+    fn provider_subagent_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .w(px(CHAT_CONTENT_WIDTH))
+            .max_w_full()
+            .px_4()
+            .py_3()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(composer_outline(theme.is_dark()))
+            .bg(composer_surface(theme.is_dark()))
+            .debug_selector(|| "provider-subagent-bar".to_owned())
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Runs on its own"),
             )
     }
 }
@@ -12017,6 +12112,7 @@ mod tests {
                         thread_scopes,
                         notification_activities: Vec::new(),
                         relationships: Default::default(),
+                        side_threads: Default::default(),
                         thread_groups: false,
                         thread_groups_supported: false,
                         rows: Vec::new(),
@@ -12074,6 +12170,7 @@ mod tests {
                         rows,
                         group_threads,
                         relationships: Default::default(),
+                        side_threads: Default::default(),
                     }),
                     cx,
                 );
@@ -12143,6 +12240,7 @@ mod tests {
             thread_groups_supported: false,
             rows: Vec::new(),
             group_threads: Default::default(),
+            side_threads: Default::default(),
         })
     }
 
@@ -12683,6 +12781,17 @@ mod tests {
         async_channel::Receiver<Action>,
         &mut gpui::VisualTestContext,
     ) {
+        attached_side_thread_view_with_kinds(cx, HashMap::new())
+    }
+
+    fn attached_side_thread_view_with_kinds(
+        cx: &mut gpui::TestAppContext,
+        side_threads: HashMap<String, crate::side_thread::Kind>,
+    ) -> (
+        Entity<MainView>,
+        async_channel::Receiver<Action>,
+        &mut gpui::VisualTestContext,
+    ) {
         let mut parent = row("project");
         parent.id = "parent".to_owned();
         parent.title = "Parent".to_owned();
@@ -12692,6 +12801,7 @@ mod tests {
             connected(ShellView {
                 project_entries: vec![entry("project", false)],
                 rows: vec![parent],
+                side_threads,
                 ..ShellView::default()
             }),
         );
@@ -12822,6 +12932,10 @@ mod tests {
                     .expect("thread scope");
                 scope.provider_instance = "codex_work".to_owned();
                 scope.has_run = true;
+                environment_entry.side_threads.insert(
+                    "thread-linked".to_owned(),
+                    crate::side_thread::Kind::ProviderSubagent,
+                );
                 environment_entry.relationships.insert(
                     "thread-linked".to_owned(),
                     vec![RelatedThread {
@@ -12892,6 +13006,7 @@ mod tests {
         assert_eq!(props.project_id.as_deref(), Some("linked-project"));
         assert!(props.has_run);
         assert!(props.limits.is_some());
+        assert!(!props.can_open_servers);
         assert_eq!(props.repositories[0].path, "/work/linked");
         assert_eq!(props.repositories[0].branch.as_deref(), Some("main"));
         assert_eq!(props.relationships[0].id, "linked-side");
@@ -12909,6 +13024,7 @@ mod tests {
         );
         cx.update(|window, _| window.resize(gpui::size(px(1670.), px(920.))));
         draw(cx);
+        assert!(cx.debug_bounds("provider-subagent-bar").is_some());
         assert!(cx.debug_bounds("thread-details-card").is_some());
         assert!(cx.debug_bounds("details-environment").is_some());
         assert!(cx.debug_bounds("details-repository-/work/linked").is_some());
@@ -12975,6 +13091,175 @@ mod tests {
         assert_eq!(
             cx.update(|_, cx| view.read(cx).selected_thread.clone()),
             Some("another".to_owned())
+        );
+    }
+
+    #[gpui::test]
+    fn provider_native_subagents_are_read_only_on_every_attached_surface(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, primary, cx) = attached_side_thread_view_with_kinds(
+            cx,
+            HashMap::from([(
+                "child".to_owned(),
+                crate::side_thread::Kind::ProviderSubagent,
+            )]),
+        );
+        drain(&primary);
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_side_thread_target(
+                    "primary-real",
+                    "child",
+                    "Child",
+                    crate::settings::SideThreadOpenIntent::Primary,
+                    window,
+                    cx,
+                )
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| {
+            view.read(cx).panel_panes["child"]
+                .read(cx)
+                .read_only_for_test()
+        }));
+        assert!(cx.debug_bounds("thread-pane-provider-subagent").is_some());
+        assert!(cx.debug_bounds("thread-pane-send").is_none());
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.panel_panes["child"].update(cx, |pane, cx| {
+                    pane.set_composer_for_test("hello", window, cx);
+                    pane.submit_for_test(cx);
+                });
+            });
+        });
+        assert!(
+            !std::iter::from_fn(|| primary.try_recv().ok())
+                .any(|action| matches!(action, Action::Call { payload, .. }
+                    if payload["type"] == "message.dispatch"))
+        );
+
+        cx.update(|_, cx| {
+            view.read(cx).settings.clone().update(cx, |settings, _| {
+                settings.set_side_thread_open_target_for_test(
+                    crate::settings::SideThreadOpenTarget::Main,
+                );
+            });
+        });
+        cx.update(|_, cx| view.update(cx, |this, cx| this.open_thread(Some("child".into()), cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("provider-subagent-bar").is_some());
+        assert!(cx.debug_bounds("composer-box").is_none());
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.composer
+                    .update(cx, |composer, cx| composer.set_value("hello", window, cx));
+                this.submit(cx);
+            });
+        });
+        assert!(
+            !std::iter::from_fn(|| primary.try_recv().ok())
+                .any(|action| matches!(action, Action::Call { payload, .. }
+                    if payload["type"] == "message.dispatch"))
+        );
+
+        grant_group_permission(
+            &view,
+            cx,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.popout_windows_enabled = true;
+                this.open_thread_popout("child".into(), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.popouts[0].composer.update(cx, |composer, cx| {
+                    composer.set_value("hello", window, cx);
+                });
+                this.popout_send(0, cx);
+            });
+        });
+        assert!(
+            !std::iter::from_fn(|| primary.try_recv().ok())
+                .any(|action| matches!(action, Action::Call { payload, .. }
+                    if payload["type"] == "message.dispatch"))
+        );
+    }
+
+    #[gpui::test]
+    fn app_side_chats_keep_their_composer_and_send(cx: &mut gpui::TestAppContext) {
+        let (view, primary, cx) = attached_side_thread_view_with_kinds(
+            cx,
+            HashMap::from([("side".to_owned(), crate::side_thread::Kind::SideChat)]),
+        );
+        drain(&primary);
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_side_thread_target(
+                    "primary-real",
+                    "side",
+                    "Side chat",
+                    crate::settings::SideThreadOpenIntent::Primary,
+                    window,
+                    cx,
+                )
+            });
+        });
+        draw(cx);
+        assert!(!cx.update(|_, cx| {
+            view.read(cx).panel_panes["side"]
+                .read(cx)
+                .read_only_for_test()
+        }));
+        assert!(cx.debug_bounds("thread-pane-send").is_some());
+        assert!(cx.debug_bounds("thread-pane-provider-subagent").is_none());
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.panel_panes["side"].update(cx, |pane, cx| {
+                    pane.set_composer_for_test("hello", window, cx);
+                    pane.submit_for_test(cx);
+                });
+            });
+        });
+        assert!(
+            std::iter::from_fn(|| primary.try_recv().ok()).any(|action| matches!(
+                action,
+                Action::Call { call: Call::DispatchCommand, payload, .. }
+                    if payload["type"] == "message.dispatch" && payload["threadId"] == "side"
+            ))
+        );
+
+        cx.update(|_, cx| {
+            view.read(cx).settings.clone().update(cx, |settings, _| {
+                settings.set_side_thread_open_target_for_test(
+                    crate::settings::SideThreadOpenTarget::Main,
+                );
+            });
+        });
+        cx.update(|_, cx| view.update(cx, |this, cx| this.open_thread(Some("side".into()), cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("composer-box").is_some());
+        assert!(cx.debug_bounds("provider-subagent-bar").is_none());
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.composer
+                    .update(cx, |composer, cx| composer.set_value("hello", window, cx));
+                this.submit(cx);
+            });
+        });
+        assert!(
+            std::iter::from_fn(|| primary.try_recv().ok()).any(|action| matches!(
+                action,
+                Action::Call { call: Call::DispatchCommand, payload, .. }
+                    if payload["type"] == "message.dispatch" && payload["threadId"] == "side"
+            ))
         );
     }
 
@@ -13543,6 +13828,7 @@ mod tests {
                     thread_groups_supported: false,
                     rows: Vec::new(),
                     group_threads: Default::default(),
+                    side_threads: Default::default(),
                 });
             })
         });

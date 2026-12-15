@@ -1521,6 +1521,7 @@ mod tests {
             thread_groups_supported: false,
             rows: Vec::new(),
             group_threads: Default::default(),
+            side_threads: Default::default(),
         };
         let data = scope_data(
             "env-1",
@@ -1569,6 +1570,7 @@ mod tests {
             thread_groups_supported: false,
             rows: Vec::new(),
             group_threads: Default::default(),
+            side_threads: Default::default(),
         };
         let permissions = HashMap::from([
             (
