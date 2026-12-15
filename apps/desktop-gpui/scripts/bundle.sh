@@ -8,6 +8,24 @@ profile="${1:-debug}"
 action="${2:-run}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 binary="t3-desktop-gpui"
+version="${T3CODE_GPUI_VERSION:-0.1.0}"
+export T3CODE_GPUI_VERSION="$version"
+
+case "$version" in
+  ''|*[!0-9A-Za-z.-]*)
+    echo "T3CODE_GPUI_VERSION must be a release version." >&2
+    exit 1
+    ;;
+esac
+
+update_config="${T3CODE_GPUI_UPDATE_CONFIG:-}"
+if [ -n "$update_config" ]; then
+  if [ ! -f "$update_config" ] ||
+     ! node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$update_config" >/dev/null; then
+    echo "T3CODE_GPUI_UPDATE_CONFIG must be a valid JSON update configuration." >&2
+    exit 1
+  fi
+fi
 
 # An extracted CLI archive supplies the entire standalone runtime, including native modules.
 cli_root="${T3CODE_GPUI_CLI_RUNTIME_DIR:-}"
@@ -61,7 +79,9 @@ cp "$here/target/$profile/$binary" "$app/Contents/MacOS/$binary"
 if [ -n "$cli_root" ]; then
   mkdir "$app/Contents/Resources/cli"
   cp -pR "$cli_root/." "$app/Contents/Resources/cli/"
-  "$app/Contents/Resources/cli/t3" --version >/dev/null
+fi
+if [ -n "$update_config" ]; then
+  cp "$update_config" "$app/Contents/Resources/gpui-update.json"
 fi
 
 source="$here/resources/$icon.png"
@@ -88,7 +108,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>$name</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>T3 Code uses your microphone for voice input and microphone tests.</string>
   <key>CFBundleURLTypes</key>
@@ -101,6 +122,15 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+if [ "$profile" = "release" ]; then
+  identity="${T3CODE_GPUI_MAC_SIGN_IDENTITY:--}"
+  if [ "$identity" = "-" ]; then
+    codesign --force --deep --sign - --identifier "$identifier" "$app" >/dev/null
+  else
+    codesign --force --deep --options runtime --timestamp --sign "$identity" "$app" >/dev/null
+  fi
+fi
 
 # An ad-hoc signature pins the Keychain's "Always Allow" to one build's hash, so every rebuild asks
 # again. Signing each build with one local certificate keeps the app's identity, and the grant.
@@ -131,6 +161,19 @@ CNF
     rm -rf "$work"
   fi
   codesign --force --sign "$cert" --identifier "$identifier" "$app" >/dev/null 2>&1
+fi
+
+if [ -n "$cli_root" ]; then
+  codesign --verify --strict "$app/Contents/Resources/cli/t3"
+  if [ -n "${T3CODE_GPUI_CLI_VERSION:-}" ]; then
+    cli_version="$("$app/Contents/Resources/cli/t3" --version 2>/dev/null | tail -n 1 | tr -d '\r')"
+    if [ "$cli_version" != "$T3CODE_GPUI_CLI_VERSION" ]; then
+      echo "The bundled t3 version is $cli_version, expected $T3CODE_GPUI_CLI_VERSION." >&2
+      exit 1
+    fi
+  else
+    "$app/Contents/Resources/cli/t3" --version >/dev/null
+  fi
 fi
 
 lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"

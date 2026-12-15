@@ -19,3 +19,13 @@ if ! grep -Fxq "$notice" "$notes"; then
 fi
 gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file "$notes"
 gh release upload "$tag" "$dmg" --repo "$GITHUB_REPOSITORY" --clobber
+
+if [[ "${NEEDS_GPUI:-false}" == "true" ]]; then
+  gpui_zip="gpui-dist/TrogonAi-Code-GPUI-$VERSION-arm64.zip"
+  test -s "$gpui_zip"
+  assets=("$gpui_zip" "gpui-dist/gpui-SHA256SUMS.txt")
+  if [[ -f gpui-dist/gpui-stable.json ]]; then
+    assets+=(gpui-dist/gpui-stable.json)
+  fi
+  gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+fi
