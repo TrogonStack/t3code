@@ -167,6 +167,14 @@ pub enum Action {
         environment_id: String,
         thread_id: String,
         tab_id: String,
+        interactive: bool,
+        feed: crate::preview_stream::Feed,
+    },
+    ViewDevicePreview {
+        environment_id: String,
+        host_id: String,
+        device_id: String,
+        platform: String,
         feed: crate::preview_stream::Feed,
     },
     FetchHtmlSource {
@@ -442,6 +450,7 @@ impl Action {
             Self::VoiceStream { .. } => "stream voice input",
             Self::SelectThread(_) => "open the thread",
             Self::ViewBrowserPreview { .. } => "view the browser preview",
+            Self::ViewDevicePreview { .. } => "view the device preview",
             Self::FetchHtmlSource { .. } => "load HTML source",
             Self::WatchVcs(_) => "watch the version control status",
             Self::LoadDiff { .. } => "load the diff",
@@ -2476,13 +2485,28 @@ async fn serve(
                         fetcher.start(*token, relative_url, status);
                         continue;
                     }
-                    Action::ViewBrowserPreview { environment_id, thread_id, tab_id, feed } => {
+                    Action::ViewBrowserPreview { environment_id, thread_id, tab_id, interactive, feed } => {
                         if environment_id == &environment.id
                             && let Some(http) = &environment_http
                         {
                             preview_tasks.spawn(crate::preview_stream::view(
                                 http.base.clone(), http.auth.clone(), thread_id.clone(),
-                                tab_id.clone(), feed.clone(),
+                                tab_id.clone(), *interactive, feed.clone(),
+                            ));
+                        }
+                        continue;
+                    }
+                    Action::ViewDevicePreview { environment_id, host_id, device_id, platform, feed } => {
+                        if environment_id == &environment.id
+                            && let Some(http) = &environment_http
+                        {
+                            preview_tasks.spawn(crate::preview_stream::device(
+                                http.base.clone(),
+                                http.auth.clone(),
+                                host_id.clone(),
+                                device_id.clone(),
+                                platform.clone(),
+                                feed.clone(),
                             ));
                         }
                         continue;

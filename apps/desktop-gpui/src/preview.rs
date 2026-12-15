@@ -77,6 +77,16 @@ pub struct Browser {
     nav_status: Navigation,
 }
 
+impl Browser {
+    fn runtime(&self) -> &str {
+        self.runtime.as_deref().unwrap_or("server")
+    }
+
+    fn native_preview_supported(&self) -> bool {
+        matches!(self.runtime(), "server" | "desktop")
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserEvent {
@@ -112,6 +122,8 @@ struct Device {
     id: String,
     host_id: String,
     name: String,
+    #[serde(default)]
+    platform: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Hash)]
@@ -121,6 +133,8 @@ struct DeviceSession {
     host_id: String,
     device_id: String,
     opened_at: String,
+    #[serde(default)]
+    platform: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -158,7 +172,7 @@ impl Update {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Preview {
     Browser(Browser),
-    Device { name: String },
+    Device { name: String, platform: String },
 }
 
 impl Preview {
@@ -224,6 +238,20 @@ impl ThreadPreviews {
             return None;
         };
         browser.opener_tab_id.clone().map(Source::Browser)
+    }
+
+    pub fn browser_runtime(&self, source: &Source) -> Option<&str> {
+        let Preview::Browser(browser) = &self.tab(source)?.preview else {
+            return None;
+        };
+        Some(browser.runtime())
+    }
+
+    pub fn device_platform(&self, source: &Source) -> Option<&str> {
+        let Preview::Device { platform, .. } = &self.tab(source)?.preview else {
+            return None;
+        };
+        Some(platform)
     }
 
     fn remove(&mut self, source: &Source) {
@@ -307,9 +335,7 @@ impl State {
                     })
                     .collect();
                 for browser in list.sessions {
-                    if browser.thread_id != thread.id
-                        || browser.runtime.as_deref() != Some("server")
-                    {
+                    if browser.thread_id != thread.id || !browser.native_preview_supported() {
                         continue;
                     }
                     closed.remove(&browser.tab_id);
@@ -338,7 +364,7 @@ impl State {
                     | BrowserChange::Resized { snapshot } => {
                         if snapshot.thread_id != thread.id
                             || snapshot.tab_id != event.tab_id
-                            || snapshot.runtime.as_deref() != Some("server")
+                            || !snapshot.native_preview_supported()
                         {
                             return Vec::new();
                         }
@@ -391,7 +417,7 @@ impl State {
                     .map(|device| {
                         (
                             (device.host_id.as_str(), device.id.as_str()),
-                            device.name.as_str(),
+                            (device.name.as_str(), device.platform.as_str()),
                         )
                     })
                     .collect();
@@ -408,10 +434,16 @@ impl State {
                         device_id: session.device_id.clone(),
                     };
                     live.insert((thread.clone(), source.clone()));
-                    let Some(name) =
+                    let Some(device) =
                         devices.get(&(session.host_id.as_str(), session.device_id.as_str()))
                     else {
                         continue;
+                    };
+                    let name = device.0;
+                    let platform = if session.platform.is_empty() {
+                        device.1
+                    } else {
+                        session.platform.as_str()
                     };
                     let fresh = previous
                         .as_ref()
@@ -426,6 +458,7 @@ impl State {
                             source.clone(),
                             Preview::Device {
                                 name: (*name).to_owned(),
+                                platform: platform.to_owned(),
                             },
                             true,
                         );
