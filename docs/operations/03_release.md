@@ -16,8 +16,9 @@ The same package workflow assembles the GPUI app from the release's standalone `
 CLI archive and verifies that the bundled `t3 --version` matches the desktop version. The
 GPUI archive is attached as `TrogonAi-Code-GPUI-<version>-arm64.zip`. Set the
 `T3CODE_GPUI_UPDATE_SIGNING_KEY` secret to a P-256 PKCS#8 PEM private key to sign
-`gpui-stable.json` and embed the corresponding public key in the app. Set
-`GPUI_NIGHTLY_FEED_URL` when a signed nightly feed exists. Without that key the app still
+`gpui-stable.json` and embed the corresponding public key in the app. Installed apps check
+the latest GitHub release for that feed by default. Set `GPUI_STABLE_FEED_URL` for a custom
+stable feed or `GPUI_NIGHTLY_FEED_URL` when a signed nightly feed exists. Without that key the app still
 packages, but its updater stays disabled because no signed feed is configured.
 
 To request a release, set `packages["."].release-as` in [the release-please config](../../.github/release-please-config.json) and merge the request to `main`. Use the UTC release date as `YYYY.MDD.N` with an unpadded month, a two-digit day, and a counter starting at zero each day. For example, two releases on December 6 would be `2026.1206.0` and `2026.1206.1`. Leave the field absent until the first release is wanted.

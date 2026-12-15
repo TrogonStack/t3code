@@ -47,7 +47,7 @@ fi
 asset_name="TrogonAi-Code-GPUI-$VERSION-arm64.zip"
 feed_name="gpui-stable.json"
 release_base="${T3CODE_GPUI_RELEASE_ASSET_BASE_URL:-https://github.com/$REPOSITORY/releases/download/$RELEASE_TAG}"
-feed_url="$release_base/$feed_name"
+feed_url="${T3CODE_GPUI_STABLE_FEED_URL:-https://github.com/$REPOSITORY/releases/latest/download/$feed_name}"
 asset_url="$release_base/$asset_name"
 mkdir -p "$OUTPUT_DIR"
 

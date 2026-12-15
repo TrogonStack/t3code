@@ -58,7 +58,8 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    secrets: inherit
+    secrets:
+      T3CODE_GPUI_UPDATE_SIGNING_KEY: ${{ secrets.T3CODE_GPUI_UPDATE_SIGNING_KEY }}
     with:
       ref: ${{ needs.resolve.outputs.sha }}
       version: ${{ needs.resolve.outputs.version }}

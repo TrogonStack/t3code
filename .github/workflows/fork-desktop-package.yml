@@ -62,8 +62,6 @@ jobs:
       VERSION: ${{ inputs.version }}
       REPOSITORY: ${{ github.repository }}
       INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
-      T3CODE_GPUI_UPDATE_SIGNING_KEY: ${{ secrets.T3CODE_GPUI_UPDATE_SIGNING_KEY }}
-      T3CODE_GPUI_NIGHTLY_FEED_URL: ${{ vars.GPUI_NIGHTLY_FEED_URL }}
     steps:
       - name: Check out trusted release tasks
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -145,6 +143,11 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build and verify the GPUI app
+        env:
+          T3CODE_GPUI_UPDATE_SIGNING_KEY: ${{ secrets.T3CODE_GPUI_UPDATE_SIGNING_KEY }}
+          T3CODE_GPUI_STABLE_FEED_URL: ${{ vars.GPUI_STABLE_FEED_URL }}
+          T3CODE_GPUI_NIGHTLY_FEED_URL: ${{ vars.GPUI_NIGHTLY_FEED_URL }}
+          T3CODE_GPUI_RELEASE_ASSET_BASE_URL: ${{ vars.GPUI_RELEASE_ASSET_BASE_URL }}
         run: |
           set -euo pipefail
           release_tag="$INPUT_RELEASE_TAG"
@@ -153,20 +156,18 @@ jobs:
             release_tag="${component}@v${VERSION}"
           fi
           if [[ -n "$T3CODE_GPUI_UPDATE_SIGNING_KEY" ]]; then
-            key="$RUNNER_TEMP/gpui-update-signing-key.pem"
-            (umask 077 && printf '%s' "$T3CODE_GPUI_UPDATE_SIGNING_KEY" > "$key")
+            key="$(mktemp "$RUNNER_TEMP/gpui-update-key.XXXXXX")"
+            trap 'rm -f "$key"' EXIT
+            printf '%s' "$T3CODE_GPUI_UPDATE_SIGNING_KEY" > "$key"
             export T3CODE_GPUI_UPDATE_SIGNING_KEY_FILE="$key"
           fi
-          if [[ -n "${{ vars.GPUI_RELEASE_ASSET_BASE_URL }}" ]]; then
-            export T3CODE_GPUI_RELEASE_ASSET_BASE_URL="${{ vars.GPUI_RELEASE_ASSET_BASE_URL }}"
-          fi
+          unset T3CODE_GPUI_UPDATE_SIGNING_KEY
           VERSION="$VERSION" \
           CLI_ARCHIVE="$CLI_ARCHIVE" \
           CLI_SHA256="$CLI_SHA256" \
           OUTPUT_DIR="$RUNNER_TEMP/gpui-build" \
           REPOSITORY="$REPOSITORY" \
           RELEASE_TAG="$release_tag" \
-          T3CODE_GPUI_NIGHTLY_FEED_URL="$T3CODE_GPUI_NIGHTLY_FEED_URL" \
             bash apps/desktop-gpui/scripts/package-release.sh
 
       - name: Build the ad hoc Apple Silicon DMG
