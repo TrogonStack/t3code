@@ -493,11 +493,7 @@ fn device_settings_json(
     document.to_string()
 }
 
-pub(crate) fn update_device_key(
-    existing: Option<&str>,
-    key: &'static str,
-    value: Value,
-) -> String {
+pub(crate) fn update_device_key(existing: Option<&str>, key: &'static str, value: Value) -> String {
     device_settings_json(existing, [(key, value)])
 }
 

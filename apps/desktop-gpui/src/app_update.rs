@@ -740,7 +740,6 @@ pub fn switch_track(channel: UpdateChannel) -> Result<(), String> {
 }
 
 pub fn set_channel(channel: UpdateChannel) {
-    persist_channel(channel);
     if let Some(runtime) = RUNTIME.get() {
         let _ = runtime.commands.send(Command::SetChannel(channel));
     } else if let Ok(mut state) = fallback_state().lock() {
@@ -791,6 +790,10 @@ impl Worker {
         while let Some(command) = commands.recv().await {
             match command {
                 Command::SetChannel(channel) => {
+                    if self.policy.denial(channel).is_some() {
+                        continue;
+                    }
+                    persist_channel(channel);
                     let mut state = self.state.borrow().clone();
                     state.channel = channel;
                     state.available_version = None;
@@ -1081,23 +1084,34 @@ async fn install_release(download: &DownloadedUpdate) -> Result<(), String> {
     {
         let bundle = packaged_bundle_path()
             .ok_or_else(|| "Updates can only be installed in the packaged app.".to_owned())?;
-        let staging = download
+        let directory = download
             .archive
             .parent()
-            .ok_or_else(|| "The downloaded update is missing its staging folder.".to_owned())?
-            .join("expanded");
+            .ok_or_else(|| "The downloaded update is missing its staging folder.".to_owned())?;
+        let nonce =
+            getrandom::u64().map_err(|_| "Could not prepare the downloaded update.".to_owned())?;
+        let staging = directory.join(format!("expanded-{nonce:016x}"));
         std::fs::create_dir(&staging)
             .map_err(|_| "Could not prepare the downloaded update.".to_owned())?;
-        run(
-            "/usr/bin/ditto",
-            &["-x", "-k", path_arg(&download.archive), path_arg(&staging)],
-            "Could not expand the downloaded update.",
-        )?;
-        let app = single_app(&staging)?;
-        verify_app(&app, &download.release)?;
-        replace_app(&app, &bundle)?;
-        let _ = schedule_relauncher(&bundle);
-        Ok(())
+        let result = (|| {
+            run(
+                "/usr/bin/ditto",
+                &["-x", "-k", path_arg(&download.archive), path_arg(&staging)],
+                "Could not expand the downloaded update.",
+            )?;
+            let app = single_app(&staging)?;
+            verify_app(&app, &download.release)?;
+            let mut relauncher = schedule_relauncher(&bundle)
+                .map_err(|_| "Could not prepare to relaunch T3 Code.".to_owned())?;
+            let result = replace_app(&app, &bundle);
+            if result.is_err() {
+                let _ = relauncher.kill();
+                let _ = relauncher.wait();
+            }
+            result
+        })();
+        let _ = std::fs::remove_dir_all(&staging);
+        result
     }
 }
 

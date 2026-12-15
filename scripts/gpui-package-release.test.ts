@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -18,7 +19,7 @@ function run(command: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEn
 }
 
 it("assembles a signed GPUI update with the matching standalone CLI", () => {
-  if (process.platform !== "darwin") return;
+  if (HostProcess.Platform.defaultValue() !== "darwin") return;
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "gpui-package-"));
   const version = "2026.1215.0";
   const cliRoot = NodePath.join(root, "archive", `t3-${version}-darwin-arm64`);
@@ -112,7 +113,10 @@ echo "$app"
   );
   assert.equal(payload.version, version);
   assert.equal(payload.assets[0].t3Version, version);
-  assert.isTrue(payload.assets[0].url.endsWith(`/TrogonAi-Code-GPUI-${version}-arm64.zip`));
+  assert.equal(
+    payload.assets[0].url,
+    `https://github.com/TrogonStack/t3code/releases/download/${env.RELEASE_TAG}/TrogonAi-Code-GPUI-${version}-arm64.zip`,
+  );
   assert.isTrue(
     NodeFS.readFileSync(NodePath.join(output, "gpui-SHA256SUMS.txt"), "utf8").includes(
       "gpui-stable.json",
@@ -128,7 +132,7 @@ echo "$app"
   );
   assert.equal(
     config.feeds.stable,
-    `https://github.com/TrogonStack/t3code/releases/download/trogonai-code-desktop@v${version}/gpui-stable.json`,
+    "https://github.com/TrogonStack/t3code/releases/latest/download/gpui-stable.json",
   );
   assert.equal(config.feeds.nightly, "https://updates.example.test/gpui-nightly.json");
 });

@@ -794,14 +794,19 @@ impl AboutPanel {
         let mut failure = None;
         let mut local_started = false;
         if let Some(action) = local_action {
-            app_update::set_channel(channel);
-            if action == LocalTrackAction::Switch {
-                match app_update::switch_track(channel) {
-                    Ok(()) => local_started = true,
-                    Err(error) => failure = Some(error),
+            let (current_note, current_action) = self.local_review(channel);
+            if current_action == Some(action) {
+                app_update::set_channel(channel);
+                if action == LocalTrackAction::Switch {
+                    match app_update::switch_track(channel) {
+                        Ok(()) => local_started = true,
+                        Err(error) => failure = Some(error),
+                    }
+                } else {
+                    local_started = true;
                 }
             } else {
-                local_started = true;
+                failure = Some(current_note);
             }
         }
         for update in reviewed {

@@ -1,10 +1,10 @@
 mod add_environment;
+mod app_update;
 mod asset_fetch;
 mod assets;
 mod attachments;
 mod auth;
 mod auth_dpop;
-mod app_update;
 mod branch_picker;
 mod browser_import;
 mod browser_import_platform;
