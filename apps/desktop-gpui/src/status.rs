@@ -90,8 +90,10 @@ pub enum Status {
         id: String,
         details: ThreadDetails,
     },
-    /// A linked environment's selected thread, read through its own connection.
+    /// A linked environment's thread subscription, read through its own connection.
+    /// Key 0 is the linked view's `SelectThread`; other keys are secondary windows.
     EnvironmentThread {
+        key: u64,
         environment: String,
         thread_id: String,
         transcript: Result<Vec<Entry>, String>,

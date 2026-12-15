@@ -928,16 +928,18 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         Arc::default(),
                     )
                 }
-                // The linked shell is a full connection, so its selected thread can be shown
-                // without borrowing the attached environment's identity.
+                // The linked shell is a full connection, so its threads can be shown without
+                // borrowing the attached environment's identity. Key 0 is the linked view's
+                // selection; other keys are secondary windows on this same connection.
                 Status::Thread {
-                    key: 0,
+                    key,
                     id: thread_id,
                     transcript,
                 } => {
                     publish(
                         &status,
                         Status::EnvironmentThread {
+                            key,
                             environment: id.clone(),
                             thread_id,
                             transcript,

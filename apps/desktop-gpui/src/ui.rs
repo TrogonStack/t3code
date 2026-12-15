@@ -2776,6 +2776,9 @@ impl MainView {
                     self.close_panel_linked_thread();
                     cx.notify();
                 }
+                if !self.popout_environment_is_primary(&environment_id) {
+                    self.close_thread_popouts_for_environment(&environment_id, cx);
+                }
             }
             crate::server_maintenance::set_maintain(
                 &environment_id,
@@ -2917,6 +2920,7 @@ impl MainView {
                 {
                     self.close_linked_thread(cx);
                 }
+                self.close_thread_popouts_for_environment(&environment_id, cx);
                 let owner = TerminalOwner::Linked(other.id.clone());
                 let cancelled = self
                     .pending_project_actions
@@ -3017,8 +3021,8 @@ impl MainView {
         {
             if key == 0 {
                 self.set_transcript(id, transcript);
-            } else {
-                self.route_popout_transcript(key, id, transcript, cx);
+            } else if let Some(environment) = self.connected_environment_id().map(str::to_owned) {
+                self.route_popout_transcript(&environment, key, id, transcript, cx);
             }
             return cx.notify();
         }
@@ -3039,12 +3043,17 @@ impl MainView {
             return;
         }
         if let Status::EnvironmentThread {
+            key,
             environment,
             thread_id,
             transcript,
         } = status
         {
-            self.set_linked_transcript(&environment, &thread_id, transcript);
+            if key == 0 {
+                self.set_linked_transcript(&environment, &thread_id, transcript);
+            } else {
+                self.route_popout_transcript(&environment, key, thread_id, transcript, cx);
+            }
             return cx.notify();
         }
         if let Status::EnvironmentThreadDetails {
@@ -3367,8 +3376,14 @@ impl MainView {
             return;
         }
         if matches!(status, Status::Connecting | Status::Failed(_)) {
+            let popout_primary = self
+                .connected_environment_id()
+                .map(str::to_owned)
+                .or_else(|| self.primary_environment_id.clone());
             for popout in &mut self.popouts {
-                if popout.send_token.take().is_some() {
+                if popout_primary.as_deref() == Some(popout.environment.as_str())
+                    && popout.send_token.take().is_some()
+                {
                     popout.sending = false;
                     popout.error =
                         Some("The connection closed before the send was confirmed.".into());
@@ -7072,10 +7087,22 @@ impl MainView {
 
     /// The main content, with the thread details card floating at its top right when it fits.
     fn main_area(&mut self, viewport_height: f32, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(thread) = self.selected_thread.as_deref()
-            && self.is_thread_popped_out(thread)
+        if let Some((environment, thread)) = self
+            .linked_thread
+            .as_ref()
+            .map(|linked| (linked.environment.clone(), linked.thread_id.clone()))
         {
-            return self.popped_out_placeholder(thread, cx);
+            if self.is_thread_popped_out(&environment, &thread) {
+                return self.popped_out_placeholder(&environment, &thread, cx);
+            }
+        } else if let Some(thread) = self.selected_thread.as_deref()
+            && let Some(environment) = self
+                .connected_environment_id()
+                .map(str::to_owned)
+                .or_else(|| self.primary_environment_id.clone())
+            && self.is_thread_popped_out(&environment, thread)
+        {
+            return self.popped_out_placeholder(&environment, thread, cx);
         }
         if self.pull_requests_open || self.issues_open {
             self.card.update(cx, |card, _| card.suspend());
@@ -12844,6 +12871,79 @@ mod tests {
         });
     }
 
+    fn popout_operate_permission() -> PermissionState {
+        PermissionState::Known(crate::permissions::SessionGrants::from_permissions(vec![
+            "orchestration:read".to_owned(),
+            "orchestration:operate".to_owned(),
+        ]))
+    }
+
+    /// A connected linked environment with one sidebar row, used by the pop-out tests. The
+    /// caller registers its action sender.
+    fn synthetic_popout_environment(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        environment: &str,
+        thread_id: &str,
+        title: &str,
+        permission: PermissionState,
+    ) {
+        let mut thread = row("project");
+        thread.id = thread_id.to_owned();
+        thread.title = title.to_owned();
+        let scope = crate::projects::ThreadScope {
+            project_id: "project".to_owned(),
+            worktree_path: None,
+            provider_instance: String::new(),
+            has_run: false,
+            updated_at_ms: None,
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Environment(EnvironmentProjects {
+                        id: environment.to_owned(),
+                        label: "Linked".to_owned(),
+                        url: "https://linked.example.invalid".to_owned(),
+                        connected: true,
+                        machine: MachineKind::Laptop,
+                        projects: vec![entry("project", false)],
+                        thread_titles: std::sync::Arc::new(HashMap::from([(
+                            thread_id.to_owned(),
+                            title.to_owned(),
+                        )])),
+                        project_scripts: Default::default(),
+                        thread_scopes: HashMap::from([(thread_id.to_owned(), scope)]),
+                        notification_activities: Vec::new(),
+                        relationships: Default::default(),
+                        side_threads: Default::default(),
+                        thread_groups: false,
+                        thread_groups_supported: false,
+                        rows: vec![thread],
+                        group_threads: Default::default(),
+                    }),
+                    cx,
+                );
+                this.set_status(
+                    Status::Permissions {
+                        environment_id: environment.to_owned(),
+                        generation: 1,
+                        state: PermissionState::Unknown,
+                    },
+                    cx,
+                );
+                this.set_status(
+                    Status::Permissions {
+                        environment_id: environment.to_owned(),
+                        generation: 1,
+                        state: permission,
+                    },
+                    cx,
+                );
+            });
+        });
+    }
+
     fn synthetic_group_environment(
         view: &Entity<MainView>,
         cx: &mut gpui::VisualTestContext,
@@ -13877,7 +13977,7 @@ mod tests {
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.popout_windows_enabled = true;
-                this.open_thread_popout("child".into(), window, cx);
+                this.open_thread_popout("primary-real".into(), "child".into(), window, cx);
             })
         });
         cx.run_until_parked();
@@ -13886,7 +13986,7 @@ mod tests {
                 this.popouts[0].composer.update(cx, |composer, cx| {
                     composer.set_value("hello", window, cx);
                 });
-                this.popout_send(0, cx);
+                this.popout_send(this.popouts[0].key, cx);
             });
         });
         assert!(
@@ -14141,6 +14241,7 @@ mod tests {
                 view.update(cx, |this, cx| {
                     this.set_status(
                         Status::EnvironmentThread {
+                            key: 0,
                             environment: environment.to_owned(),
                             thread_id: thread_id.to_owned(),
                             transcript: Ok(vec![entry]),
@@ -16257,7 +16358,12 @@ mod tests {
         draw(cx);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
-                this.open_thread_popout("thread-1".to_owned(), window, cx)
+                this.open_thread_popout(
+                    "primary-real".to_owned(),
+                    "thread-1".to_owned(),
+                    window,
+                    cx,
+                )
             })
         });
         cx.run_until_parked();
@@ -16266,7 +16372,11 @@ mod tests {
         assert!(cx.update(|_, cx| cx.windows().len() >= 2));
         assert!(cx.debug_bounds("popout-placeholder").is_some());
 
-        cx.update(|_, cx| view.update(cx, |this, cx| this.close_thread_popout("thread-1", cx)));
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.close_thread_popout("primary-real", "thread-1", cx)
+            })
+        });
         cx.run_until_parked();
         draw(cx);
         assert!(cx.update(|_, cx| view.read(cx).popouts.is_empty()));
@@ -16287,7 +16397,12 @@ mod tests {
         draw(cx);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
-                this.open_thread_popout("thread-1".to_owned(), window, cx)
+                this.open_thread_popout(
+                    "primary-real".to_owned(),
+                    "thread-1".to_owned(),
+                    window,
+                    cx,
+                )
             })
         });
         cx.run_until_parked();
@@ -16295,7 +16410,7 @@ mod tests {
         cx.update(|window, cx| {
             composer.update(cx, |composer, cx| composer.set_value("hello", window, cx))
         });
-        cx.update(|_, cx| view.update(cx, |this, cx| this.popout_send(0, cx)));
+        cx.update(|_, cx| view.update(cx, |this, cx| this.popout_send(this.popouts[0].key, cx)));
         let (token, payload) = std::iter::from_fn(|| calls.try_recv().ok())
             .find_map(|action| match action {
                 Action::Call {
@@ -16342,7 +16457,12 @@ mod tests {
         draw(cx);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
-                this.open_thread_popout("thread-1".to_owned(), window, cx)
+                this.open_thread_popout(
+                    "primary-real".to_owned(),
+                    "thread-1".to_owned(),
+                    window,
+                    cx,
+                )
             })
         });
         cx.run_until_parked();
@@ -16385,7 +16505,12 @@ mod tests {
         draw(cx);
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
-                this.open_thread_popout("thread-1".to_owned(), window, cx)
+                this.open_thread_popout(
+                    "primary-real".to_owned(),
+                    "thread-1".to_owned(),
+                    window,
+                    cx,
+                )
             })
         });
         cx.run_until_parked();
@@ -16412,6 +16537,534 @@ mod tests {
                 .thread_popout_menu_available_for("primary-real")
         }));
         assert!(!cx.update(|_, cx| { view.read(cx).thread_popout_menu_available_for("linked-a") }));
+    }
+
+    #[gpui::test]
+    fn linked_popouts_are_keyed_by_environment_and_thread(cx: &mut gpui::TestAppContext) {
+        let mut primary_row = row("project");
+        primary_row.id = "same".into();
+        primary_row.title = "Primary title".into();
+        let shell = ShellView {
+            project_entries: vec![entry("project", false)],
+            rows: vec![primary_row],
+            ..ShellView::default()
+        };
+        let (view, primary, cx) = view(cx, connected(shell));
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-popout-a", Some(linked_sender));
+        synthetic_popout_environment(
+            &view,
+            cx,
+            "linked-popout-a",
+            "same",
+            "Linked title",
+            popout_operate_permission(),
+        );
+        cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_popout("primary-real".into(), "same".into(), window, cx);
+                this.open_thread_popout("linked-popout-a".into(), "same".into(), window, cx);
+            })
+        });
+        cx.run_until_parked();
+        let (primary_key, linked_key) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.popouts.len(), 2);
+            let primary = view
+                .popouts
+                .iter()
+                .find(|popout| popout.environment == "primary-real")
+                .expect("primary pop-out");
+            let linked = view
+                .popouts
+                .iter()
+                .find(|popout| popout.environment == "linked-popout-a")
+                .expect("linked pop-out");
+            assert_eq!(primary.thread_id, "same");
+            assert_eq!(linked.thread_id, "same");
+            assert_ne!(primary.key, linked.key);
+            (primary.key, linked.key)
+        });
+        drain(&primary);
+        drain(&linked);
+        let entry = |id: &str, text: &str| Entry {
+            id: id.to_owned(),
+            kind: Kind::Assistant,
+            text: Arc::from(text),
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Thread {
+                        key: primary_key,
+                        id: "same".to_owned(),
+                        transcript: Ok(vec![entry("primary-entry", "from primary")]),
+                    },
+                    cx,
+                );
+                this.set_status(
+                    Status::EnvironmentThread {
+                        key: linked_key,
+                        environment: "linked-popout-a".to_owned(),
+                        thread_id: "same".to_owned(),
+                        transcript: Ok(vec![entry("linked-entry", "from linked")]),
+                    },
+                    cx,
+                );
+            });
+        });
+        let (primary_text, linked_text, main_transcript) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            let text = |environment: &str| {
+                view.popouts
+                    .iter()
+                    .find(|popout| popout.environment == environment)
+                    .and_then(|popout| popout.transcript.clone())
+                    .and_then(Result::ok)
+                    .map(|entries| entries[0].text.to_string())
+            };
+            (
+                text("primary-real"),
+                text("linked-popout-a"),
+                view.transcript.is_some(),
+            )
+        });
+        assert_eq!(primary_text.as_deref(), Some("from primary"));
+        assert_eq!(linked_text.as_deref(), Some("from linked"));
+        assert!(
+            !main_transcript,
+            "secondary subscriptions stay out of the main route"
+        );
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.close_thread_popout("primary-real", "same", cx)
+            })
+        });
+        cx.run_until_parked();
+        drain(&primary);
+        let composer = cx.update(|_, cx| view.read(cx).popouts[0].composer.clone());
+        cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.set_value("hello linked", window, cx)
+            })
+        });
+        cx.update(|_, cx| view.update(cx, |this, cx| this.popout_send(primary_key, cx)));
+        assert!(
+            linked.try_recv().is_err(),
+            "a closed pop-out cannot send another window's draft"
+        );
+        cx.update(|_, cx| view.update(cx, |this, cx| this.popout_send(linked_key, cx)));
+        let (token, payload) = std::iter::from_fn(|| linked.try_recv().ok())
+            .find_map(|action| match action {
+                Action::Call {
+                    token,
+                    call: Call::DispatchCommand,
+                    payload,
+                } if popout::owns(token) => Some((token, payload)),
+                _ => None,
+            })
+            .expect("the linked pop-out dispatches on its owning connection");
+        assert_eq!(payload["type"], "message.dispatch");
+        assert_eq!(payload["threadId"], "same");
+        assert_eq!(payload["text"], "hello linked");
+        assert!(
+            primary.try_recv().is_err(),
+            "the primary connection is untouched"
+        );
+        assert!(cx.update(|_, cx| view.read(cx).popouts[0].sending));
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Call {
+                        token,
+                        event: CallEvent::Done(serde_json::json!({})),
+                    },
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let (sending, value) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            (
+                view.popouts[0].sending,
+                view.popouts[0].composer.read(cx).value(),
+            )
+        });
+        assert!(!sending);
+        assert!(value.is_empty());
+        crate::environments::set_sender_for_test("linked-popout-a", None);
+    }
+
+    #[gpui::test]
+    fn linked_popout_opens_from_the_row_menu_and_returns_to_the_linked_main_route(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, primary, cx) = view(cx, connected(ShellView::default()));
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-popout-menu", Some(linked_sender));
+        synthetic_popout_environment(
+            &view,
+            cx,
+            "linked-popout-menu",
+            "thread-linked",
+            "Linked title",
+            popout_operate_permission(),
+        );
+        cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
+        draw(cx);
+        right_click(cx, "linked-popout-menu:thread-linked");
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        draw(cx);
+        let popout_window = cx.update(|_, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.popouts.len(), 1);
+            assert_eq!(view.popouts[0].environment, "linked-popout-menu");
+            assert_eq!(view.popouts[0].thread_id, "thread-linked");
+            assert_eq!(view.popouts[0].title, "Linked title");
+            view.popouts[0].window
+        });
+        assert!(cx.update(|_, cx| cx.windows().len() >= 2));
+        drain(&linked);
+
+        let mut popout_cx = gpui::VisualTestContext::from_window(popout_window, &cx.cx);
+        popout_cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        popout_cx.run_until_parked();
+        let point = popout_cx
+            .debug_bounds("popout-return")
+            .expect("the linked pop-out has a return action")
+            .center();
+        popout_cx.simulate_click(point, gpui::Modifiers::default());
+        popout_cx.run_until_parked();
+        cx.run_until_parked();
+        draw(cx);
+
+        assert!(cx.update(|_, cx| view.read(cx).popouts.is_empty()));
+        let linked_thread = cx
+            .update(|_, cx| view.read(cx).linked_thread.clone())
+            .expect("the linked thread returns to the main route");
+        assert_eq!(linked_thread.environment, "linked-popout-menu");
+        assert_eq!(linked_thread.thread_id, "thread-linked");
+        assert!(cx.debug_bounds("linked-thread-close").is_some());
+        let actions: Vec<_> = std::iter::from_fn(|| recv_thread_action(&linked)).collect();
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::SubscribeThread {
+                thread_id: None,
+                ..
+            }
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::SelectThread(Some(id)) if id == "thread-linked"
+        )));
+        assert!(primary.try_recv().is_err());
+        crate::environments::set_sender_for_test("linked-popout-menu", None);
+    }
+
+    #[gpui::test]
+    fn linked_popout_send_requires_the_owning_environments_permission(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, primary, cx) = view(cx, connected(ShellView::default()));
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-popout-read", Some(linked_sender));
+        synthetic_popout_environment(
+            &view,
+            cx,
+            "linked-popout-read",
+            "thread-linked",
+            "Linked title",
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_popout(
+                    "linked-popout-read".into(),
+                    "thread-linked".into(),
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| view.read(cx).popouts.len()), 1);
+        drain(&linked);
+        let composer = cx.update(|_, cx| view.read(cx).popouts[0].composer.clone());
+        cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| {
+                composer.set_value("not allowed", window, cx)
+            })
+        });
+        cx.update(|_, cx| view.update(cx, |this, cx| this.popout_send(this.popouts[0].key, cx)));
+        assert!(linked.try_recv().is_err());
+        assert!(primary.try_recv().is_err());
+        assert!(!cx.update(|_, cx| view.read(cx).popouts[0].sending));
+
+        let (denied_sender, denied) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-popout-denied", Some(denied_sender));
+        synthetic_popout_environment(
+            &view,
+            cx,
+            "linked-popout-denied",
+            "thread-linked",
+            "Linked title",
+            PermissionState::denied(),
+        );
+        assert!(!cx.update(|_, cx| {
+            view.read(cx)
+                .thread_popout_menu_available_for("linked-popout-denied")
+        }));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_popout(
+                    "linked-popout-denied".into(),
+                    "thread-linked".into(),
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| view.read(cx).popouts.len()), 1);
+        assert!(
+            denied.try_recv().is_err(),
+            "read permission is required to open"
+        );
+        crate::environments::set_sender_for_test("linked-popout-read", None);
+        crate::environments::set_sender_for_test("linked-popout-denied", None);
+    }
+
+    #[gpui::test]
+    fn linked_popout_close_and_disconnect_release_the_owning_subscription(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, primary, cx) = view(cx, connected(ShellView::default()));
+        let (linked_sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-popout-close", Some(linked_sender));
+        synthetic_popout_environment(
+            &view,
+            cx,
+            "linked-popout-close",
+            "thread-linked",
+            "Linked title",
+            popout_operate_permission(),
+        );
+        cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_popout(
+                    "linked-popout-close".into(),
+                    "thread-linked".into(),
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        let key = cx.update(|_, cx| view.read(cx).popouts[0].key);
+        drain(&primary);
+        drain(&linked);
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.close_thread_popout("linked-popout-close", "thread-linked", cx)
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).popouts.is_empty()));
+        assert!(matches!(
+            recv_thread_action(&linked),
+            Some(Action::SubscribeThread { key: released, thread_id: None }) if released == key
+        ));
+        assert!(primary.try_recv().is_err());
+
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_popout(
+                    "linked-popout-close".into(),
+                    "thread-linked".into(),
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        let key = cx.update(|_, cx| view.read(cx).popouts[0].key);
+        drain(&linked);
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Environment(EnvironmentProjects {
+                        id: "linked-popout-close".to_owned(),
+                        label: "Linked".to_owned(),
+                        url: "https://linked.example.invalid".to_owned(),
+                        connected: false,
+                        machine: MachineKind::Laptop,
+                        projects: Vec::new(),
+                        thread_titles: Default::default(),
+                        project_scripts: Default::default(),
+                        thread_scopes: Default::default(),
+                        notification_activities: Vec::new(),
+                        relationships: Default::default(),
+                        side_threads: Default::default(),
+                        thread_groups: false,
+                        thread_groups_supported: false,
+                        rows: Vec::new(),
+                        group_threads: Default::default(),
+                    }),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| view.read(cx).popouts.is_empty()));
+        assert!(matches!(
+            recv_thread_action(&linked),
+            Some(Action::SubscribeThread { key: released, thread_id: None }) if released == key
+        ));
+        assert!(primary.try_recv().is_err());
+        crate::environments::set_sender_for_test("linked-popout-close", None);
+    }
+
+    #[gpui::test]
+    fn a_primary_reconnect_does_not_clear_a_linked_popouts_send(cx: &mut gpui::TestAppContext) {
+        let mut primary_row = row("project");
+        primary_row.id = "same".into();
+        primary_row.title = "Primary title".into();
+        let shell = ShellView {
+            project_entries: vec![entry("project", false)],
+            rows: vec![primary_row],
+            ..ShellView::default()
+        };
+        let (view, _primary, cx) = view(cx, connected(shell));
+        let (linked_sender, _linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-popout-reconnect", Some(linked_sender));
+        synthetic_popout_environment(
+            &view,
+            cx,
+            "linked-popout-reconnect",
+            "same",
+            "Linked title",
+            popout_operate_permission(),
+        );
+        cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_popout("primary-real".into(), "same".into(), window, cx);
+                this.open_thread_popout(
+                    "linked-popout-reconnect".into(),
+                    "same".into(),
+                    window,
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        let (primary_index, linked_index) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            (
+                view.popouts
+                    .iter()
+                    .position(|popout| popout.environment == "primary-real")
+                    .expect("primary pop-out"),
+                view.popouts
+                    .iter()
+                    .position(|popout| popout.environment == "linked-popout-reconnect")
+                    .expect("linked pop-out"),
+            )
+        });
+        let primary_token = (1_u64 << 30) + 900;
+        let linked_token = (1_u64 << 30) + 901;
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.popouts[primary_index].sending = true;
+                this.popouts[primary_index].send_token = Some(primary_token);
+                this.popouts[linked_index].sending = true;
+                this.popouts[linked_index].send_token = Some(linked_token);
+            });
+        });
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(Status::Failed("primary offline".to_owned()), cx)
+            });
+        });
+        let (primary_send, linked_send) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            (
+                (
+                    view.popouts[primary_index].sending,
+                    view.popouts[primary_index].send_token,
+                ),
+                (
+                    view.popouts[linked_index].sending,
+                    view.popouts[linked_index].send_token,
+                ),
+            )
+        });
+        assert_eq!(primary_send, (false, None));
+        assert_eq!(linked_send, (true, Some(linked_token)));
+        crate::environments::set_sender_for_test("linked-popout-reconnect", None);
+    }
+
+    #[gpui::test]
+    fn linked_provider_subagent_popouts_stay_read_only(cx: &mut gpui::TestAppContext) {
+        let (view, _primary, cx) = view(cx, connected(ShellView::default()));
+        let (linked_sender, _linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-popout-subagent", Some(linked_sender));
+        synthetic_popout_environment(
+            &view,
+            cx,
+            "linked-popout-subagent",
+            "thread-linked",
+            "Linked title",
+            popout_operate_permission(),
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                if let Some(environment) = this
+                    .environments
+                    .iter_mut()
+                    .find(|environment| environment.id == "linked-popout-subagent")
+                {
+                    environment.side_threads.insert(
+                        "thread-linked".to_owned(),
+                        crate::side_thread::Kind::ProviderSubagent,
+                    );
+                }
+                this.popout_windows_enabled = true;
+            });
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_popout(
+                    "linked-popout-subagent".into(),
+                    "thread-linked".into(),
+                    window,
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+        let popout_window = cx.update(|_, cx| view.read(cx).popouts[0].window);
+        let mut popout_cx = gpui::VisualTestContext::from_window(popout_window, &cx.cx);
+        popout_cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        popout_cx.run_until_parked();
+        assert!(popout_cx.debug_bounds("provider-subagent-bar").is_some());
+        assert!(popout_cx.debug_bounds("popout-send").is_none());
+        crate::environments::set_sender_for_test("linked-popout-subagent", None);
     }
 
     #[gpui::test]
