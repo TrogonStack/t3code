@@ -753,6 +753,7 @@ impl MainView {
                 }
                 settings::SettingsEvent::LanguageChanged(language) => {
                     crate::localization::set_language(*language);
+                    this.refresh_localized_placeholders(window, cx);
                     cx.notify();
                 }
                 settings::SettingsEvent::NotificationPermissionChanged => {
@@ -1146,6 +1147,7 @@ impl MainView {
                 }
                 settings::SettingsEvent::LanguageChanged(language) => {
                     crate::localization::set_language(*language);
+                    this.refresh_localized_placeholders(window, cx);
                     cx.notify();
                 }
                 settings::SettingsEvent::NotificationPermissionChanged => {
@@ -1264,6 +1266,28 @@ impl MainView {
         let targets = self.issue_targets();
         self.issues_page
             .update(cx, |page, cx| page.set_targets(targets, cx));
+    }
+
+    fn refresh_localized_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_search.update(cx, |state, cx| {
+            state.set_placeholder(tr("Search projects..."), window, cx)
+        });
+        self.scope_search.update(cx, |state, cx| {
+            state.set_placeholder(tr("Search projects..."), window, cx)
+        });
+        self.composer.update(cx, |state, cx| {
+            state.set_placeholder(
+                tr("Ask anything. @ files, $ skills, / commands"),
+                window,
+                cx,
+            )
+        });
+        self.model_search.update(cx, |state, cx| {
+            state.set_placeholder(tr("Search models..."), window, cx)
+        });
+        self.card.update(cx, |card, cx| {
+            card.refresh_localized_placeholders(window, cx)
+        });
     }
 
     fn set_notification_preferences(

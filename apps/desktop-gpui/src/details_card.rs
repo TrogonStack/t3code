@@ -320,6 +320,12 @@ pub struct DetailsCard {
 }
 
 impl DetailsCard {
+    pub fn refresh_localized_placeholders(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |state, cx| {
+            state.set_placeholder(tr("Search refs..."), window, cx)
+        });
+    }
+
     pub fn new(actions: ActionSender, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search refs...")));
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
