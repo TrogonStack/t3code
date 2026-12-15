@@ -6,6 +6,16 @@
 use crate::settings::{SearchItem, Section, fields};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(test)]
+static SUPPRESS_SAVES: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+pub fn suppress_saves_for_test() {
+    SUPPRESS_SAVES.store(true, Ordering::Relaxed);
+}
 
 /// Call tokens of the Browser tab's requests start here.
 pub const TOKEN_BASE: u64 = 1 << 58;
@@ -630,6 +640,10 @@ impl BrowserSettings {
     }
 
     pub fn save(&self) {
+        #[cfg(test)]
+        if SUPPRESS_SAVES.load(Ordering::Relaxed) {
+            return;
+        }
         if let Some(path) = Self::path() {
             let existing = std::fs::read_to_string(&path).ok();
             let _ = std::fs::write(path, self.to_json(existing.as_deref()));
@@ -675,6 +689,37 @@ impl BrowserSettings {
         }
         let profile = Profile {
             id: format!("profile-{}", crate::settings_voice::uuid()),
+            name,
+            incognito: false,
+        };
+        self.profiles.push(profile.clone());
+        Some(profile)
+    }
+
+    /// Registers a profile after an import wrote cookies into that exact id. The id must be the
+    /// one the destination used, so a later settings save cannot leave an orphan cookie jar.
+    pub fn add_imported_profile(&mut self, id: &str, base: &str) -> Option<Profile> {
+        if self.at_profile_limit()
+            || id.is_empty()
+            || id.chars().count() > 64
+            || id.chars().any(char::is_control)
+            || self.resolved().iter().any(|profile| profile.id == id)
+        {
+            return None;
+        }
+        let taken: Vec<String> = self.resolved().into_iter().map(|p| p.name).collect();
+        let mut name: String = base.trim().chars().take(PROFILE_NAME_MAX).collect();
+        if name.is_empty() {
+            name = "Imported profile".to_owned();
+        }
+        let base = name.clone();
+        let mut index = 2;
+        while taken.contains(&name) {
+            name = format!("{base} {index}");
+            index += 1;
+        }
+        let profile = Profile {
+            id: id.to_owned(),
             name,
             incognito: false,
         };
@@ -920,6 +965,25 @@ mod tests {
         while settings.add_profile("More").is_some() {}
         assert_eq!(settings.profiles.len(), PROFILE_MAX_COUNT);
         assert!(settings.at_profile_limit());
+    }
+
+    #[test]
+    fn imported_profiles_keep_the_destination_id_and_a_unique_name() {
+        let mut settings = BrowserSettings::default();
+        let profile = settings
+            .add_imported_profile("profile-imported", "Chrome")
+            .unwrap();
+        assert_eq!(profile.id, "profile-imported");
+        assert_eq!(profile.name, "Chrome");
+        let second = settings
+            .add_imported_profile("profile-imported-2", "Chrome")
+            .unwrap();
+        assert_eq!(second.name, "Chrome 2");
+        assert!(
+            settings
+                .add_imported_profile("profile-imported", "Other")
+                .is_none()
+        );
     }
 
     #[test]

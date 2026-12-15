@@ -5,6 +5,8 @@ mod attachments;
 mod auth;
 mod auth_dpop;
 mod branch_picker;
+mod browser_import;
+mod browser_import_platform;
 #[cfg(unix)]
 mod cli_command;
 mod clone_flow;

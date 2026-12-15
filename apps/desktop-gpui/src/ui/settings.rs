@@ -808,6 +808,9 @@ impl SettingsDialog {
         managed_policy: Option<crate::providers::ManagedPolicy>,
         cx: &mut Context<Self>,
     ) {
+        self.browser.update(cx, |panel, _| {
+            panel.set_browser_managed_policy(managed_policy.as_ref())
+        });
         self.about
             .update(cx, |panel, cx| panel.set_policy(managed_policy, cx));
     }

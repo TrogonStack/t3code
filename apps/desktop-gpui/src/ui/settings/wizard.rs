@@ -207,6 +207,16 @@ pub(super) fn wizard_popup(
     dismiss: Toggle,
     cx: &App,
 ) -> AnyElement {
+    wizard_popup_with_close(id, parts, dismiss, true, cx)
+}
+
+pub(super) fn wizard_popup_with_close(
+    id: &'static str,
+    parts: [AnyElement; 3],
+    dismiss: Toggle,
+    show_close: bool,
+    cx: &App,
+) -> AnyElement {
     let theme = Tokens::of(cx);
     let border = if theme.dark {
         gpui::white().opacity(0.08)
@@ -216,6 +226,7 @@ pub(super) fn wizard_popup(
     let (backdrop_dismiss, close_dismiss) = (dismiss.clone(), dismiss);
     let [header, panel, footer] = parts;
     div()
+        .debug_selector(move || id.to_owned())
         .absolute()
         .inset_0()
         .child(
@@ -258,12 +269,14 @@ pub(super) fn wizard_popup(
                         .child(header)
                         .child(panel)
                         .child(footer)
-                        .child(
-                            div().absolute().top(px(8.)).right(px(8.)).child(
-                                close_button(id, cx)
-                                    .on_click(move |_, window, cx| close_dismiss(window, cx)),
-                            ),
-                        ),
+                        .when(show_close, |card| {
+                            card.child(
+                                div().absolute().top(px(8.)).right(px(8.)).child(
+                                    close_button(id, cx)
+                                        .on_click(move |_, window, cx| close_dismiss(window, cx)),
+                                ),
+                            )
+                        }),
                 ),
         )
         .into_any_element()

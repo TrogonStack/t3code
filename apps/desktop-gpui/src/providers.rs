@@ -584,6 +584,8 @@ struct ManagedPolicyLimits {
     updates: Option<ManagedUpdatesPolicy>,
     #[serde(default)]
     providers: Option<ManagedProviderLimits>,
+    #[serde(default, rename = "browserCookieImport")]
+    browser_cookie_import: Option<bool>,
     #[serde(default, rename = "maxRuntimeMode")]
     max_runtime_mode: Option<crate::strip::RuntimeMode>,
 }
@@ -657,6 +659,21 @@ impl ManagedPolicy {
             .as_ref()
             .and_then(|limits| limits.preview_tunnel)
             == Some(false)
+    }
+
+    /// `managedCapabilityDenial(policy, "browserCookieImport")`.
+    pub fn browser_cookie_import_denial(&self) -> Option<String> {
+        (self
+            .limits
+            .as_ref()
+            .and_then(|limits| limits.browser_cookie_import)
+            == Some(false))
+        .then(|| {
+            format!(
+                "{}'s policy does not allow importing browser cookies.",
+                self.organization
+            )
+        })
     }
 
     /// `managedUpdatesDenial`: `updates.mode: "off"` turns off server updates.
@@ -4585,6 +4602,25 @@ mod tests {
         assert!(locks.whole_environment);
         assert_eq!(locks.reason, "Managed by Example.");
         assert!(policy.instance_locks("codex").is_none());
+    }
+
+    #[test]
+    fn cookie_import_policy_denial_matches_the_web_capability_copy() {
+        let policy: ManagedPolicy = serde_json::from_value(json!({
+            "organization": "Example Org",
+            "limits": {"browserCookieImport": false}
+        }))
+        .unwrap();
+        assert_eq!(
+            policy.browser_cookie_import_denial().as_deref(),
+            Some("Example Org's policy does not allow importing browser cookies.")
+        );
+        let policy: ManagedPolicy = serde_json::from_value(json!({
+            "organization": "Example Org",
+            "limits": {"browserCookieImport": true}
+        }))
+        .unwrap();
+        assert_eq!(policy.browser_cookie_import_denial(), None);
     }
 
     #[test]
