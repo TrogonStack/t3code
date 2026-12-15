@@ -1,0 +1,181 @@
+//! The Sharing & access T3 Connect row (`CloudLinkRow`): status, switch, sign-in, reachability
+//! and its fix text, tunnel account links, and relay scope notices.
+
+use super::*;
+use crate::settings_access::{
+    ConnectInput, T3_CONNECT_ACCOUNT_URL, T3CHAT_SUBSCRIPTION_URL, connect_view,
+};
+
+impl AccessPanel {
+    pub(super) fn t3_connect_rows(
+        &self,
+        environment: &Environment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let can_read = environment.connected
+            && environment
+                .permission
+                .grants(crate::permissions::ScopeRequirement::RelayRead);
+        let can_manage = Self::can_manage_relay(environment);
+        let link_loaded = matches!(self.cloud_link, CloudLink::Loaded(None));
+        let view = connect_view(ConnectInput {
+            connected: environment.connected,
+            can_read_relay: can_read,
+            can_manage_relay: can_manage,
+            can_configure_relay: Self::can_configure_relay(environment),
+            signed_in: self.cloud.signed_in,
+            signing_in: self.cloud.signing_in,
+            connect_denial: self.connect_denial(cx),
+            link: self.cloud_link_facts(),
+            link_loaded,
+            pending: self.cloud_link_pending()
+                || self.cloud_preferences_pending.is_some()
+                || self.cloud_environment_link_pending.is_some(),
+            cloud_error: self.cloud.error.as_deref(),
+        });
+        if !view.show_row {
+            return Vec::new();
+        }
+        let theme = Tokens::of(cx);
+        let control = if view.scope_notice {
+            div().into_any_element()
+        } else if view.sign_in {
+            let enabled = self.connect_denial(cx).is_none() && !view.signing_in;
+            xs_button(
+                "settings-access-t3-connect-sign-in",
+                Variant::Outline,
+                enabled,
+                cx,
+            )
+            .debug_selector(|| "settings-access-t3-connect-sign-in".to_owned())
+            .child(if view.signing_in {
+                "Waiting for browser"
+            } else {
+                "Sign in"
+            })
+            .when(enabled, |button| {
+                button.on_click(|_, _, _| cloud::spawn_sign_in())
+            })
+            .into_any_element()
+        } else if view.show_switch {
+            let toggle: Toggle = Rc::new({
+                let view = cx.entity();
+                move |_, cx| {
+                    view.update(cx, |this, cx| this.toggle_t3_connect(cx));
+                }
+            });
+            self.cloud_switch_control(
+                "settings-access-t3-connect-switch",
+                view.checked,
+                view.switch_disabled,
+                view.disabled_reason.clone(),
+                toggle,
+                window,
+                cx,
+            )
+        } else {
+            div().into_any_element()
+        };
+        let mut container = v_flex().child(row(
+            "T3 Connect",
+            view.description.clone(),
+            None,
+            control,
+            true,
+            cx,
+        ));
+        if let Some(status) = view.status.clone() {
+            container = container.child(
+                div()
+                    .px_4()
+                    .pb_3()
+                    .debug_selector(|| "settings-access-t3-connect-status".to_owned())
+                    .child(if view.status_is_error {
+                        problem(status, cx).into_any_element()
+                    } else {
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(status)
+                            .into_any_element()
+                    }),
+            );
+        }
+        if let Some((text, help)) = view.unreachable.clone() {
+            container = container.child(
+                v_flex()
+                    .px_4()
+                    .pb_3()
+                    .gap_1()
+                    .debug_selector(|| "settings-access-t3-connect-reachability".to_owned())
+                    .child(problem(text, cx))
+                    .child(
+                        div()
+                            .id("settings-access-t3-connect-more-info")
+                            .debug_selector(|| "settings-access-t3-connect-more-info".to_owned())
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child("More info")
+                            .on_click(move |_, _, cx| cx.open_url(&help)),
+                    ),
+            );
+        }
+        if view.tunnel_links {
+            let mut links = h_flex().px_4().pb_3().gap_2().items_center();
+            links = links.child(
+                xs_button(
+                    "settings-access-t3-connect-get-more-tunnels",
+                    Variant::Outline,
+                    true,
+                    cx,
+                )
+                .debug_selector(|| "settings-access-t3-connect-get-more-tunnels".to_owned())
+                .child("Get more tunnels")
+                .on_click(|_, _, cx| cx.open_url(T3CHAT_SUBSCRIPTION_URL)),
+            );
+            links = links.child(
+                xs_button(
+                    "settings-access-t3-connect-manage-tunnels",
+                    Variant::Outline,
+                    true,
+                    cx,
+                )
+                .debug_selector(|| "settings-access-t3-connect-manage-tunnels".to_owned())
+                .child("Manage tunnels")
+                .on_click(|_, _, cx| cx.open_url(T3_CONNECT_ACCOUNT_URL)),
+            );
+            container = container.child(links);
+        }
+        vec![
+            container
+                .id("settings-access-t3-connect")
+                .debug_selector(|| "settings-access-t3-connect".to_owned())
+                .into_any_element(),
+        ]
+    }
+
+    fn toggle_t3_connect(&mut self, cx: &mut Context<Self>) {
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        let Some(facts) = self.cloud_link_facts().cloned() else {
+            return;
+        };
+        if !Self::can_manage_relay(&environment)
+            || self.cloud_link_pending()
+            || self.cloud_preferences_pending.is_some()
+            || self.cloud_environment_link_pending.is_some()
+            || self.connect_denial(cx).is_some()
+        {
+            return;
+        }
+        let managed_tunnel = !facts.tunnel_active();
+        let publish = facts.publish_agent_activity;
+        if self.needs_relay_configuration(&environment, managed_tunnel, publish) {
+            return;
+        }
+        self.start_cloud_environment_change(&environment, managed_tunnel, publish, cx);
+    }
+}
