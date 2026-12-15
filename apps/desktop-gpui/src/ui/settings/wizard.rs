@@ -167,6 +167,10 @@ pub(super) fn wizard_header(
 
 /// `WizardPanel`: the tinted band between the header and the footer.
 pub(super) fn wizard_panel(body: impl IntoElement, cx: &App) -> AnyElement {
+    wizard_panel_frame(body, cx).into_any_element()
+}
+
+fn wizard_panel_frame(body: impl IntoElement, cx: &App) -> gpui::Div {
     let theme = Tokens::of(cx);
     let ring = if theme.dark {
         gpui::white().opacity(0.05)
@@ -185,7 +189,6 @@ pub(super) fn wizard_panel(body: impl IntoElement, cx: &App) -> AnyElement {
             theme.background.opacity(0.8)
         })
         .child(body)
-        .into_any_element()
 }
 
 /// `WizardFooter`: `leading` at the left, the actions at the right.
@@ -208,6 +211,26 @@ pub(super) fn wizard_popup(
     cx: &App,
 ) -> AnyElement {
     wizard_popup_with_close(id, parts, dismiss, true, cx)
+}
+
+pub(super) fn wizard_popup_with_scroll_body(
+    id: &'static str,
+    [header, body, footer]: [AnyElement; 3],
+    dismiss: Toggle,
+    cx: &App,
+) -> AnyElement {
+    let fixed_height = |element| div().flex_shrink_0().child(element).into_any_element();
+    let panel = wizard_panel_frame(body, cx)
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .into_any_element();
+    wizard_popup(
+        id,
+        [fixed_height(header), panel, fixed_height(footer)],
+        dismiss,
+        cx,
+    )
 }
 
 pub(super) fn wizard_popup_with_close(
