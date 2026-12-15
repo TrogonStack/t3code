@@ -34,6 +34,7 @@ mod accent;
 mod add_provider;
 mod extras;
 mod models;
+mod sessions;
 mod setup;
 
 const LIST_WIDTH: f32 = 272.;
@@ -67,6 +68,7 @@ struct SetupField {
 use add_provider::AddDialog;
 
 /// A removal or reset the confirmation asks about.
+#[derive(Clone)]
 enum ConfirmAction {
     Instance {
         reset: bool,
@@ -78,6 +80,19 @@ enum ConfirmAction {
     SignOut {
         environment: String,
         instance_id: String,
+    },
+    DeleteNativeSession {
+        environment: String,
+        instance_id: String,
+        project_id: String,
+        session_id: String,
+        title: String,
+    },
+    DisableAcpProvider {
+        environment: String,
+        instance_id: String,
+        project_id: String,
+        provider_id: String,
     },
 }
 
@@ -97,6 +112,7 @@ struct Ctx {
 }
 
 struct PendingProviderUpdate {
+    environment: String,
     instance_id: String,
     batched: bool,
 }
@@ -157,6 +173,7 @@ pub struct ProvidersPanel {
     settings: Value,
     instances: Vec<InstanceRow>,
     sources: Vec<SecretSource>,
+    project_provider_overrides: bool,
     secret_check_supported: bool,
     /// The newest server snapshot, applied once the in-flight writes settle.
     deferred: Option<(Config, Vec<InstanceRow>, Vec<SecretSource>)>,
@@ -167,6 +184,7 @@ pub struct ProvidersPanel {
     updates: HashMap<u64, PendingProviderUpdate>,
     /// Whether the header's "Update all" is still waiting on its updates.
     update_all: bool,
+    update_all_scope: Option<ScopeKey>,
     /// Failures collected while "Update all" runs, for its summary toast.
     update_all_failures: Vec<String>,
     update_all_total: usize,
@@ -212,6 +230,10 @@ pub struct ProvidersPanel {
     managed_policy: Option<ManagedPolicy>,
     /// Linked environments' `server.getConfig` snapshots, keyed by environment id.
     linked: HashMap<String, LinkedProviders>,
+    /// Every environment's project groups, keyed by the scope's environment id.
+    projects: HashMap<String, Vec<crate::projects::ProjectEntry>>,
+    /// ACP native sessions and configurable agent providers for the visible instance.
+    sessions: sessions::Sessions,
     /// Linked config reads in flight. A response is usable only while its scope is still current.
     linked_reads: HashMap<u64, LinkedRead>,
     /// Linked settings writes in flight, with the settings to restore on failure.
@@ -293,12 +315,14 @@ impl ProvidersPanel {
             settings: Value::Null,
             instances: Vec::new(),
             sources: Vec::new(),
+            project_provider_overrides: false,
             secret_check_supported: false,
             deferred: None,
             selected: None,
             pending: HashMap::new(),
             updates: HashMap::new(),
             update_all: false,
+            update_all_scope: None,
             update_all_failures: Vec::new(),
             update_all_total: 0,
             auths: HashMap::new(),
@@ -329,6 +353,8 @@ impl ProvidersPanel {
             config_checks: HashMap::new(),
             managed_policy: None,
             linked: HashMap::new(),
+            projects: HashMap::new(),
+            sessions: sessions::Sessions::default(),
             linked_reads: HashMap::new(),
             linked_writes: HashMap::new(),
             linked_refreshing: HashMap::new(),
@@ -347,6 +373,17 @@ impl ProvidersPanel {
     pub fn set_wide(&mut self, wide: bool, cx: &mut Context<Self>) {
         if self.wide != wide {
             self.wide = wide;
+            cx.notify();
+        }
+    }
+
+    pub fn set_projects(
+        &mut self,
+        projects: HashMap<String, Vec<crate::projects::ProjectEntry>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.projects != projects {
+            self.projects = projects;
             cx.notify();
         }
     }
@@ -371,6 +408,10 @@ impl ProvidersPanel {
     ) {
         self.extras.set_restricted(config.providers_restricted);
         self.extras.set_agents(pickers, cx);
+        if self.project_provider_overrides != config.project_provider_overrides {
+            self.project_provider_overrides = config.project_provider_overrides;
+            cx.notify();
+        }
         if self.secret_check_supported != config.check_supported {
             self.secret_check_supported = config.check_supported;
             self.checks.clear();
@@ -573,6 +614,7 @@ impl ProvidersPanel {
         self.close_add_dialog(cx);
         self.confirm = None;
         self.creating = None;
+        self.sessions.reset();
         self.reset_setup();
         self.clear_usage_dialogs();
         self.selected = None;
@@ -975,10 +1017,9 @@ impl ProvidersPanel {
         });
     }
 
-    fn provider_label(&self, instance_id: &str) -> String {
-        self.instances
-            .iter()
-            .find(|instance| instance.id == instance_id)
+    fn provider_label_for(&self, environment: &str, instance_id: &str) -> String {
+        self.environment_instances(environment)
+            .and_then(|instances| instances.iter().find(|instance| instance.id == instance_id))
             .map(|instance| instance.mark.display_name.clone())
             .unwrap_or_else(|| instance_id.to_owned())
     }
@@ -994,6 +1035,12 @@ impl ProvidersPanel {
             .any(|request| request.instance_id == instance_id)
     }
 
+    fn update_pending_for(&self, environment: &str, instance_id: &str) -> bool {
+        self.updates
+            .values()
+            .any(|request| request.environment == environment && request.instance_id == instance_id)
+    }
+
     fn auth_pending(&self, instance_id: &str) -> bool {
         self.auths
             .values()
@@ -1006,12 +1053,44 @@ impl ProvidersPanel {
         expected_action: Option<&UpdateAction>,
         cx: &mut Context<Self>,
     ) {
-        let Some(instance) = self.instances.iter().find(|row| row.id == instance_id) else {
+        self.start_update_for("primary", instance_id, expected_action, cx);
+    }
+
+    fn update_scope_allows(&self, environment: &str, cx: &App) -> bool {
+        let scope = self.scope.read(cx);
+        match resolve(scope.search(), scope.data()) {
+            Scope::Environment(id) => id == environment,
+            Scope::All => true,
+            Scope::Project(_) | Scope::Unavailable(_) => false,
+        }
+    }
+
+    fn update_environment_editable(&self, environment: &str, cx: &App) -> bool {
+        !self.ctx(cx).in_project
+            && self.update_scope_allows(environment, cx)
+            && (environment == "primary" || self.linked.contains_key(environment))
+            && self.sender_for(environment).is_some()
+            && self.environment_has_permission(environment, ScopeRequirement::ProvidersManage, cx)
+    }
+
+    fn start_update_for(
+        &mut self,
+        environment: &str,
+        instance_id: &str,
+        expected_action: Option<&UpdateAction>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(instance) = self
+            .environment_instances(environment)
+            .and_then(|instances| instances.iter().find(|row| row.id == instance_id))
+            .cloned()
+        else {
             return;
         };
-        if !self.action_editable(instance, cx)
+        if !self.update_environment_editable(environment, cx)
+            || !self.driver_allowed_for(environment, &instance.driver)
             || instance.update_active()
-            || self.update_pending(instance_id)
+            || self.update_pending_for(environment, instance_id)
             || expected_action
                 .is_some_and(|action| instance.update_action().as_ref() != Some(action))
         {
@@ -1020,17 +1099,38 @@ impl ProvidersPanel {
         let batched = expected_action.is_none();
         let target_version = expected_action.and_then(UpdateAction::target_version);
         let payload = model::update_payload(&instance.driver, instance_id, target_version);
-        if let Some(token) = self.send(Call::UpdateProvider, payload) {
+        let Some(sender) = self.sender_for(environment) else {
+            self.report_update_failure_for(
+                environment,
+                instance_id,
+                "The provider update command could not be started.",
+                batched,
+                cx,
+            );
+            return;
+        };
+        let token = self.next_token;
+        self.next_token += 1;
+        if sender
+            .try_send(Action::Call {
+                token,
+                call: Call::UpdateProvider,
+                payload,
+            })
+            .is_ok()
+        {
             self.updates.insert(
                 token,
                 PendingProviderUpdate {
+                    environment: environment.to_owned(),
                     instance_id: instance_id.to_owned(),
                     batched,
                 },
             );
         } else {
-            self.report_update_failure(
-                &self.provider_label(instance_id),
+            self.report_update_failure_for(
+                environment,
+                instance_id,
                 "The provider update command could not be started.",
                 batched,
                 cx,
@@ -1039,30 +1139,55 @@ impl ProvidersPanel {
         cx.notify();
     }
 
-    fn update_all_candidates(&self) -> Vec<crate::providers::UpdateCandidate> {
-        crate::providers::update_all_candidates(&self.instances)
-            .into_iter()
-            .filter(|candidate| {
-                self.driver_allowed(&candidate.driver)
-                    && !self.update_pending(&candidate.instance_id)
-            })
-            .collect()
+    fn scoped_update_all_candidates(
+        &self,
+        cx: &App,
+    ) -> Vec<(String, crate::providers::UpdateCandidate)> {
+        let scope = self.scope.read(cx);
+        let environments: Vec<String> = match resolve(scope.search(), scope.data()) {
+            Scope::All => scope
+                .data()
+                .environments
+                .iter()
+                .map(|environment| environment.id.clone())
+                .collect(),
+            Scope::Environment(id) => vec![id],
+            Scope::Project(_) | Scope::Unavailable(_) => Vec::new(),
+        };
+        let mut candidates = Vec::new();
+        for environment in environments {
+            if !self.update_environment_editable(&environment, cx) {
+                continue;
+            }
+            let Some(instances) = self.environment_instances(&environment) else {
+                continue;
+            };
+            for candidate in crate::providers::update_all_candidates(instances) {
+                if self.driver_allowed_for(&environment, &candidate.driver)
+                    && !self.update_pending_for(&environment, &candidate.instance_id)
+                {
+                    candidates.push((environment.clone(), candidate));
+                }
+            }
+        }
+        candidates
     }
 
     fn update_all(&mut self, cx: &mut Context<Self>) {
         let ctx = self.ctx(cx);
-        if !ctx.editable || ctx.in_project || self.update_all {
+        if ctx.in_project || self.update_all {
             return;
         }
-        let candidates = self.update_all_candidates();
+        let candidates = self.scoped_update_all_candidates(cx);
         if candidates.is_empty() {
             return;
         }
         self.update_all = true;
+        self.update_all_scope = self.current_scope_key(cx);
         self.update_all_failures.clear();
         self.update_all_total = candidates.len();
-        for candidate in candidates {
-            self.start_update(&candidate.instance_id, None, cx);
+        for (environment, candidate) in candidates {
+            self.start_update_for(&environment, &candidate.instance_id, None, cx);
         }
         self.finish_update_all(cx);
         cx.notify();
@@ -1121,15 +1246,18 @@ impl ProvidersPanel {
         cx.notify();
     }
 
-    fn report_update_failure(
+    fn report_update_failure_for(
         &mut self,
+        environment: &str,
         label: &str,
         message: &str,
         batched: bool,
         cx: &mut Context<Self>,
     ) {
         if batched {
-            self.update_all_failures.push(format!("{label}: {message}"));
+            let environment = self.environment_label_for(environment, cx);
+            self.update_all_failures
+                .push(format!("{environment} · {label}: {message}"));
         } else {
             self.toast(
                 cx,
@@ -1145,8 +1273,12 @@ impl ProvidersPanel {
             return;
         }
         self.update_all = false;
+        let scope = self.update_all_scope.take();
         let total = self.update_all_total;
         let failures = std::mem::take(&mut self.update_all_failures);
+        if scope.is_some() && scope.as_ref() != self.current_scope_key(cx).as_ref() {
+            return;
+        }
         if failures.is_empty() {
             self.toast(
                 cx,
@@ -1176,26 +1308,52 @@ impl ProvidersPanel {
 
     /// Applies `ServerProviderUpdatedPayload` so an action's final state shows at once.
     fn apply_provider_snapshot(&mut self, value: &Value, cx: &mut Context<Self>) {
+        self.apply_provider_snapshot_for("primary", value, cx);
+    }
+
+    fn apply_provider_snapshot_for(
+        &mut self,
+        environment: &str,
+        value: &Value,
+        cx: &mut Context<Self>,
+    ) {
         let Some(providers) = value.get("providers") else {
             return;
         };
-        if let Ok(instances) =
-            crate::providers::instance_rows_from_snapshot(providers, &self.settings)
-        {
-            self.instances = instances;
-            let target_missing = self.live_setup_target(cx).is_some_and(|target| {
-                !self
-                    .instances
-                    .iter()
-                    .any(|row| row.id == target.instance_id)
-            });
-            if !target_missing
-                && let Some(selected) = self.selected.as_ref()
-                && !self.instances.iter().any(|row| &row.id == selected)
+        if environment == "primary" {
+            if let Ok(instances) =
+                crate::providers::instance_rows_from_snapshot(providers, &self.settings)
             {
-                self.selected = self.instances.first().map(|row| row.id.clone());
+                self.instances = instances;
+                let target_missing = self.live_setup_target(cx).is_some_and(|target| {
+                    !self
+                        .instances
+                        .iter()
+                        .any(|row| row.id == target.instance_id)
+                });
+                if !target_missing
+                    && let Some(selected) = self.selected.as_ref()
+                    && !self.instances.iter().any(|row| &row.id == selected)
+                {
+                    self.selected = self.instances.first().map(|row| row.id.clone());
+                }
+                cx.notify();
             }
-            cx.notify();
+        } else {
+            let Some(settings) = self
+                .linked
+                .get(environment)
+                .map(|linked| linked.config.settings.clone())
+            else {
+                return;
+            };
+            if let Ok(instances) =
+                crate::providers::instance_rows_from_snapshot(providers, &settings)
+                && let Some(linked) = self.linked.get_mut(environment)
+            {
+                linked.instances = instances;
+                cx.notify();
+            }
         }
     }
 
@@ -1311,6 +1469,9 @@ impl ProvidersPanel {
             cx.notify();
             return;
         }
+        if self.sessions_on_call(token, event.clone(), cx) {
+            return;
+        }
         if self.setup_tokens.contains_key(&token) {
             self.on_setup_call(token, event, cx);
             cx.notify();
@@ -1356,13 +1517,16 @@ impl ProvidersPanel {
             return;
         }
         if let Some(pending) = self.updates.remove(&token) {
-            let label = self.provider_label(&pending.instance_id);
+            let label = self.provider_label_for(&pending.environment, &pending.instance_id);
             let failure = match event {
                 CallEvent::Done(value) => {
-                    self.apply_provider_snapshot(&value, cx);
-                    self.instances
-                        .iter()
-                        .find(|instance| instance.id == pending.instance_id)
+                    self.apply_provider_snapshot_for(&pending.environment, &value, cx);
+                    self.environment_instances(&pending.environment)
+                        .and_then(|instances| {
+                            instances
+                                .iter()
+                                .find(|instance| instance.id == pending.instance_id)
+                        })
                         .and_then(|instance| instance.update_state.as_ref())
                         .filter(|update| matches!(update.status.as_str(), "failed" | "unchanged"))
                         .map(|update| {
@@ -1376,7 +1540,13 @@ impl ProvidersPanel {
                 CallEvent::Progress(_) => None,
             };
             if let Some(message) = failure {
-                self.report_update_failure(&label, &message, pending.batched, cx);
+                self.report_update_failure_for(
+                    &pending.environment,
+                    &label,
+                    &message,
+                    pending.batched,
+                    cx,
+                );
             }
             self.finish_update_all(cx);
             cx.notify();
@@ -1563,6 +1733,125 @@ impl ProvidersPanel {
                 &crate::providers::driver_label(&instance.driver),
             )
         })
+    }
+
+    fn scoped_project_ids(&self, environment: &str, cx: &App) -> Vec<String> {
+        let search = self.scope.read(cx).search();
+        let Some(key) = search.project.as_deref() else {
+            return Vec::new();
+        };
+        let mut ids = Vec::new();
+        for entry in self
+            .projects
+            .get(environment)
+            .into_iter()
+            .flatten()
+            .filter(|entry| entry.scope_key() == key && !entry.archived)
+        {
+            if entry.members.is_empty() {
+                ids.push(entry.id.clone());
+            } else {
+                ids.extend(
+                    entry
+                        .members
+                        .iter()
+                        .filter(|member| !member.archived && !member.is_scratch)
+                        .map(|member| member.id.clone()),
+                );
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    fn project_overrides_supported(&self, environment: &str) -> bool {
+        if environment == "primary" {
+            self.project_provider_overrides
+        } else {
+            self.linked
+                .get(environment)
+                .is_some_and(|linked| linked.config.project_provider_overrides)
+        }
+    }
+
+    fn can_write_project_override(&self, environment: &str, cx: &App) -> bool {
+        let ctx = self.ctx(cx);
+        ctx.in_project
+            && ctx.environment == environment
+            && self.project_overrides_supported(environment)
+            && !self.scoped_project_ids(environment, cx).is_empty()
+            && self.environment_settings(environment).is_some()
+            && self.sender_for(environment).is_some()
+            && self
+                .scope
+                .read(cx)
+                .data()
+                .environments
+                .iter()
+                .find(|candidate| candidate.id == environment)
+                .is_some_and(|candidate| {
+                    candidate.connected
+                        && candidate.permission.grants(ScopeRequirement::SettingsWrite)
+                })
+    }
+
+    /// `(override, effective, can_write)` for the project-scope enable switch.
+    fn project_override_state(
+        &self,
+        environment: &str,
+        instance: &InstanceRow,
+        cx: &App,
+    ) -> Option<(Option<bool>, bool, bool)> {
+        if !self.project_overrides_supported(environment) || !self.ctx(cx).in_project {
+            return None;
+        }
+        let project_ids = self.scoped_project_ids(environment, cx);
+        if project_ids.is_empty() {
+            return None;
+        }
+        let settings = self.environment_settings(environment)?;
+        let value = crate::settings_provider_overrides::override_value(
+            settings,
+            &project_ids,
+            &instance.id,
+        );
+        let effective = crate::settings_provider_overrides::effective_enabled(
+            settings,
+            &project_ids,
+            &instance.id,
+            instance.enabled,
+            &instance.driver,
+        );
+        Some((
+            value,
+            effective,
+            self.can_write_project_override(environment, cx),
+        ))
+    }
+
+    fn set_project_override(
+        &mut self,
+        environment: &str,
+        instance_id: &str,
+        value: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_write_project_override(environment, cx) {
+            return;
+        }
+        let project_ids = self.scoped_project_ids(environment, cx);
+        let Some(settings) = self.environment_settings(environment).cloned() else {
+            return;
+        };
+        let patch =
+            crate::settings_provider_overrides::patch(&settings, &project_ids, instance_id, value);
+        let _ = self.write_environment_settings_patch(
+            environment,
+            patch,
+            "Could not update provider override",
+            cx,
+        );
     }
 
     fn can_enable(&self, instance: &InstanceRow) -> bool {
@@ -2752,7 +3041,11 @@ impl ProvidersPanel {
         let view = cx.entity();
         let id = instance.id.clone();
         let name = instance.mark.display_name.clone();
-        let enabled = instance.enabled;
+        let project = self.project_override_state(&self.ctx(cx).environment, instance, cx);
+        let enabled = project
+            .as_ref()
+            .map(|(_, effective, _)| *effective)
+            .unwrap_or(instance.enabled);
         let can_enable = self.can_enable(instance);
         let toggle = {
             let (view, id) = (view.clone(), id.clone());
@@ -2761,21 +3054,91 @@ impl ProvidersPanel {
                 view.update(cx, |this, cx| this.set_enabled(&id, !enabled, cx))
             })
         };
-        let switch_enabled = editable && can_enable;
-        let control = div()
-            .flex_shrink_0()
-            .when(!switch_enabled, |control| control.opacity(0.64))
-            .child(switch(
-                SharedString::from(format!("provider-enabled-{id}")),
-                enabled,
-                if switch_enabled {
-                    toggle
-                } else {
-                    Rc::new(|_: &mut Window, _: &mut App| {})
-                },
-                window,
-                cx,
-            ));
+        let control = if let Some((override_value, effective, can_write)) = project {
+            let can_turn_on = instance.driver != "grok" && (effective || can_enable);
+            let writable = can_write && can_turn_on;
+            let environment = self.ctx(cx).environment;
+            let toggle = {
+                let view = view.clone();
+                let id = instance.id.clone();
+                Rc::new(move |_: &mut Window, cx: &mut App| {
+                    view.update(cx, |this, cx| {
+                        this.set_project_override(&environment, &id, Some(!effective), cx)
+                    })
+                })
+            };
+            let reset = (override_value.is_some() && can_write).then(|| {
+                icon_button(
+                    format!("provider-override-reset-{id}"),
+                    Variant::GhostMuted,
+                    true,
+                    cx,
+                )
+                .size(px(20.))
+                .tooltip(tooltip("Reset to the device setting".to_owned()))
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("provider-override-reset-{id}")
+                })
+                .child(Icon::new(Icons::Undo2).size(px(12.)))
+                .on_click({
+                    let environment = self.ctx(cx).environment;
+                    let id = instance.id.clone();
+                    let view = view.clone();
+                    move |_, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.set_project_override(&environment, &id, None, cx)
+                        })
+                    }
+                })
+                .into_any_element()
+            });
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_1()
+                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                    if override_value.is_some() {
+                        "Project"
+                    } else {
+                        "Device"
+                    },
+                ))
+                .children(reset)
+                .child(
+                    div()
+                        .when(!writable, |control| control.opacity(0.64))
+                        .child(switch(
+                            SharedString::from(format!("provider-enabled-{id}")),
+                            effective,
+                            if writable {
+                                toggle
+                            } else {
+                                Rc::new(|_: &mut Window, _: &mut App| {})
+                            },
+                            window,
+                            cx,
+                        )),
+                )
+                .into_any_element()
+        } else {
+            let switch_enabled = editable && can_enable;
+            div()
+                .flex_shrink_0()
+                .when(!switch_enabled, |control| control.opacity(0.64))
+                .child(switch(
+                    SharedString::from(format!("provider-enabled-{id}")),
+                    enabled,
+                    if switch_enabled {
+                        toggle
+                    } else {
+                        Rc::new(|_: &mut Window, _: &mut App| {})
+                    },
+                    window,
+                    cx,
+                ))
+                .into_any_element()
+        };
         let version = instance.version_label().map(|version| {
             div()
                 .flex_shrink_0()
@@ -3098,6 +3461,7 @@ impl ProvidersPanel {
         let models = self.models_section_for(environment, instance, editable, window, cx);
         let setup = self.setup_section(environment, instance, editable, false, window, cx);
         let runtime = self.managed_codex_runtime(environment, instance, cx);
+        let sessions = self.sessions_sections(environment, instance, window, cx);
         let mut sections = Vec::new();
         if let Some(args_row) = self.arguments_row(environment, instance, editable, window, cx) {
             sections.push(section("Runtime", flat_group(vec![args_row], cx)).into_any_element());
@@ -3108,6 +3472,7 @@ impl ProvidersPanel {
             .children(runtime)
             .children(self.grok_account_note(instance, editable, cx))
             .children(sections)
+            .children(sessions)
             .child(section("Models", models))
             .into_any_element()
     }
@@ -3423,6 +3788,7 @@ impl ProvidersPanel {
         let setup = self.setup_section("primary", instance, editable, true, window, cx);
         let runtime = self.runtime_section(instance, editable, locks.as_ref(), window, cx);
         let models = self.models_section(instance, editable, window, cx);
+        let sessions = self.sessions_sections("primary", instance, window, cx);
         let title = h_flex()
             .min_w_0()
             .items_center()
@@ -3448,6 +3814,7 @@ impl ProvidersPanel {
             .children(setup)
             .children(runtime)
             .child(section("Environment", environment))
+            .children(sessions)
             .child(section("Models", models))
             .into_any_element()
     }
@@ -3806,6 +4173,15 @@ impl ProvidersPanel {
                 .environment_instances(environment)
                 .and_then(|instances| instances.iter().find(|row| row.id == *instance_id))
                 .is_some_and(|instance| self.setup_action_allowed(environment, instance, cx)),
+            ConfirmAction::DeleteNativeSession { environment, .. } => self
+                .environment_has_permission(
+                    environment,
+                    ScopeRequirement::OrchestrationOperate,
+                    cx,
+                ),
+            ConfirmAction::DisableAcpProvider { environment, .. } => {
+                self.environment_has_permission(environment, ScopeRequirement::ProvidersManage, cx)
+            }
         }
     }
 
@@ -3885,6 +4261,24 @@ impl ProvidersPanel {
                     },
                 )
             }
+            ConfirmAction::DeleteNativeSession { title, .. } => (
+                ConfirmSpec::from_message(
+                    "acp-session-delete",
+                    &format!("Permanently delete native ACP session \"{title}\"?"),
+                )
+                .destructive()
+                .confirm_label("Delete"),
+                confirm.action.clone(),
+            ),
+            ConfirmAction::DisableAcpProvider { provider_id, .. } => (
+                ConfirmSpec::from_message(
+                    "acp-provider-disable",
+                    &format!("Disable ACP provider \"{provider_id}\"?"),
+                )
+                .destructive()
+                .confirm_label("Disable"),
+                confirm.action.clone(),
+            ),
         };
         let (go, dismiss) = (view.clone(), view.clone());
         let id = confirm.id.clone();
@@ -3908,6 +4302,30 @@ impl ProvidersPanel {
                         environment: environment.clone(),
                         instance_id: instance_id.clone(),
                     },
+                    ConfirmAction::DeleteNativeSession {
+                        environment,
+                        instance_id,
+                        project_id,
+                        session_id,
+                        title,
+                    } => ConfirmAction::DeleteNativeSession {
+                        environment: environment.clone(),
+                        instance_id: instance_id.clone(),
+                        project_id: project_id.clone(),
+                        session_id: session_id.clone(),
+                        title: title.clone(),
+                    },
+                    ConfirmAction::DisableAcpProvider {
+                        environment,
+                        instance_id,
+                        project_id,
+                        provider_id,
+                    } => ConfirmAction::DisableAcpProvider {
+                        environment: environment.clone(),
+                        instance_id: instance_id.clone(),
+                        project_id: project_id.clone(),
+                        provider_id: provider_id.clone(),
+                    },
                 };
                 go.update(cx, |this, cx| {
                     this.confirm = None;
@@ -3921,6 +4339,31 @@ impl ProvidersPanel {
                             environment,
                             instance_id,
                         } => this.logout_auth(&environment, &instance_id, cx),
+                        ConfirmAction::DeleteNativeSession {
+                            environment,
+                            instance_id,
+                            project_id,
+                            session_id,
+                            ..
+                        } => this.delete_session_confirmed(
+                            &environment,
+                            &instance_id,
+                            &project_id,
+                            &session_id,
+                            cx,
+                        ),
+                        ConfirmAction::DisableAcpProvider {
+                            environment,
+                            instance_id,
+                            project_id,
+                            provider_id,
+                        } => this.disable_provider_confirmed(
+                            &environment,
+                            &instance_id,
+                            &project_id,
+                            &provider_id,
+                            cx,
+                        ),
                     }
                 })
             },
@@ -3940,6 +4383,19 @@ impl ProvidersPanel {
         let ctx = self.ctx(cx);
         if ctx.in_project {
             self.close_add_dialog(cx);
+            if matches!(
+                self.confirm.as_ref().map(|confirm| &confirm.action),
+                Some(
+                    ConfirmAction::DeleteNativeSession { .. }
+                        | ConfirmAction::DisableAcpProvider { .. }
+                )
+            ) && let Some(confirm) = self.confirm.take()
+                && self.confirm_allowed(&confirm, cx)
+            {
+                let element = self.confirm_view(&cx.entity(), &confirm, window, cx);
+                self.confirm = Some(confirm);
+                return Some(element);
+            }
             self.confirm = None;
             return None;
         }
@@ -4046,10 +4502,12 @@ impl Render for ProvidersPanel {
             }
         });
         let notice = ctx.in_project.then(|| {
-            div().px_4().child(note(
-                "Environment-wide setting. Select an environment to change it.",
-                cx,
-            ))
+            let text = if self.project_overrides_supported(&environment) {
+                "Enablement can be overridden for this project. Select an environment for other provider settings."
+            } else {
+                "Environment-wide setting. Select an environment to change it."
+            };
+            div().px_4().child(note(text, cx))
         });
         let can_add = !linked
             && editable
@@ -4159,37 +4617,38 @@ impl Render for ProvidersPanel {
             "Refresh providers".to_owned()
         };
         let update_all = {
-            let candidates = self.update_all_candidates();
+            let candidates = self.scoped_update_all_candidates(cx);
             let updating = self.update_all;
-            (!linked && editable && (!candidates.is_empty() || updating)).then(|| {
+            (!ctx.in_project && (!candidates.is_empty() || updating)).then(|| {
                 let names = candidates
                     .iter()
-                    .map(|candidate| self.provider_label(&candidate.instance_id))
+                    .map(|(environment, candidate)| {
+                        format!(
+                            "{}: {}",
+                            self.environment_label_for(environment, cx),
+                            self.provider_label_for(environment, &candidate.instance_id)
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
-                button(
-                    "provider-update-all",
-                    Variant::GhostMuted,
-                    !updating && editable,
-                    cx,
-                )
-                .h(px(24.))
-                .px(px(7.))
-                .gap(px(6.))
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .when(!names.is_empty(), |button| {
-                    button.tooltip(tooltip(format!("Update {names}")))
-                })
-                .child(Icon::new(Icons::CircleArrowUp).size(px(14.)))
-                .child(if updating {
-                    "Updating…"
-                } else {
-                    "Update all"
-                })
-                .debug_selector(|| "provider-update-all".to_owned())
-                .on_click(cx.listener(|this, _, _, cx| this.update_all(cx)))
-                .into_any_element()
+                button("provider-update-all", Variant::GhostMuted, !updating, cx)
+                    .h(px(24.))
+                    .px(px(7.))
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .when(!names.is_empty(), |button| {
+                        button.tooltip(tooltip(format!("Update {names}")))
+                    })
+                    .child(Icon::new(Icons::CircleArrowUp).size(px(14.)))
+                    .child(if updating {
+                        "Updating…"
+                    } else {
+                        "Update all"
+                    })
+                    .debug_selector(|| "provider-update-all".to_owned())
+                    .on_click(cx.listener(|this, _, _, cx| this.update_all(cx)))
+                    .into_any_element()
             })
         };
         let refresh_environment = environment.clone();
@@ -4604,6 +5063,57 @@ mod tests {
             }],
             "settings": settings
         })
+    }
+
+    fn project_entry(key: &str, id: &str) -> crate::projects::ProjectEntry {
+        crate::projects::ProjectEntry {
+            key: key.to_owned(),
+            id: id.to_owned(),
+            member_ids: vec![id.to_owned()],
+            title: key.to_owned(),
+            icon: crate::projects::ProjectIcon::for_title(key),
+            pinned: false,
+            scratch: false,
+            root: format!("/work/{id}"),
+            logical_key: None,
+            remote: Vec::new(),
+            repository: None,
+            members: Vec::new(),
+            archived: false,
+        }
+    }
+
+    fn acp_provider() -> Value {
+        let mut provider = provider("acp", "acpRegistry", "ACP Agent", Value::Null);
+        provider["nativeSessions"] = json!({
+            "canList": true,
+            "canLoad": true,
+            "canResume": true,
+            "canDelete": true
+        });
+        provider["configurableProviders"] = json!(true);
+        provider["auth"] = json!({"status": "authenticated", "canLogout": true});
+        provider["setup"] = json!({"canAuthenticate": false, "canInstall": false});
+        provider["installed"] = json!(false);
+        provider
+    }
+
+    fn acp_settings() -> Value {
+        json!({"providerInstances": {"acp": {"driver": "acpRegistry", "enabled": true}}})
+    }
+
+    fn acp_projects(panel: &Entity<ProvidersPanel>, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_projects(
+                    HashMap::from([(
+                        "primary".to_owned(),
+                        vec![project_entry("app", "project-1")],
+                    )]),
+                    cx,
+                );
+            });
+        });
     }
 
     fn select_environment(
@@ -5307,7 +5817,7 @@ mod tests {
         assert!(cx.update(|_, cx| panel.read(cx).update_pending("codex")));
         let (title, details, error) = notices.try_recv().expect("update-all result");
         assert_eq!(title, "Provider update failed");
-        assert_eq!(details.as_deref(), Some("Claude: Batch failure"));
+        assert_eq!(details.as_deref(), Some("primary · Claude: Batch failure"));
         assert!(error);
 
         cx.update(|_, cx| {
@@ -5319,6 +5829,100 @@ mod tests {
         assert_eq!(title, "Could not update Codex");
         assert_eq!(details.as_deref(), Some("Single failure"));
         assert!(error);
+    }
+
+    #[gpui::test]
+    fn update_all_fans_out_to_linked_environments_with_scoped_results(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let linked = "linked-update";
+        let grants = permissions(&[
+            ScopeRequirement::OrchestrationRead,
+            ScopeRequirement::ProvidersManage,
+        ]);
+        let (panel, calls, cx) = open(
+            cx,
+            scope_data(vec![
+                environment("primary", grants.clone()),
+                environment(linked, grants),
+            ]),
+        );
+        let (linked_actions, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(linked, Some(linked_actions));
+        seed(
+            &panel,
+            cx,
+            json!([provider(
+                "codex",
+                "codex",
+                "Codex",
+                behind("npm i -g codex")
+            )]),
+            json!({"providerInstances": {"codex": {"driver": "codex"}}}),
+            None,
+        );
+        let catalog = Catalog::decode(json!({
+            "providers": [provider(
+                "claudeAgent",
+                "claudeAgent",
+                "Claude",
+                behind("npm i -g claude")
+            )],
+            "settings": {"providerInstances": {"claudeAgent": {"driver": "claudeAgent"}}}
+        }))
+        .expect("linked catalog");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_environment_catalog(linked.to_owned(), catalog, cx);
+            });
+        });
+        let notices = notices(&panel, cx);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.update_all(cx);
+            });
+        });
+        let (primary_token, primary_call, primary_payload) = expect_call(&calls);
+        assert_eq!(primary_call, Call::UpdateProvider);
+        assert_eq!(primary_payload["instanceId"], "codex");
+        let (linked_token, linked_call, linked_payload) = expect_call(&linked_calls);
+        assert_eq!(linked_call, Call::UpdateProvider);
+        assert_eq!(linked_payload["instanceId"], "claudeAgent");
+
+        let primary_done = updated(
+            "codex",
+            "codex",
+            "Codex",
+            json!({"status": "succeeded", "message": "Provider updated."}),
+        );
+        let linked_failed = updated(
+            "claudeAgent",
+            "claudeAgent",
+            "Claude",
+            json!({"status": "failed", "message": "linked boom"}),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    primary_token,
+                    CallEvent::Done(json!({"providers": [primary_done]})),
+                    cx,
+                );
+                panel.on_call(
+                    linked_token,
+                    CallEvent::Done(json!({"providers": [linked_failed]})),
+                    cx,
+                );
+            });
+        });
+        let (title, details, error) = notices.try_recv().expect("aggregate result");
+        assert_eq!(title, "1 of 2 provider updates failed");
+        assert_eq!(
+            details.as_deref(),
+            Some("linked-update · Claude: linked boom")
+        );
+        assert!(error);
+        crate::environments::set_sender_for_test(linked, None);
     }
 
     #[gpui::test]
@@ -7361,5 +7965,326 @@ mod tests {
             calls.try_recv().is_err(),
             "managed driver policy blocks the install"
         );
+    }
+
+    #[gpui::test]
+    fn project_overrides_write_the_scoped_project_and_reset_to_device(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let data = ScopeData {
+            ready: true,
+            environments: vec![environment(
+                "primary",
+                permissions(&[
+                    ScopeRequirement::ProvidersManage,
+                    ScopeRequirement::SettingsWrite,
+                ]),
+            )],
+            projects: vec![crate::settings_labs::Project {
+                key: "app".to_owned(),
+                name: "App".to_owned(),
+                root: "/work/project-1".to_owned(),
+                icon: crate::projects::ProjectIcon::for_title("app"),
+                archived: false,
+                environments: vec!["primary".to_owned()],
+            }],
+        };
+        let (panel, calls, cx) = open(cx, data);
+        seed(
+            &panel,
+            cx,
+            json!([provider("codex", "codex", "Codex", Value::Null)]),
+            json!({"providerInstances": {"codex": {"driver": "codex", "enabled": true}}}),
+            None,
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.project_provider_overrides = true;
+                panel.set_projects(
+                    HashMap::from([(
+                        "primary".to_owned(),
+                        vec![project_entry("app", "project-1")],
+                    )]),
+                    cx,
+                );
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_scope(
+                        crate::settings_labs::ScopeSearch {
+                            project: Some("app".to_owned()),
+                            machine: None,
+                        },
+                        cx,
+                    );
+                });
+                panel.scope_changed(cx);
+                panel.set_project_override("primary", "codex", Some(false), cx);
+            });
+        });
+        let (_, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::UpdateSettings);
+        assert_eq!(
+            payload["patch"]["projectSettingsOverrides"]["project-1"]["providerInstances"]["codex"]
+                ["enabled"],
+            false
+        );
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).settings.clone())["projectSettingsOverrides"]["project-1"]
+                ["providerInstances"]["codex"]["enabled"],
+            false
+        );
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.set_project_override("primary", "codex", None, cx);
+            });
+        });
+        let (_, _, payload) = expect_call(&calls);
+        assert_eq!(
+            payload["patch"]["projectSettingsOverrides"]["project-1"],
+            Value::Null
+        );
+    }
+
+    #[gpui::test]
+    fn acp_sessions_use_the_selected_project_and_protect_imported_sessions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, calls, cx) = open_with_overlay(
+            cx,
+            scope(permissions(&[
+                ScopeRequirement::OrchestrationRead,
+                ScopeRequirement::OrchestrationOperate,
+                ScopeRequirement::ProvidersManage,
+            ])),
+        );
+        seed(&panel, cx, json!([acp_provider()]), acp_settings(), None);
+        acp_projects(&panel, cx);
+        draw(cx);
+        assert!(cx.debug_bounds("acp-session-list").is_some());
+
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.list_sessions_for_test(cx)));
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ListAcpSessions);
+        assert_eq!(payload["projectId"], "project-1");
+        assert!(payload.get("cursor").is_none());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(json!({
+                        "sessions": [
+                            {
+                                "sessionId": "native-1",
+                                "cwd": "/work/project-1",
+                                "additionalDirectories": [],
+                                "title": "Native one",
+                                "updatedAt": null,
+                                "importedThreadId": null
+                            }
+                        ],
+                        "nextCursor": "page-2",
+                        "canLoad": true,
+                        "canResume": true,
+                        "canDelete": true
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("acp-import-native-1").is_some());
+        assert!(cx.debug_bounds("acp-session-more").is_some());
+
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.load_more_sessions_for_test(cx)));
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ListAcpSessions);
+        assert_eq!(payload["cursor"], "page-2");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(json!({
+                        "sessions": [{
+                            "sessionId": "native-2",
+                            "cwd": "/work/project-1",
+                            "additionalDirectories": [],
+                            "title": "Native two",
+                            "updatedAt": null,
+                            "importedThreadId": null
+                        }],
+                        "nextCursor": null,
+                        "canLoad": true,
+                        "canResume": true,
+                        "canDelete": true
+                    })),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("acp-import-native-2").is_some());
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.import_session_for_test("native-1", cx)
+            })
+        });
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::ImportAcpSession);
+        assert_eq!(payload["projectId"], "project-1");
+        assert_eq!(payload["sessionId"], "native-1");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(json!({"threadId": "thread-1", "imported": true})),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.delete_session_for_test("native-1", cx)
+            })
+        });
+        assert!(calls.try_recv().is_err());
+        assert!(!cx.update(|_, cx| panel.read(cx).confirm.is_some()));
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.delete_session_for_test("native-2", cx)
+            })
+        });
+        assert!(cx.update(|_, cx| panel.read(cx).confirm.is_some()));
+        let (token, call, payload) = cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.delete_session_confirmed("primary", "acp", "project-1", "native-2", cx);
+            });
+            expect_call(&calls)
+        });
+        assert_eq!(call, Call::DeleteAcpSession);
+        assert_eq!(payload["sessionId"], "native-2");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(json!({"deleted": true})), cx);
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("acp-delete-native-2").is_none());
+        assert!(cx.debug_bounds("acp-logout").is_some());
+
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.logout_for_test(cx)));
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::LogoutAcpRegistry);
+        assert_eq!(payload["instanceId"], "acp");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(json!({"loggedOut": true})), cx);
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("acp-import-native-1").is_none());
+    }
+
+    #[gpui::test]
+    fn acp_provider_headers_are_write_only_and_can_be_disabled(cx: &mut gpui::TestAppContext) {
+        let (panel, calls, cx) = open(
+            cx,
+            scope(permissions(&[
+                ScopeRequirement::OrchestrationRead,
+                ScopeRequirement::ProvidersManage,
+            ])),
+        );
+        seed(&panel, cx, json!([acp_provider()]), acp_settings(), None);
+        acp_projects(&panel, cx);
+        draw(cx);
+        assert!(cx.debug_bounds("acp-provider-list").is_some());
+        cx.update(|_, cx| panel.update(cx, |panel, cx| panel.list_providers_for_test(cx)));
+        let (token, call, _) = expect_call(&calls);
+        assert_eq!(call, Call::ListAcpProviders);
+        let providers = json!({
+            "providers": [{
+                "providerId": "anthropic",
+                "supported": ["anthropic", "openai"],
+                "required": false,
+                "current": {"apiType": "openai", "baseUrl": "https://api.example.com"}
+            }]
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(providers), cx)
+            });
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.sessions.set_provider_inputs_for_test(
+                    "anthropic",
+                    "https://router.example.com",
+                    r#"{"Authorization":"Bearer test-secret"}"#,
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert!(cx.debug_bounds("acp-provider-save-anthropic").is_some());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.save_provider_for_test("anthropic", cx)
+            })
+        });
+        let (token, call, payload) = expect_call(&calls);
+        assert_eq!(call, Call::SetAcpProvider);
+        assert_eq!(payload["providerId"], "anthropic");
+        assert_eq!(payload["apiType"], "openai");
+        assert_eq!(payload["baseUrl"], "https://router.example.com");
+        assert_eq!(payload["headers"]["Authorization"], "Bearer test-secret");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(token, CallEvent::Done(json!({"configured": true})), cx);
+            });
+        });
+        let (token, call, _) = expect_call(&calls);
+        assert_eq!(call, Call::ListAcpProviders);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_call(
+                    token,
+                    CallEvent::Done(json!({"providers": [{
+                        "providerId": "anthropic",
+                        "supported": ["anthropic", "openai"],
+                        "required": false,
+                        "current": {"apiType": "openai", "baseUrl": "https://router.example.com"}
+                    }]})),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| panel
+                .read(cx)
+                .sessions
+                .provider_header_value_for_test("anthropic", cx)),
+            ""
+        );
+
+        assert!(cx.debug_bounds("acp-provider-disable-anthropic").is_some());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.disable_provider_for_test("anthropic", cx)
+            })
+        });
+        assert!(cx.update(|_, cx| panel.read(cx).confirm.is_some()));
+        let (_, call, payload) = cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.disable_provider_confirmed("primary", "acp", "project-1", "anthropic", cx);
+            });
+            expect_call(&calls)
+        });
+        assert_eq!(call, Call::DisableAcpProvider);
+        assert_eq!(payload["providerId"], "anthropic");
     }
 }

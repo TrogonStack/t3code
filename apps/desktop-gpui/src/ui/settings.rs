@@ -1421,6 +1421,9 @@ impl SettingsDialog {
     }
 
     pub fn set_projects_data(&mut self, data: ProjectsData, cx: &mut Context<Self>) {
+        self.providers.update(cx, |panel, cx| {
+            panel.set_projects(data.environment_projects.clone(), cx)
+        });
         self.projects
             .update(cx, |panel, cx| panel.set_data(data, cx));
     }

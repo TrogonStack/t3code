@@ -73,6 +73,8 @@ mod settings_mcp;
 mod settings_models;
 mod settings_projects;
 mod settings_provider_extras;
+mod settings_provider_overrides;
+mod settings_provider_sessions;
 mod settings_providers;
 mod settings_resource_monitor;
 mod settings_sandboxes;
