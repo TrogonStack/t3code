@@ -3,7 +3,7 @@ use super::components::row;
 use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::secret_field::{Check, SecretEvent, SecretField, sm_field};
 use super::tokens::Tokens;
-use super::wizard::{wizard_footer, wizard_header, wizard_panel, wizard_popup, wizard_steps};
+use super::wizard::{wizard_footer, wizard_header, wizard_popup_with_scroll_body, wizard_steps};
 use super::*;
 use crate::providers::Mark;
 use crate::settings_providers::{
@@ -2306,15 +2306,13 @@ impl ProvidersPanel {
                 }
             }
         };
-        let panel = wizard_panel(
-            div()
-                .id("provider-add-body")
-                .debug_selector(|| "provider-add-body".to_owned())
-                .max_h(px(560.))
-                .overflow_y_scroll()
-                .child(body),
-            cx,
-        );
+        let body = div()
+            .id("provider-add-body")
+            .debug_selector(|| "provider-add-body".to_owned())
+            .max_h(px(560.))
+            .overflow_y_scroll()
+            .child(body)
+            .into_any_element();
         let mut actions = Vec::new();
         if step == 0 && driver == "codex" {
             actions.push(
@@ -2412,7 +2410,7 @@ impl ProvidersPanel {
                 });
             })
         };
-        wizard_popup("provider-add", [header, panel, footer], dismiss, cx)
+        wizard_popup_with_scroll_body("provider-add", [header, body, footer], dismiss, cx)
     }
 
     fn auth_dialog_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2706,15 +2704,13 @@ impl ProvidersPanel {
         if let Some(error) = auth.error.clone() {
             body = body.child(problem(error, cx));
         }
-        let panel = wizard_panel(
-            div()
-                .id("provider-auth-body")
-                .debug_selector(|| "provider-auth-body".to_owned())
-                .max_h(px(560.))
-                .overflow_y_scroll()
-                .child(body),
-            cx,
-        );
+        let body = div()
+            .id("provider-auth-body")
+            .debug_selector(|| "provider-auth-body".to_owned())
+            .max_h(px(560.))
+            .overflow_y_scroll()
+            .child(body)
+            .into_any_element();
         let mut leading = Vec::new();
         if let Some(url) = documentation {
             leading.push(
@@ -2759,7 +2755,7 @@ impl ProvidersPanel {
                 });
             })
         };
-        wizard_popup("provider-add-auth", [header, panel, footer], dismiss, cx)
+        wizard_popup_with_scroll_body("provider-add-auth", [header, body, footer], dismiss, cx)
     }
 
     pub(super) fn add_dialog_view(
