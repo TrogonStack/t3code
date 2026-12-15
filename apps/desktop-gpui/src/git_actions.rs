@@ -2,6 +2,7 @@
 //! what the quick action button says and does, and the default ref confirmation wording.
 
 use crate::details::VcsStatus;
+use crate::localization::{format as localized, key_or_text};
 
 /// `GitStackedAction`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +88,7 @@ pub fn build_menu_items(
 
     let commit = MenuItem {
         id: MenuId::Commit,
-        label: "Commit".to_owned(),
+        label: key_or_text("e97081b544864b59", "Commit"),
         disabled: !can_commit,
     };
     if !has_primary_remote {
@@ -95,7 +96,7 @@ pub fn build_menu_items(
     }
     let push = MenuItem {
         id: MenuId::Push,
-        label: "Push".to_owned(),
+        label: key_or_text("e7b903477a595cf7", "Push"),
         disabled: !can_push,
     };
     if has_open_pr {
@@ -106,7 +107,8 @@ pub fn build_menu_items(
         push,
         MenuItem {
             id: MenuId::Pr,
-            label: format!("Create {}", terminology.short),
+            label: localized("2143520ca11ac13e", &[("shortLabel", terminology.short)])
+                .unwrap_or_else(|| format!("Create {}", terminology.short)),
             disabled: !can_create_pr,
         },
     ]
@@ -156,10 +158,16 @@ pub fn resolve_quick_action(
     has_primary_remote: bool,
 ) -> Quick {
     if is_busy {
-        return Quick::hint("Commit", "Git action in progress.");
+        return Quick::hint(
+            &key_or_text("e97081b544864b59", "Commit"),
+            key_or_text("cdaf8495788f5c45", "Git action in progress."),
+        );
     }
     let Some(status) = status else {
-        return Quick::hint("Commit", "Git status is unavailable.");
+        return Quick::hint(
+            &key_or_text("e97081b544864b59", "Commit"),
+            key_or_text("0b2a63f4f56a2294", "Git status is unavailable."),
+        );
     };
     let (local, remote) = (&status.local, &status.remote);
     let terminology = Terminology::of(Some(status));
@@ -185,17 +193,24 @@ pub fn resolve_quick_action(
     }
     if local.has_working_tree_changes {
         if is_behind || (!remote.has_upstream && !has_primary_remote) {
-            return Quick::run("Commit", Action::Commit);
+            return Quick::run(key_or_text("e97081b544864b59", "Commit"), Action::Commit);
         }
         if has_open_pr || is_default_ref {
-            return Quick::run("Commit & push", Action::CommitPush);
+            return Quick::run(
+                key_or_text("c8d546b7a4352f76", "Commit & push"),
+                Action::CommitPush,
+            );
         }
-        return Quick::run(format!("Commit, push & {short}"), Action::CommitPushPr);
+        return Quick::run(
+            localized("8606cf0257c46069", &[("shortLabel", short)])
+                .unwrap_or_else(|| format!("Commit, push & {short}")),
+            Action::CommitPushPr,
+        );
     }
     if !remote.has_upstream {
         if !has_primary_remote {
             return Quick {
-                label: "Publish repository".to_owned(),
+                label: key_or_text("c81b748d11429657", "Publish repository"),
                 disabled: false,
                 kind: QuickKind::Publish,
                 hint: None,
@@ -203,25 +218,41 @@ pub fn resolve_quick_action(
         }
         if !is_ahead {
             return if has_open_pr {
-                Quick::hint("Commit", "Branch is up to date. No action needed.")
+                Quick::hint(
+                    &key_or_text("e97081b544864b59", "Commit"),
+                    key_or_text(
+                        "773c05ddfc6e1fd3",
+                        "Branch is up to date. No action needed.",
+                    ),
+                )
             } else {
-                Quick::hint("Push", "No local commits to push.")
+                Quick::hint(
+                    &key_or_text("e7b903477a595cf7", "Push"),
+                    key_or_text("874f580f14f98712", "No local commits to push."),
+                )
             };
         }
         if has_open_pr || is_default_ref {
-            return Quick::run("Push", push_action);
+            return Quick::run(key_or_text("e7b903477a595cf7", "Push"), push_action);
         }
-        return Quick::run(format!("Push & create {short}"), Action::CreatePr);
+        return Quick::run(
+            localized("b13035c4c3e6ccae", &[("shortLabel", short)])
+                .unwrap_or_else(|| format!("Push & create {short}")),
+            Action::CreatePr,
+        );
     }
     if is_ahead && is_behind {
         return Quick::hint(
-            "Sync ref",
-            "Branch has diverged from upstream. Rebase/merge first.",
+            &key_or_text("6078e9c80c32167c", "Sync ref"),
+            key_or_text(
+                "a4cec41b7334e4c0",
+                "Branch has diverged from upstream. Rebase/merge first.",
+            ),
         );
     }
     if is_behind {
         return Quick {
-            label: "Pull".to_owned(),
+            label: key_or_text("ffc50cdf55ade72c", "Pull"),
             disabled: false,
             kind: QuickKind::Pull,
             hint: None,
@@ -229,17 +260,37 @@ pub fn resolve_quick_action(
     }
     if is_ahead {
         if has_open_pr || is_default_ref {
-            return Quick::run("Push", push_action);
+            return Quick::run(key_or_text("e7b903477a595cf7", "Push"), push_action);
         }
-        return Quick::run(format!("Push & create {short}"), Action::CreatePr);
+        return Quick::run(
+            localized("b13035c4c3e6ccae", &[("shortLabel", short)])
+                .unwrap_or_else(|| format!("Push & create {short}")),
+            Action::CreatePr,
+        );
     }
     if has_open_pr {
-        return Quick::hint("Commit", "Branch is up to date. No action needed.");
+        return Quick::hint(
+            &key_or_text("e97081b544864b59", "Commit"),
+            key_or_text(
+                "773c05ddfc6e1fd3",
+                "Branch is up to date. No action needed.",
+            ),
+        );
     }
     if has_default_delta && !is_default_ref {
-        return Quick::run(format!("Create {short}"), Action::CreatePr);
+        return Quick::run(
+            localized("2143520ca11ac13e", &[("shortLabel", short)])
+                .unwrap_or_else(|| format!("Create {short}")),
+            Action::CreatePr,
+        );
     }
-    Quick::hint("Commit", "Branch is up to date. No action needed.")
+    Quick::hint(
+        &key_or_text("e97081b544864b59", "Commit"),
+        key_or_text(
+            "773c05ddfc6e1fd3",
+            "Branch is up to date. No action needed.",
+        ),
+    )
 }
 
 /// `requiresDefaultBranchConfirmation`.

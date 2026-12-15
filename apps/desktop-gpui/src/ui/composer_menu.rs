@@ -14,6 +14,7 @@ fn control(
     label: SharedString,
     rest: Hsla,
 ) -> gpui::Stateful<gpui::Div> {
+    let label_selector = format!("{id}-{label}");
     div()
         .id(id)
         .flex()
@@ -30,6 +31,7 @@ fn control(
         .child(Icon::new(icon).size(px(12.)))
         .child(
             div()
+                .debug_selector(move || label_selector.clone())
                 .max_w(px(240.))
                 .min_w_0()
                 .overflow_hidden()

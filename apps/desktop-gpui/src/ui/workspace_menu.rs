@@ -25,7 +25,7 @@ pub(super) struct Menu {
 
 pub(super) fn popover(menu: Menu, open: bool, shortcut: &str) -> AnyElement {
     let (glyph, label) = menu.draft.trigger();
-    let label = tr(label);
+    let label = label;
     let tip = strip::tooltip_text(&label, Some(shortcut));
     let view = menu.view.clone();
     Popover::new("workspace")
@@ -60,7 +60,7 @@ fn content(menu: &Menu, cx: &App) -> gpui::Div {
                 (Choice::Previous, Some(seed)) => previous_body(seed, cx).into_any_element(),
                 _ => composer_menu::plain_body(
                     icon(menu.draft.glyph(choice)),
-                    tr(menu.draft.label(choice)),
+                    menu.draft.label(choice),
                     cx,
                 )
                 .into_any_element(),
@@ -110,7 +110,7 @@ fn previous_body(seed: &Seed, cx: &App) -> gpui::Div {
                 .child(
                     div()
                         .whitespace_nowrap()
-                        .child(tr(Draft::default().label(Choice::Previous))),
+                        .child(Draft::default().label(Choice::Previous)),
                 )
                 .children(seed.branch.as_deref().map(|branch| {
                     div()

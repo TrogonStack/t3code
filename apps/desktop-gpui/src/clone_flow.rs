@@ -4,6 +4,7 @@
 //! along (`apps/web/src/lib/addProjectToMachine.ts`) and the request payloads of the RPCs it
 //! calls.
 
+use crate::localization::{format as localized, format_count, key_or_text};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -440,7 +441,7 @@ pub fn size_label(file: &IgnoredFile) -> String {
     if file.copyable() {
         format_bytes(file.byte_length)
     } else {
-        "Over 1 MB".to_owned()
+        key_or_text("db8a12ebaa37d796", "Over 1 MB")
     }
 }
 
@@ -641,7 +642,7 @@ pub fn decode_config(value: &Value) -> ServerSettings {
 /// What reading one file yields: its text, or why it cannot be copied.
 pub fn decode_read(value: &Value) -> Result<String, String> {
     if value.get("truncated").and_then(Value::as_bool) == Some(true) {
-        return Err("Too large to copy.".to_owned());
+        return Err(key_or_text("6df8a4887307f8cb", "Too large to copy."));
     }
     value
         .get("contents")
@@ -685,28 +686,47 @@ pub fn clone_wait(list: &Value, project_id: &str, seen: &mut bool) -> CloneWait 
 
 /// The notice for files that did not make it across.
 pub fn failure_title(count: usize, target: &str) -> String {
-    format!(
-        "Could not copy {count} {} to {target}",
-        if count == 1 { "file" } else { "files" }
+    format_count(
+        "749d60dc1975f103",
+        "count",
+        count as u64,
+        &[("target", target)],
     )
+    .unwrap_or_else(|| {
+        format!(
+            "Could not copy {count} {} to {target}",
+            if count == 1 { "file" } else { "files" }
+        )
+    })
 }
 
 /// The clone button's label.
 pub fn submit_label(submitting: bool, target: Option<&str>) -> String {
     if submitting {
-        "Starting\u{2026}".to_owned()
+        key_or_text("3d7a303d3e2151e2", "Starting\u{2026}")
     } else {
-        format!("Clone to {}", target.unwrap_or("machine"))
+        target.map_or_else(
+            || key_or_text("302c4be415537a44", "Clone to machine"),
+            |target| {
+                localized("e49538809b0d2537", &[("machine", target)])
+                    .unwrap_or_else(|| format!("Clone to {target}"))
+            },
+        )
     }
 }
 
 /// The count under the arrow: "no files", "+ 1 file", "+ 3 files".
 pub fn file_count_label(count: usize) -> String {
-    match count {
-        0 => "no files".to_owned(),
-        1 => "+ 1 file".to_owned(),
-        count => format!("+ {count} files"),
+    if count == 0 {
+        return key_or_text("33571d2ca388952b", "no files");
     }
+    format_count("d5764e8fa31ebfde", "count", count as u64, &[]).unwrap_or_else(|| {
+        if count == 1 {
+            "+ 1 file".to_owned()
+        } else {
+            format!("+ {count} files")
+        }
+    })
 }
 
 #[cfg(test)]
@@ -1000,5 +1020,29 @@ mod tests {
         assert_eq!(submit_label(true, Some("Box")), "Starting\u{2026}");
         assert_eq!(submit_label(false, Some("Box")), "Clone to Box");
         assert_eq!(submit_label(false, None), "Clone to machine");
+    }
+
+    #[test]
+    fn labels_use_the_active_catalog_without_changing_values() {
+        let _spanish = crate::localization::test_locale("es");
+        assert_eq!(file_count_label(0), "sin archivos");
+        assert_eq!(file_count_label(1), "+ 1 archivo");
+        assert_eq!(file_count_label(4), "+ 4 archivos");
+        assert_eq!(failure_title(1, "Box"), "No se pudo copiar 1 archivo a Box");
+        assert_eq!(
+            failure_title(2, "Box"),
+            "No se pudieron copiar 2 archivos a Box"
+        );
+        assert_eq!(submit_label(true, Some("Box")), "Iniciando\u{2026}");
+        assert_eq!(submit_label(false, Some("Box")), "Clonar en Box");
+        assert_eq!(submit_label(false, None), "Clonar en una máquina");
+        assert_eq!(
+            size_label(&file(".env", COPYABLE_FILE_MAX_BYTES + 1)),
+            "Más de 1 MB"
+        );
+        assert_eq!(
+            decode_read(&json!({"contents": "A", "truncated": true})),
+            Err("Demasiado grande para copiarlo.".to_owned())
+        );
     }
 }

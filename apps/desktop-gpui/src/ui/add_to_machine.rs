@@ -13,6 +13,7 @@ use super::settings::tokens::Tokens;
 use super::*;
 use crate::clone_flow::{self as flow, IgnoredFile, IgnoredFiles, Protocol, ServerSettings};
 use crate::environments;
+use crate::localization::{format as localized, format_count, format_slots, key_or_text};
 use crate::projects::RepositoryInfo;
 use crate::status::CallEvent;
 use crate::usage_data;
@@ -450,7 +451,10 @@ impl AddToMachine {
         }
         let destination = form.destination().trim().to_owned();
         if destination.is_empty() {
-            form.error = Some("Choose a folder on the other machine.".to_owned());
+            form.error = Some(key_or_text(
+                "4dab407e4b5bb516",
+                "Choose a folder on the other machine.",
+            ));
             return cx.notify();
         }
         let Some(target) = form.target().cloned() else {
@@ -532,7 +536,7 @@ impl AddToMachine {
                 form.submitting = false;
             }
             None => cx.emit(Notice {
-                title: "Could not start the clone".to_owned(),
+                title: key_or_text("36ece9a6a959f73c", "Could not start the clone"),
                 description: Some(message),
                 error: true,
             }),
@@ -959,7 +963,7 @@ impl Render for AddToMachine {
                     .map_or(Icons::Server, |target| machine_icon(target.machine)),
                 target_label
                     .clone()
-                    .unwrap_or_else(|| "No machine available".to_owned()),
+                    .unwrap_or_else(|| key_or_text("43679dd7aa6c6db3", "No machine available")),
             )
             .into_any_element()
         };
@@ -1013,7 +1017,7 @@ impl Render for AddToMachine {
         });
         let clone_over = v_flex()
             .gap(px(6.))
-            .child(label("Clone over", &t))
+            .child(label(key_or_text("77494a56d6315a2e", "Clone over"), &t))
             .children(protocol)
             .child(
                 div()
@@ -1027,9 +1031,12 @@ impl Render for AddToMachine {
         let folder = v_flex()
             .gap(px(6.))
             .child(label(
-                format!(
-                    "Folder on {}",
-                    target_label.as_deref().unwrap_or("the other machine")
+                target_label.as_deref().map_or_else(
+                    || key_or_text("e8e0c22eaa1306d4", "Folder on the other machine"),
+                    |machine| {
+                        localized("b704172cf66b46a4", &[("machine", machine)])
+                            .unwrap_or_else(|| format!("Folder on {machine}"))
+                    },
                 ),
                 &t,
             ))
@@ -1048,13 +1055,19 @@ impl Render for AddToMachine {
         let submitting = form.submitting;
         let cancel = button("add-machine-cancel", false, true, &t)
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
-            .child("Cancel");
+            .child(key_or_text("744985ab3a0d1e4e", "Cancel"));
         let enabled = !unavailable && !submitting;
+        let submit_label = flow::submit_label(submitting, target_label.as_deref());
+        let submit_selector = format!("add-machine-submit-label-{submit_label}");
         let clone = button("add-machine-submit", true, enabled, &t)
             .when(enabled, |clone| {
                 clone.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
             })
-            .child(flow::submit_label(submitting, target_label.as_deref()));
+            .child(
+                div()
+                    .debug_selector(move || submit_selector.clone())
+                    .child(submit_label),
+            );
 
         let title = form
             .request
@@ -1062,6 +1075,13 @@ impl Render for AddToMachine {
             .display_name
             .clone()
             .unwrap_or_else(|| form.request.title.clone());
+        let heading = key_or_text("dbb08d8033f0a1a8", "Add to another machine");
+        let heading_selector = format!("add-machine-title-{heading}");
+        let description =
+            format_slots("4ce53b9fc5d1a8ac", &[title.as_str()]).unwrap_or_else(|| {
+                format!("Clone {title} and bring the local files git does not track.")
+            });
+        let description_selector = format!("add-machine-description-{description}");
         let header = v_flex()
             .gap_2()
             .px_6()
@@ -1069,19 +1089,19 @@ impl Render for AddToMachine {
             .pb_3()
             .child(
                 div()
+                    .debug_selector(move || heading_selector.clone())
                     .text_size(px(20.))
                     .line_height(px(27.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Add to another machine"),
+                    .child(heading),
             )
             .child(
                 div()
+                    .debug_selector(move || description_selector.clone())
                     .text_size(px(14.))
                     .line_height(px(20.))
                     .text_color(t.muted_foreground)
-                    .child(format!(
-                        "Clone {title} and bring the local files git does not track."
-                    )),
+                    .child(description),
             );
         let panel = v_flex()
             .id("add-machine-panel")
@@ -1242,23 +1262,28 @@ impl AddToMachine {
             .filter(|file| chosen.contains(&file.path))
             .map(|file| file.byte_length)
             .sum();
-        let count = format!(
-            "{} of {}{}",
-            chosen.len(),
-            files.len(),
-            if bytes > 0 {
-                format!(" \u{b7} {}", flow::format_bytes(bytes))
-            } else {
-                String::new()
-            }
-        );
+        let selected = chosen.len().to_string();
+        let total = files.len().to_string();
+        let count = localized(
+            "e713386e51caeebe",
+            &[("selected", &selected), ("total", &total)],
+        )
+        .unwrap_or_else(|| format!("{selected} of {total}"));
+        let count = if bytes > 0 {
+            format!("{count} \u{b7} {}", flow::format_bytes(bytes))
+        } else {
+            count
+        };
         let all = flow::all_selected(chosen, files);
         let toggle_view = entity.clone();
         let accent = t.accent;
         let header = h_flex()
             .items_center()
             .gap_2()
-            .child(div().flex_1().child(label("Copy ignored files", t)))
+            .child(div().flex_1().child(label(
+                key_or_text("1c7a3992dd8e38af", "Copy ignored files"),
+                t,
+            )))
             .when(copyable, |header| {
                 header.child(note(count, t)).child(
                     div()
@@ -1275,7 +1300,11 @@ impl AddToMachine {
                         .on_click(move |_, _, cx| {
                             toggle_view.update(cx, |this, cx| this.toggle_all(cx))
                         })
-                        .child(if all { "None" } else { "All" }),
+                        .child(if all {
+                            key_or_text("9af8c46d11370074", "None")
+                        } else {
+                            key_or_text("cbc314e77b79f760", "All")
+                        }),
                 )
             });
         let body = match &form.listing {
@@ -1286,10 +1315,14 @@ impl AddToMachine {
                     .text_color(t.destructive)
                     .child(message.clone()),
             ),
-            Listing::Waiting => Some(note("Finding ignored files\u{2026}", t)),
-            Listing::Loaded(listed) if listed.files.is_empty() => {
-                Some(note("No ignored files to copy.", t))
-            }
+            Listing::Waiting => Some(note(
+                key_or_text("5ca5c561a62a5daf", "Finding ignored files\u{2026}"),
+                t,
+            )),
+            Listing::Loaded(listed) if listed.files.is_empty() => Some(note(
+                key_or_text("6f7e44be914c0df1", "No ignored files to copy."),
+                t,
+            )),
             Listing::Loaded(_) => None,
         };
         let rows = (!files.is_empty()).then(|| {
@@ -1343,10 +1376,14 @@ impl AddToMachine {
                 }))
         });
         let truncated = match &form.listing {
-            Listing::Loaded(listed) if listed.truncated => Some(note(
-                format!("Showing the first {} files.", listed.files.len()),
-                t,
-            )),
+            Listing::Loaded(listed) if listed.truncated => {
+                let count = listed.files.len() as u64;
+                Some(note(
+                    format_count("c5d0ed9208bcdd3f", "count", count, &[])
+                        .unwrap_or_else(|| format!("Showing the first {count} files.")),
+                    t,
+                ))
+            }
             _ => None,
         };
         v_flex()
@@ -1356,8 +1393,85 @@ impl AddToMachine {
             .children(rows)
             .children(truncated)
             .child(note(
-                "Files are copied after the clone finishes. Folders git ignores whole, like node_modules, are left out.",
+                key_or_text(
+                    "7d4bb884e519b298",
+                    "Files are copied after the clone finishes. Folders git ignores whole, like node_modules, are left out.",
+                ),
                 t,
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> Request {
+        Request {
+            title: "App".to_owned(),
+            root: "/work/App".to_owned(),
+            repository: RepositoryInfo {
+                remote_url: "git@localhost:team/App.git".to_owned(),
+                display_name: Some("App".to_owned()),
+                root_path: Some("/work/App".to_owned()),
+            },
+            source_label: "Studio".to_owned(),
+            source_machine: MachineKind::Desktop,
+            targets: vec![Target {
+                id: "target".to_owned(),
+                label: "Box".to_owned(),
+                machine: MachineKind::Server,
+            }],
+        }
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn dialog_copy_follows_the_runtime_language(cx: &mut gpui::TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let (actions, _calls) = async_channel::unbounded();
+        cx.update(gpui_component::init);
+        let (dialog, cx) = cx.add_window_view(|window, cx| AddToMachine::new(actions, window, cx));
+        cx.update(|window, cx| dialog.update(cx, |this, cx| this.open(request(), window, cx)));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("add-machine-title-Add to another machine")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds(
+                "add-machine-description-Clone App and bring the local files git does not track."
+            )
+            .is_some()
+        );
+        assert!(
+            cx.debug_bounds("add-machine-submit-label-Clone to Box")
+                .is_some()
+        );
+
+        let _spanish = crate::localization::test_locale("es");
+        cx.update(|_, cx| dialog.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("add-machine-title-Añadir a otra máquina")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds(
+                "add-machine-description-Clona App y trae los archivos locales que git no rastrea."
+            )
+            .is_some()
+        );
+        assert!(
+            cx.debug_bounds("add-machine-submit-label-Clonar en Box")
+                .is_some()
+        );
     }
 }
