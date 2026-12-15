@@ -365,6 +365,7 @@ impl SidebarRowPreview {
 
     fn width_handle(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Tokens::of(cx);
+        let view = cx.entity();
         div()
             .id("sidebar-preview-width")
             .debug_selector(|| "sidebar-preview-width".to_owned())
@@ -384,7 +385,10 @@ impl SidebarRowPreview {
                     .rounded_full()
                     .bg(theme.border),
             )
-            .on_drag(PreviewWidthDrag, |_, _, _, cx| cx.new(|_| PreviewWidthDrag))
+            .on_drag(PreviewWidthDrag, move |_, _, _, cx| {
+                view.update(cx, |this, _| this.width_drag = None);
+                cx.new(|_| PreviewWidthDrag)
+            })
             .on_drag_move(cx.listener(
                 |this, event: &gpui::DragMoveEvent<PreviewWidthDrag>, _, cx| {
                     let Some((start_x, width)) = this.width_drag else {
@@ -408,6 +412,10 @@ impl SidebarRowPreview {
 
     pub fn seed(&self) -> usize {
         self.seed
+    }
+
+    pub fn width(&self) -> f32 {
+        self.width
     }
 }
 

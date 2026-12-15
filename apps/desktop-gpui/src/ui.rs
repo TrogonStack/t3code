@@ -2150,9 +2150,15 @@ impl MainView {
                 self.open_linked_thread(environment, thread_id, window, cx)
             }
         };
-        if opened && !already_open {
-            if let Some(sender) = crate::environments::sender(environment) {
-                let _ = sender.try_send(visit_thread_action(thread_id, None));
+        if opened {
+            if !already_open && let Some(sender) = crate::environments::sender(environment) {
+                let visited_at = self
+                    .environments
+                    .iter()
+                    .find(|candidate| candidate.id == environment)
+                    .and_then(|candidate| candidate.thread_scopes.get(thread_id))
+                    .and_then(|scope| scope.updated_at_ms);
+                let _ = sender.try_send(visit_thread_action(thread_id, visited_at));
             }
             return;
         }
@@ -2280,7 +2286,10 @@ impl MainView {
                 pane.update(cx, |pane, cx| pane.set_title(title.to_owned(), cx));
                 pane.clone()
             }
-            None => self.new_thread_pane(thread_id.clone(), title.to_owned(), window, cx),
+            None => {
+                self.mark_thread_visited(&thread_id);
+                self.new_thread_pane(thread_id.clone(), title.to_owned(), window, cx)
+            }
         };
         self.panel_panes.insert(thread_id.clone(), pane);
         let tabs = self
@@ -2530,9 +2539,18 @@ impl MainView {
             running_by_thread,
         } = &status
         {
-            self.terminal_running
-                .insert(environment.clone(), running_by_thread.clone());
-            cx.notify();
+            if self
+                .session_permissions
+                .get(environment)
+                .is_some_and(|permission| !permission.grants_named("terminal:read"))
+            {
+                return;
+            }
+            if self.terminal_running.get(environment) != Some(running_by_thread) {
+                self.terminal_running
+                    .insert(environment.clone(), running_by_thread.clone());
+                cx.notify();
+            }
             return;
         }
         if let Status::Preview {
@@ -2598,6 +2616,9 @@ impl MainView {
             };
             if !accepted {
                 return;
+            }
+            if !state.grants_named("terminal:read") {
+                self.terminal_running.remove(&environment_id);
             }
             if state.denied_scope(ScopeRequirement::OrchestrationRead) {
                 self.update_previews(&environment_id, crate::preview::Update::BrowserReset, cx);
@@ -3194,6 +3215,7 @@ impl MainView {
             if let Some(environment_id) = self.primary_environment_id.clone() {
                 crate::server_maintenance::set_connected(&environment_id, false);
                 self.session_permissions.remove(&environment_id);
+                self.terminal_running.remove(&environment_id);
                 self.clear_html_source_on(&environment_id);
                 self.issue_capabilities.insert(environment_id, false);
                 if self.issues_open {
@@ -3212,7 +3234,6 @@ impl MainView {
         }
         if matches!(status, Status::Connecting) {
             crate::favicon::reset(None, cx);
-            self.terminal_running.clear();
             self.branches_requested.clear();
             self.vcs.clear();
             self.diffs_requested.clear();
@@ -11914,6 +11935,7 @@ mod tests {
                     worktree_path: None,
                     provider_instance: String::new(),
                     has_run: false,
+                    updated_at_ms: None,
                 },
             )]),
             permission,
