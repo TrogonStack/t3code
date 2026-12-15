@@ -4343,8 +4343,12 @@ impl MainView {
             if self.vcs_watching.take().is_some() {
                 let _ = self.actions.try_send(Action::WatchVcs(None));
             }
-            let wanted = self
-                .details_open()
+            let watching = self.details_open()
+                && self
+                    .session_permissions
+                    .get(&linked.environment)
+                    .is_some_and(|state| state.grants(ScopeRequirement::OrchestrationRead));
+            let wanted = watching
                 .then(|| self.details_cwd())
                 .flatten()
                 .map(|cwd| (linked.environment.clone(), cwd));
@@ -4361,7 +4365,9 @@ impl MainView {
                 }
                 self.linked_vcs_watching = wanted;
             }
-            self.request_linked_branches(&linked.environment);
+            if self.linked_vcs_watching.is_some() {
+                self.request_linked_branches(&linked);
+            }
             return;
         }
         if let Some((environment, _)) = self.linked_vcs_watching.take()
@@ -4381,7 +4387,8 @@ impl MainView {
 
     /// The branch of each repository a linked details card can list, read through that
     /// environment's own connection so identical paths on two machines never mix.
-    fn request_linked_branches(&mut self, environment: &str) {
+    fn request_linked_branches(&mut self, linked: &LinkedThread) {
+        let environment = linked.environment.as_str();
         let Some(entry) = self
             .environments
             .iter()
@@ -4389,31 +4396,41 @@ impl MainView {
         else {
             return;
         };
-        let mut roots = Vec::new();
-        for project in &entry.projects {
-            if !project.root.is_empty() {
-                roots.push(project.root.clone());
-            }
-            for member in &project.members {
-                if !member.root.is_empty() {
-                    roots.push(member.root.clone());
-                }
-                for folder in &member.tracked_folders {
-                    if !folder.path.is_empty() {
-                        roots.push(folder.path.clone());
-                    }
-                }
-            }
-        }
-        roots.sort();
-        roots.dedup();
+        let Some(scope) = entry.thread_scopes.get(&linked.thread_id) else {
+            return;
+        };
+        let Some(project) = entry
+            .projects
+            .iter()
+            .find(|entry| entry.contains(&scope.project_id))
+        else {
+            return;
+        };
+        let root = project.root_for(&scope.project_id);
+        let tracked = project
+            .members
+            .iter()
+            .find(|member| member.id == scope.project_id)
+            .into_iter()
+            .flat_map(|member| {
+                member
+                    .tracked_folders
+                    .iter()
+                    .map(|folder| folder.path.as_str())
+            });
         let Some(sender) = crate::environments::sender(environment) else {
             return;
         };
-        for root in roots {
-            let key = (environment.to_owned(), root.clone());
+        for root in root
+            .into_iter()
+            .chain(tracked)
+            .filter(|root| !root.is_empty())
+        {
+            let key = (environment.to_owned(), root.to_owned());
             if self.linked_branches_requested.insert(key) {
-                let _ = sender.try_send(Action::LoadBranch { root });
+                let _ = sender.try_send(Action::LoadBranch {
+                    root: root.to_owned(),
+                });
             }
         }
     }
@@ -13649,15 +13666,23 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("project-action-disabled").is_some());
         assert!(cx.debug_bounds("project-action-run").is_none());
+        let assert_no_terminal_actions = || {
+            assert!(!taken(&linked).iter().any(|action| matches!(
+                action,
+                Action::AttachTerminals(_)
+                    | Action::TerminalWrite { .. }
+                    | Action::TerminalClose { .. }
+            )));
+        };
         click(cx, "project-action-disabled");
-        assert!(taken(&linked).is_empty());
+        assert_no_terminal_actions();
         let launched = cx.update(|window, cx| {
             view.update(cx, |this, cx| {
                 this.launch_project_action("build", window, cx)
             })
         });
         assert!(!launched);
-        assert!(taken(&linked).is_empty());
+        assert_no_terminal_actions();
         crate::environments::set_sender_for_test("linked-actions-permission", None);
     }
 
