@@ -29,7 +29,7 @@ impl AccessPanel {
         self.desktop_managed && self.can_view_local_backend(environment)
     }
 
-    fn remote_clients_denial(&self, cx: &App) -> Option<String> {
+    pub(super) fn remote_clients_denial(&self, cx: &App) -> Option<String> {
         self.devices
             .read(cx)
             .config_facts()
@@ -290,6 +290,7 @@ impl AccessPanel {
                 self.exposure.error = Some(format!("Could not restart T3 Code: {message}"));
             }
         }
+        self.sync_local_tailscale(cx);
         cx.notify();
     }
 
@@ -303,15 +304,7 @@ impl AccessPanel {
             return None;
         }
         let facts = self.devices.read(cx).config_facts();
-        let endpoint = settings_access::tailscale_https_endpoint(
-            &facts.direct_endpoints,
-            self.exposure.active.tailscale_serve_enabled,
-            self.exposure
-                .active
-                .server_exposure_mode
-                .is_network_accessible(),
-            facts.tailscale_host.as_deref(),
-        );
+        let endpoint = self.tailscale_endpoint(&facts, cx);
         let available = endpoint
             .as_ref()
             .is_some_and(|endpoint| endpoint.status == settings_access::EndpointStatus::Available);

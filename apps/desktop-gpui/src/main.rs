@@ -211,6 +211,7 @@ fn main() {
     });
     cloud::bind_runtime(runtime.handle().clone());
     open_vsx_themes::bind_runtime(runtime.handle().clone());
+    settings_access::bind_tailscale_runtime(runtime.handle().clone());
     runtime.spawn(cloud::service().restore());
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);

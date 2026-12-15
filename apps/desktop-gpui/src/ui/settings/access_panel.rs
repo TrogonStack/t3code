@@ -100,6 +100,14 @@ struct AccessRequest {
     generation: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LocalTailscaleKey {
+    environment: String,
+    generation: u64,
+    network_accessible: bool,
+    serve_enabled: bool,
+}
+
 #[derive(Default)]
 enum CloudLink {
     #[default]
@@ -288,6 +296,10 @@ pub(super) struct AccessPanel {
     desktop_settings_path: Option<PathBuf>,
     exposure: ExposureState,
     restart_backend: RestartBackend,
+    local_tailscale_reader: settings_access::TailscaleStatusReader,
+    local_tailscale_key: Option<LocalTailscaleKey>,
+    local_tailscale_result: Option<Result<Option<String>, ()>>,
+    local_tailscale_request: Option<u64>,
     tailscale_setup: Option<TailscaleSetupDialog>,
     search: Entity<InputState>,
     primary_environment_id: Option<String>,
@@ -355,6 +367,12 @@ impl AccessPanel {
                 .map(|config| config.exposure)
                 .unwrap_or_else(DesktopSettings::default),
         );
+        #[cfg(test)]
+        let local_tailscale_reader: settings_access::TailscaleStatusReader =
+            Arc::new(|| Ok(settings_access::TailscaleStatus::default()));
+        #[cfg(not(test))]
+        let local_tailscale_reader: settings_access::TailscaleStatusReader =
+            Arc::new(settings_access::read_status);
         if !cfg!(test) {
             let mut maintenance = server_maintenance::subscribe();
             cx.spawn(async move |this, cx| {
@@ -367,7 +385,10 @@ impl AccessPanel {
             .detach();
         }
         let observed_scope = cx.observe(&scope, |this, _, cx| this.scope_changed(cx));
-        let observed_devices = cx.observe(&devices, |_, _, cx| cx.notify());
+        let observed_devices = cx.observe(&devices, |this, _, cx| {
+            this.sync_local_tailscale(cx);
+            cx.notify();
+        });
         let search_changes = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -404,6 +425,10 @@ impl AccessPanel {
             desktop_settings_path,
             exposure,
             restart_backend: Arc::new(crate::server::restart_managed),
+            local_tailscale_reader,
+            local_tailscale_key: None,
+            local_tailscale_result: None,
+            local_tailscale_request: None,
             tailscale_setup: None,
             search,
             primary_environment_id: None,
@@ -557,6 +582,110 @@ impl AccessPanel {
             .find(|environment| environment.id == id)
     }
 
+    fn current_local_tailscale_key(&self, cx: &App) -> Option<LocalTailscaleKey> {
+        if !self.active || self.remote_clients_denial(cx).is_some() {
+            return None;
+        }
+        let environment = self.selected_environment(cx)?;
+        if !self.can_manage_local_backend(&environment) {
+            return None;
+        }
+        let network_accessible = self
+            .exposure
+            .active
+            .server_exposure_mode
+            .is_network_accessible();
+        let serve_enabled = self.exposure.active.tailscale_serve_enabled;
+        (network_accessible || serve_enabled).then(|| LocalTailscaleKey {
+            environment: environment.id,
+            generation: self.generation,
+            network_accessible,
+            serve_enabled,
+        })
+    }
+
+    /// The managed local backend's Tailscale daemon knows its MagicDNS name even when no SSH
+    /// route makes `remoteOpenTargets` include it. Other environments stay on their own config.
+    fn sync_local_tailscale(&mut self, cx: &mut Context<Self>) {
+        let key = self.current_local_tailscale_key(cx);
+        if self.local_tailscale_key != key {
+            self.local_tailscale_key = key.clone();
+            self.local_tailscale_result = None;
+            self.local_tailscale_request = None;
+        }
+        if key.is_none()
+            || self.local_tailscale_result.is_some()
+            || self.local_tailscale_request.is_some()
+        {
+            return;
+        }
+        let token = settings_access::next_token();
+        self.local_tailscale_request = Some(token);
+        let reader = self.local_tailscale_reader.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { reader() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.local_tailscale_request != Some(token) {
+                    return;
+                }
+                let current = this.current_local_tailscale_key(cx);
+                if this.local_tailscale_key != current {
+                    return;
+                }
+                this.local_tailscale_request = None;
+                this.local_tailscale_result = Some(match result {
+                    Ok(status) => Ok(status.magic_dns_host().map(str::to_owned)),
+                    Err(_) => Err(()),
+                });
+                if this.tailscale_setup.is_some() {
+                    let facts = this.devices.read(cx).config_facts();
+                    let endpoint_url = this
+                        .tailscale_endpoint(&facts, cx)
+                        .map(|endpoint| endpoint.http_base_url)
+                        .filter(|url| !url.is_empty());
+                    if let Some(dialog) = &mut this.tailscale_setup {
+                        dialog.endpoint_url = endpoint_url;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn tailscale_host(&self, facts: &ConfigFacts, cx: &App) -> Option<String> {
+        if let Some(host) = &facts.tailscale_host {
+            return Some(host.clone());
+        }
+        let local_key = self.current_local_tailscale_key(cx);
+        if self.local_tailscale_key.is_some()
+            && self.local_tailscale_key == local_key
+            && let Some(Ok(Some(host))) = &self.local_tailscale_result
+        {
+            return Some(host.clone());
+        }
+        None
+    }
+
+    fn tailscale_endpoint(
+        &self,
+        facts: &ConfigFacts,
+        cx: &App,
+    ) -> Option<settings_access::AdvertisedEndpoint> {
+        settings_access::tailscale_https_endpoint(
+            &facts.direct_endpoints,
+            self.exposure.active.tailscale_serve_enabled,
+            self.exposure
+                .active
+                .server_exposure_mode
+                .is_network_accessible(),
+            self.tailscale_host(facts, cx).as_deref(),
+        )
+    }
+
     fn sync_devices(&mut self, cx: &mut Context<Self>) {
         let environment = self.active.then(|| self.selected_environment(cx)).flatten();
         self.sync_cloud_link(environment.as_ref());
@@ -572,6 +701,7 @@ impl AccessPanel {
                 devices.ensure_config_for_access();
             }
         });
+        self.sync_local_tailscale(cx);
     }
 
     fn sync_cloud_link(&mut self, environment: Option<&Environment>) {
@@ -2404,15 +2534,7 @@ impl AccessPanel {
         let theme = Tokens::of(cx);
         let facts = self.devices.read(cx).config_facts();
         let inventory = settings_access::inventory(environment, &facts.direct_endpoints);
-        let tailscale = settings_access::tailscale_https_endpoint(
-            &facts.direct_endpoints,
-            self.exposure.active.tailscale_serve_enabled,
-            self.exposure
-                .active
-                .server_exposure_mode
-                .is_network_accessible(),
-            facts.tailscale_host.as_deref(),
-        );
+        let tailscale = self.tailscale_endpoint(&facts, cx);
         let mut visible = inventory.network.clone();
         if let Some(tailscale) = tailscale.clone()
             && !visible.iter().any(|endpoint| endpoint.id == tailscale.id)
@@ -6902,6 +7024,25 @@ mod tests {
         (panel, calls, cx)
     }
 
+    fn inject_tailscale_status(
+        panel: &Entity<AccessPanel>,
+        cx: &mut gpui::VisualTestContext,
+        result: Result<settings_access::TailscaleStatus, String>,
+    ) {
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.local_tailscale_reader = Arc::new(move || result.clone());
+            });
+        });
+    }
+
+    fn local_tailscale_status(host: &str) -> settings_access::TailscaleStatus {
+        settings_access::TailscaleStatus {
+            running: Some(true),
+            magic_dns_name: Some(host.to_owned()),
+        }
+    }
+
     #[gpui::test]
     fn managed_policy_blocks_local_network_exposure(cx: &mut gpui::TestAppContext) {
         let (panel, _calls, cx) = managed_network_panel(cx, mcp_config(true));
@@ -7041,6 +7182,179 @@ mod tests {
                 && panel.exposure.desired.tailscale_serve_port == 8443
                 && !panel.exposure.restart_required()
         }));
+    }
+
+    #[gpui::test]
+    fn tailscale_setup_previews_the_local_magicdns_host_without_ssh(cx: &mut gpui::TestAppContext) {
+        let config = config_payload(false, true, true, false);
+        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        inject_tailscale_status(
+            &panel,
+            cx,
+            Ok(local_tailscale_status("host.tailnet.ts.net.")),
+        );
+
+        click(cx, "settings-access-network-access-switch");
+        draw(cx);
+        click(cx, "network-access-confirm-confirm");
+        draw(cx);
+
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).local_tailscale_result.clone()),
+            Some(Ok(Some("host.tailnet.ts.net".to_owned())))
+        );
+        click(cx, "settings-access-tailscale-https-switch");
+        assert_eq!(
+            cx.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .tailscale_setup
+                    .as_ref()
+                    .and_then(|dialog| dialog.endpoint_url.clone())
+            }),
+            Some("https://host.tailnet.ts.net/".to_owned())
+        );
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-access-tailscale-setup-preview")
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn tailscale_setup_keeps_the_pending_preview_when_local_status_is_unavailable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut config = config_payload(false, true, true, false);
+        config["directEndpoints"] = json!([
+            {"kind": "tailnet", "httpBaseUrl": "http://100.84.12.7:3773/"}
+        ]);
+        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        inject_tailscale_status(
+            &panel,
+            cx,
+            Err("Tailscale is not available or access was denied.".to_owned()),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.exposure.active.server_exposure_mode = ServerExposureMode::NetworkAccessible;
+                panel.exposure.desired.server_exposure_mode = ServerExposureMode::NetworkAccessible;
+                panel.sync_local_tailscale(cx);
+            });
+        });
+        draw(cx);
+
+        assert!(matches!(
+            cx.update(|_, cx| panel.read(cx).local_tailscale_result.clone()),
+            Some(Err(()))
+        ));
+        click(cx, "settings-access-tailscale-https-switch");
+        assert_eq!(
+            cx.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .tailscale_setup
+                    .as_ref()
+                    .and_then(|dialog| dialog.endpoint_url.clone())
+            }),
+            None
+        );
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-access-tailscale-setup-preview")
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn local_tailscale_host_does_not_bypass_managed_policy(cx: &mut gpui::TestAppContext) {
+        let mut config = mcp_config(true);
+        config["directEndpoints"] = json!([
+            {"kind": "tailnet", "httpBaseUrl": "http://100.84.12.7:3773/"}
+        ]);
+        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        inject_tailscale_status(
+            &panel,
+            cx,
+            Ok(local_tailscale_status("host.tailnet.ts.net.")),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.exposure.active.server_exposure_mode = ServerExposureMode::NetworkAccessible;
+                panel.exposure.desired.server_exposure_mode = ServerExposureMode::NetworkAccessible;
+                panel.sync_local_tailscale(cx);
+            });
+        });
+        draw(cx);
+
+        assert!(
+            cx.debug_bounds("settings-access-tailscale-managed")
+                .is_some()
+        );
+        click(cx, "settings-access-tailscale-https-switch");
+        assert!(cx.update(|_, cx| panel.read(cx).tailscale_setup.is_none()));
+    }
+
+    #[gpui::test]
+    fn local_tailscale_is_not_read_for_a_disconnected_environment(cx: &mut gpui::TestAppContext) {
+        let (panel, _scope, _calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment("primary", false, full_permission())]),
+        );
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reader_reads = reads.clone();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.desktop_managed = true;
+                panel.exposure.active.server_exposure_mode = ServerExposureMode::NetworkAccessible;
+                panel.exposure.desired.server_exposure_mode = ServerExposureMode::NetworkAccessible;
+                panel.local_tailscale_reader = Arc::new(move || {
+                    reader_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(local_tailscale_status("host.tailnet.ts.net."))
+                });
+                panel.sync_local_tailscale(cx);
+            });
+        });
+        draw(cx);
+
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(cx.update(|_, cx| panel.read(cx).local_tailscale_result.is_none()));
+        assert!(cx.debug_bounds("settings-access-tailscale-https").is_none());
+    }
+
+    #[gpui::test]
+    fn local_tailscale_host_does_not_leak_into_a_linked_environment(cx: &mut gpui::TestAppContext) {
+        let linked = "linked-local-tailscale";
+        let (panel, _scope, _calls, cx) = open_panel(
+            cx,
+            scope_data(vec![
+                environment("primary", true, full_permission()),
+                environment(linked, true, full_permission()),
+            ]),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.desktop_managed = true;
+                panel.exposure.active.server_exposure_mode = ServerExposureMode::NetworkAccessible;
+                panel.exposure.desired.server_exposure_mode = ServerExposureMode::NetworkAccessible;
+                panel.local_tailscale_reader =
+                    Arc::new(|| Ok(local_tailscale_status("primary.tailnet.ts.net.")));
+                panel.sync_local_tailscale(cx);
+            });
+        });
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).local_tailscale_result.clone()),
+            Some(Ok(Some("primary.tailnet.ts.net".to_owned())))
+        );
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.choose_environment(linked.to_owned(), cx)
+            });
+        });
+        draw(cx);
+        assert!(cx.update(|_, cx| panel.read(cx).local_tailscale_result.is_none()));
     }
 
     #[gpui::test]
