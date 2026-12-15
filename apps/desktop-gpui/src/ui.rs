@@ -1893,10 +1893,57 @@ impl MainView {
             label.to_owned()
         };
         let access = self.welcome_access(environment);
+        let capabilities = self.welcome_capabilities(environment);
         self.welcome.update(cx, |welcome, cx| {
-            welcome.open(environment, &label, access, window, cx)
+            welcome.open(environment, &label, access, capabilities, window, cx)
         });
         cx.notify();
+    }
+
+    fn welcome_capabilities(&self, environment: &str) -> welcome_view::Capabilities {
+        let server_id = if environment == "primary" {
+            match &self.status {
+                Status::Connected { environment_id, .. } => Some(environment_id.as_str()),
+                _ => None,
+            }
+        } else {
+            Some(environment)
+        };
+        let connected = if environment == "primary" {
+            matches!(&self.status, Status::Connected { .. })
+        } else {
+            self.environments
+                .iter()
+                .any(|other| other.id == environment && other.connected)
+        };
+        let permission = server_id
+            .and_then(|id| self.session_permissions.get(id))
+            .cloned()
+            .unwrap_or_default();
+        let providers_manage = connected && permission.grants(ScopeRequirement::ProvidersManage);
+        let pairing_write = crate::settings_access::can_write(&permission, connected);
+        let pairing_scopes = if pairing_write {
+            crate::settings_access::preset_scopes(
+                crate::settings_access::STANDARD_CLIENT_SCOPES,
+                &permission,
+            )
+        } else {
+            Vec::new()
+        };
+        let environment_url = if environment == "primary" {
+            crate::config::primary_url()
+        } else {
+            crate::environment_state::get(environment)
+                .map(|state| state.url)
+                .unwrap_or_default()
+        };
+        welcome_view::Capabilities {
+            is_primary: environment == "primary",
+            providers_manage,
+            pairing_write,
+            pairing_scopes,
+            environment_url,
+        }
     }
 
     fn welcome_access(&self, environment: &str) -> welcome_view::Access {
@@ -1932,8 +1979,11 @@ impl MainView {
             return;
         };
         let access = self.welcome_access(&environment);
-        self.welcome
-            .update(cx, |welcome, cx| welcome.set_access(access, cx));
+        let capabilities = self.welcome_capabilities(&environment);
+        self.welcome.update(cx, |welcome, cx| {
+            welcome.set_access(access, cx);
+            welcome.set_capabilities(capabilities, cx);
+        });
     }
 
     /// Opens a thread on the environment that owns it. The attached environment uses its
@@ -2374,6 +2424,9 @@ impl MainView {
         {
             self.issue_capabilities
                 .insert(environment.clone(), catalog.issues_supported());
+            self.welcome.update(cx, |welcome, cx| {
+                welcome.set_provider_catalog(&environment, &catalog, cx)
+            });
             self.settings.update(cx, |settings, cx| {
                 settings.set_environment_provider_catalog(environment, *catalog, cx)
             });
@@ -2490,6 +2543,9 @@ impl MainView {
             }
             self.usage
                 .update(cx, |usage, cx| usage.set_providers(&catalog, cx));
+            self.welcome.update(cx, |welcome, cx| {
+                welcome.set_provider_catalog("primary", &catalog, cx)
+            });
             self.settings.update(cx, |settings, cx| {
                 settings.set_device_approval("primary", &catalog, cx)
             });
@@ -2578,7 +2634,11 @@ impl MainView {
             return;
         }
         if let Status::AccessMutation { token, result } = status {
-            if crate::settings_access::owns(token) {
+            if crate::settings_welcome::owns(token) {
+                self.welcome.update(cx, |welcome, cx| {
+                    welcome.on_access_mutation(token, result, cx)
+                });
+            } else if crate::settings_access::owns(token) {
                 self.settings.update(cx, |settings, cx| {
                     settings.on_access_mutation(token, result, cx)
                 });
