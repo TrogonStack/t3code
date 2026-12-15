@@ -15,6 +15,8 @@ pub struct AuthMethod {
     pub account_email: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
+    pub can_remove: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
