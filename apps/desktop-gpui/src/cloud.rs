@@ -6,6 +6,7 @@
 //! browser and returns through the registered `t3code[-dev]://app/` scheme, whose only allowlisted
 //! redirects are those two. The relay wants a session JWT from the `t3-relay` template.
 
+use crate::relay::{DEFAULT_RELAY_URL, RelayClient, TunnelUsage, tunnel_usage, used_tunnels};
 use serde::Deserialize;
 use std::sync::{Arc, Mutex, OnceLock};
 use url::Url;
@@ -530,6 +531,33 @@ pub fn spawn_sign_in() {
 pub fn spawn_sign_out() {
     if let Some(runtime) = RUNTIME.get() {
         runtime.spawn(service().sign_out());
+    }
+}
+
+/// Reads the account's managed tunnel count and plan for the Sharing & access T3 Connect row.
+pub fn spawn_tunnel_usage(
+    callback: impl FnOnce(Result<Option<TunnelUsage>, String>) + Send + 'static,
+) {
+    if let Some(runtime) = RUNTIME.get() {
+        runtime.spawn(async move {
+            let result = async {
+                let Some(jwt) = service().relay_jwt().await? else {
+                    return Ok(None);
+                };
+                let relay = RelayClient::new(DEFAULT_RELAY_URL, device_key());
+                let environments = relay
+                    .list_environments(&jwt)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let t3chat = relay
+                    .t3_chat_link(&jwt)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(Some(tunnel_usage(used_tunnels(&environments), &t3chat)))
+            }
+            .await;
+            callback(result);
+        });
     }
 }
 

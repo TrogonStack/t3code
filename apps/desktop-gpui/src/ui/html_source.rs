@@ -1,14 +1,7 @@
+use super::html_artifact::Target;
 use super::*;
 use crate::html_source::{Reply, Source};
 use gpui_component::Disableable as _;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Target {
-    environment: String,
-    thread: String,
-    item: String,
-    attachment: Arc<str>,
-}
 
 #[cfg(test)]
 mod tests {
@@ -241,7 +234,7 @@ pub(super) struct Preview {
 }
 
 impl MainView {
-    fn html_source_thread(
+    pub(super) fn html_source_thread(
         &self,
         surface: TranscriptSurface,
     ) -> Option<(&str, &str, &[Entry], &ListState)> {
@@ -277,7 +270,7 @@ impl MainView {
         ))
     }
 
-    fn html_source_row_index(&self, target: &Target) -> Option<(&ListState, usize)> {
+    pub(super) fn html_source_row_index(&self, target: &Target) -> Option<(&ListState, usize)> {
         [TranscriptSurface::Attached, TranscriptSurface::Linked, TranscriptSurface::SidePanel]
             .into_iter()
             .filter_map(|surface| self.html_source_thread(surface))
@@ -285,13 +278,14 @@ impl MainView {
             .find_map(|(_, _, entries, list)| {
                 let index = entries.iter().position(|entry| {
                     entry.id == target.item
-                        && matches!(&entry.kind, Kind::HtmlRender(attachment) if attachment == &target.attachment)
+                    && matches!(&entry.kind, Kind::HtmlRender(reference) if reference.attachment == target.attachment)
                 })?;
                 Some((list, index))
             })
     }
 
     pub(super) fn reconcile_html_source(&mut self) {
+        self.reconcile_html_artifacts();
         if self
             .html_source
             .as_ref()
@@ -309,7 +303,13 @@ impl MainView {
         }
     }
 
+    pub(super) fn clear_html_previews(&mut self) {
+        self.clear_html_source();
+        self.clear_html_artifacts();
+    }
+
     pub(super) fn clear_html_source_on(&mut self, environment: &str) {
+        self.clear_html_artifacts_on(environment);
         if self
             .html_source
             .as_ref()
@@ -341,7 +341,7 @@ impl MainView {
         cx.notify();
     }
 
-    fn can_view_html_source(&self, environment: &str) -> bool {
+    pub(super) fn can_view_html_source(&self, environment: &str) -> bool {
         self.session_permissions
             .get(environment)
             .is_some_and(|permission| permission.grants(ScopeRequirement::OrchestrationRead))
@@ -419,20 +419,22 @@ impl MainView {
     }
 
     pub(super) fn html_source_row(
-        &self,
+        &mut self,
         entry: &Entry,
-        attachment: &Arc<str>,
+        reference: &crate::html_artifact::Reference,
         surface: TranscriptSurface,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let title = entry.text.to_string();
+        let artifact = self.html_artifact_element(entry, reference, surface, window, cx);
         let target = self
             .html_source_thread(surface)
             .map(|(environment, thread, _, _)| Target {
                 environment: environment.to_owned(),
                 thread: thread.to_owned(),
                 item: entry.id.clone(),
-                attachment: attachment.clone(),
+                attachment: reference.attachment.clone(),
             });
         let shown = target.as_ref().and_then(|target| {
             self.html_source
@@ -489,6 +491,7 @@ impl MainView {
                     .children(toggle),
             )
             .children(detail.map(|detail| div().text_xs().text_color(muted).child(detail)))
+            .children(artifact)
             .when_some(shown, |row, view| match view {
                 View::Ready(source) => row.child(
                     div()

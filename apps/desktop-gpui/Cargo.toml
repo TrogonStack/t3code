@@ -76,10 +76,32 @@ gpui-pre-bench-metrics = { path = "test-support/gpui-pre-bench-metrics" }
 gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 mac-usernotifications = "0.3.1"
 objc2 = "0.6.5"
 objc2-foundation = "0.3.2"
 objc2-user-notifications = { version = "0.3.2", features = ["UNUserNotificationCenter"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "objc2-app-kit",
+  "objc2-core-foundation",
+  "WKFrameInfo",
+  "WKNavigation",
+  "WKNavigationAction",
+  "WKNavigationDelegate",
+  "WKNavigationResponse",
+  "WKOpenPanelParameters",
+  "WKPreferences",
+  "WKSecurityOrigin",
+  "WKUIDelegate",
+  "WKURLSchemeHandler",
+  "WKURLSchemeTask",
+  "WKWebView",
+  "WKWebViewConfiguration",
+  "WKWebpagePreferences",
+  "WKWebsiteDataStore",
+  "block2",
+] }
 security-framework = "3.7.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]

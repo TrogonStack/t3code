@@ -3469,6 +3469,7 @@ mod tests {
             endpoint: ManagedEndpoint {
                 http_base_url: "https://connect-only.example".to_owned(),
                 ws_base_url: "wss://connect-only.example".to_owned(),
+                provider_kind: Some("cloudflare_tunnel".to_owned()),
             },
         });
         crate::environments::set_connect_environment_for_test(RelayEnvironment {
@@ -3477,6 +3478,7 @@ mod tests {
             endpoint: ManagedEndpoint {
                 http_base_url: "https://connect.example".to_owned(),
                 ws_base_url: "wss://connect.example".to_owned(),
+                provider_kind: Some("cloudflare_tunnel".to_owned()),
             },
         });
         let mut direct = remote("direct-env", "Direct", "https://saved.example");

@@ -153,6 +153,7 @@ mod tests {
             endpoint: crate::relay::ManagedEndpoint {
                 http_base_url: format!("https://{id}.relay.example"),
                 ws_base_url: format!("wss://{id}.relay.example"),
+                provider_kind: None,
             },
         }
     }

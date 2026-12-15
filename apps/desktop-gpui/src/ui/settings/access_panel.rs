@@ -20,6 +20,7 @@ use crate::desktop_settings::{DesktopSettings, ExposureState, ServerExposureMode
 use crate::environment_prefs;
 use crate::environment_state;
 use crate::projects::MachineKind;
+use crate::relay::TunnelUsage;
 use crate::server_maintenance::{self, UpdateRequest, UpdateState};
 use crate::settings_access::{
     self, AccessMutation, AccessMutationResult, AccessSnapshot, ClientSession, PRIMARY_ENVIRONMENT,
@@ -34,7 +35,11 @@ use gpui_component::popover::Popover;
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
+
+pub(super) type RestartBackend =
+    Arc<dyn Fn(DesktopSettings) -> Result<(), String> + Send + Sync + 'static>;
 
 use self::network_rows::TailscaleSetupDialog;
 
@@ -282,6 +287,7 @@ pub(super) struct AccessPanel {
     desktop_managed: bool,
     desktop_settings_path: Option<PathBuf>,
     exposure: ExposureState,
+    restart_backend: RestartBackend,
     tailscale_setup: Option<TailscaleSetupDialog>,
     search: Entity<InputState>,
     primary_environment_id: Option<String>,
@@ -291,6 +297,9 @@ pub(super) struct AccessPanel {
     request: Option<AccessRequest>,
     cloud_link: CloudLink,
     cloud: CloudState,
+    tunnel_usage: Option<TunnelUsage>,
+    tunnel_usage_requested: bool,
+    tunnel_usage_task: Option<gpui::Task<()>>,
     cloud_preferences_pending: Option<PendingCloudPreferences>,
     cloud_environment_link_pending: Option<PendingCloudEnvironmentLink>,
     snapshot: Option<AccessSnapshot>,
@@ -372,7 +381,11 @@ impl AccessPanel {
                     let state = cloud_changes.borrow_and_update().clone();
                     if this
                         .update(cx, |panel, cx| {
+                            let was_signed_in = panel.cloud.signed_in;
                             panel.cloud = state;
+                            if panel.cloud.signed_in != was_signed_in {
+                                panel.refresh_tunnel_usage();
+                            }
                             cx.notify();
                         })
                         .is_err()
@@ -390,6 +403,7 @@ impl AccessPanel {
             desktop_managed,
             desktop_settings_path,
             exposure,
+            restart_backend: Arc::new(crate::server::restart_managed),
             tailscale_setup: None,
             search,
             primary_environment_id: None,
@@ -399,6 +413,9 @@ impl AccessPanel {
             request: None,
             cloud_link: CloudLink::Idle,
             cloud,
+            tunnel_usage: None,
+            tunnel_usage_requested: false,
+            tunnel_usage_task: None,
             cloud_preferences_pending: None,
             cloud_environment_link_pending: None,
             snapshot: None,
@@ -1719,12 +1736,14 @@ impl AccessPanel {
             }
             match event {
                 crate::status::CallEvent::Done(_) if !pending.publish => {
+                    self.refresh_tunnel_usage();
                     self.refresh_cloud_link(cx);
                 }
                 crate::status::CallEvent::Done(_) => {
                     let environment = environment.expect("current environment");
                     let blocked =
                         self.connect_denial(cx).is_some() || !Self::can_manage_relay(&environment);
+                    self.refresh_tunnel_usage();
                     self.start_cloud_preferences(
                         &environment,
                         json!({ "publishAgentActivity": pending.publish }),
@@ -1743,6 +1762,7 @@ impl AccessPanel {
                 }
                 crate::status::CallEvent::Failed(message) => {
                     self.notice("Could not update T3 Connect", Some(message), true, cx);
+                    self.refresh_tunnel_usage();
                     self.refresh_cloud_link(cx);
                 }
                 crate::status::CallEvent::Progress(_) => {}
@@ -1778,6 +1798,7 @@ impl AccessPanel {
             }
             match event {
                 crate::status::CallEvent::Done(value) => {
+                    self.refresh_tunnel_usage();
                     match serde_json::from_value::<CloudLinkFacts>(value) {
                         Ok(mut facts) => {
                             if facts.linkable_here.is_none() {
@@ -1800,6 +1821,7 @@ impl AccessPanel {
                 }
                 crate::status::CallEvent::Failed(message) => {
                     self.notice("Could not update T3 Connect", Some(message), true, cx);
+                    self.refresh_tunnel_usage();
                     self.refresh_cloud_link(cx);
                 }
                 crate::status::CallEvent::Progress(_) => {}
@@ -2140,7 +2162,7 @@ impl AccessPanel {
     }
 
     fn environment_section(
-        &self,
+        &mut self,
         environment: &Environment,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2385,6 +2407,11 @@ impl AccessPanel {
         let tailscale = settings_access::tailscale_https_endpoint(
             &facts.direct_endpoints,
             self.exposure.active.tailscale_serve_enabled,
+            self.exposure
+                .active
+                .server_exposure_mode
+                .is_network_accessible(),
+            facts.tailscale_host.as_deref(),
         );
         let mut visible = inventory.network.clone();
         if let Some(tailscale) = tailscale.clone()
@@ -6867,6 +6894,7 @@ mod tests {
                 panel.desktop_managed = true;
                 panel.desktop_settings_path = None;
                 panel.exposure = ExposureState::new(DesktopSettings::default());
+                panel.restart_backend = Arc::new(|_| Ok(()));
                 cx.notify();
             });
         });
@@ -6914,12 +6942,13 @@ mod tests {
         assert!(cx.update(|_, cx| {
             let panel = panel.read(cx);
             panel.exposure.desired.server_exposure_mode == ServerExposureMode::NetworkAccessible
-                && panel.exposure.restart_required()
+                && !panel.exposure.restart_required()
+                && panel.exposure.error.is_none()
         }));
         draw(cx);
         assert!(
-            cx.debug_bounds("settings-access-network-access-restart")
-                .is_some()
+            cx.debug_bounds("settings-access-network-access-restarting")
+                .is_none()
         );
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -6963,13 +6992,27 @@ mod tests {
     ) {
         let mut config = config_payload(false, true, true, false);
         config["auth"] = json!({"policy": "loopback-browser"});
-        config["directEndpoints"] = json!([
-            {"kind": "tailnet", "httpBaseUrl": "http://100.84.12.7:3773/"}
+        config["remoteOpenTargets"] = json!([
+            {"kind": "tailscale", "host": "host.tailnet.ts.net"}
         ]);
         let (panel, _calls, cx) = managed_network_panel(cx, config);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.exposure.active.server_exposure_mode = ServerExposureMode::NetworkAccessible;
+                panel.exposure.desired.server_exposure_mode = ServerExposureMode::NetworkAccessible;
+            });
+        });
         draw(cx);
         click(cx, "settings-access-tailscale-https-switch");
         assert!(cx.update(|_, cx| panel.read(cx).tailscale_setup.is_some()));
+        assert!(cx.update(|_, cx| {
+            panel
+                .read(cx)
+                .tailscale_setup
+                .as_ref()
+                .and_then(|dialog| dialog.endpoint_url.clone())
+                == Some("https://host.tailnet.ts.net/".to_owned())
+        }));
         draw(cx);
         assert!(cx.debug_bounds("settings-access-tailscale-setup").is_some());
         cx.simulate_keystrokes("cmd-a 0");
@@ -6996,7 +7039,7 @@ mod tests {
             panel.tailscale_setup.is_none()
                 && panel.exposure.desired.tailscale_serve_enabled
                 && panel.exposure.desired.tailscale_serve_port == 8443
-                && panel.exposure.restart_required()
+                && !panel.exposure.restart_required()
         }));
     }
 
@@ -7049,13 +7092,75 @@ mod tests {
         click(cx, "tailscale-disable-confirm-confirm");
         assert!(cx.update(|_, cx| {
             let panel = panel.read(cx);
-            !panel.exposure.desired.tailscale_serve_enabled && panel.exposure.restart_required()
+            !panel.exposure.desired.tailscale_serve_enabled && !panel.exposure.restart_required()
+        }));
+    }
+
+    #[gpui::test]
+    fn a_failed_restart_keeps_the_saved_exposure_and_reports_it(cx: &mut gpui::TestAppContext) {
+        let mut config = config_payload(false, true, true, false);
+        config["auth"] = json!({"policy": "loopback-browser"});
+        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.restart_backend = Arc::new(|_| Err("synthetic restart failure".into()));
+            });
+        });
+        click(cx, "settings-access-network-access-switch");
+        draw(cx);
+        click(cx, "network-access-confirm-confirm");
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel.exposure.desired.server_exposure_mode == ServerExposureMode::NetworkAccessible
+                && panel.exposure.active.server_exposure_mode == ServerExposureMode::LocalOnly
+                && panel.exposure.restart_required()
+                && !panel.exposure.updating
+                && panel
+                    .exposure
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("synthetic restart failure"))
+        }));
+    }
+
+    #[gpui::test]
+    fn exposure_writes_need_managed_primary_and_maintain_permission(cx: &mut gpui::TestAppContext) {
+        let (panel, _scope, calls, cx) = open_panel(
+            cx,
+            scope_data(vec![environment(
+                "primary",
+                true,
+                permission_with(&[ScopeRequirement::AccessRead.as_str()]),
+            )]),
+        );
+        let _ = next_call(&calls);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.desktop_managed = true;
+                panel.exposure = ExposureState::new(DesktopSettings::default());
+                panel.restart_backend = Arc::new(|_| Ok(()));
+            });
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.confirm_network_access(ServerExposureMode::NetworkAccessible, cx)
+            });
+        });
+        assert!(cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            panel.exposure.desired.server_exposure_mode == ServerExposureMode::LocalOnly
+                && !panel.exposure.restart_required()
+                && panel
+                    .exposure
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("permission"))
         }));
     }
 
     #[gpui::test]
     fn t3_connect_row_shows_reachability_links_and_scope_notices(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open_signed_in_publish(
+        let (_panel, calls, cx) = open_signed_in_publish(
             cx,
             json!({
                 "linked": true,
@@ -7107,7 +7212,7 @@ mod tests {
             "linkableHere": true,
         });
         unreachable["tunnelHostname"] = json!("env.example.com");
-        let (panel, _calls, cx) = open_signed_in_publish(cx, unreachable);
+        let (_panel, _calls, cx) = open_signed_in_publish(cx, unreachable);
         draw(cx);
         assert!(
             cx.debug_bounds("settings-access-t3-connect-reachability")
@@ -7166,5 +7271,42 @@ mod tests {
         assert_eq!(call, Call::CloudEnvironmentLink);
         assert_eq!(payload, json!({"managedTunnelsEnabled": true}));
         let _ = panel;
+
+        let (panel, _calls, cx) = open_signed_in_publish(
+            cx,
+            json!({
+                "linked": true,
+                "managedTunnelActive": true,
+                "publishAgentActivity": false,
+                "linkableHere": true,
+            }),
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.tunnel_usage = Some(TunnelUsage {
+                    used: 2,
+                    limit: 3,
+                    upgrade: Some(crate::relay::TunnelUpgrade::Pro),
+                });
+                panel.tunnel_usage_requested = true;
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-access-t3-connect-usage")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-access-t3-connect-upgrade")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-access-t3-connect-get-more-tunnels")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("settings-access-t3-connect-manage-tunnels")
+                .is_none()
+        );
     }
 }

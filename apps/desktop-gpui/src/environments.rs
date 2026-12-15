@@ -1290,6 +1290,7 @@ mod tests {
             endpoint: crate::relay::ManagedEndpoint {
                 http_base_url: "https://relay.example.test".into(),
                 ws_base_url: "wss://relay.example.test".into(),
+                provider_kind: None,
             },
         });
         publish_connect_discovery(inventory);

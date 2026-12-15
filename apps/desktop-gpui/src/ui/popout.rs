@@ -441,7 +441,13 @@ impl MainView {
             .into_any_element()
     }
 
-    fn popout_transcript_item(&self, key: u64, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn popout_transcript_item(
+        &mut self,
+        key: u64,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(popout) = self.popouts.iter().find(|popout| popout.key == key) else {
             return div().into_any_element();
         };
@@ -450,6 +456,7 @@ impl MainView {
             .as_ref()
             .and_then(|result| result.as_ref().ok())
             .and_then(|entries| entries.get(ix))
+            .cloned()
         else {
             return div().into_any_element();
         };
@@ -468,7 +475,7 @@ impl MainView {
                 )
                 .into_any_element();
         }
-        self.transcript_entry_row(entry, false, TranscriptSurface::Attached, cx)
+        self.transcript_entry_row(&entry, false, TranscriptSurface::Attached, window, cx)
     }
 
     pub(super) fn render_popout(
@@ -532,8 +539,8 @@ impl MainView {
                 .child(
                     list(
                         list_state,
-                        cx.processor(move |this, ix, _, cx| {
-                            this.popout_transcript_item(key, ix, cx)
+                        cx.processor(move |this, ix, window, cx| {
+                            this.popout_transcript_item(key, ix, window, cx)
                         }),
                     )
                     .size_full(),

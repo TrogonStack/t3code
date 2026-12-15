@@ -226,7 +226,7 @@ pub enum Kind {
     Assistant,
     /// A command, file change or search, shown as one muted line.
     Work,
-    HtmlRender(Arc<str>),
+    HtmlRender(crate::html_artifact::Reference),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,12 +294,11 @@ fn entry_of(item: &Value) -> Option<Entry> {
     let id = text("id")?.to_owned();
     let kind = item.get("type")?.as_str()?;
     if kind == "dynamic_tool" && text("status") == Some("completed") {
-        let (attachment, title) =
-            crate::html_source::reference(text("toolName")?, &item["output"])?;
+        let reference = crate::html_artifact::reference(text("toolName")?, &item["output"])?;
         return Some(Entry {
             id,
-            kind: Kind::HtmlRender(attachment.into()),
-            text: title.into(),
+            text: reference.title.clone().into(),
+            kind: Kind::HtmlRender(reference),
         });
     }
     let (kind, text) = match kind {
@@ -618,6 +617,12 @@ mod tests {
                 "htmlRender": { "attachmentId": attachment, "title": " Report ", "height": 360 },
             })
         };
+        let reference = |attachment: &str| crate::html_artifact::Reference {
+            attachment: attachment.into(),
+            title: "Report".to_owned(),
+            height: 360,
+            heights: Vec::new(),
+        };
         let tool = |id: &str, ordinal: u64, name: &str, status: &str, output: Value| {
             json!({
                 "id": id, "ordinal": ordinal, "type": "dynamic_tool", "toolName": name,
@@ -646,7 +651,7 @@ mod tests {
         )));
         assert_eq!(
             state.entries()[0].kind,
-            Kind::HtmlRender("fork-html".into())
+            Kind::HtmlRender(reference("fork-html"))
         );
         let blocks = json!([{ "type": "text", "text": page("live-html").to_string() }]);
         assert!(state.apply(&updated(
@@ -657,7 +662,7 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1].id, "live");
         assert_eq!(entries[1].text.as_ref(), "Report");
-        assert_eq!(entries[1].kind, Kind::HtmlRender("live-html".into()));
+        assert_eq!(entries[1].kind, Kind::HtmlRender(reference("live-html")));
 
         let failed = json!({ "structuredContent": page("live-html"), "isError": true });
         assert!(state.apply(&updated(
