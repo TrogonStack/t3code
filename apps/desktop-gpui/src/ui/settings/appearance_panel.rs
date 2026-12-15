@@ -103,14 +103,17 @@ impl Choice {
         Self::ALL.iter().position(|c| *c == self).unwrap_or(0)
     }
 
-    fn labels(self) -> Vec<&'static str> {
+    fn labels(self) -> Vec<String> {
         match self {
-            Self::Width => ChatWidth::ALL.iter().map(|v| v.menu_label()).collect(),
-            Self::Details => THREAD_ITEMS.iter().map(|item| item.label).collect(),
-            Self::Effort => EffortDisplay::ALL.iter().map(|v| v.menu_label()).collect(),
+            Self::Width => ChatWidth::ALL.iter().map(|v| tr(v.menu_label())).collect(),
+            Self::Details => THREAD_ITEMS.iter().map(|item| tr(item.label)).collect(),
+            Self::Effort => EffortDisplay::ALL
+                .iter()
+                .map(|v| tr(v.menu_label()))
+                .collect(),
             Self::Environment => EnvironmentIdentification::options(Stage::current())
                 .iter()
-                .map(|(_, label)| *label)
+                .map(|(_, label)| tr(label))
                 .collect(),
         }
     }
@@ -131,12 +134,11 @@ impl Choice {
 
     fn value_label(self, settings: &AppearanceSettings) -> String {
         match self {
-            Self::Width => settings.chat_width.label().into(),
-            Self::Effort => settings.effort_display.label().into(),
-            Self::Environment => settings
+            Self::Width => tr(settings.chat_width.label()),
+            Self::Effort => tr(settings.effort_display.label()),
+            Self::Environment => tr(settings
                 .environment_identification
-                .label_for(Stage::current())
-                .into(),
+                .label_for(Stage::current())),
             Self::Details => format!("{} of {} on", settings.items_on(), THREAD_ITEMS.len()),
         }
     }
@@ -1016,7 +1018,7 @@ impl AppearancePanel {
                                 })
                             })
                             .child(Icon::new(Icons::RotateCcw).size(px(14.)))
-                            .child("Reset to default"),
+                            .child(tr("Reset to default")),
                     )
             })
             .into_any_element()
@@ -1056,14 +1058,14 @@ impl AppearancePanel {
                 cx,
             )
             .debug_selector(move || format!("sidebar-row-form-{debug_key}"))
-            .child(current.label())
+            .child(tr(current.label()))
             .on_click(move |_, _, cx| {
                 view.update(cx, |this, cx| this.set_sidebar_form(key.clone(), next, cx))
             })
         });
         let move_button = |id: String,
                            icon: gpui_kit_assets::IconName,
-                           tip: &'static str,
+                           tip: String,
                            target: Option<(RowLine, usize)>,
                            cx: &App| {
             let enabled = target.is_some();
@@ -1107,13 +1109,13 @@ impl AppearancePanel {
                     .text_sm()
                     .text_color(theme.foreground)
                     .truncate()
-                    .child(token.id.label()),
+                    .child(tr(token.id.label())),
             )
             .children(form)
             .child(move_button(
                 format!("sidebar-row-earlier-{}", token.key),
                 Icons::ChevronUp,
-                "Move earlier in line",
+                tr("Move earlier in line"),
                 if index > 0 {
                     Some((line, index - 1))
                 } else {
@@ -1124,7 +1126,7 @@ impl AppearancePanel {
             .child(move_button(
                 format!("sidebar-row-later-{}", token.key),
                 Icons::ChevronDown,
-                "Move later in line",
+                tr("Move later in line"),
                 (index + 1 < self.settings.sidebar_row_layout.line(line).len())
                     .then_some((line, index + 1)),
                 cx,
@@ -1132,14 +1134,14 @@ impl AppearancePanel {
             .child(move_button(
                 format!("sidebar-row-up-{}", token.key),
                 Icons::ArrowUp,
-                "Move to previous line",
+                tr("Move to previous line"),
                 previous,
                 cx,
             ))
             .child(move_button(
                 format!("sidebar-row-down-{}", token.key),
                 Icons::ArrowDown,
-                "Move to next line",
+                tr("Move to next line"),
                 next.map(|line| (line, usize::MAX)),
                 cx,
             ))
@@ -1160,7 +1162,7 @@ impl AppearancePanel {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(line.label()),
+                    .child(tr(line.label())),
             )
             .children(rows)
             .when(tokens.is_empty(), |lane| {
@@ -1171,9 +1173,9 @@ impl AppearancePanel {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(if line == RowLine::Hidden {
-                            "Move an item here to hide it."
+                            tr("Move an item here to hide it.")
                         } else {
-                            "Empty line"
+                            tr("Empty line")
                         }),
                 )
             })
@@ -1187,7 +1189,7 @@ impl AppearancePanel {
             let view = cx.entity();
             dialog_button("sidebar-row-height-fit", Variant::Outline, true, cx)
                 .debug_selector(|| "sidebar-row-height-fit".to_owned())
-                .child("Fit each thread")
+                .child(tr("Fit each thread"))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.keep_sidebar_lines(false, cx))
                 })
@@ -1196,7 +1198,7 @@ impl AppearancePanel {
             let view = cx.entity();
             dialog_button("sidebar-row-height-same", Variant::Outline, true, cx)
                 .debug_selector(|| "sidebar-row-height-same".to_owned())
-                .child("Same height")
+                .child(tr("Same height"))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.keep_sidebar_lines(true, cx))
                 })
@@ -1207,7 +1209,7 @@ impl AppearancePanel {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Row height"),
+                    .child(tr("Row height")),
             )
             .child(
                 h_flex()
@@ -1267,7 +1269,7 @@ impl AppearancePanel {
             cx,
         )
         .debug_selector(|| "sidebar-row-reset".to_owned())
-        .child("Reset")
+        .child(tr("Reset"))
         .on_click(move |_, _, cx| {
             reset.update(cx, |this, cx| {
                 this.update(
@@ -1278,7 +1280,7 @@ impl AppearancePanel {
         });
         let done_button = dialog_button("sidebar-row-done", Variant::Primary, true, cx)
             .debug_selector(|| "sidebar-row-done".to_owned())
-            .child("Done")
+            .child(tr("Done"))
             .on_click(move |_, _, cx| {
                 done.update(cx, |this, cx| {
                     this.customize_open = false;
@@ -1290,7 +1292,7 @@ impl AppearancePanel {
             dialog_button("sidebar-row-add-spacer", Variant::Outline, true, cx)
                 .debug_selector(|| "sidebar-row-add-spacer".to_owned())
                 .child(Icon::new(Icons::Plus).size(px(12.)))
-                .child("Spacer")
+                .child(tr("Spacer"))
                 .on_click(move |_, _, cx| view.update(cx, |this, cx| this.add_sidebar_spacer(cx)))
         };
         let lanes = v_flex()
@@ -1303,7 +1305,7 @@ impl AppearancePanel {
                         div()
                             .text_xs()
                             .text_color(Tokens::of(cx).muted_foreground)
-                            .child("Layout · move items with the arrows"),
+                            .child(tr("Layout · drag items to move them")),
                     )
                     .child(add_spacer),
             )
@@ -1316,15 +1318,15 @@ impl AppearancePanel {
             div()
                 .text_xs()
                 .text_color(Tokens::of(cx).muted_foreground)
-                .child("A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.")
+                .child(tr("A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line."))
                 .into_any_element(),
             self.sidebar_height_choice(cx),
         ];
         Some(dialog_of(
             "sidebar-row-layout-dialog",
             760.,
-            "Sidebar thread rows",
-            "Choose what each thread row shows, and where.",
+            tr("Sidebar thread rows"),
+            tr("Choose what each thread row shows, and where."),
             body,
             vec![
                 reset_button.into_any_element(),
@@ -1963,8 +1965,8 @@ impl Render for AppearancePanel {
 
         let advanced = vec![
             row(
-                "Panel animations",
-                "Set how fast panels open and close.",
+                tr("Panel animations"),
+                tr("Set how fast panels open and close."),
                 self.reset(
                     "settings-reset-panel-animations",
                     s.panel_animation_ms != d.panel_animation_ms,
@@ -1977,8 +1979,8 @@ impl Render for AppearancePanel {
                 cx,
             ),
             row(
-                "Environment identification",
-                EnvironmentIdentification::description(stage),
+                tr("Environment identification"),
+                tr(EnvironmentIdentification::description(stage)),
                 self.reset(
                     "settings-reset-environment-identification",
                     s.environment_identification != d.environment_identification,
@@ -1991,8 +1993,8 @@ impl Render for AppearancePanel {
                 cx,
             ),
             row(
-                "Composer context",
-                "Keep branch and worktree controls below the composer after a thread starts.",
+                tr("Composer context"),
+                tr("Keep branch and worktree controls below the composer after a thread starts."),
                 self.reset(
                     "settings-reset-composer-context",
                     s.composer_context != d.composer_context,
@@ -2034,8 +2036,8 @@ impl Render for AppearancePanel {
             {
                 let mut items = rows(vec![
                     row(
-                        "Contrast",
-                        "Adjust the contrast of colors and borders across the interface.",
+                        tr("Contrast"),
+                        tr("Adjust the contrast of colors and borders across the interface."),
                         self.reset(
                             "settings-reset-contrast",
                             s.contrast != d.contrast,
@@ -2052,8 +2054,8 @@ impl Render for AppearancePanel {
                         cx,
                     ),
                     row(
-                        "Glass opacity",
-                        "Higher values make menus, dialogs, and the composer more solid.",
+                        tr("Glass opacity"),
+                        tr("Higher values make menus, dialogs, and the composer more solid."),
                         self.reset(
                             "settings-reset-glass-opacity",
                             s.glass_opacity != d.glass_opacity,
@@ -2070,8 +2072,8 @@ impl Render for AppearancePanel {
                         cx,
                     ),
                     row(
-                        "Chat width",
-                        "Set how wide messages and the composer can grow on large screens.",
+                        tr("Chat width"),
+                        tr("Set how wide messages and the composer can grow on large screens."),
                         self.reset(
                             "settings-reset-chat-width",
                             s.chat_width != d.chat_width,
@@ -2084,8 +2086,10 @@ impl Render for AppearancePanel {
                         cx,
                     ),
                     row(
-                        "Thread details",
-                        "Choose what the thread details card shows. You can also right-click the card.",
+                        tr("Thread details"),
+                        tr(
+                            "Choose what the thread details card shows. You can also right-click the card.",
+                        ),
                         self.reset(
                             "settings-reset-thread-details",
                             s.items_changed(),
@@ -2098,8 +2102,8 @@ impl Render for AppearancePanel {
                         cx,
                     ),
                     row(
-                        "Sidebar thread rows",
-                        "Choose what sidebar thread cards show, and where.",
+                        tr("Sidebar thread rows"),
+                        tr("Choose what sidebar thread cards show, and where."),
                         self.reset(
                             "settings-reset-sidebar-row-layout",
                             !s.sidebar_row_layout.is_default(),
@@ -2112,8 +2116,10 @@ impl Render for AppearancePanel {
                         cx,
                     ),
                     row(
-                        "Effort display",
-                        "Show reasoning effort in the composer as its name, such as High, or as bars.",
+                        tr("Effort display"),
+                        tr(
+                            "Show reasoning effort in the composer as its name, such as High, or as bars.",
+                        ),
                         self.reset(
                             "settings-reset-effort-display",
                             s.effort_display != d.effort_display,
@@ -2126,8 +2132,10 @@ impl Render for AppearancePanel {
                         cx,
                     ),
                     row(
-                        "Render math",
-                        "Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.",
+                        tr("Render math"),
+                        tr(
+                            "Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.",
+                        ),
                         self.reset(
                             "settings-reset-math-rendering",
                             s.math_rendering != d.math_rendering,
@@ -2156,7 +2164,7 @@ impl Render for AppearancePanel {
             .gap_8()
             .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
             .child(self.themes(cx))
-            .child(section("Interface", interface))
+            .child(section(tr("Interface"), interface))
     }
 }
 

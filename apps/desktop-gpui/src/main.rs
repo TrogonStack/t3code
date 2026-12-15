@@ -31,6 +31,7 @@ mod html_source;
 mod issue;
 mod keybinding_rules;
 mod keybindings;
+mod localization;
 mod mac_keys;
 mod mac_permissions;
 mod minimap;

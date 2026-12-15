@@ -7,6 +7,7 @@ use crate::connection::{Action, ActionSender, Call, command_id, new_project_id};
 use crate::details::{self, VcsStatus};
 use crate::details_card::{DetailsCard, OpenDiff, OpenPublish, Props};
 use crate::history::History;
+use crate::localization::text as tr;
 use crate::minimap;
 use crate::model_picker;
 use crate::permissions::{PermissionState, ScopeRequirement};
@@ -589,6 +590,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::favicon::init(actions.clone(), cx);
+        crate::localization::set_language(crate::settings::DeviceSettings::load().language);
         let project_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search projects..."));
         cx.subscribe(&project_search, |_, _, event: &InputEvent, cx| {
@@ -685,6 +687,10 @@ impl MainView {
                 } => this.open_thread_target(environment, thread_id, window, cx),
                 settings::SettingsEvent::NotificationsChanged { mode, in_app } => {
                     this.set_notification_preferences(*mode, *in_app, cx)
+                }
+                settings::SettingsEvent::LanguageChanged(language) => {
+                    crate::localization::set_language(*language);
+                    cx.notify();
                 }
                 settings::SettingsEvent::NotificationPermissionChanged => {
                     this.invalidate_notification_delivery();
@@ -993,6 +999,10 @@ impl MainView {
                 } => this.open_thread_target(environment, thread_id, window, cx),
                 settings::SettingsEvent::NotificationsChanged { mode, in_app } => {
                     this.set_notification_preferences(*mode, *in_app, cx)
+                }
+                settings::SettingsEvent::LanguageChanged(language) => {
+                    crate::localization::set_language(*language);
+                    cx.notify();
                 }
                 settings::SettingsEvent::NotificationPermissionChanged => {
                     this.invalidate_notification_delivery();
@@ -1548,7 +1558,7 @@ impl MainView {
                     .kind(kind)
                     .description(notification.body)
                     .hide_copy()
-                    .action(ToastAction::new("Open thread", move |_, cx| {
+                    .action(ToastAction::new(tr("Open thread"), move |_, cx| {
                         let environment_id = environment_id.clone();
                         let thread_id = thread_id.clone();
                         view.update(cx, |this, cx| {
@@ -10084,7 +10094,7 @@ fn thread_row(
                 .text_color(color)
                 .group_hover(group.clone(), |style| style.invisible())
                 .child(Icon::new(top_status_icon(top)).size_4())
-                .child(top.label())
+                .child(tr(top.label()))
                 .into_any_element()
         })
     };

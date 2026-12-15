@@ -257,7 +257,7 @@ impl Language {
             .map_or(Self::Other, Self::Locale)
     }
 
-    fn wire(self) -> Option<&'static str> {
+    pub(crate) fn wire(self) -> Option<&'static str> {
         match self {
             Self::Locale(index) => Some(LANGUAGES[index].0),
             Self::System => Some("system"),
@@ -280,9 +280,9 @@ impl Language {
             .map_or(Self::System, Self::Locale)
     }
 
-    pub fn menu_labels() -> Vec<&'static str> {
-        std::iter::once("System default")
-            .chain(LANGUAGES.iter().map(|(_, name)| *name))
+    pub fn menu_labels() -> Vec<String> {
+        std::iter::once(crate::localization::text("System default"))
+            .chain(LANGUAGES.iter().map(|(_, name)| (*name).to_owned()))
             .collect()
     }
 }

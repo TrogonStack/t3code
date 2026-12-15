@@ -46,14 +46,15 @@ impl ThreadAttentionStatus {
         }
     }
 
-    fn title(self) -> &'static str {
-        match self {
+    fn title(self) -> String {
+        let source = match self {
             Self::Approval => "Approval needed",
             Self::Input => "Input needed",
             Self::Request => "Guest request",
             Self::Failed => "Thread failed",
             Self::Limited => "Usage limit reached",
-        }
+        };
+        crate::localization::text(source)
     }
 }
 
@@ -277,25 +278,35 @@ impl NotificationPermissionUi {
         sound_supported: bool,
     ) -> String {
         if self.requesting {
-            return NOTIFICATION_PERMISSION_WAITING.to_owned();
+            return crate::localization::text(NOTIFICATION_PERMISSION_WAITING);
         }
         let suffix = sound_supported
-            .then_some(" Sound only is still available.")
+            .then_some(crate::localization::text(" Sound only is still available."))
             .unwrap_or_default();
         if let Some(message) = &self.message {
-            return format!("{message}{suffix}");
+            return format!("{}{suffix}", crate::localization::text(message));
         }
         if _mode.has_notification_sound() && !_mode.has_desktop_notifications() && !sound_supported
         {
-            return "Notification sounds are not available on this platform.".to_owned();
+            return crate::localization::text(
+                "Notification sounds are not available on this platform.",
+            );
         }
         match &self.status {
-            NotificationPermissionStatus::Unsupported(reason) => format!("{reason}{suffix}"),
+            NotificationPermissionStatus::Unsupported(reason) => {
+                format!("{}{suffix}", crate::localization::text(reason))
+            }
             NotificationPermissionStatus::Unavailable(_) => {
-                format!("{NOTIFICATION_PERMISSION_UNAVAILABLE}{suffix}")
+                format!(
+                    "{}{suffix}",
+                    crate::localization::text(NOTIFICATION_PERMISSION_UNAVAILABLE)
+                )
             }
             NotificationPermissionStatus::Available(NotificationPermission::Denied) => {
-                format!("{NOTIFICATION_PERMISSION_DENIED}{suffix}")
+                format!(
+                    "{}{suffix}",
+                    crate::localization::text(NOTIFICATION_PERMISSION_DENIED)
+                )
             }
             NotificationPermissionStatus::Unknown | NotificationPermissionStatus::Available(_) => {
                 default_description.to_owned()
@@ -356,13 +367,11 @@ pub struct ObservedNotification {
 impl ObservedNotification {
     fn title(&self) -> String {
         match self.kind {
-            ThreadNotificationKind::Completion => "Thread completed".to_owned(),
-            ThreadNotificationKind::Input => self
-                .activity
-                .attention
-                .as_ref()
-                .map_or("Input needed", |attention| attention.status.title())
-                .to_owned(),
+            ThreadNotificationKind::Completion => crate::localization::text("Thread completed"),
+            ThreadNotificationKind::Input => self.activity.attention.as_ref().map_or_else(
+                || crate::localization::text("Input needed"),
+                |attention| attention.status.title(),
+            ),
         }
     }
 
@@ -965,7 +974,7 @@ impl ThreadNotificationPlatform for LinuxNotifications {
             .appname("T3 Code")
             .summary(&notification.title)
             .body(&notification.body)
-            .action("default", "Open thread")
+            .action("default", &crate::localization::text("Open thread"))
             .show()
             .map_err(|error| error.to_string())?;
         let clicked = NotificationActivation {

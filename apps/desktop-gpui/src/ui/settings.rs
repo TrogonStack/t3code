@@ -44,6 +44,7 @@ mod wizard;
 use super::add_to_machine::Notice;
 use super::*;
 use crate::assets::SNAP_SHOT;
+use crate::localization::text as tr;
 use crate::settings::{
     self as model, DeviceSettings, FollowUp, GroupingMode, Language, NAV_GROUPS, NavigationEntry,
     NotificationMode, QuitMode, SearchItem, Section, SendShortcut, SortOrder, TimeFormat,
@@ -161,30 +162,36 @@ impl Pick {
         )
     }
 
-    fn labels(self) -> Vec<&'static str> {
+    fn labels(self) -> Vec<String> {
         match self {
-            Self::Notifications => NotificationMode::ALL.iter().map(|m| m.label()).collect(),
+            Self::Notifications => NotificationMode::ALL
+                .iter()
+                .map(|m| tr(m.label()))
+                .collect(),
             Self::Navigation => NavigationEntry::NATIVE
                 .iter()
-                .map(|entry| entry.label())
+                .map(|entry| tr(entry.label()))
                 .collect(),
-            Self::ProjectOrder => SortOrder::ALL.iter().map(|m| m.label()).collect(),
-            Self::Quit => QuitMode::ALL.iter().map(|m| m.label()).collect(),
+            Self::ProjectOrder => SortOrder::ALL.iter().map(|m| tr(m.label())).collect(),
+            Self::Quit => QuitMode::ALL.iter().map(|m| tr(m.label())).collect(),
             Self::Language => Language::menu_labels(),
-            Self::Time => TimeFormat::ALL.iter().map(|m| m.label()).collect(),
+            Self::Time => TimeFormat::ALL.iter().map(|m| tr(m.label())).collect(),
             Self::SendShortcut => SendShortcut::ALL
                 .iter()
-                .map(|m| m.menu_label(MAC))
+                .map(|m| tr(m.menu_label(MAC)))
                 .collect(),
-            Self::FollowUp => FollowUp::ALL.iter().map(|m| m.label()).collect(),
+            Self::FollowUp => FollowUp::ALL.iter().map(|m| tr(m.label())).collect(),
             Self::SideThreadOpenTarget => model::SideThreadOpenTarget::ALL
                 .iter()
-                .map(|m| m.label())
+                .map(|m| tr(m.label()))
                 .collect(),
-            Self::ToolCalls => model::ToolCalls::ALL.iter().map(|m| m.label()).collect(),
+            Self::ToolCalls => model::ToolCalls::ALL
+                .iter()
+                .map(|m| tr(m.label()))
+                .collect(),
             Self::ScreenReaderAnnouncements => model::ScreenReaderAnnouncements::ALL
                 .iter()
-                .map(|m| m.label())
+                .map(|m| tr(m.label()))
                 .collect(),
         }
     }
@@ -325,6 +332,7 @@ pub(super) enum SettingsEvent {
         mode: NotificationMode,
         in_app: bool,
     },
+    LanguageChanged(Language),
     NotificationPermissionChanged,
     OpenThread {
         environment: String,
@@ -712,7 +720,11 @@ impl SettingsDialog {
             panel.set_active(self.section == Section::Access, cx)
         });
         self.previous_focus = window.focused(cx);
+        let previous_language = self.settings.language;
         self.settings = DeviceSettings::load();
+        if self.settings.language != previous_language {
+            cx.emit(SettingsEvent::LanguageChanged(self.settings.language));
+        }
         self.refresh_notification_permission(cx);
         self.diffs.update(cx, |panel, cx| panel.reload(cx));
         self.appearance.update(cx, |panel, cx| panel.reload(cx));
@@ -1905,6 +1917,7 @@ impl SettingsDialog {
 
     fn update(&mut self, change: impl FnOnce(&mut DeviceSettings), cx: &mut Context<Self>) {
         let navigation = self.settings.navigation_entries;
+        let language = self.settings.language;
         let previous_mode = self.settings.notification_mode;
         let notifications = (previous_mode, self.settings.in_app_notifications);
         change(&mut self.settings);
@@ -1926,6 +1939,9 @@ impl SettingsDialog {
             cx.emit(SettingsEvent::NavigationEntriesChanged(
                 self.settings.navigation_entries,
             ));
+        }
+        if self.settings.language != language {
+            cx.emit(SettingsEvent::LanguageChanged(self.settings.language));
         }
         cx.notify();
     }
@@ -1961,9 +1977,10 @@ impl SettingsDialog {
     }
 
     fn notification_description(&self) -> String {
+        let default = tr(DEFAULT_NOTIFICATION_DESCRIPTION);
         self.notification_ui.description(
             self.settings.notification_mode,
-            DEFAULT_NOTIFICATION_DESCRIPTION,
+            &default,
             self.notification_platform.sound_supported(),
         )
     }
@@ -2209,14 +2226,19 @@ impl SettingsDialog {
             .gap_3()
             .text_sm()
             .font_weight(FontWeight::MEDIUM)
-            .child(div().flex_shrink_0().text_color(muted).child("Settings"))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(muted)
+                    .child(tr("Settings")),
+            )
             .child(div().flex_shrink_0().text_color(muted).child("/"))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .text_color(foreground)
-                    .child(self.section.label()),
+                    .child(tr(self.section.label())),
             );
         // `size="xs" variant="ghost"` (_chat.settings.tsx:33): `sm:h-6 gap-1 px-[7px] sm:text-xs`,
         // `disabled:opacity-64 disabled:pointer-events-none`, icon `size-3.5` at `-mx-0.5`.
@@ -2237,7 +2259,7 @@ impl SettingsDialog {
                     .text_color(muted)
                     .child(Icon::new(Icons::RotateCcw).size(px(14.))),
             )
-            .child("Restore device defaults");
+            .child(tr("Restore device defaults"));
         let close = close_button("settings-close", cx)
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
         h_flex()
@@ -2470,7 +2492,7 @@ impl SettingsDialog {
                             this.select_section(target, window, cx)
                         }))
                         .child(icon)
-                        .child(div().min_w_0().truncate().child(target.label())),
+                        .child(div().min_w_0().truncate().child(tr(target.label()))),
                 );
             }
             groups = groups.child(
@@ -2482,7 +2504,7 @@ impl SettingsDialog {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(muted.opacity(0.8))
-                            .child(heading)
+                            .child(tr(heading))
                     }))
                     .child(rows),
             );
@@ -2500,7 +2522,7 @@ impl SettingsDialog {
                 .text_center()
                 .text_xs()
                 .text_color(Tokens::of(cx).muted_foreground)
-                .child("No settings found")
+                .child(tr("No settings found"))
                 .into_any_element();
         }
         let theme = Tokens::of(cx);
@@ -2547,7 +2569,7 @@ impl SettingsDialog {
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(foreground)
-                                    .child(item.title),
+                                    .child(tr(item.title)),
                             )
                             .child(
                                 div()
@@ -2782,7 +2804,7 @@ impl SettingsDialog {
         };
         let trigger = SelectTrigger::new(
             pick.id(),
-            labels[selected],
+            labels[selected].clone(),
             pick.width(),
             self.triggers[slot].clone(),
             on_key,
@@ -3191,7 +3213,7 @@ impl SettingsDialog {
         let notifications = group(
             rows(vec![
                 row(
-                    "Thread notifications",
+                    tr("Thread notifications"),
                     self.notification_description(),
                     self.reset(
                         "settings-reset-thread-notifications",
@@ -3205,8 +3227,10 @@ impl SettingsDialog {
                     cx,
                 ),
                 row(
-                    "In-app notifications",
-                    "Show a toast when another thread finishes, fails, or needs input or approval while this app has focus.",
+                    tr("In-app notifications"),
+                    tr(
+                        "Show a toast when another thread finishes, fails, or needs input or approval while this app has focus.",
+                    ),
                     self.reset(
                         "settings-reset-in-app-notifications",
                         s.in_app_notifications != d.in_app_notifications,
@@ -3230,16 +3254,18 @@ impl SettingsDialog {
         let sidebar = group(
             rows(vec![
                 row(
-                    "Navigation entries",
-                    "Choose which links appear in the sidebar. Settings always stays visible. Saved on this device.",
+                    tr("Navigation entries"),
+                    tr(
+                        "Choose which links appear in the sidebar. Settings always stays visible. Saved on this device.",
+                    ),
                     navigation_reset,
                     self.navigation_entries(cx),
                     wide,
                     cx,
                 ),
                 row(
-                    "Project grouping",
-                    "Combine matching repositories across environments.",
+                    tr("Project grouping"),
+                    tr("Combine matching repositories across environments."),
                     self.reset(
                         "settings-reset-project-grouping",
                         s.project_grouping != d.project_grouping,
@@ -3252,8 +3278,8 @@ impl SettingsDialog {
                     cx,
                 ),
                 row(
-                    "Project order",
-                    "Order of projects in the sidebar project picker and command palette.",
+                    tr("Project order"),
+                    tr("Order of projects in the sidebar project picker and command palette."),
                     self.reset(
                         "settings-reset-project-order",
                         s.project_order != d.project_order,
@@ -3266,8 +3292,10 @@ impl SettingsDialog {
                     cx,
                 ),
                 row(
-                    "Working section",
-                    "Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you. The boring sidebar in Labs has no Working section.",
+                    tr("Working section"),
+                    tr(
+                        "Fold working and monitoring threads into a Working section. They return to the top of the inbox when they need you. The boring sidebar in Labs has no Working section.",
+                    ),
                     self.reset(
                         "settings-reset-working-section",
                         s.working_shelf != d.working_shelf,
@@ -3291,8 +3319,8 @@ impl SettingsDialog {
         let confirmations = group(
             rows(vec![
                 row(
-                    "Unpin confirmation",
-                    "Ask before unpinning a thread from the pinned section.",
+                    tr("Unpin confirmation"),
+                    tr("Ask before unpinning a thread from the pinned section."),
                     self.reset(
                         "settings-reset-unpin-confirmation",
                         s.confirm_unpin != d.confirm_unpin,
@@ -3311,8 +3339,10 @@ impl SettingsDialog {
                     cx,
                 ),
                 row(
-                    "Archive confirmation",
-                    "Require a second click on the inline archive action before a thread is archived.",
+                    tr("Archive confirmation"),
+                    tr(
+                        "Require a second click on the inline archive action before a thread is archived.",
+                    ),
                     self.reset(
                         "settings-reset-archive-confirmation",
                         s.confirm_archive != d.confirm_archive,
@@ -3331,8 +3361,8 @@ impl SettingsDialog {
                     cx,
                 ),
                 row(
-                    "Delete confirmation",
-                    "Ask before deleting a thread and its chat history.",
+                    tr("Delete confirmation"),
+                    tr("Ask before deleting a thread and its chat history."),
                     self.reset(
                         "settings-reset-delete-confirmation",
                         s.confirm_delete != d.confirm_delete,
@@ -3351,8 +3381,8 @@ impl SettingsDialog {
                     cx,
                 ),
                 row(
-                    "Terminal close confirmation",
-                    "Ask before closing terminals and stopping their running processes.",
+                    tr("Terminal close confirmation"),
+                    tr("Ask before closing terminals and stopping their running processes."),
                     self.reset(
                         "settings-reset-terminal-close-confirmation",
                         s.confirm_terminal_close != d.confirm_terminal_close,
@@ -3371,8 +3401,8 @@ impl SettingsDialog {
                     cx,
                 ),
                 row(
-                    "Quit shortcut",
-                    "Hold mode also quits on two quick presses.",
+                    tr("Quit shortcut"),
+                    tr("Hold mode also quits on two quick presses."),
                     self.reset(
                         "settings-reset-quit-shortcut",
                         s.confirm_quit != d.confirm_quit,
@@ -3389,10 +3419,9 @@ impl SettingsDialog {
         );
         let display = group(
             rows(vec![
-                // GPUI has no i18n yet: the choice is saved for the other clients only.
                 row(
-                    "Language",
-                    "System default follows your browser or OS language.",
+                    tr("Language"),
+                    tr("System default follows your browser or OS language."),
                     self.reset(
                         "settings-reset-language",
                         s.language != d.language,
@@ -3405,8 +3434,8 @@ impl SettingsDialog {
                     cx,
                 ),
                 row(
-                    "Time format",
-                    "System default follows your browser or OS clock preference.",
+                    tr("Time format"),
+                    tr("System default follows your browser or OS clock preference."),
                     self.reset(
                         "settings-reset-time-format",
                         s.time_format != d.time_format,
@@ -3422,10 +3451,10 @@ impl SettingsDialog {
             cx,
         );
         vec![
-            section("Notifications", notifications).into_any_element(),
-            section("Sidebar", sidebar).into_any_element(),
-            section("Confirmations", confirmations).into_any_element(),
-            section("Display", display).into_any_element(),
+            section(tr("Notifications"), notifications).into_any_element(),
+            section(tr("Sidebar"), sidebar).into_any_element(),
+            section(tr("Confirmations"), confirmations).into_any_element(),
+            section(tr("Display"), display).into_any_element(),
         ]
     }
 }
