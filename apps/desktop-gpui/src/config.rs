@@ -1,5 +1,7 @@
 //! Launch settings handed over by the dev runner (or, later, a packaged launcher).
 
+use crate::desktop_settings::DesktopSettings;
+
 pub const ENV_PORT: &str = "T3CODE_GPUI_SERVER_PORT";
 pub const ENV_HOME: &str = "T3CODE_GPUI_HOME";
 pub const ENV_COMMAND: &str = "T3CODE_GPUI_SERVER_COMMAND";
@@ -56,6 +58,8 @@ pub struct Config {
     pub port: u16,
     pub t3_home: String,
     pub command: ServerCommand,
+    /// Desktop-owned Sharing & access settings read when the backend starts.
+    pub exposure: DesktopSettings,
 }
 
 impl Config {
@@ -65,7 +69,9 @@ impl Config {
 
     /// `None` when the launcher did not ask this app to manage a server.
     pub fn from_env() -> Option<Self> {
-        Self::from_lookup(|name| std::env::var(name).ok())
+        let mut config = Self::from_lookup(|name| std::env::var(name).ok())?;
+        config.exposure = DesktopSettings::load_for_home(&config.t3_home);
+        Some(config)
     }
 
     fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
@@ -78,6 +84,7 @@ impl Config {
             port,
             t3_home,
             command: ServerCommand { program, args },
+            exposure: DesktopSettings::default(),
         })
     }
 }

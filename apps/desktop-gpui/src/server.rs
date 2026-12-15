@@ -68,11 +68,11 @@ fn bootstrap_line(config: &Config, secret: &str) -> String {
         no_browser: true,
         port: config.port,
         t3_home: &config.t3_home,
-        host: "127.0.0.1",
+        host: config.exposure.bind_host(),
         desktop_bootstrap_token: auth::bootstrap_token(secret, auth::now_ms()),
         desktop_bootstrap_secret: secret,
-        tailscale_serve_enabled: false,
-        tailscale_serve_port: 443,
+        tailscale_serve_enabled: config.exposure.tailscale_serve_enabled,
+        tailscale_serve_port: config.exposure.tailscale_serve_port,
     };
     let mut line = serde_json::to_string(&bootstrap).expect("bootstrap serializes");
     line.push('\n');
@@ -418,6 +418,7 @@ mod tests {
                 program: "node".to_owned(),
                 args: vec!["/work/apps/server/src/bin.ts".to_owned()],
             },
+            exposure: crate::desktop_settings::DesktopSettings::default(),
         }
     }
 
@@ -445,6 +446,20 @@ mod tests {
         ] {
             assert!(value.get(omitted).is_none(), "{omitted} must be omitted");
         }
+    }
+
+    #[test]
+    fn bootstrap_line_carries_the_desktop_network_settings() {
+        let mut config = config();
+        config.exposure.server_exposure_mode =
+            crate::desktop_settings::ServerExposureMode::NetworkAccessible;
+        config.exposure.tailscale_serve_enabled = true;
+        config.exposure.tailscale_serve_port = 8443;
+        let value: serde_json::Value =
+            serde_json::from_str(bootstrap_line(&config, "secret").trim_end()).expect("json");
+        assert_eq!(value["host"], "0.0.0.0");
+        assert_eq!(value["tailscaleServeEnabled"], true);
+        assert_eq!(value["tailscaleServePort"], 8443);
     }
 
     #[cfg(unix)]

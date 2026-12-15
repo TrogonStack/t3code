@@ -104,6 +104,10 @@ pub struct AdvertisedEndpoint {
 }
 
 impl AdvertisedEndpoint {
+    pub fn is_tailscale_https(&self) -> bool {
+        self.id.starts_with("tailscale-magicdns:")
+    }
+
     /// `isQrShareableEndpoint`: unavailable endpoints are omitted; loopback would make a
     /// scanning device dial itself.
     pub fn qr_shareable(&self) -> bool {
@@ -441,6 +445,54 @@ pub fn inventory(environment: &Environment, direct: &[ServerDirectEndpoint]) -> 
         all: endpoints,
         network,
     }
+}
+
+/// The Tailscale HTTPS row the desktop shows even before Serve answers. A tailnet address means
+/// Tailscale is running; the MagicDNS endpoint is only available once Serve answers the probe.
+pub fn tailscale_https_endpoint(
+    direct: &[ServerDirectEndpoint],
+    serve_enabled: bool,
+) -> Option<AdvertisedEndpoint> {
+    let magic = direct.iter().find_map(|direct| {
+        let normalized = normalize_http_base_url(&direct.http_base_url)?;
+        let url = url::Url::parse(&normalized).ok()?;
+        (direct.kind == DirectEndpointKind::Tailnet && url.scheme() == "https").then(|| {
+            endpoint(
+                format!("tailscale-magicdns:{normalized}"),
+                "Tailscale HTTPS".to_owned(),
+                normalized,
+                EndpointReachability::PrivateNetwork,
+                tailscale_provider(),
+                EndpointSource::Server,
+                false,
+            )
+        })
+    });
+    if let Some(magic) = magic {
+        return magic;
+    }
+    let tailnet_running = direct
+        .iter()
+        .any(|direct| direct.kind == DirectEndpointKind::Tailnet);
+    if !tailnet_running && !serve_enabled {
+        return None;
+    }
+    Some(AdvertisedEndpoint {
+        id: "tailscale-magicdns:pending".to_owned(),
+        label: "Tailscale HTTPS".to_owned(),
+        provider: tailscale_provider(),
+        http_base_url: String::new(),
+        ws_base_url: String::new(),
+        reachability: EndpointReachability::PrivateNetwork,
+        compatibility: AdvertisedEndpointCompatibility {
+            hosted_https_app: HostedHttpsCompatibility::Unknown,
+            desktop_app: DesktopAppCompatibility::Compatible,
+        },
+        source: EndpointSource::DesktopAddon,
+        status: EndpointStatus::Unavailable,
+        is_default: false,
+        description: None,
+    })
 }
 
 /// `selectPairingEndpoint`: an explicit preference, then the advertised default, then a

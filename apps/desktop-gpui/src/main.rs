@@ -17,6 +17,7 @@ mod confirm;
 mod connection;
 mod connection_diagnosis;
 mod credentials;
+mod desktop_settings;
 mod details;
 mod details_card;
 mod diff;
