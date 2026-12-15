@@ -34,6 +34,7 @@ mod git_actions;
 #[cfg(all(test, feature = "headless-screenshots"))]
 mod headless_screenshots;
 mod history;
+mod html_artifact;
 mod html_source;
 mod issue;
 mod keybinding_rules;
@@ -140,7 +141,6 @@ use gpui_component::{Root, Theme, ThemeMode, TitleBar};
 use gpui_platform::application;
 use server::Supervisor;
 use status::Status;
-use std::rc::Rc;
 use std::sync::Arc;
 use ui::MainView;
 
@@ -158,7 +158,7 @@ fn main() {
         None
     } else {
         Config::from_env().map(|config| {
-            Rc::new(Supervisor::start(
+            Arc::new(Supervisor::start(
                 runtime.handle(),
                 config,
                 action_rx.clone(),
@@ -166,6 +166,9 @@ fn main() {
             ))
         })
     };
+    if let Some(supervisor) = supervisor.as_ref() {
+        server::install(supervisor.clone());
+    }
     if attach.is_none() && !local_environment {
         let store: Arc<dyn credentials::CredentialStore> = Arc::new(credentials::Keychain);
         runtime.spawn(environments::run(String::new(), store, status_tx.clone()));
@@ -227,13 +230,18 @@ fn main() {
             // The grace period outlasts gpui's quit timeout, so block here instead of awaiting.
             // A settings relaunch starts only after the server has released its state directory.
             cx.on_app_quit(move |_| {
-                if let Some(supervisor) = &supervisor {
-                    supervisor.stop();
-                }
-                if crate::client_storage::take_relaunch_request()
-                    && let Err(message) = crate::client_storage::relaunch()
-                {
-                    eprintln!("[app] could not relaunch: {message}");
+                let stopped = supervisor
+                    .as_ref()
+                    .map_or(Ok(()), |supervisor| supervisor.stop());
+                let relaunch = crate::client_storage::take_relaunch_request();
+                match stopped {
+                    Err(message) => eprintln!("[app] could not stop the backend: {message}"),
+                    Ok(()) if relaunch => {
+                        if let Err(message) = crate::client_storage::relaunch() {
+                            eprintln!("[app] could not relaunch: {message}");
+                        }
+                    }
+                    Ok(()) => {}
                 }
                 async {}
             })

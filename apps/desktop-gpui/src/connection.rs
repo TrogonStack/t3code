@@ -82,6 +82,33 @@ const PING_INTERVAL: Duration = Duration::from_secs(5);
 // Pings go out every 5 s and a busy server stops answering them, so allow 15 s
 // without any frame (packages/client-runtime/src/rpc/protocol.ts PING_TIMEOUT).
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone)]
+enum HtmlAssetReply {
+    Source(crate::html_source::Reply),
+    Artifact(crate::html_artifact::Reply),
+}
+
+impl HtmlAssetReply {
+    async fn closed(&self) {
+        match self {
+            Self::Source(reply) => reply.closed().await,
+            Self::Artifact(reply) => reply.closed().await,
+        }
+    }
+
+    fn finish_none(self) {
+        match self {
+            Self::Source(reply) => reply.finish(None),
+            Self::Artifact(reply) => reply.finish(None),
+        }
+    }
+}
+
+struct PendingHtmlAsset {
+    reply: HtmlAssetReply,
+    deadline: Instant,
+}
 const ORCHESTRATION_PROTOCOL_VERSION: &str = "2";
 
 fn retry_signals() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Notify>>> {
@@ -229,6 +256,12 @@ pub enum Action {
         thread_id: String,
         attachment_id: std::sync::Arc<str>,
         reply: crate::html_source::Reply,
+    },
+    FetchHtmlArtifact {
+        environment_id: String,
+        thread_id: String,
+        attachment_id: std::sync::Arc<str>,
+        reply: crate::html_artifact::Reply,
     },
     /// The directory whose version control status the details card shows; `None` stops watching.
     WatchVcs(Option<String>),
@@ -512,6 +545,7 @@ impl Action {
             Self::ViewBrowserPreview { .. } => "view the browser preview",
             Self::ViewDevicePreview { .. } => "view the device preview",
             Self::FetchHtmlSource { .. } => "load HTML source",
+            Self::FetchHtmlArtifact { .. } => "load the HTML preview",
             Self::WatchVcs(_) => "watch the version control status",
             Self::LoadDiff { .. } => "load the diff",
             Self::OpenInEditor { .. } => "open in the editor",
@@ -2251,7 +2285,8 @@ async fn serve(
         };
     let mut preview_watches = PreviewWatches::default();
     let mut preview_tasks = tokio::task::JoinSet::new();
-    let mut html_source: Option<(String, crate::html_source::Reply, Instant)> = None;
+    let mut html_assets: HashMap<String, PendingHtmlAsset> = HashMap::new();
+    let (html_cancelled, html_cancelled_rx) = async_channel::unbounded::<String>();
     let mut streamed_config = None;
     let mut keybindings_path: Option<String> = None;
     // Whatever was clicked while disconnected is stale by now, except which thread is open.
@@ -2338,12 +2373,30 @@ async fn serve(
         tokio::select! {
             Some(_) = preview_tasks.join_next(), if !preview_tasks.is_empty() => {}
             _ = async {
-                if let Some((_, reply, deadline)) = &html_source {
-                    let _ = tokio::time::timeout_at(*deadline, reply.closed()).await;
+                if let Some(deadline) = html_assets.values().map(|pending| pending.deadline).min() {
+                    sleep_until(deadline).await;
                 }
-            }, if html_source.is_some() => {
-                if let Some((id, reply, _)) = html_source.take() {
-                    reply.finish(None);
+            }, if !html_assets.is_empty() => {
+                let now = Instant::now();
+                let expired: Vec<_> = html_assets
+                    .iter()
+                    .filter(|(_, pending)| pending.deadline <= now)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in expired {
+                    if let Some(pending) = html_assets.remove(&id) {
+                        pending.reply.finish_none();
+                    }
+                    if let Err(error) = sink.send(Message::text(session.interrupt(&id))).await {
+                        return error.to_string();
+                    }
+                }
+            }
+            cancelled = html_cancelled_rx.recv() => {
+                if let Ok(id) = cancelled
+                    && let Some(pending) = html_assets.remove(&id)
+                {
+                    pending.reply.finish_none();
                     if let Err(error) = sink.send(Message::text(session.interrupt(&id))).await {
                         return error.to_string();
                     }
@@ -2837,11 +2890,45 @@ async fn serve(
                             reply.clone().finish(None);
                             continue;
                         }
-                        if let Some((id, previous, _)) = html_source.take() {
-                            previous.finish(None);
-                            if let Err(error) = sink.send(Message::text(session.interrupt(&id))).await {
-                                return error.to_string();
+                        let payload = serde_json::json!({"resource": {
+                            "_tag": "attachment",
+                            "attachmentId": attachment_id.as_ref(),
+                            "fileName": "page.html",
+                            "mimeType": "text/html",
+                            "disposition": "inline",
+                        }});
+                        match session.request::<AssetsCreateUrl>(&payload) {
+                            Ok((id, frame)) => {
+                                let reply = HtmlAssetReply::Source(reply.clone());
+                                let cancel_reply = reply.clone();
+                                let cancel_tx = html_cancelled.clone();
+                                let cancel_id = id.clone();
+                                preview_tasks.spawn(async move {
+                                    cancel_reply.closed().await;
+                                    let _ = cancel_tx.send(cancel_id).await;
+                                });
+                                html_assets.insert(
+                                    id,
+                                    PendingHtmlAsset {
+                                        reply,
+                                        deadline: Instant::now() + PING_TIMEOUT,
+                                    },
+                                );
+                                if let Err(error) = sink.send(Message::text(frame)).await {
+                                    return error.to_string();
+                                }
                             }
+                            Err(_) => reply.clone().finish(None),
+                        }
+                        continue;
+                    }
+                    Action::FetchHtmlArtifact { environment_id, thread_id, attachment_id, reply } => {
+                        if reply.is_closed() {
+                            continue;
+                        }
+                        if environment_id != &environment.id || selected.as_ref() != Some(thread_id) {
+                            reply.clone().finish(None);
+                            continue;
                         }
                         let payload = serde_json::json!({"resource": {
                             "_tag": "attachment",
@@ -2852,7 +2939,21 @@ async fn serve(
                         }});
                         match session.request::<AssetsCreateUrl>(&payload) {
                             Ok((id, frame)) => {
-                                html_source = Some((id, reply.clone(), Instant::now() + PING_TIMEOUT));
+                                let reply = HtmlAssetReply::Artifact(reply.clone());
+                                let cancel_reply = reply.clone();
+                                let cancel_tx = html_cancelled.clone();
+                                let cancel_id = id.clone();
+                                preview_tasks.spawn(async move {
+                                    cancel_reply.closed().await;
+                                    let _ = cancel_tx.send(cancel_id).await;
+                                });
+                                html_assets.insert(
+                                    id,
+                                    PendingHtmlAsset {
+                                        reply,
+                                        deadline: Instant::now() + PING_TIMEOUT,
+                                    },
+                                );
                                 if let Err(error) = sink.send(Message::text(frame)).await {
                                     return error.to_string();
                                 }
@@ -3073,22 +3174,45 @@ async fn serve(
                         }
                     }
                     for event in reaction.events {
-                        if html_source.as_ref().is_some_and(|(id, _, _)| request_id(&event) == Some(id)) {
-                            let Some((_, reply, _)) = html_source.take() else { unreachable!() };
-                            if let Event::Done { value, .. } = event
-                                && let Some(url) = value.get("relativeUrl").and_then(serde_json::Value::as_str)
-                                && !reply.is_closed()
-                            {
-                                let fetch = fetcher.html_source(url);
-                                preview_tasks.spawn(async move {
-                                    tokio::select! {
-                                        biased;
-                                        () = reply.closed() => {}
-                                        source = fetch => reply.finish(source),
+                        let html_request = request_id(&event).map(str::to_owned);
+                        if let Some(id) = html_request
+                            && let Some(pending) = html_assets.remove(&id)
+                        {
+                            match pending.reply {
+                                HtmlAssetReply::Source(reply) => {
+                                    if let Event::Done { value, .. } = event
+                                        && let Some(url) = value.get("relativeUrl").and_then(serde_json::Value::as_str)
+                                        && !reply.is_closed()
+                                    {
+                                        let fetch = fetcher.html_source(url);
+                                        preview_tasks.spawn(async move {
+                                            tokio::select! {
+                                                biased;
+                                                () = reply.closed() => {}
+                                                source = fetch => reply.finish(source),
+                                            }
+                                        });
+                                    } else {
+                                        reply.finish(None);
                                     }
-                                });
-                            } else {
-                                reply.finish(None);
+                                }
+                                HtmlAssetReply::Artifact(reply) => {
+                                    if let Event::Done { value, .. } = event
+                                        && let Some(url) = value.get("relativeUrl").and_then(serde_json::Value::as_str)
+                                        && !reply.is_closed()
+                                    {
+                                        let fetch = fetcher.html_artifact(url);
+                                        preview_tasks.spawn(async move {
+                                            tokio::select! {
+                                                biased;
+                                                () = reply.closed() => {}
+                                                artifact = fetch => reply.finish(artifact),
+                                            }
+                                        });
+                                    } else {
+                                        reply.finish(None);
+                                    }
+                                }
                             }
                             continue;
                         }

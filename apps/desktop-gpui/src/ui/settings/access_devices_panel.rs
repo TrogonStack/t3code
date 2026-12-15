@@ -49,6 +49,8 @@ pub(super) struct ConfigFacts {
     pub direct_endpoints: Vec<settings_access::ServerDirectEndpoint>,
     /// `server.getConfig.auth.policy`.
     pub auth_policy: Option<String>,
+    /// `server.getConfig.remoteOpenTargets` tailscale host, which is the MagicDNS name.
+    pub tailscale_host: Option<String>,
     /// `environment.capabilities.mcpApprovalCodes`: the server mints `AUTO-…` app approvals.
     pub mcp_approval_codes: bool,
     pub discovery_failed: bool,
@@ -114,6 +116,7 @@ pub(super) struct AccessDevicesPanel {
     preview_tunnel: Option<bool>,
     direct_endpoints: Vec<settings_access::ServerDirectEndpoint>,
     auth_policy: Option<String>,
+    tailscale_host: Option<String>,
     mcp_approval_codes: bool,
     discovery_failed: bool,
     requests: Vec<PairingLink>,
@@ -150,6 +153,7 @@ impl AccessDevicesPanel {
             preview_tunnel: None,
             direct_endpoints: Vec::new(),
             auth_policy: None,
+            tailscale_host: None,
             mcp_approval_codes: false,
             discovery_failed: false,
             requests: Vec::new(),
@@ -191,6 +195,7 @@ impl AccessDevicesPanel {
         self.preview_tunnel = None;
         self.direct_endpoints.clear();
         self.auth_policy = None;
+        self.tailscale_host = None;
         self.mcp_approval_codes = false;
         self.discovery_failed = false;
         self.requests.clear();
@@ -241,6 +246,7 @@ impl AccessDevicesPanel {
             self.preview_tunnel = None;
             self.direct_endpoints.clear();
             self.auth_policy = None;
+            self.tailscale_host = None;
             self.mcp_approval_codes = false;
             self.discovery_failed = false;
         }
@@ -355,6 +361,7 @@ impl AccessDevicesPanel {
             preview_tunnel: self.preview_tunnel,
             direct_endpoints: self.direct_endpoints.clone(),
             auth_policy: self.auth_policy.clone(),
+            tailscale_host: self.tailscale_host.clone(),
             mcp_approval_codes: self.mcp_approval_codes,
             discovery_failed: self.discovery_failed,
         }
@@ -529,6 +536,16 @@ impl AccessDevicesPanel {
                 self.auth_policy = config
                     .pointer("/auth/policy")
                     .and_then(Value::as_str)
+                    .map(str::to_owned);
+                self.tailscale_host = config
+                    .get("remoteOpenTargets")
+                    .and_then(Value::as_array)
+                    .and_then(|targets| {
+                        targets.iter().find(|target| {
+                            target.get("kind").and_then(Value::as_str) == Some("tailscale")
+                        })
+                    })
+                    .and_then(|target| target.get("host").and_then(Value::as_str))
                     .map(str::to_owned);
                 self.mcp_approval_codes = config
                     .pointer("/environment/capabilities/mcpApprovalCodes")

@@ -88,6 +88,7 @@ pub(crate) mod blurred_text;
 mod composer_menu;
 mod floating_preview;
 mod group_menu;
+mod html_artifact;
 mod html_source;
 mod issues_page;
 mod keymap;
@@ -263,7 +264,7 @@ struct LinkedThread {
     transcript: Option<Result<Vec<Entry>, String>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum TranscriptSurface {
     Attached,
     Linked,
@@ -367,6 +368,7 @@ pub struct MainView {
     thread_details: Option<(String, crate::thread::ThreadDetails)>,
     transcript_list: ListState,
     html_source: Option<html_source::Preview>,
+    html_artifacts: HashMap<(html_artifact::Target, TranscriptSurface), html_artifact::Preview>,
     html_preview_width: settings_appearance::HtmlPreviewWidth,
     /// A linked environment's thread, open in this window without changing the attached
     /// environment's selection or route.
@@ -945,6 +947,7 @@ impl MainView {
             transcript: None,
             thread_details: None,
             html_source: None,
+            html_artifacts: HashMap::new(),
             html_preview_width: settings_appearance::runtime().html_preview_width,
             // Overdraw keeps a screenful of rows measured beyond each edge.
             transcript_list: ListState::new(0, ListAlignment::Top, px(600.)),
@@ -2473,7 +2476,7 @@ impl MainView {
             .update(cx, |settings, cx| settings.close(window, cx));
         self.pull_requests_open = false;
         self.issues_open = false;
-        self.clear_html_source();
+        self.clear_html_previews();
         self.linked_thread = Some(LinkedThread {
             environment: environment.to_owned(),
             thread_id: thread_id.to_owned(),
@@ -2567,7 +2570,7 @@ impl MainView {
     /// subscription on the owning environment.
     fn close_linked_thread(&mut self, cx: &mut Context<Self>) {
         if let Some(linked) = self.linked_thread.take() {
-            self.clear_html_source();
+            self.clear_html_previews();
             self.sync_vcs();
             let scope = TerminalScope {
                 owner: TerminalOwner::Linked(linked.environment.clone()),
@@ -4205,7 +4208,7 @@ impl MainView {
     fn sync_thread(&mut self) {
         if self.transcript.as_ref().map(|t| &t.id) != self.selected_thread.as_ref() {
             self.transcript = None;
-            self.html_source = None;
+            self.clear_html_previews();
         }
         let action = Action::SelectThread(self.selected_thread.clone());
         if self.actions.try_send(action).is_err() {
@@ -7572,7 +7575,7 @@ impl MainView {
             .child(
                 list(
                     self.transcript_list.clone(),
-                    cx.processor(|this, ix, _, cx| this.transcript_item(ix, cx)),
+                    cx.processor(|this, ix, window, cx| this.transcript_item(ix, window, cx)),
                 )
                 .size_full(),
             )
@@ -7743,31 +7746,13 @@ impl MainView {
             .child(
                 list(
                     self.panel_linked_transcript_list.clone(),
-                    cx.processor(|this, ix, _, cx| this.linked_panel_transcript_item(ix, cx)),
+                    cx.processor(|this, ix, window, cx| {
+                        this.linked_panel_transcript_item(ix, window, cx)
+                    }),
                 )
                 .size_full(),
             )
             .into_any_element()
-    }
-
-    fn linked_panel_transcript_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(entries) = self
-            .panel_linked_thread
-            .as_ref()
-            .and_then(|linked| linked.transcript.as_ref())
-            .and_then(|result| result.as_ref().ok())
-        else {
-            return div().into_any_element();
-        };
-        let Some(entry) = entries.get(ix) else {
-            return div().into_any_element();
-        };
-        self.transcript_entry_row(
-            entry,
-            ix + 1 == entries.len(),
-            TranscriptSurface::SidePanel,
-            cx,
-        )
     }
 
     fn linked_transcript_view(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -7798,7 +7783,9 @@ impl MainView {
             .child(
                 list(
                     self.linked_transcript_list.clone(),
-                    cx.processor(|this, ix, _, cx| this.linked_transcript_item(ix, cx)),
+                    cx.processor(|this, ix, window, cx| {
+                        this.linked_transcript_item(ix, window, cx)
+                    }),
                 )
                 .size_full(),
             )
@@ -7991,7 +7978,12 @@ impl MainView {
 
     /// One row in the web's chat content column: the user's words in a bubble on the right, the
     /// assistant's plain, tool work as a muted line.
-    fn transcript_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn transcript_item(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(entries) = self
             .transcript
             .as_ref()
@@ -7999,18 +7991,24 @@ impl MainView {
         else {
             return div().into_any_element();
         };
-        let Some(entry) = entries.get(ix) else {
+        let Some(entry) = entries.get(ix).cloned() else {
             return div().into_any_element();
         };
         self.transcript_entry_row(
-            entry,
+            &entry,
             ix + 1 == entries.len(),
             TranscriptSurface::Attached,
+            window,
             cx,
         )
     }
 
-    fn linked_transcript_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn linked_transcript_item(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(entries) = self
             .linked_thread
             .as_ref()
@@ -8019,22 +8017,50 @@ impl MainView {
         else {
             return div().into_any_element();
         };
-        let Some(entry) = entries.get(ix) else {
+        let Some(entry) = entries.get(ix).cloned() else {
             return div().into_any_element();
         };
         self.transcript_entry_row(
-            entry,
+            &entry,
             ix + 1 == entries.len(),
             TranscriptSurface::Linked,
+            window,
+            cx,
+        )
+    }
+
+    fn linked_panel_transcript_item(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(entries) = self
+            .panel_linked_thread
+            .as_ref()
+            .and_then(|linked| linked.transcript.as_ref())
+            .and_then(|result| result.as_ref().ok())
+        else {
+            return div().into_any_element();
+        };
+        let Some(entry) = entries.get(ix).cloned() else {
+            return div().into_any_element();
+        };
+        self.transcript_entry_row(
+            &entry,
+            ix + 1 == entries.len(),
+            TranscriptSurface::SidePanel,
+            window,
             cx,
         )
     }
 
     fn transcript_entry_row(
-        &self,
+        &mut self,
         entry: &Entry,
         last: bool,
         surface: TranscriptSurface,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -8069,8 +8095,8 @@ impl MainView {
                     .text_color(theme.muted_foreground)
                     .child(text),
             ),
-            Kind::HtmlRender(attachment) => {
-                h_flex().child(self.html_source_row(entry, attachment, surface, cx))
+            Kind::HtmlRender(reference) => {
+                h_flex().child(self.html_source_row(entry, reference, surface, window, cx))
             }
         };
         h_flex()

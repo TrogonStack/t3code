@@ -452,6 +452,8 @@ pub fn inventory(environment: &Environment, direct: &[ServerDirectEndpoint]) -> 
 pub fn tailscale_https_endpoint(
     direct: &[ServerDirectEndpoint],
     serve_enabled: bool,
+    network_accessible: bool,
+    magic_dns_host: Option<&str>,
 ) -> Option<AdvertisedEndpoint> {
     let magic = direct.iter().find_map(|direct| {
         let normalized = normalize_http_base_url(&direct.http_base_url)?;
@@ -473,16 +475,36 @@ pub fn tailscale_https_endpoint(
     }
     let tailnet_running = direct
         .iter()
-        .any(|direct| direct.kind == DirectEndpointKind::Tailnet);
+        .any(|direct| direct.kind == DirectEndpointKind::Tailnet)
+        || (network_accessible && magic_dns_host.is_some());
     if !tailnet_running && !serve_enabled {
         return None;
     }
+    let http_base_url = magic_dns_host
+        .and_then(|host| {
+            let host = host.trim().trim_end_matches('.');
+            (!host.is_empty()
+                && host
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-')))
+            .then(|| normalize_http_base_url(&format!("https://{host}")))
+            .flatten()
+        })
+        .unwrap_or_default();
     Some(AdvertisedEndpoint {
-        id: "tailscale-magicdns:pending".to_owned(),
+        id: if http_base_url.is_empty() {
+            "tailscale-magicdns:pending".to_owned()
+        } else {
+            format!("tailscale-magicdns:{http_base_url}")
+        },
         label: "Tailscale HTTPS".to_owned(),
         provider: tailscale_provider(),
-        http_base_url: String::new(),
-        ws_base_url: String::new(),
+        ws_base_url: if http_base_url.is_empty() {
+            String::new()
+        } else {
+            ws_base_url(&http_base_url).unwrap_or_default()
+        },
+        http_base_url,
         reachability: EndpointReachability::PrivateNetwork,
         compatibility: AdvertisedEndpointCompatibility {
             hosted_https_app: HostedHttpsCompatibility::Unknown,
@@ -589,6 +611,42 @@ mod tests {
             kind,
             http_base_url: url.to_owned(),
         }
+    }
+
+    #[test]
+    fn tailscale_https_uses_the_server_remote_open_target_host() {
+        let direct = [direct(
+            DirectEndpointKind::Tailnet,
+            "http://100.84.12.7:3773/",
+        )];
+        let endpoint = tailscale_https_endpoint(&direct, false, true, Some("host.tailnet.ts.net"))
+            .expect("endpoint");
+        assert_eq!(endpoint.http_base_url, "https://host.tailnet.ts.net/");
+        assert_eq!(endpoint.ws_base_url, "wss://host.tailnet.ts.net/");
+        assert_eq!(
+            endpoint.id,
+            "tailscale-magicdns:https://host.tailnet.ts.net/"
+        );
+        assert_eq!(endpoint.status, EndpointStatus::Unavailable);
+        assert_eq!(
+            tailscale_https_endpoint(&direct, false, true, Some("bad host/path"))
+                .expect("pending endpoint")
+                .id,
+            "tailscale-magicdns:pending"
+        );
+        assert!(tailscale_https_endpoint(&direct, false, true, None).is_some());
+        assert!(
+            tailscale_https_endpoint(&[], false, false, Some("host.tailnet.ts.net")).is_none(),
+            "a local-only server does not show a Tailscale endpoint"
+        );
+        assert!(
+            tailscale_https_endpoint(&[], false, true, Some("host.tailnet.ts.net")).is_some(),
+            "network access lets the saved server config supply the MagicDNS host"
+        );
+        assert!(
+            tailscale_https_endpoint(&[], true, false, Some("host.tailnet.ts.net")).is_some(),
+            "a saved Serve setting still needs the setup row"
+        );
     }
 
     #[test]

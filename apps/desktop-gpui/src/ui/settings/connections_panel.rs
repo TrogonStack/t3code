@@ -3779,6 +3779,7 @@ mod tests {
             endpoint: crate::relay::ManagedEndpoint {
                 http_base_url: "https://cloud.relay.example".into(),
                 ws_base_url: "wss://cloud.relay.example".into(),
+                provider_kind: None,
             },
         });
 

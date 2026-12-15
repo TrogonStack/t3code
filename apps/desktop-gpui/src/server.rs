@@ -6,12 +6,13 @@
 use crate::auth;
 use crate::config::{Config, ServerCommand};
 use crate::connection::{self, ActionReceiver, Backoff, Environment};
+use crate::desktop_settings::DesktopSettings;
 use crate::projects::MachineKind;
 use crate::status::{Status, StatusSender, publish};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
@@ -250,14 +251,15 @@ pub async fn wait_until_ready(
 }
 
 /// SIGTERM the child this process spawned, then SIGKILL after the grace period.
-async fn terminate(child: &mut Child) {
+async fn terminate(child: &mut Child) -> io::Result<()> {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
         // SAFETY: `pid` is the id of the child we spawned and have not yet reaped.
         unsafe { libc::kill(pid as i32, libc::SIGTERM) };
     }
-    if timeout(TERMINATE_GRACE, child.wait()).await.is_err() {
-        let _ = child.kill().await;
+    match timeout(TERMINATE_GRACE, child.wait()).await {
+        Ok(result) => result.map(|_| ()),
+        Err(_) => child.kill().await,
     }
 }
 
@@ -304,18 +306,21 @@ fn unreachable_session() -> String {
 }
 
 /// Runs the server and its connection until shutdown, restarting after crashes.
-pub async fn supervise(
+async fn supervise(
     config: Config,
     actions: ActionReceiver,
     status: StatusSender,
     mut shutdown: watch::Receiver<bool>,
-) {
+) -> io::Result<()> {
     let mut backoff = Backoff::new();
     loop {
         publish(&status, Status::Starting);
         let secret = match auth::generate_secret() {
             Ok(secret) => secret,
-            Err(message) => return publish(&status, Status::Failed(message)),
+            Err(message) => {
+                publish(&status, Status::Failed(message));
+                return Ok(());
+            }
         };
         let started = Instant::now();
         let mut child = match spawn_server(&config, &secret) {
@@ -326,7 +331,7 @@ pub async fn supervise(
                     Status::Failed(format!("Could not start the server: {error}")),
                 );
                 if sleep_or_shutdown(backoff.next_delay(), &mut shutdown).await {
-                    return;
+                    return Ok(());
                 }
                 continue;
             }
@@ -340,30 +345,29 @@ pub async fn supervise(
 
         let failure = tokio::select! {
             _ = shutdown_requested(&mut shutdown) => {
-                terminate(&mut child).await;
-                return;
+                return terminate(&mut child).await;
             }
             exited = child.wait() => {
-                let code = exited.ok().and_then(|exit| exit.code());
+                let code = exited?.code();
                 match code {
                     Some(EXIT_STATE_DIR_OWNED) => {
                         publish(&status, Status::Failed(
                             "Another T3 Code server already owns this T3 home. Stop it or use a different home.".to_owned(),
                         ));
                         shutdown_requested(&mut shutdown).await;
-                        return;
+                        return Ok(());
                     }
                     Some(EXIT_MANAGED_POLICY) => {
                         publish(&status, Status::Failed("The server was refused by managed policy.".to_owned()));
                         shutdown_requested(&mut shutdown).await;
-                        return;
+                        return Ok(());
                     }
                     Some(code) => format!("Server exited with code {code}"),
                     None => "Server exited unexpectedly".to_owned(),
                 }
             }
             message = session(&config, &secret, &actions, &status) => {
-                terminate(&mut child).await;
+                terminate(&mut child).await?;
                 message
             }
         };
@@ -372,15 +376,40 @@ pub async fn supervise(
         }
         publish(&status, Status::Failed(format!("{failure}. Restarting...")));
         if sleep_or_shutdown(backoff.next_delay(), &mut shutdown).await {
-            return;
+            return Ok(());
         }
     }
 }
 
-/// Handle for stopping the supervisor from the UI thread at quit.
-pub struct Supervisor {
+struct Running {
     shutdown: watch::Sender<bool>,
-    done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    done: std::sync::mpsc::Receiver<io::Result<()>>,
+}
+
+impl Running {
+    /// Blocks until the server we spawned is gone (bounded by the grace period).
+    fn stop(&self) -> Result<(), String> {
+        let _ = self.shutdown.send(true);
+        self.done
+            .recv_timeout(TERMINATE_GRACE + Duration::from_secs(2))
+            .map_err(|_| "Could not confirm that the previous backend stopped.".to_owned())?
+            .map_err(|error| format!("Could not stop the previous backend: {error}"))
+    }
+}
+
+struct SupervisorState {
+    running: Option<Running>,
+    stopped: bool,
+}
+
+/// Owns the desktop-managed server. A restart keeps the launcher's command and port and applies
+/// the desktop-owned exposure settings that were just saved.
+pub struct Supervisor {
+    runtime: tokio::runtime::Handle,
+    actions: ActionReceiver,
+    status: StatusSender,
+    template: Config,
+    state: Mutex<SupervisorState>,
 }
 
 impl Supervisor {
@@ -390,26 +419,96 @@ impl Supervisor {
         actions: ActionReceiver,
         status: StatusSender,
     ) -> Self {
-        let (shutdown, shutdown_rx) = watch::channel(false);
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        runtime.spawn(async move {
-            supervise(config, actions, status, shutdown_rx).await;
-            let _ = done_tx.send(());
-        });
+        let running = Self::spawn(runtime, &config, actions.clone(), status.clone());
         Self {
-            shutdown,
-            done: Mutex::new(Some(done_rx)),
+            runtime: runtime.clone(),
+            actions,
+            status,
+            template: config,
+            state: Mutex::new(SupervisorState {
+                running: Some(running),
+                stopped: false,
+            }),
         }
     }
 
-    /// Blocks until the server we spawned is gone (bounded by the grace period).
-    pub fn stop(&self) {
-        let _ = self.shutdown.send(true);
-        let done = self.done.lock().ok().and_then(|mut done| done.take());
-        if let Some(done) = done {
-            let _ = done.recv_timeout(TERMINATE_GRACE + Duration::from_secs(2));
+    fn spawn(
+        runtime: &tokio::runtime::Handle,
+        config: &Config,
+        actions: ActionReceiver,
+        status: StatusSender,
+    ) -> Running {
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let config = config.clone();
+        runtime.spawn(async move {
+            let result = supervise(config, actions, status.clone(), shutdown_rx).await;
+            if let Err(error) = &result {
+                publish(
+                    &status,
+                    Status::Failed(format!("Could not stop the server: {error}")),
+                );
+            }
+            let _ = done_tx.send(result);
+        });
+        Running {
+            shutdown,
+            done: done_rx,
         }
     }
+
+    /// Restart with the saved exposure settings on the same command, port and T3 home.
+    pub fn restart_with_exposure(&self, exposure: DesktopSettings) -> Result<(), String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "The backend supervisor is unavailable.".to_owned())?;
+        if state.stopped {
+            return Err("T3 Code is quitting.".to_owned());
+        }
+        if let Some(running) = state.running.as_ref() {
+            running.stop()?;
+        }
+        let config = Config {
+            exposure,
+            ..self.template.clone()
+        };
+        state.running = Some(Self::spawn(
+            &self.runtime,
+            &config,
+            self.actions.clone(),
+            self.status.clone(),
+        ));
+        Ok(())
+    }
+
+    pub fn stop(&self) -> Result<(), String> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "The backend supervisor is unavailable.".to_owned())?;
+        state.stopped = true;
+        if let Some(running) = state.running.as_ref() {
+            running.stop()?;
+        }
+        state.running = None;
+        Ok(())
+    }
+}
+
+static SUPERVISOR: OnceLock<Arc<Supervisor>> = OnceLock::new();
+
+/// The desktop-managed backend, installed only when this app spawned it.
+pub fn install(supervisor: Arc<Supervisor>) {
+    let _ = SUPERVISOR.set(supervisor);
+}
+
+/// Restart the backend this app spawned. Attached and remote environments have no supervisor.
+pub fn restart_managed(exposure: DesktopSettings) -> Result<(), String> {
+    SUPERVISOR
+        .get()
+        .ok_or_else(|| "This T3 Code does not manage the backend.".to_owned())?
+        .restart_with_exposure(exposure)
 }
 
 #[cfg(test)]
@@ -466,6 +565,65 @@ mod tests {
         assert_eq!(value["host"], "0.0.0.0");
         assert_eq!(value["tailscaleServeEnabled"], true);
         assert_eq!(value["tailscaleServePort"], 8443);
+    }
+
+    #[test]
+    fn restart_replaces_the_synthetic_backend_process() {
+        let directory = std::env::temp_dir().join(format!(
+            "t3-supervisor-restart-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).expect("directory");
+        let marker = directory.join("runs");
+        let mut config = config();
+        config.port = free_port();
+        config.command = ServerCommand {
+            program: "/bin/sh".to_owned(),
+            args: vec![
+                "-c".to_owned(),
+                format!("printf 'run\\n' >> '{}'; exec sleep 30", marker.display()),
+            ],
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (_actions_tx, actions_rx) = async_channel::unbounded();
+        let (status_tx, _status_rx) = async_channel::unbounded();
+        let supervisor = Supervisor::start(runtime.handle(), config, actions_rx, status_tx);
+        assert!(wait_for_runs(&marker, 1), "the first process starts");
+        let mut exposure = DesktopSettings::default();
+        exposure.tailscale_serve_port = 8443;
+        supervisor
+            .restart_with_exposure(exposure)
+            .expect("restart succeeds");
+        assert!(wait_for_runs(&marker, 2), "the replacement process starts");
+        supervisor.stop().expect("stop the fixture backend");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .expect("bind")
+            .local_addr()
+            .expect("address")
+            .port()
+    }
+
+    fn wait_for_runs(path: &std::path::Path, count: usize) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if std::fs::read_to_string(path).is_ok_and(|runs| runs.lines().count() >= count) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
     }
 
     #[cfg(unix)]

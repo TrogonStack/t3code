@@ -46,6 +46,8 @@ impl std::fmt::Display for RelayError {
 pub struct ManagedEndpoint {
     pub http_base_url: String,
     pub ws_base_url: String,
+    #[serde(default)]
+    pub provider_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -54,6 +56,82 @@ pub struct RelayEnvironment {
     pub environment_id: String,
     pub label: String,
     pub endpoint: ManagedEndpoint,
+}
+
+impl RelayEnvironment {
+    pub fn is_managed_tunnel(&self) -> bool {
+        self.endpoint.provider_kind.as_deref() == Some("cloudflare_tunnel")
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ChatLink {
+    pub email: String,
+    pub plan: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct T3ChatLinkResponse {
+    pub available: bool,
+    pub link: Option<T3ChatLink>,
+    #[serde(default)]
+    pub max_tunnels_override: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TunnelUpgrade {
+    Link,
+    Pro,
+    Premier,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TunnelUsage {
+    pub used: u32,
+    pub limit: u32,
+    pub upgrade: Option<TunnelUpgrade>,
+}
+
+pub fn used_tunnels(environments: &[RelayEnvironment]) -> u32 {
+    environments
+        .iter()
+        .filter(|environment| environment.is_managed_tunnel())
+        .count() as u32
+}
+
+/// `managedTunnelCap` from `managedRelayState.ts`.
+pub fn tunnel_usage(used: u32, t3chat: &T3ChatLinkResponse) -> TunnelUsage {
+    const DEFAULT: u32 = 3;
+    const PRO: u32 = 10;
+    const PREMIER: u32 = 100;
+    if let Some(limit) = t3chat.max_tunnels_override {
+        return TunnelUsage {
+            used,
+            limit,
+            upgrade: None,
+        };
+    }
+    if !t3chat.available {
+        return TunnelUsage {
+            used,
+            limit: DEFAULT,
+            upgrade: None,
+        };
+    }
+    let (limit, upgrade) = match t3chat.link.as_ref().map(|link| link.plan.as_str()) {
+        Some("premier") => (PREMIER, None),
+        Some("pro") => (PRO, Some(TunnelUpgrade::Premier)),
+        Some("free") => (DEFAULT, Some(TunnelUpgrade::Pro)),
+        None => (DEFAULT, Some(TunnelUpgrade::Link)),
+        _ => (DEFAULT, None),
+    };
+    TunnelUsage {
+        used,
+        limit,
+        upgrade,
+    }
 }
 
 #[derive(Deserialize)]
@@ -303,6 +381,29 @@ impl RelayClient {
             .await
             .map_err(|error| RelayError::Failed(format!("relay list unreadable: {error}")))?;
         Ok(body.environments)
+    }
+
+    /// `GET /v1/client/t3chat-link` with the signed-in user's bearer token.
+    pub async fn t3_chat_link(&self, clerk_token: &str) -> Result<T3ChatLinkResponse, RelayError> {
+        let response = self
+            .http
+            .get(self.url("/v1/client/t3chat-link"))
+            .bearer_auth(clerk_token)
+            .send()
+            .await
+            .map_err(|error| RelayError::Failed(format!("t3 chat link request failed: {error}")))?;
+        let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(RelayError::Rejected(status.as_u16()));
+        }
+        if !status.is_success() {
+            return Err(RelayError::Failed(format!(
+                "t3 chat link request returned {status}"
+            )));
+        }
+        response.json().await.map_err(|error| {
+            RelayError::Failed(format!("t3 chat link response unreadable: {error}"))
+        })
     }
 
     /// Mint a one-time bootstrap credential for an environment.
@@ -594,5 +695,131 @@ mod tests {
             false
         );
         assert_eq!(environment_link_flags(true)["managedTunnelsEnabled"], true);
+    }
+
+    fn environment(provider_kind: &str) -> RelayEnvironment {
+        RelayEnvironment {
+            environment_id: "env".to_owned(),
+            label: "Env".to_owned(),
+            endpoint: ManagedEndpoint {
+                http_base_url: "https://env.example".to_owned(),
+                ws_base_url: "wss://env.example".to_owned(),
+                provider_kind: Some(provider_kind.to_owned()),
+            },
+        }
+    }
+
+    #[test]
+    fn tunnel_usage_matches_the_web_cap_rules() {
+        let response = |available, plan: Option<&str>, max_tunnels_override| T3ChatLinkResponse {
+            available,
+            link: plan.map(|plan| T3ChatLink {
+                email: "test-account".to_owned(),
+                plan: plan.to_owned(),
+            }),
+            max_tunnels_override,
+        };
+        assert_eq!(
+            tunnel_usage(2, &response(true, Some("free"), None)),
+            TunnelUsage {
+                used: 2,
+                limit: 3,
+                upgrade: Some(TunnelUpgrade::Pro),
+            }
+        );
+        assert_eq!(
+            tunnel_usage(4, &response(true, Some("pro"), None)),
+            TunnelUsage {
+                used: 4,
+                limit: 10,
+                upgrade: Some(TunnelUpgrade::Premier),
+            }
+        );
+        assert_eq!(
+            tunnel_usage(1, &response(true, Some("premier"), None)),
+            TunnelUsage {
+                used: 1,
+                limit: 100,
+                upgrade: None,
+            }
+        );
+        assert_eq!(
+            tunnel_usage(2, &response(true, None, None)),
+            TunnelUsage {
+                used: 2,
+                limit: 3,
+                upgrade: Some(TunnelUpgrade::Link),
+            }
+        );
+        assert_eq!(
+            tunnel_usage(2, &response(true, Some("pro"), Some(7))),
+            TunnelUsage {
+                used: 2,
+                limit: 7,
+                upgrade: None,
+            }
+        );
+        assert_eq!(
+            tunnel_usage(2, &response(false, None, None)),
+            TunnelUsage {
+                used: 2,
+                limit: 3,
+                upgrade: None,
+            }
+        );
+    }
+
+    #[test]
+    fn used_tunnels_counts_only_cloudflare_tunnel_endpoints() {
+        let environments = vec![environment("cloudflare_tunnel"), environment("manual")];
+        assert_eq!(used_tunnels(&environments), 1);
+    }
+
+    async fn serve_json(body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut chunk).await.expect("read");
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(head.as_bytes()).await.expect("head");
+            socket.write_all(body.as_bytes()).await.expect("body");
+        });
+        format!("http://{address}")
+    }
+
+    #[tokio::test]
+    async fn t3_chat_link_and_environment_calls_use_the_relay_contract() {
+        let url =
+            serve_json(r#"{"available":true,"link":{"email":"test-account","plan":"pro"}}"#).await;
+        let client = RelayClient::new(&url, Arc::new(DpopKey::generate().expect("key")));
+        let link = client.t3_chat_link("token").await.expect("t3 chat link");
+        assert_eq!(link.link.map(|link| link.plan), Some("pro".to_owned()));
+
+        let url = serve_json(
+            r#"{"environments":[{"environmentId":"env","label":"Env","endpoint":{"httpBaseUrl":"https://env.example","wsBaseUrl":"wss://env.example","providerKind":"cloudflare_tunnel"},"linkedAt":"t"}]}"#,
+        )
+        .await;
+        let client = RelayClient::new(&url, Arc::new(DpopKey::generate().expect("key")));
+        let environments = client
+            .list_environments("token")
+            .await
+            .expect("environments");
+        assert_eq!(used_tunnels(&environments), 1);
     }
 }

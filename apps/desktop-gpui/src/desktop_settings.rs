@@ -1,7 +1,7 @@
 //! Desktop-owned Sharing & access settings, stored in the T3 home next to the server settings.
 //! The Electron shell keeps the same `desktop-settings.json` keys; GPUI reads them when it
 //! starts its backend and the Sharing & access rows edit them. The running backend keeps the
-//! values it started with until the app restarts.
+//! values it started with until the backend restarts.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -230,5 +230,35 @@ mod tests {
             DesktopSettings::load_from(Path::new("/missing/desktop-settings.json")),
             DesktopSettings::default()
         );
+    }
+
+    #[test]
+    fn writes_are_atomic_and_keep_unowned_keys() {
+        let directory =
+            std::env::temp_dir().join(format!("t3-desktop-settings-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("directory");
+        let path = directory.join("desktop-settings.json");
+        std::fs::write(&path, r#"{"mainWindowMaximized":true}"#).expect("seed");
+        let mut settings = DesktopSettings::default();
+        settings.server_exposure_mode = ServerExposureMode::NetworkAccessible;
+        settings.tailscale_serve_enabled = true;
+        settings.tailscale_serve_port = 8443;
+        settings.save_to(&path).expect("save");
+        let value: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(value["mainWindowMaximized"], true);
+        assert_eq!(value["serverExposureMode"], "network-accessible");
+        assert_eq!(value["tailscaleServeEnabled"], true);
+        assert_eq!(value["tailscaleServePort"], 8443);
+        assert_eq!(
+            std::fs::read_dir(&directory)
+                .expect("entries")
+                .filter_map(Result::ok)
+                .count(),
+            1,
+            "the temporary file must be renamed, not left behind"
+        );
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

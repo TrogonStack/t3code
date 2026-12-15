@@ -7,8 +7,35 @@ use crate::settings_access::{
 };
 
 impl AccessPanel {
+    pub(super) fn refresh_tunnel_usage(&mut self) {
+        self.tunnel_usage = None;
+        self.tunnel_usage_requested = false;
+        self.tunnel_usage_task = None;
+    }
+
+    fn ensure_tunnel_usage(&mut self, cx: &mut Context<Self>) {
+        if self.tunnel_usage_requested || !self.cloud.signed_in {
+            return;
+        }
+        self.tunnel_usage_requested = true;
+        let (tx, rx) = async_channel::bounded(1);
+        cloud::spawn_tunnel_usage(move |result| {
+            let _ = tx.send_blocking(result);
+        });
+        self.tunnel_usage_task = Some(cx.spawn(async move |this, cx| {
+            if let Ok(result) = rx.recv().await {
+                let _ = this.update(cx, |panel, cx| {
+                    if panel.cloud.signed_in {
+                        panel.tunnel_usage = result.ok().flatten();
+                        cx.notify();
+                    }
+                });
+            }
+        }));
+    }
+
     pub(super) fn t3_connect_rows(
-        &self,
+        &mut self,
         environment: &Environment,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -123,29 +150,70 @@ impl AccessPanel {
             );
         }
         if view.tunnel_links {
+            self.ensure_tunnel_usage(cx);
+            let usage = self.tunnel_usage.as_ref();
+            if let Some(usage) = usage {
+                container = container.child(
+                    div()
+                        .px_4()
+                        .pb_2()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .debug_selector(|| "settings-access-t3-connect-usage".to_owned())
+                        .child(format!("{} of {} tunnels in use", usage.used, usage.limit)),
+                );
+                if let Some(upgrade) = usage.upgrade {
+                    let copy = match upgrade {
+                        crate::relay::TunnelUpgrade::Link => {
+                            "Link T3 Chat Pro for up to 10 tunnels, or Premier for up to 100."
+                        }
+                        crate::relay::TunnelUpgrade::Pro => {
+                            "Upgrade to T3 Chat Pro for up to 10 tunnels, or Premier for up to 100."
+                        }
+                        crate::relay::TunnelUpgrade::Premier => {
+                            "Upgrade to T3 Chat Premier for up to 100 tunnels."
+                        }
+                    };
+                    container = container.child(
+                        div()
+                            .px_4()
+                            .pb_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .debug_selector(|| "settings-access-t3-connect-upgrade".to_owned())
+                            .child(copy),
+                    );
+                }
+            }
             let mut links = h_flex().px_4().pb_3().gap_2().items_center();
-            links = links.child(
-                xs_button(
-                    "settings-access-t3-connect-get-more-tunnels",
-                    Variant::Outline,
-                    true,
-                    cx,
-                )
-                .debug_selector(|| "settings-access-t3-connect-get-more-tunnels".to_owned())
-                .child("Get more tunnels")
-                .on_click(|_, _, cx| cx.open_url(T3CHAT_SUBSCRIPTION_URL)),
-            );
-            links = links.child(
-                xs_button(
-                    "settings-access-t3-connect-manage-tunnels",
-                    Variant::Outline,
-                    true,
-                    cx,
-                )
-                .debug_selector(|| "settings-access-t3-connect-manage-tunnels".to_owned())
-                .child("Manage tunnels")
-                .on_click(|_, _, cx| cx.open_url(T3_CONNECT_ACCOUNT_URL)),
-            );
+            let show_upgrade = usage.is_none_or(|usage| usage.upgrade.is_some());
+            let show_manage = usage.is_none_or(|usage| usage.used >= usage.limit);
+            if show_upgrade {
+                links = links.child(
+                    xs_button(
+                        "settings-access-t3-connect-get-more-tunnels",
+                        Variant::Outline,
+                        true,
+                        cx,
+                    )
+                    .debug_selector(|| "settings-access-t3-connect-get-more-tunnels".to_owned())
+                    .child("Get more tunnels")
+                    .on_click(|_, _, cx| cx.open_url(T3CHAT_SUBSCRIPTION_URL)),
+                );
+            }
+            if show_manage {
+                links = links.child(
+                    xs_button(
+                        "settings-access-t3-connect-manage-tunnels",
+                        Variant::Outline,
+                        true,
+                        cx,
+                    )
+                    .debug_selector(|| "settings-access-t3-connect-manage-tunnels".to_owned())
+                    .child("Manage tunnels")
+                    .on_click(|_, _, cx| cx.open_url(T3_CONNECT_ACCOUNT_URL)),
+                );
+            }
             container = container.child(links);
         }
         vec![

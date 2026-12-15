@@ -107,15 +107,15 @@ impl AccessPanel {
                     .debug_selector(|| "settings-access-network-access-error".to_owned())
                     .child(problem(error, cx)),
             );
-        } else if self.exposure.restart_required() {
+        } else if self.exposure.updating {
             container = container.child(
                 div()
                     .px_4()
                     .pb_3()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .debug_selector(|| "settings-access-network-access-restart".to_owned())
-                    .child("Restart T3 Code to apply this change."),
+                    .debug_selector(|| "settings-access-network-access-restarting".to_owned())
+                    .child("Restarting T3 Code…"),
             );
         }
         container
@@ -198,10 +198,16 @@ impl AccessPanel {
     }
 
     pub(super) fn save_exposure(&mut self, settings: DesktopSettings, cx: &mut Context<Self>) {
-        if !self
-            .selected_environment(cx)
-            .is_some_and(|environment| self.can_manage_local_backend(&environment))
-        {
+        if self.exposure.updating {
+            return;
+        }
+        let Some(environment) = self.selected_environment(cx) else {
+            return;
+        };
+        if !self.can_manage_local_backend(&environment) {
+            self.exposure.error =
+                Some("Your session does not have permission to change network access.".to_owned());
+            cx.notify();
             return;
         }
         let opens_network = settings.server_exposure_mode.is_network_accessible()
@@ -216,7 +222,6 @@ impl AccessPanel {
             cx.notify();
             return;
         }
-        self.exposure.updating = true;
         match self.desktop_settings_path.as_deref() {
             Some(path) => match settings.save_to(path) {
                 Ok(()) => {
@@ -225,6 +230,8 @@ impl AccessPanel {
                 }
                 Err(error) => {
                     self.exposure.error = Some(format!("Could not save the setting: {error}"));
+                    cx.notify();
+                    return;
                 }
             },
             None => {
@@ -232,7 +239,57 @@ impl AccessPanel {
                 self.exposure.error = None;
             }
         }
+        if self.exposure.restart_required() {
+            self.restart_exposure(cx);
+        }
+        cx.notify();
+    }
+
+    fn restart_exposure(&mut self, cx: &mut Context<Self>) {
+        if !self.desktop_managed || self.exposure.updating {
+            return;
+        }
+        let desired = self.exposure.desired.clone();
+        let restart = self.restart_backend.clone();
+        self.exposure.updating = true;
+        self.exposure.error = None;
+        #[cfg(test)]
+        {
+            let result = restart(desired.clone());
+            self.finish_restart(desired, result, cx);
+        }
+        #[cfg(not(test))]
+        {
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let result = restart(desired.clone());
+                let _ = tx.send_blocking((desired, result));
+            });
+            cx.spawn(async move |this, cx| {
+                if let Ok((desired, result)) = rx.recv().await {
+                    let _ = this.update(cx, |panel, cx| panel.finish_restart(desired, result, cx));
+                }
+            })
+            .detach();
+        }
+    }
+
+    fn finish_restart(
+        &mut self,
+        desired: DesktopSettings,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
         self.exposure.updating = false;
+        match result {
+            Ok(()) => {
+                self.exposure.active = desired;
+                self.exposure.error = None;
+            }
+            Err(message) => {
+                self.exposure.error = Some(format!("Could not restart T3 Code: {message}"));
+            }
+        }
         cx.notify();
     }
 
@@ -249,6 +306,11 @@ impl AccessPanel {
         let endpoint = settings_access::tailscale_https_endpoint(
             &facts.direct_endpoints,
             self.exposure.active.tailscale_serve_enabled,
+            self.exposure
+                .active
+                .server_exposure_mode
+                .is_network_accessible(),
+            facts.tailscale_host.as_deref(),
         );
         let available = endpoint
             .as_ref()
@@ -265,6 +327,9 @@ impl AccessPanel {
             .map(|endpoint| {
                 let toggle: Toggle = Rc::new(move |window, cx| {
                     view.update(cx, |this, cx| {
+                        if this.exposure.updating {
+                            return;
+                        }
                         if available {
                             this.confirm = Some(AccessConfirm::TailscaleDisable);
                             cx.notify();
@@ -306,14 +371,23 @@ impl AccessPanel {
                     .child(denial),
             );
         }
-        if self.exposure.restart_required() {
+        if self.exposure.updating {
             container = container.child(
                 div()
                     .px_4()
                     .pb_3()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Restart T3 Code to apply this change."),
+                    .child("Restarting T3 Code…"),
+            );
+        }
+        if let Some(error) = &self.exposure.error {
+            container = container.child(
+                div()
+                    .px_4()
+                    .pb_3()
+                    .debug_selector(|| "settings-access-tailscale-error".to_owned())
+                    .child(problem(error.clone(), cx)),
             );
         }
         Some(
@@ -463,7 +537,7 @@ impl AccessPanel {
     }
 
     pub(super) fn confirm_tailscale_setup(&mut self, cx: &mut Context<Self>) {
-        if self.exposure.updating {
+        if self.exposure.updating || !self.desktop_managed {
             return;
         }
         let Some(dialog) = self.tailscale_setup.clone() else {
@@ -481,6 +555,9 @@ impl AccessPanel {
     }
 
     pub(super) fn confirm_tailscale_disable(&mut self, cx: &mut Context<Self>) {
+        if self.exposure.updating || !self.desktop_managed {
+            return;
+        }
         let mut settings = self.exposure.desired.clone();
         settings.tailscale_serve_enabled = false;
         self.save_exposure(settings, cx);

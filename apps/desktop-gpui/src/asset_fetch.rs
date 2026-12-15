@@ -2,6 +2,7 @@
 //! bytes come back through `Status::Call`, as the web's `<img src>` fetches a favicon.
 
 use crate::favicon::MAX_IMAGE_BYTES;
+use crate::html_artifact::{Artifact, MAX_ARTIFACT_BYTES};
 use crate::html_source::Source;
 use crate::status::{CallEvent, Status, StatusSender, publish};
 use base64::Engine as _;
@@ -50,6 +51,20 @@ impl Fetcher {
         let url = resolve_html_source(&self.base, relative_url);
         async move {
             tokio::time::timeout(TIMEOUT, read_html_source(&client, url?))
+                .await
+                .ok()
+                .flatten()
+        }
+    }
+
+    pub fn html_artifact(
+        &self,
+        relative_url: &str,
+    ) -> impl Future<Output = Option<Artifact>> + use<> {
+        let client = self.client.clone();
+        let url = resolve_html_source(&self.base, relative_url);
+        async move {
+            tokio::time::timeout(TIMEOUT, read_html_artifact(&client, url?))
                 .await
                 .ok()
                 .flatten()
@@ -112,6 +127,48 @@ async fn read_html_source(client: &reqwest::Client, url: reqwest::Url) -> Option
         }
     }
     Some(source(&bytes, false))
+}
+
+async fn read_html_artifact(client: &reqwest::Client, url: reqwest::Url) -> Option<Artifact> {
+    use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE};
+    let response = client
+        .get(url)
+        .header(ACCEPT, "text/html")
+        .send()
+        .await
+        .ok()?;
+    if response.status() != reqwest::StatusCode::OK {
+        return None;
+    }
+    if response
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok())
+        .is_some_and(|length| length > MAX_ARTIFACT_BYTES)
+    {
+        return None;
+    }
+    let mime = response.headers().get(CONTENT_TYPE)?.to_str().ok()?;
+    if !mime
+        .split(';')
+        .next()?
+        .trim()
+        .eq_ignore_ascii_case("text/html")
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let mut response = response;
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if chunk.len() > MAX_ARTIFACT_BYTES.saturating_sub(bytes.len()) {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes)
+        .ok()
+        .map(|html| Artifact { html: html.into() })
 }
 
 fn source(bytes: &[u8], truncated: bool) -> Source {
@@ -246,6 +303,77 @@ mod tests {
             } else {
                 assert!(source.is_none());
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn html_artifact_is_bounded_uncached_and_never_authenticated() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fetcher = Fetcher::new(&format!("http://{}", listener.local_addr().unwrap()));
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+            assert!(request.starts_with("get /api/assets/test/page.html http/1.1\r\n"));
+            assert!(request.contains("\r\naccept: text/html\r\n"));
+            assert!(!request.contains("\r\nrange:"));
+            assert!(!request.contains("\r\nauthorization:"));
+            assert!(!request.contains("\r\ncookie:"));
+            let body = "<!doctype html><title>Artifact</title><script>window.ok = true</script>";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let artifact = fetcher
+            .html_artifact("/api/assets/test/page.html")
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert!(artifact.html.contains("window.ok"));
+    }
+
+    #[tokio::test]
+    async fn html_artifact_rejects_oversized_and_partial_responses() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (status, extra) in [
+            (
+                "200 OK",
+                format!("Content-Length: {}\r\n", MAX_ARTIFACT_BYTES + 1),
+            ),
+            (
+                "206 Partial Content",
+                "Content-Range: bytes 0-10/20\r\n".to_owned(),
+            ),
+            (
+                "302 Found",
+                "Location: /api/assets/test/page.html\r\n".to_owned(),
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let fetcher = Fetcher::new(&format!("http://{}", listener.local_addr().unwrap()));
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let response =
+                    format!("HTTP/1.1 {status}\r\nContent-Type: text/html\r\n{extra}\r\n");
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            assert!(
+                fetcher
+                    .html_artifact("/api/assets/test/page.html")
+                    .await
+                    .is_none()
+            );
+            server.await.unwrap();
         }
     }
 }
