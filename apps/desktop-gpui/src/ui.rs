@@ -412,6 +412,7 @@ pub struct MainView {
     right_panel_open: HashSet<crate::preview::Thread>,
     previews: crate::preview::State,
     browser_views: floating_preview::BrowserViews,
+    device_views: floating_preview::DeviceViews,
     preview_sheet: bool,
     /// The docked panel's width as dragged, before fitting the window.
     right_panel_width: f32,
@@ -896,6 +897,7 @@ impl MainView {
             right_panel_open: HashSet::new(),
             previews: crate::preview::State::default(),
             browser_views: floating_preview::BrowserViews::default(),
+            device_views: floating_preview::DeviceViews::default(),
             preview_sheet: right_panel::is_sheet(f32::from(window.viewport_size().width)),
             right_panel_width: right_panel::DEFAULT_WIDTH,
             diffs: HashMap::new(),
@@ -10654,25 +10656,68 @@ mod tests {
         })).unwrap())
     }
 
+    fn desktop_browser_event(revision: u64, reveal: &str) -> crate::preview::Update {
+        crate::preview::Update::BrowserEvent(
+            serde_json::from_value(serde_json::json!({
+                "type": "opened", "threadId": "first", "tabId": "desktop-tab",
+                "revision": revision, "serverEpoch": "epoch-desktop",
+                "snapshot": {
+                    "threadId": "first", "tabId": "desktop-tab", "runtime": "desktop",
+                    "reveal": true, "revealRequest": {"id": reveal, "force": false},
+                    "navStatus": {"_tag": "Success", "title": "Desktop page"}
+                }
+            }))
+            .unwrap(),
+        )
+    }
+
     fn browser_feed(
         calls: &async_channel::Receiver<Action>,
         environment: &str,
     ) -> crate::preview_stream::Feed {
+        browser_subscription(calls, environment).0
+    }
+
+    fn browser_subscription(
+        calls: &async_channel::Receiver<Action>,
+        environment: &str,
+    ) -> (crate::preview_stream::Feed, bool) {
         while let Ok(action) = calls.try_recv() {
             if let Action::ViewBrowserPreview {
                 environment_id,
                 thread_id,
                 tab_id,
+                interactive,
                 feed,
             } = action
             {
                 assert_eq!(environment_id, environment);
                 assert_eq!(thread_id, "first");
                 assert_eq!(tab_id, "tab-1");
-                return feed;
+                return (feed, interactive);
             }
         }
         panic!("expected a preview subscription on the owning connection");
+    }
+
+    fn device_feed(
+        calls: &async_channel::Receiver<Action>,
+        environment: &str,
+    ) -> crate::preview_stream::Feed {
+        while let Ok(action) = calls.try_recv() {
+            if let Action::ViewDevicePreview {
+                environment_id,
+                device_id,
+                feed,
+                ..
+            } = action
+            {
+                assert_eq!(environment_id, environment);
+                assert_eq!(device_id, "device");
+                return feed;
+            }
+        }
+        panic!("expected a device preview subscription on the owning connection");
     }
 
     #[gpui::test]
@@ -10777,7 +10822,7 @@ mod tests {
     fn preview_browser_reveal_dismiss_dock_and_panel_close_use_the_native_controls(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, _calls, cx) = preview_view(cx);
+        let (view, calls, cx) = preview_view(cx);
         let event = |view: &_, cx: &mut _, revision, reveal| {
             preview_status(
                 view,
@@ -10902,6 +10947,85 @@ mod tests {
         click(cx, "toggle-right-panel");
         assert!(cx.debug_bounds("floating-preview").is_none());
         assert!(cx.debug_bounds("right-panel").is_none());
+    }
+
+    #[gpui::test]
+    fn preview_desktop_browser_reveal_is_a_native_surface_without_a_server_stream(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, calls, cx) = preview_view(cx);
+        preview_status(
+            &view,
+            cx,
+            "primary-real",
+            desktop_browser_event(1, "desktop-reveal"),
+        );
+        assert!(cx.debug_bounds("floating-preview").is_some());
+        assert!(cx.debug_bounds("floating-browser-frame").is_none());
+        assert!(
+            !std::iter::from_fn(|| calls.try_recv().ok())
+                .any(|call| matches!(call, Action::ViewBrowserPreview { .. }))
+        );
+    }
+
+    #[gpui::test]
+    fn preview_device_video_frames_use_the_owning_environment_and_dock(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::preview_stream::synthetic_frame;
+
+        let (view, calls, cx) = preview_view(cx);
+        preview_status(&view, cx, "primary-real", device_state(Some("baseline")));
+        preview_status(&view, cx, "primary-real", device_state(Some("video-open")));
+        let feed = device_feed(&calls, "primary-real");
+        feed.publish(synthetic_frame());
+        draw(cx);
+        assert!(cx.debug_bounds("floating-device-frame").is_some());
+        click(cx, "dock-floating-preview");
+        assert!(cx.debug_bounds("docked-device-frame").is_some());
+    }
+
+    #[gpui::test]
+    fn preview_browser_control_requires_the_preview_operate_scope(cx: &mut gpui::TestAppContext) {
+        let (view, calls, cx) = preview_view(cx);
+        let can_operate = cx.update(|_, cx| {
+            let view = view.read(cx);
+            view.browser_can_operate("primary-real")
+        });
+        assert!(!can_operate);
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.session_permissions.insert(
+                    "primary-real".to_owned(),
+                    PermissionState::Known(crate::permissions::SessionGrants::from_permissions(
+                        vec![
+                            "orchestration:read".to_owned(),
+                            "preview:operate".to_owned(),
+                        ],
+                    )),
+                );
+            });
+        });
+        let can_operate = cx.update(|_, cx| {
+            let view = view.read(cx);
+            view.browser_can_operate("primary-real")
+        });
+        assert!(can_operate);
+        preview_status(
+            &view,
+            cx,
+            "primary-real",
+            browser_event(1, "operate", false, false),
+        );
+        let floating = cx.update(|_, cx| {
+            let view = view.read(cx);
+            view.current_previews()
+                .and_then(crate::preview::ThreadPreviews::floating)
+                .cloned()
+        });
+        assert!(matches!(floating, Some(crate::preview::Source::Browser(_))));
+        let (_feed, interactive) = browser_subscription(&calls, "primary-real");
+        assert!(interactive);
     }
 
     #[gpui::test]
