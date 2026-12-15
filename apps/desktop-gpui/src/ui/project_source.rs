@@ -1,5 +1,5 @@
 use super::*;
-use crate::localization::{key_or_text, text as tr};
+use crate::localization::key_or_text;
 use crate::settings_source_control::{Discovery, Item, ProviderOffers, SourceControlConfig};
 use crate::status::CallEvent;
 use crate::{clone_flow, environments};
@@ -119,20 +119,21 @@ impl Form {
             .unwrap_or_default()
     }
 
-    fn permission_error(&self) -> Option<&'static str> {
+    fn permission_error(&self) -> Option<String> {
         match &self.mode {
-            Mode::Add(Source::Folder) if !self.target.operate => {
-                Some("This connection cannot add projects.")
-            }
+            Mode::Add(Source::Folder) if !self.target.operate => Some(key_or_text(
+                "5082405bb2a3d920",
+                "This connection cannot add projects.",
+            )),
             Mode::Add(Source::Folder) => None,
-            Mode::Add(_) if !self.target.operate || !self.target.source_write => {
-                Some("Cloning requires permission to change source control and add projects.")
-            }
+            Mode::Add(_) if !self.target.operate || !self.target.source_write => Some(
+                "Cloning requires permission to change source control and add projects.".to_owned(),
+            ),
             Mode::Publish { .. } if !self.target.source_write => {
-                Some("This connection cannot publish repositories.")
+                Some("This connection cannot publish repositories.".to_owned())
             }
             Mode::Publish { .. } if !self.target.read => {
-                Some("This connection cannot read source control settings.")
+                Some("This connection cannot read source control settings.".to_owned())
             }
             _ => None,
         }
@@ -459,7 +460,7 @@ impl ProjectSource {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(tr("Add project").into()),
+            prompt: Some(key_or_text("a98430e73239726f", "Add project").into()),
         });
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let result = picked.await;
@@ -730,10 +731,10 @@ impl ProjectSource {
             }
             Pending::WatchClone { .. } => self.fail("The clone status stream closed.".into(), cx),
             Pending::Publish => {
-                let repository = data["repository"]["nameWithOwner"]
-                    .as_str()
-                    .unwrap_or("Repository")
-                    .to_owned();
+                let repository = data["repository"]["nameWithOwner"].as_str().map_or_else(
+                    || key_or_text("640914bc91985c4c", "Repository"),
+                    str::to_owned,
+                );
                 let pushed = data["status"] == "pushed";
                 form.busy = false;
                 form.finished = true;
@@ -891,8 +892,14 @@ impl Render for ProjectSource {
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
         let (title, submit) = match &form.mode {
-            Mode::Add(Source::Folder) => (tr("Add project"), tr("Add project")),
-            Mode::Add(_) => (tr("Add project"), "Clone project".to_owned()),
+            Mode::Add(Source::Folder) => (
+                key_or_text("a98430e73239726f", "Add project"),
+                key_or_text("a98430e73239726f", "Add project"),
+            ),
+            Mode::Add(_) => (
+                key_or_text("a98430e73239726f", "Add project"),
+                "Clone project".to_owned(),
+            ),
             Mode::Publish { .. } => (
                 key_or_text("c81b748d11429657", "Publish repository"),
                 key_or_text("c81b748d11429657", "Publish repository"),
@@ -947,7 +954,7 @@ impl Render for ProjectSource {
             .error
             .as_deref()
             .or(form.progress.as_deref())
-            .or(permission)
+            .or(permission.as_deref())
             .or(
                 (form.target.read && (form.offers.is_none() || form.discovery.is_none()))
                     .then_some("Checking available providers…"),

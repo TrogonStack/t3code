@@ -7,7 +7,7 @@ use crate::connection::{Action, ActionSender, Call, command_id, new_project_id};
 use crate::details::{self, VcsStatus};
 use crate::details_card::{DetailsCard, OpenDiff, OpenPublish, Props};
 use crate::history::History;
-use crate::localization::text as tr;
+use crate::localization::{format as localized, key_or_text, text as tr};
 use crate::minimap;
 use crate::model_picker;
 use crate::permissions::{PermissionState, ScopeRequirement};
@@ -274,6 +274,17 @@ enum TranscriptSurface {
 
 const NO_PROJECT: &str = "No project";
 const HEADLINE_SCRATCH: &str = "What should we work on?";
+const PROJECT_HEADING_SLOT: &str = "__T3_PROJECT_SLOT__";
+
+fn draft_heading_parts() -> (String, String) {
+    let template = localized("90f531e74be9f1ea", &[("project", PROJECT_HEADING_SLOT)])
+        .unwrap_or_else(|| format!("What should we build in {PROJECT_HEADING_SLOT}?"));
+    template
+        .split_once(PROJECT_HEADING_SLOT)
+        .map_or((template.clone(), String::new()), |(before, after)| {
+            (before.to_owned(), after.to_owned())
+        })
+}
 /// The web's `ComboboxPopup` cap, `max-h-[min(var(--available-height),23rem)]`.
 const PICKER_MAX_HEIGHT: f32 = 368.;
 /// `ComboboxSearchInput`: `pt-2.5`, a 26px input, `pb-1.5` and its 1px border.
@@ -6969,7 +6980,7 @@ impl MainView {
                 header_icon_button(
                     "add-project",
                     Icons::FolderPlus,
-                    tr("Add project").into(),
+                    key_or_text("a98430e73239726f", "Add project").into(),
                     true,
                     cx,
                 )
@@ -7145,13 +7156,9 @@ impl MainView {
                             })
                             .children(rows)
                             .when(!all && listed.is_empty(), |list| {
-                                list.child(
-                                    div()
-                                        .p_2()
-                                        .text_sm()
-                                        .text_color(muted)
-                                        .child("No matching projects."),
-                                )
+                                list.child(div().p_2().text_sm().text_color(muted).child(
+                                    key_or_text("08ff4b5e32bc46b8", "No matching projects."),
+                                ))
                             }),
                     )
             })
@@ -8500,16 +8507,17 @@ impl MainView {
                 .items_center()
                 .text_3xl()
                 .text_color(foreground)
-                .child(HEADLINE_SCRATCH)
+                .child(key_or_text("c5b11890aa7f406f", HEADLINE_SCRATCH))
                 .into_any_element();
             (heading, picker.into_any_element())
         } else {
+            let (before, after) = draft_heading_parts();
             let heading = h_flex()
                 .items_center()
                 .text_2xl()
-                .child("What should we build in")
+                .child(before)
                 .child(picker)
-                .child("?")
+                .child(after)
                 .into_any_element();
             let link = div()
                 .id("start-without-project")
@@ -8526,7 +8534,10 @@ impl MainView {
                         this.select_project(id, cx);
                     });
                 })
-                .child("or start without a project")
+                .child(key_or_text(
+                    "1bbfd30a652f7e0f",
+                    "or start without a project",
+                ))
                 .into_any_element();
             (heading, link)
         };
@@ -10286,7 +10297,11 @@ struct ProjectTrigger {
 impl ProjectTrigger {
     fn new(name: &str, scratch: bool, bounds: Rc<Cell<Bounds<Pixels>>>) -> Self {
         Self {
-            name: if scratch { NO_PROJECT } else { name }.to_owned(),
+            name: if scratch {
+                key_or_text("6a34c0d17c259cc9", NO_PROJECT)
+            } else {
+                name.to_owned()
+            },
             scratch,
             open: false,
             bounds,
@@ -10345,7 +10360,7 @@ impl RenderOnce for ProjectTrigger {
 
 fn project_label(entry: Option<&ProjectEntry>) -> String {
     match entry {
-        Some(entry) if entry.scratch => NO_PROJECT.to_owned(),
+        Some(entry) if entry.scratch => key_or_text("6a34c0d17c259cc9", NO_PROJECT),
         Some(entry) => entry.title.clone(),
         None => String::new(),
     }
