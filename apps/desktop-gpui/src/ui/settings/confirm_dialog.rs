@@ -10,6 +10,7 @@ use super::devices_panel::widgets::{Variant, button};
 use super::tokens::Tokens;
 use super::*;
 use crate::confirm::split_message;
+use crate::localization::text as tr;
 use gpui::{ElementId, KeyDownEvent};
 use std::rc::Rc;
 
@@ -33,7 +34,7 @@ impl ConfirmSpec {
             id,
             title: copy.title.into(),
             description: copy.description.map(Into::into),
-            confirm_label: "Confirm".into(),
+            confirm_label: tr("Confirm").into(),
             destructive: false,
             busy: false,
             confirm_enabled: true,
@@ -151,7 +152,7 @@ pub(crate) fn confirm_dialog(
                 })
                 .on_key_down(cancel_key)
                 .debug_selector(move || selector.clone())
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .when(cancel_ring, |button| button.child(focus_ring(8., cx)))
         },
         button(

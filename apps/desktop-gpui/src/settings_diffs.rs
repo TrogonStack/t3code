@@ -266,7 +266,7 @@ impl DiffSettings {
             (self.layout != d.layout, "Diff layout"),
             (
                 self.proactive_panels != d.proactive_panels,
-                "Open pull requests and changes panels proactively",
+                "Open subagents, pull requests, and changes panels proactively",
             ),
         ]
         .into_iter()
@@ -343,7 +343,7 @@ pub const DIFFS_ITEMS: &[SearchItem] = &[
     ),
     item(
         "proactive-panels",
-        "Open pull requests and changes panels proactively",
+        "Open subagents, pull requests, and changes panels proactively",
         "proactive automatically open diff pull request pr right panel agent completion",
     ),
     item(
@@ -468,7 +468,7 @@ mod tests {
                 "Collapse generated files",
                 "Diff whitespace changes",
                 "Diff layout",
-                "Open pull requests and changes panels proactively",
+                "Open subagents, pull requests, and changes panels proactively",
                 "Unpin confirmation",
                 "Quit shortcut",
             ]

@@ -9,9 +9,36 @@ use super::components::{
 };
 use super::tokens::Tokens;
 use super::*;
+use crate::localization::{key_or_text, text as tr};
 use crate::settings_diffs::{DiffColors, DiffLayout, DiffSettings, FileState};
 use gpui::{FocusHandle, KeyDownEvent, rgb};
 use std::rc::Rc;
+
+fn layout_label(layout: DiffLayout) -> String {
+    match layout {
+        DiffLayout::Stacked => key_or_text("cc988b75573bfe24", layout.label()),
+        DiffLayout::Split => tr(layout.label()),
+    }
+}
+
+fn setting_row(
+    title: &'static str,
+    description: &'static str,
+    reset: Option<AnyElement>,
+    control: AnyElement,
+    wide: bool,
+    cx: &App,
+) -> gpui::Div {
+    let title = tr(title);
+    let selector = format!("diffs-row-{title}");
+    row(title, tr(description), reset, control, wide, cx).debug_selector(move || selector.clone())
+}
+
+fn setting_section(title: &'static str, group: impl IntoElement) -> gpui::Div {
+    let title = tr(title);
+    let selector = format!("diffs-section-{title}");
+    section(title, group).debug_selector(move || selector.clone())
+}
 
 /// The three selects of the tab.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,20 +65,26 @@ impl Choice {
     }
 
     /// The menu's labels; the colors menu marks its default (SettingsPanels.tsx:1281).
-    fn labels(self) -> Vec<&'static str> {
+    fn labels(self) -> Vec<String> {
         match self {
-            Self::Layout => DiffLayout::ALL.iter().map(|v| v.label()).collect(),
-            Self::Files => FileState::ALL.iter().map(|v| v.label()).collect(),
-            Self::Colors => DiffColors::ALL.iter().map(|v| v.menu_label()).collect(),
+            Self::Layout => DiffLayout::ALL.iter().copied().map(layout_label).collect(),
+            Self::Files => FileState::ALL
+                .iter()
+                .map(|value| tr(value.label()))
+                .collect(),
+            Self::Colors => DiffColors::ALL
+                .iter()
+                .map(|value| tr(value.menu_label()))
+                .collect(),
         }
     }
 
     /// What the trigger shows for the current value.
-    fn value_label(self, settings: &DiffSettings) -> &'static str {
+    fn value_label(self, settings: &DiffSettings) -> String {
         match self {
-            Self::Layout => settings.layout.label(),
-            Self::Files => FileState::of(settings.files_collapsed).label(),
-            Self::Colors => settings.colors.label(),
+            Self::Layout => layout_label(settings.layout),
+            Self::Files => tr(FileState::of(settings.files_collapsed).label()),
+            Self::Colors => tr(settings.colors.label()),
         }
     }
 
@@ -317,7 +350,7 @@ impl Render for DiffsPanel {
 
         let diffs = group(
             rows(vec![
-                row(
+                setting_row(
                     "Diff layout",
                     "Show diffs stacked or side by side. The toggle in the diff toolbar changes this too.",
                     self.reset(
@@ -331,7 +364,7 @@ impl Render for DiffsPanel {
                     wide,
                     cx,
                 ),
-                row(
+                setting_row(
                     "Hide whitespace changes",
                     "Set whether the diff panel ignores whitespace-only edits by default.",
                     self.reset(
@@ -351,7 +384,7 @@ impl Render for DiffsPanel {
                     wide,
                     cx,
                 ),
-                row(
+                setting_row(
                     "Default diff file state",
                     "Start with files expanded or collapsed when opening diffs or a pull request's Code tab.",
                     self.reset(
@@ -365,7 +398,7 @@ impl Render for DiffsPanel {
                     wide,
                     cx,
                 ),
-                row(
+                setting_row(
                     "Collapse generated files",
                     "Collapse files that .gitattributes marks as linguist-generated when opening a pull request's Code tab. Expanding one stays expanded.",
                     self.reset(
@@ -385,7 +418,7 @@ impl Render for DiffsPanel {
                     wide,
                     cx,
                 ),
-                row(
+                setting_row(
                     "Diff colors",
                     "Choose colors for additions and deletions, including change counts.",
                     self.reset(
@@ -404,9 +437,9 @@ impl Render for DiffsPanel {
         );
         let pull_requests = group(
             rows(vec![
-                row(
-                    "Open pull requests and changes panels proactively",
-                    "Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.",
+                setting_row(
+                    "Open subagents, pull requests, and changes panels proactively",
+                    "Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.",
                     self.reset(
                         "settings-reset-proactive-panels",
                         s.proactive_panels != d.proactive_panels,
@@ -424,7 +457,7 @@ impl Render for DiffsPanel {
                     wide,
                     cx,
                 ),
-                row(
+                setting_row(
                     "Open pull requests in T3 Code",
                     "Clicking a pull request link opens it in T3 Code. Turn off to open pull request links like any other link, on your git host.",
                     self.reset(
@@ -451,8 +484,8 @@ impl Render for DiffsPanel {
             .w_full()
             .gap_8()
             .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
-            .child(section("Diffs", diffs))
-            .child(section("Pull requests", pull_requests))
+            .child(setting_section("Diffs", diffs))
+            .child(setting_section("Pull requests", pull_requests))
     }
 }
 
@@ -487,6 +520,44 @@ mod tests {
         assert!(
             cx.debug_bounds("settings-reset-collapse-generated-files")
                 .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn diffs_panel_follows_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        cx.update(gpui_component::init);
+        let (panel, cx) = cx.add_window_view(|_, cx| DiffsPanel::new(cx));
+        draw(cx);
+        assert!(cx.debug_bounds("diffs-row-Diff layout").is_some());
+
+        let _locale = crate::localization::test_locale("de");
+        cx.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+
+        for selector in [
+            "diffs-row-Diff-Layout",
+            "diffs-row-Leerzeichenänderungen ausblenden",
+            "diffs-row-Standardzustand von Diff-Dateien",
+            "diffs-row-Generierte Dateien einklappen",
+            "diffs-row-Diff-Farben",
+            "diffs-row-Subagenten-, Pull-Request- und Änderungs-Panels proaktiv öffnen",
+            "diffs-row-Pull Requests in T3 Code öffnen",
+        ] {
+            assert!(
+                cx.debug_bounds(selector).is_some(),
+                "{selector} should be rendered"
+            );
+        }
+        assert!(cx.debug_bounds("diffs-section-Diffs").is_some());
+        assert!(cx.debug_bounds("diffs-section-Pull Requests").is_some());
+        assert_eq!(
+            Choice::Layout.labels(),
+            vec!["Untereinander".to_owned(), "Nebeneinander".to_owned()]
+        );
+        assert_eq!(
+            Choice::Layout.value_label(&DiffSettings::default()),
+            "Untereinander"
         );
     }
 }

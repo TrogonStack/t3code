@@ -5,6 +5,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call, command_id};
+use crate::localization::{format, format_slots, key_or_text, text as tr};
 use crate::projects::ProjectIcon;
 use crate::settings_archive::{self as archive, Entry, EnvironmentVisibility, Snapshot, Target};
 use crate::settings_labs::{Scope, resolve};
@@ -23,8 +24,24 @@ const PRIMARY: &str = "primary";
 #[derive(Default)]
 struct Load {
     request: Option<u64>,
-    result: Option<Result<Snapshot, String>>,
+    result: Option<Result<Snapshot, LoadError>>,
     refresh_again: bool,
+}
+
+enum LoadError {
+    Disconnected,
+    InvalidSnapshot,
+    Server(String),
+}
+
+impl LoadError {
+    fn message(&self) -> String {
+        match self {
+            Self::Disconnected => tr("The environment is not connected."),
+            Self::InvalidSnapshot => tr("The server returned an invalid archive snapshot."),
+            Self::Server(message) => message.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,6 +85,13 @@ impl Command {
         match self {
             Self::Unarchive => "unarchive",
             Self::Delete => "delete",
+        }
+    }
+
+    fn label_text(self) -> String {
+        match self {
+            Self::Delete => key_or_text("f02cb349294e714e", self.label()),
+            _ => tr(self.label()),
         }
     }
 }
@@ -306,7 +330,7 @@ impl ArchivePanel {
         load.request = request;
         load.refresh_again = false;
         if request.is_none() {
-            load.result = Some(Err("Failed to load archived threads.".to_owned()));
+            load.result = Some(Err(LoadError::Disconnected));
         }
     }
 
@@ -368,12 +392,12 @@ impl ArchivePanel {
                 return;
             }
             load.request = None;
-            load.result = Some(result.and_then(|value| {
+            load.result = Some(result.map_err(LoadError::Server).and_then(|value| {
                 serde_json::from_value::<
                     crate::wire::generated::OrchestrationGetArchivedShellSnapshotSuccess,
                 >(value)
                 .map(Snapshot::from)
-                .map_err(|_| "The server returned an invalid archive snapshot.".to_owned())
+                .map_err(|_| LoadError::InvalidSnapshot)
             }));
             self.rebuild(cx);
             return;
@@ -398,9 +422,9 @@ impl ArchivePanel {
 
     fn report_failure(command: Command, message: String, cx: &mut Context<Self>) {
         cx.emit(Notice {
-            title: command.failure().to_owned(),
+            title: tr(command.failure()),
             description: Some(if message.is_empty() {
-                "An error occurred.".to_owned()
+                tr("An error occurred.")
             } else {
                 message
             }),
@@ -428,7 +452,7 @@ impl ArchivePanel {
         if let Some(token) = self.send(&target.environment, Call::DispatchCommand, payload) {
             self.pending.insert(token, (target.clone(), command));
         } else {
-            Self::report_failure(command, "The environment is not connected.".to_owned(), cx);
+            Self::report_failure(command, tr("The environment is not connected."), cx);
         }
         cx.notify();
     }
@@ -436,11 +460,15 @@ impl ArchivePanel {
     pub fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (target, title) = self.confirmation.clone()?;
         let (confirm, dismiss) = (cx.entity(), cx.entity());
-        let message = format!(
-            "Delete thread \"{title}\"?\nThis permanently clears conversation history for this thread."
-        );
+        let title = format("5e26a7ec14a66804", &[("title", title.as_str())])
+            .unwrap_or_else(|| format!("Delete thread \"{title}\"?"));
         Some(confirm_dialog(
-            ConfirmSpec::from_message("archive-delete-thread", &message).destructive(),
+            ConfirmSpec::titled(
+                "archive-delete-thread",
+                title,
+                tr("This permanently clears conversation history for this thread."),
+            )
+            .destructive(),
             move |_, cx| {
                 confirm.update(cx, |this, cx| {
                     this.confirmation = None;
@@ -472,7 +500,7 @@ impl ArchivePanel {
         );
         icon_button(id.clone(), variant, enabled, cx)
             .debug_selector(move || id.clone())
-            .tooltip(tooltip(command.label()))
+            .tooltip(tooltip(command.label_text()))
             .child(Icon::new(command.icon()).size_3p5())
             .when(enabled, |button| {
                 button.on_click(cx.listener(move |this, _, _, cx| {
@@ -508,10 +536,12 @@ impl ArchivePanel {
                     .show_environment
                     .then(|| format!("{} · ", entry.environment_label))
                     .unwrap_or_default();
+                let archived = relative_label(Some(entry.thread.archived_at()), now);
+                let created = relative_label(Some(&entry.thread.created_at), now);
                 let description = format!(
-                    "{prefix}Archived {} · Created {}",
-                    relative_label(Some(entry.thread.archived_at()), now),
-                    relative_label(Some(&entry.thread.created_at), now)
+                    "{prefix}{}",
+                    format_slots("d0f1c09ce8cffc05", &[&archived, &created])
+                        .unwrap_or_else(|| format!("Archived {archived} · Created {created}"))
                 );
                 let controls = h_flex()
                     .items_center()
@@ -540,7 +570,7 @@ impl ArchivePanel {
                             let (view, target, title) =
                                 (view.clone(), target.clone(), title.clone());
                             menu.item(
-                                PopupMenuItem::new(command.label())
+                                PopupMenuItem::new(command.label_text())
                                     .icon(Icon::new(command.icon()))
                                     .disabled(busy)
                                     .on_click(move |_, _, cx| {
@@ -571,8 +601,8 @@ impl ArchivePanel {
             (
                 "archive-loading",
                 spinner(14., muted),
-                "Loading archived threads",
-                "Checking connected environments.",
+                tr("Loading archived threads"),
+                tr("Checking connected environments."),
             )
         } else {
             let icon = Icon::new(Icons::Archive)
@@ -583,24 +613,25 @@ impl ArchivePanel {
                 Some(error) => (
                     "archive-error",
                     icon,
-                    "Could not load archived threads",
-                    error.as_str(),
+                    tr("Could not load archived threads"),
+                    error.message(),
                 ),
                 None => (
                     "archive-empty",
                     icon,
-                    "No archived threads",
-                    "Archived threads will appear here.",
+                    tr("No archived threads"),
+                    tr("Archived threads will appear here."),
                 ),
             }
         };
         let retry = (state == "archive-error").then(|| {
             button("archive-retry", Variant::Outline, true, cx)
-                .child("Try again")
+                .child(tr("Try again"))
                 .debug_selector(|| "archive-retry".to_owned())
                 .on_click(cx.listener(|this, _, _, cx| this.retry_failed(cx)))
                 .into_any_element()
         });
+        let debug_title = title.clone();
         let heading = h_flex()
             .id(state)
             .debug_selector(|| state.to_owned())
@@ -608,10 +639,15 @@ impl ArchivePanel {
             .gap_2()
             .child(icon)
             .child(title);
+        let heading = div()
+            .debug_selector(move || format!("archive-status-{debug_title}"))
+            .child(heading);
+        let section_title = tr("Archived threads");
+        let section_selector = format!("archive-section-{section_title}");
         div()
             .px_6()
             .child(section(
-                "Archived threads",
+                section_title,
                 group(
                     vec![
                         row(
@@ -627,6 +663,7 @@ impl ArchivePanel {
                     cx,
                 ),
             ))
+            .debug_selector(move || section_selector.clone())
             .into_any_element()
     }
 }
@@ -855,6 +892,45 @@ mod tests {
             });
         });
         (dialog, calls, cx)
+    }
+
+    #[gpui::test]
+    fn archive_status_follows_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let (dialog, _calls, cx) = open_archive(
+            cx,
+            scope(
+                vec![environment(
+                    "primary",
+                    "Studio",
+                    "https://primary.example:443",
+                )],
+                vec![project("repo", "Repo", &["primary"])],
+            ),
+            project_ids(&["primary"]),
+            HashMap::from([("primary".to_owned(), EnvironmentVisibility::default())]),
+        );
+        draw(cx);
+        assert!(
+            cx.debug_bounds("archive-status-Loading archived threads")
+                .is_some()
+        );
+
+        let _german = crate::localization::test_locale("de");
+        cx.update(|_, cx| {
+            let archive = dialog.read(cx).archive.clone();
+            archive.update(cx, |_, cx| cx.notify());
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("archive-status-Archivierte Threads werden geladen")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("archive-section-Archivierte Threads")
+                .is_some()
+        );
+        assert_eq!(Command::Delete.label_text(), "Löschen");
     }
 
     #[gpui::test]

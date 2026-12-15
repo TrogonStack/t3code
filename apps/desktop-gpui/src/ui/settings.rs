@@ -2316,14 +2316,16 @@ impl SettingsDialog {
             .read(cx)
             .settings()
             .merge_labels(self.settings.changed_labels())
+            .into_iter()
+            .map(tr)
+            .collect::<Vec<_>>()
             .join(", ");
+        let reset = crate::localization::format("921adb918d97c345", &[("settings", &labels)])
+            .unwrap_or_else(|| format!("This will reset: {labels}."));
         let (go, dismiss) = (cx.entity(), cx.entity());
         Some(confirm_dialog(
-            ConfirmSpec::from_message(
-                "settings-restore",
-                &format!("Restore default settings?\nThis will reset: {labels}."),
-            )
-            .destructive(),
+            ConfirmSpec::titled("settings-restore", tr("Restore default settings?"), reset)
+                .destructive(),
             move |_, cx| go.update(cx, |this, cx| this.restore_defaults(cx)),
             move |_, cx| {
                 dismiss.update(cx, |this, cx| {
