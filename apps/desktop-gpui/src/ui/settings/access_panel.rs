@@ -847,6 +847,7 @@ impl AccessPanel {
         self.created.clear();
         self.create_dialog = None;
         self.mcp_wizard = None;
+        self.tailscale_setup = None;
         self.reveal = None;
         self.confirm = None;
         self.mutation_error = None;
@@ -2512,7 +2513,7 @@ impl AccessPanel {
                         move || id.clone()
                     })
                     .child(if self.exposure.updating {
-                        "Restarting…"
+                        "Saving…"
                     } else {
                         "Setup"
                     })
@@ -2537,7 +2538,7 @@ impl AccessPanel {
                         move || id.clone()
                     })
                     .child(if self.exposure.updating {
-                        "Restarting…"
+                        "Saving…"
                     } else {
                         "Disable"
                     })
@@ -6871,6 +6872,26 @@ mod tests {
         });
         prime_config(&panel, &calls, cx, token, config);
         (panel, calls, cx)
+    }
+
+    #[gpui::test]
+    fn managed_policy_blocks_local_network_exposure(cx: &mut gpui::TestAppContext) {
+        let (panel, _calls, cx) = managed_network_panel(cx, mcp_config(true));
+        click(cx, "settings-access-network-access-switch");
+        assert!(cx.update(|_, cx| panel.read(cx).confirm.is_none()));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.save_exposure(
+                    DesktopSettings {
+                        tailscale_serve_enabled: true,
+                        ..DesktopSettings::default()
+                    },
+                    cx,
+                );
+                assert!(!panel.exposure.desired.tailscale_serve_enabled);
+                assert!(panel.exposure.error.is_some());
+            });
+        });
     }
 
     #[gpui::test]

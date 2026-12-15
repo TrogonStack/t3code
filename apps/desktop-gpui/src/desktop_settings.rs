@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "desktop-settings.json";
@@ -100,12 +101,40 @@ impl DesktopSettings {
         document.to_string()
     }
 
-    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        let existing = std::fs::read_to_string(path).ok();
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
+        let resolved = match std::fs::canonicalize(path) {
+            Ok(resolved) => resolved,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_owned(),
+            Err(error) => return Err(error),
+        };
+        let path = resolved.as_path();
+        let existing = match std::fs::read_to_string(path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, self.to_json(existing.as_deref()))
+        let nonce = getrandom::u64().map_err(io::Error::other)?;
+        let temporary = path.with_extension(format!("json.{nonce:016x}.tmp"));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        let result = file
+            .write_all(self.to_json(existing.as_deref()).as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        let result = result.and_then(|()| std::fs::rename(&temporary, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(temporary);
+        }
+        result
     }
 }
 
@@ -184,14 +213,19 @@ mod tests {
         ));
         std::fs::write(
             &path,
-            r#"{"serverExposureMode":"network-accessible","tailscaleServeEnabled":true,"tailscaleServePort":8443}"#,
+            r#"{"serverExposureMode":"network-accessible","tailscaleServeEnabled":true,"tailscaleServePort":8443,"mainWindowMaximized":true}"#,
         )
         .expect("write");
         let settings = DesktopSettings::load_from(&path);
-        let _ = std::fs::remove_file(&path);
         assert!(settings.server_exposure_mode.is_network_accessible());
         assert!(settings.tailscale_serve_enabled);
         assert_eq!(settings.tailscale_serve_port, 8443);
+        DesktopSettings::default().save_to(&path).expect("save");
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+        std::fs::remove_file(&path).expect("remove fixture");
+        assert_eq!(saved["serverExposureMode"], "local-only");
+        assert_eq!(saved["mainWindowMaximized"], true);
         assert_eq!(
             DesktopSettings::load_from(Path::new("/missing/desktop-settings.json")),
             DesktopSettings::default()
