@@ -493,6 +493,14 @@ fn device_settings_json(
     document.to_string()
 }
 
+pub(crate) fn update_device_key(
+    existing: Option<&str>,
+    key: &'static str,
+    value: Value,
+) -> String {
+    device_settings_json(existing, [(key, value)])
+}
+
 impl DeviceSettings {
     /// A missing or invalid key falls back to its default; anything but an object is rejected.
     pub fn parse(text: &str) -> Option<Self> {

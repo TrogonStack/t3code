@@ -4,6 +4,7 @@ mod assets;
 mod attachments;
 mod auth;
 mod auth_dpop;
+mod app_update;
 mod branch_picker;
 mod browser_import;
 mod browser_import_platform;
@@ -187,6 +188,7 @@ fn main() {
     };
 
     let app = application().with_assets(AppAssets);
+    app_update::start(runtime.handle());
     // The system browser returns the Clerk sign-in through the registered URL scheme.
     app.on_open_urls(|urls| {
         for url in urls {
