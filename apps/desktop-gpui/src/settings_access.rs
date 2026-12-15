@@ -3,10 +3,14 @@
 //! (`ConnectionsSettings.tsx`, `useAccessEnvironment`, `SessionPermissions`,
 //! `AuthorizedClientsSettings`).
 
+mod connect;
 mod endpoints;
+mod network;
 pub(crate) use endpoints::is_loopback_url;
 
+pub(crate) use connect::*;
 pub use endpoints::*;
+pub use network::*;
 
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings::{SearchItem, Section};
@@ -37,6 +41,27 @@ pub const PRIMARY_ENVIRONMENT: &str = "primary";
 
 /// The Sharing & access rows that have native controls (`settingsSearch.ts`).
 pub const ACCESS_ITEMS: &[SearchItem] = &[
+    SearchItem {
+        id: "network-access",
+        title: "Network access",
+        section: Section::Access,
+        terms: "expose backend remote pairing local machine interfaces host restart",
+        desktop_only: true,
+    },
+    SearchItem {
+        id: "tailscale-https",
+        title: "Tailscale HTTPS",
+        section: Section::Access,
+        terms: "serve magicdns endpoint remote secure network",
+        desktop_only: true,
+    },
+    SearchItem {
+        id: "t3-connect",
+        title: "T3 Connect",
+        section: Section::Access,
+        terms: "managed tunnel cloud other devices remote tunnels limit t3 chat",
+        desktop_only: true,
+    },
     SearchItem {
         id: "hold-webhooks-while-offline",
         title: "Hold webhooks while offline",
