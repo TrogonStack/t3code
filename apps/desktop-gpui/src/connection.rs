@@ -24,7 +24,7 @@ use crate::rpc::{
     McpGatewayServers, McpGatewaySignInComplete, McpGatewaySignInCompleteInput,
     McpGatewaySignInStart, McpGatewaySignOut, OrchestrationDispatchCommand,
     OrchestrationLaunchThread, OrchestrationOpenProjectCoordinator, PING_FRAME,
-    PreviewClearProfile, PreviewStopLocalServer, ProjectsMutate, ProviderAuthCancel,
+    PreviewClearProfile, PreviewOpen, PreviewStopLocalServer, ProjectsMutate, ProviderAuthCancel,
     ProviderAuthComplete, ProviderAuthLogout, ProviderAuthRemoveMethod, ProviderAuthRespond,
     ProviderAuthStart, ProviderAuthSubscribe, ProviderConsumeResetCredit, ProviderInstallCancel,
     ProviderInstallRemove, ProviderInstallStart, ProviderInstallSubscribe, ReviewGetDiffPreview,
@@ -506,6 +506,7 @@ pub enum Call {
     GetHostResources,
     SubscribeDiscoveredLocalServers,
     StopLocalServer,
+    OpenPreview,
     GetProcessDiagnostics,
     GetProcessResourceHistory,
     SignalProcess,
@@ -711,6 +712,7 @@ impl Call {
             Self::GetHostResources => "load machine load",
             Self::SubscribeDiscoveredLocalServers => "watch local servers",
             Self::StopLocalServer => "stop the local server",
+            Self::OpenPreview => "open the local server",
             Self::GetProcessDiagnostics => "load process diagnostics",
             Self::GetProcessResourceHistory => "load process resource history",
             Self::SignalProcess => "signal the process",
@@ -925,6 +927,7 @@ impl Call {
                 session.request::<SubscribeDiscoveredLocalServers>(payload)
             }
             Self::StopLocalServer => session.request::<PreviewStopLocalServer>(payload),
+            Self::OpenPreview => session.request::<PreviewOpen>(payload),
             Self::GetProcessDiagnostics => {
                 session.request::<crate::rpc::ServerGetProcessDiagnostics>(payload)
             }

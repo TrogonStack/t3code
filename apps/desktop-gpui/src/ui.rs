@@ -772,6 +772,13 @@ impl MainView {
         let card = cx.new(|cx| DetailsCard::new(actions.clone(), window, cx));
         cx.subscribe(&card, |this, _, _: &OpenDiff, cx| this.open_diff(cx))
             .detach();
+        cx.subscribe(
+            &card,
+            |this, _, event: &crate::details_card::ServerPreviewOpened, cx| {
+                this.show_linked_server_preview(event, cx);
+            },
+        )
+        .detach();
         cx.subscribe_in(
             &card,
             window,
@@ -6013,9 +6020,10 @@ impl MainView {
             can_operate: permission
                 .is_some_and(|state| state.grants(ScopeRequirement::OrchestrationOperate)),
             can_run_scripts: can_terminal,
-            // GPUI has neither the desktop port-forward bridge nor a preview.open RPC/tab, so a
-            // linked environment's loopback cannot be opened even with `preview:operate`.
-            can_open_servers: false,
+            // The tab runs in the owning environment's server browser, so opening needs both
+            // the owner's preview permission and its advertised server-browser capability.
+            can_open_servers: permission.is_some_and(|state| state.grants_named("preview:operate"))
+                && catalog.is_some_and(Catalog::server_browser),
             can_stop_servers: catalog.is_some_and(Catalog::local_server_stop) && can_terminal,
             cwd,
         })
@@ -13832,6 +13840,125 @@ mod tests {
         assert!(cx.debug_bounds("thread-details-card").is_some());
         assert!(cx.debug_bounds("details-environment").is_some());
         assert!(cx.debug_bounds("details-repository-/work/linked").is_some());
+        crate::environments::set_sender_for_test(environment, None);
+    }
+
+    #[gpui::test]
+    fn linked_server_open_requires_preview_scope_and_server_browser(cx: &mut gpui::TestAppContext) {
+        let environment = "linked-preview-open";
+        let mut project = entry("linked-project", false);
+        project.root = "/work/linked".to_owned();
+        let second_project = project.clone();
+        let (view, _primary, cx) = view(cx, connected(ShellView::default()));
+        let (linked_sender, _linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(environment, Some(linked_sender.clone()));
+        let permission = |scopes: &[&str]| {
+            PermissionState::Known(crate::permissions::SessionGrants::from_permissions(
+                scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            ))
+        };
+        synthetic_linked_project(
+            &view,
+            cx,
+            environment,
+            "thread-linked",
+            project,
+            Vec::new(),
+            permission(&["orchestration:read", "preview:operate"]),
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.linked_thread = Some(LinkedThread {
+                    environment: environment.to_owned(),
+                    thread_id: "thread-linked".to_owned(),
+                    transcript: None,
+                });
+            });
+        });
+        let set_catalog =
+            |view: &Entity<MainView>, cx: &mut gpui::VisualTestContext, browser: bool| {
+                cx.update(|_, cx| {
+                    view.update(cx, |this, cx| {
+                        let catalog = Catalog::decode(serde_json::json!({
+                            "environment": {"capabilities": {"serverBrowser": browser}},
+                            "providers": [],
+                        }))
+                        .expect("linked catalog");
+                        this.set_status(
+                            Status::EnvironmentProviders {
+                                environment: environment.to_owned(),
+                                catalog: Box::new(catalog),
+                            },
+                            cx,
+                        );
+                    });
+                });
+            };
+
+        set_catalog(&view, cx, true);
+        let props = cx.update(|_, cx| {
+            view.read(cx)
+                .linked_details_props(900.)
+                .expect("linked details")
+        });
+        assert!(props.can_open_servers);
+
+        set_preview_preference(&view, cx, false);
+        cx.update(|_, cx| {
+            let card = view.read(cx).card.clone();
+            card.update(cx, |_, cx| {
+                cx.emit(crate::details_card::ServerPreviewOpened {
+                    owner: crate::preview::Thread { environment: environment.to_owned(), id: "thread-linked".to_owned() },
+                    snapshot: serde_json::from_value(serde_json::json!({
+                        "threadId": "thread-linked", "tabId": "linked-server-tab", "runtime": "server",
+                        "navStatus": {"_tag": "Loading", "title": "Linked server"}
+                    })).unwrap(),
+                });
+            });
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| {
+            let main = view.read(cx);
+            main.right_panel_is_open()
+                && main.active_surface()
+                    == Some(right_panel::Active::Preview(
+                        crate::preview::Source::Browser("linked-server-tab".to_owned()),
+                    ))
+        }));
+
+        set_catalog(&view, cx, false);
+        let props = cx.update(|_, cx| {
+            view.read(cx)
+                .linked_details_props(900.)
+                .expect("linked details")
+        });
+        assert!(!props.can_open_servers);
+
+        synthetic_linked_project(
+            &view,
+            cx,
+            environment,
+            "thread-linked",
+            second_project,
+            Vec::new(),
+            permission(&["orchestration:read"]),
+        );
+        set_catalog(&view, cx, true);
+        cx.update(|_, cx| {
+            view.update(cx, |this, _| {
+                this.linked_thread = Some(LinkedThread {
+                    environment: environment.to_owned(),
+                    thread_id: "thread-linked".to_owned(),
+                    transcript: None,
+                });
+            });
+        });
+        let props = cx.update(|_, cx| {
+            view.read(cx)
+                .linked_details_props(900.)
+                .expect("linked details")
+        });
+        assert!(!props.can_open_servers);
         crate::environments::set_sender_for_test(environment, None);
     }
 

@@ -303,6 +303,26 @@ impl State {
         self.threads.get_mut(thread)
     }
 
+    pub(super) fn open_server_reply(
+        &mut self,
+        thread: &Thread,
+        browser: Browser,
+    ) -> Option<Source> {
+        if browser.thread_id != thread.id
+            || browser.runtime() != "server"
+            || browser.tab_id.is_empty()
+        {
+            return None;
+        }
+        let source = Source::Browser(browser.tab_id.clone());
+        let previews = self.threads.entry(thread.clone()).or_default();
+        if previews.tab(&source).is_none() {
+            previews.update(source.clone(), Preview::Browser(browser), true);
+        }
+        previews.dock(&source);
+        Some(source)
+    }
+
     pub fn apply(
         &mut self,
         environment: &str,

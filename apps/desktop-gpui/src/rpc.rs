@@ -538,6 +538,15 @@ impl Method for PreviewStopLocalServer {
     type Success = Value;
 }
 
+/// `preview.open`, which opens a browser tab on the environment's server browser.
+pub struct PreviewOpen;
+
+impl Method for PreviewOpen {
+    const TAG: &'static str = "preview.open";
+    type Payload = Value;
+    type Success = Value;
+}
+
 /// `server.signalProcess`, the same identity-checked process action as the web.
 pub struct ServerSignalProcess;
 
