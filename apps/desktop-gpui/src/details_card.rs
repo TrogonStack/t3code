@@ -233,6 +233,15 @@ pub struct OpenThread {
 
 impl EventEmitter<OpenThread> for DetailsCard {}
 
+/// Opens a subagent or side chat using the Chat setting, on the environment that owns it.
+pub struct OpenRelated {
+    pub environment: String,
+    pub thread_id: String,
+    pub title: String,
+}
+
+impl EventEmitter<OpenRelated> for DetailsCard {}
+
 /// Runs a project script in the owning environment's terminal.
 pub struct RunProjectScript(pub String);
 
@@ -908,10 +917,21 @@ impl DetailsCard {
         else {
             return;
         };
-        cx.emit(OpenThread {
-            environment,
-            thread_id: related.id.clone(),
-        });
+        if matches!(
+            related.kind,
+            RelationshipKind::Subagent | RelationshipKind::SideChat
+        ) {
+            cx.emit(OpenRelated {
+                environment,
+                thread_id: related.id.clone(),
+                title: related.title.clone(),
+            });
+        } else {
+            cx.emit(OpenThread {
+                environment,
+                thread_id: related.id.clone(),
+            });
+        }
     }
 
     /// A quick or menu action: the default ref confirms first, a commit with a dialog.

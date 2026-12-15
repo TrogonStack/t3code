@@ -76,6 +76,11 @@ pub enum Status {
         id: String,
         transcript: Result<Vec<Entry>, String>,
     },
+    /// A secondary attached thread shown in a side panel.
+    ThreadWatch {
+        id: String,
+        transcript: Result<Vec<Entry>, String>,
+    },
     /// The open thread's details-card task list and context usage, from the same subscription.
     ThreadDetails {
         id: String,
@@ -402,6 +407,7 @@ impl fmt::Display for Status {
             Self::ArchiveChanged { .. } => f.write_str("Archive changed"),
             Self::Providers(_) => f.write_str("Providers"),
             Self::Thread { id, .. } => write!(f, "Thread {id}"),
+            Self::ThreadWatch { id, .. } => write!(f, "Watched thread {id}"),
             Self::ThreadDetails { id, .. } => write!(f, "Details of thread {id}"),
             Self::EnvironmentThread {
                 environment,
