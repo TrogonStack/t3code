@@ -9,6 +9,8 @@ use super::components::{
     outline_button, popup_shell, reset_button, row, section, select_menu, slider, switch,
 };
 use super::devices_panel::widgets::{Variant, button as dialog_button, dialog_of};
+use super::sidebar_layout_drag::{DropTarget, Geometry as SidebarGeometry, RowDrag};
+use super::sidebar_row_preview::SidebarRowPreview;
 use super::theme_dialogs::{
     ThemeEditor, ThemeEditorSeed, ThemeExport, ThemeImportAction, ThemeImportDialog, export_theme,
 };
@@ -24,8 +26,10 @@ use crate::sidebar_row_layout::{
     Form as RowForm, ItemId as RowItem, Layout as RowLayout, Line as RowLine, Token as RowToken,
 };
 use gpui::{
-    BoxShadow, ClipboardItem, Entity, FocusHandle, KeyDownEvent, MouseButton, point, relative,
+    BoxShadow, ClipboardItem, Entity, FocusHandle, KeyDownEvent, MouseButton, canvas, point,
+    relative,
 };
+use std::cell::RefCell;
 use std::rc::Rc;
 
 fn menu_order_button(
@@ -202,6 +206,9 @@ pub struct AppearancePanel {
     advanced_open: bool,
     preview_open: bool,
     customize_open: bool,
+    row_preview: Entity<SidebarRowPreview>,
+    sidebar_drag: Option<(String, Option<DropTarget>)>,
+    sidebar_geometry: Rc<RefCell<SidebarGeometry>>,
     persist_changes: bool,
     wide: bool,
     content_width: f32,
@@ -224,6 +231,9 @@ impl AppearancePanel {
             advanced_open: false,
             preview_open: true,
             customize_open: false,
+            row_preview: cx.new(|_| SidebarRowPreview::new()),
+            sidebar_drag: None,
+            sidebar_geometry: Rc::new(RefCell::new(SidebarGeometry::default())),
             persist_changes: true,
             wide: true,
             content_width: 896.,
@@ -336,6 +346,7 @@ impl AppearancePanel {
 
     fn open_customize(&mut self, cx: &mut Context<Self>) {
         self.customize_open = true;
+        self.sidebar_drag = None;
         cx.notify();
     }
 
@@ -351,6 +362,22 @@ impl AppearancePanel {
             .sidebar_row_layout
             .move_token(&key, line, index);
         self.update(|settings| settings.sidebar_row_layout = layout, cx);
+    }
+
+    fn sidebar_drag_to(&mut self, key: &str, target: Option<DropTarget>, cx: &mut Context<Self>) {
+        if self
+            .sidebar_drag
+            .as_ref()
+            .is_some_and(|(current, current_target)| current == key && *current_target == target)
+        {
+            return;
+        }
+        self.sidebar_drag = Some((key.to_owned(), target));
+        let Some(target) = target else {
+            cx.notify();
+            return;
+        };
+        self.move_sidebar_token(key.to_owned(), target.line, target.index, cx);
     }
 
     fn set_sidebar_form(&mut self, key: String, form: RowForm, cx: &mut Context<Self>) {
@@ -1046,7 +1073,7 @@ impl AppearancePanel {
         let view = cx.entity();
         outline_button("settings-sidebar-row-customize", cx)
             .debug_selector(|| "settings-sidebar-row-customize".to_owned())
-            .child("Customize")
+            .child(tr("Customize"))
             .on_click(move |_, _, cx| view.update(cx, |this, cx| this.open_customize(cx)))
             .into_any_element()
     }
@@ -1107,7 +1134,41 @@ impl AppearancePanel {
         let next = line
             .next()
             .filter(|next| !(*next == RowLine::Hidden && token.id == RowItem::Title));
+        let drag = RowDrag {
+            key: key.clone(),
+            item: token.id,
+            label: tr(token.id.label()),
+        };
+        let drag_payload = drag.clone();
+        let drag_key = key.clone();
+        let drag_view = view.clone();
+        let grip = div()
+            .id(format!("sidebar-row-drag-{key}"))
+            .debug_selector({
+                let id = format!("sidebar-row-drag-{key}");
+                move || id.clone()
+            })
+            .flex_shrink_0()
+            .cursor_pointer()
+            .text_color(theme.muted_foreground.opacity(0.5))
+            .child(Icon::new(Icons::GripVertical).size(px(12.)))
+            .on_drag(drag, move |_, _, _, cx| {
+                let payload = drag_payload.clone();
+                let key = drag_key.clone();
+                drag_view.update(cx, |this, cx| {
+                    this.sidebar_drag = Some((key, None));
+                    cx.notify();
+                });
+                cx.new(|_| payload)
+            });
+        let geometry = self.sidebar_geometry.clone();
+        let geometry_key = token.key.clone();
+        let dragging = self
+            .sidebar_drag
+            .as_ref()
+            .is_some_and(|(key, _)| key == &token.key);
         h_flex()
+            .relative()
             .w_full()
             .items_center()
             .gap_2()
@@ -1115,6 +1176,8 @@ impl AppearancePanel {
             .px_2()
             .rounded(px(6.))
             .bg(theme.muted.opacity(0.45))
+            .when(dragging, |row| row.opacity(0.45))
+            .child(grip)
             .child(
                 Icon::new(row_item_icon(token.id))
                     .size(px(14.))
@@ -1163,19 +1226,43 @@ impl AppearancePanel {
                 next.map(|line| (line, usize::MAX)),
                 cx,
             ))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        geometry
+                            .borrow_mut()
+                            .token(geometry_key.clone(), line, bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .into_any_element()
     }
 
     fn sidebar_lane(&self, line: RowLine, cx: &mut Context<Self>) -> AnyElement {
         let theme = Tokens::of(cx);
         let tokens = self.settings.sidebar_row_layout.line(line);
+        let geometry = self.sidebar_geometry.clone();
+        let drag_geometry = self.sidebar_geometry.clone();
+        let drag_view = cx.entity();
+        let drop_target = self
+            .sidebar_drag
+            .as_ref()
+            .and_then(|(_, target)| *target)
+            .filter(|target| target.line == line);
         let rows = tokens
             .iter()
             .enumerate()
             .map(|(index, token)| self.sidebar_token_row(line, index, token, cx))
             .collect::<Vec<_>>();
         v_flex()
+            .relative()
             .gap_1()
+            .when(drop_target.is_some(), |lane| {
+                lane.bg(theme.accent.opacity(0.22))
+            })
             .child(
                 div()
                     .text_xs()
@@ -1196,6 +1283,24 @@ impl AppearancePanel {
                             tr("Empty line")
                         }),
                 )
+            })
+            .child(
+                canvas(
+                    move |bounds, _, _| geometry.borrow_mut().lane(line, bounds),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .on_drag_move(move |event: &gpui::DragMoveEvent<RowDrag>, _, cx| {
+                let drag = event.drag(cx);
+                let key = drag.key.clone();
+                let item = drag.item;
+                let target =
+                    drag_geometry
+                        .borrow()
+                        .target_at(&key, Some(item), event.event.position);
+                drag_view.update(cx, |this, cx| this.sidebar_drag_to(&key, target, cx));
             })
             .into_any_element()
     }
@@ -1313,6 +1418,7 @@ impl AppearancePanel {
                 .child(tr("Spacer"))
                 .on_click(move |_, _, cx| view.update(cx, |this, cx| this.add_sidebar_spacer(cx)))
         };
+        self.sidebar_geometry.borrow_mut().clear();
         let lanes = v_flex()
             .gap_3()
             .child(
@@ -1331,21 +1437,36 @@ impl AppearancePanel {
             .child(self.sidebar_lane(RowLine::Middle, cx))
             .child(self.sidebar_lane(RowLine::Bottom, cx))
             .child(self.sidebar_lane(RowLine::Hidden, cx));
-        let body = vec![
-            lanes.into_any_element(),
-            div()
-                .text_xs()
-                .text_color(Tokens::of(cx).muted_foreground)
-                .child(tr("A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line."))
-                .into_any_element(),
-            self.sidebar_height_choice(cx),
-        ];
+        let layout = self.settings.sidebar_row_layout.clone();
+        let preview = self
+            .row_preview
+            .update(cx, |preview, cx| preview.element(&layout, cx));
+        let drop_view = cx.entity();
+        let body = v_flex()
+            .w_full()
+            .gap_4()
+            .on_drop(move |_: &RowDrag, _, cx| {
+                drop_view.update(cx, |this, cx| {
+                    this.sidebar_drag = None;
+                    cx.notify();
+                });
+            })
+            .child(preview)
+            .child(lanes)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(Tokens::of(cx).muted_foreground)
+                    .child(tr("A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.")),
+            )
+            .child(self.sidebar_height_choice(cx))
+            .into_any_element();
         Some(dialog_of(
             "sidebar-row-layout-dialog",
             760.,
             tr("Sidebar thread rows"),
             tr("Choose what each thread row shows, and where."),
-            body,
+            vec![body],
             vec![
                 reset_button.into_any_element(),
                 done_button.into_any_element(),
@@ -2846,6 +2967,50 @@ mod tests {
     fn sidebar_customize_dialog_edits_the_native_layout(cx: &mut gpui::TestAppContext) {
         let (panel, cx) = host(cx);
         exercise_sidebar_customize(&panel, cx, || {});
+    }
+
+    #[gpui::test]
+    fn customize_preview_and_drag_edit_the_native_layout(cx: &mut gpui::TestAppContext) {
+        let (panel, cx) = host(cx);
+        click(cx, "settings-sidebar-row-customize");
+        assert!(cx.debug_bounds("sidebar-preview-row-0").is_some());
+        assert!(cx.debug_bounds("sidebar-preview-width").is_some());
+
+        click(cx, "sidebar-preview-multiple-environments");
+        assert!(cx.update(|_, cx| panel.read(cx).row_preview.read(cx).multiple_environments()));
+        click(cx, "sidebar-preview-randomize");
+        assert_eq!(
+            cx.update(|_, cx| panel.read(cx).row_preview.read(cx).seed()),
+            1
+        );
+
+        let grip = cx
+            .debug_bounds("sidebar-row-drag-time")
+            .expect("time drag handle")
+            .center();
+        let target = cx
+            .debug_bounds("sidebar-row-drag-agents")
+            .expect("provider drag handle")
+            .center();
+        let button = MouseButton::Left;
+        let modifiers = gpui::Modifiers::default();
+        cx.simulate_mouse_down(grip, button, modifiers);
+        for point in [grip + gpui::point(px(0.), px(8.)), target] {
+            cx.simulate_mouse_move(point, button, modifiers);
+            draw(cx);
+        }
+        cx.simulate_mouse_up(target, button, modifiers);
+        draw(cx);
+        assert!(cx.update(|_, cx| panel.read(cx).sidebar_drag.is_none()));
+        assert_eq!(
+            cx.update(|_, cx| panel
+                .read(cx)
+                .settings
+                .sidebar_row_layout
+                .find("time")
+                .map(|(line, _, _)| line)),
+            Some(RowLine::Bottom)
+        );
     }
 
     fn exercise_sidebar_customize(

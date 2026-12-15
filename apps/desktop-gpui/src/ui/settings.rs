@@ -32,6 +32,8 @@ mod scope_pickers;
 mod scoped_panel;
 mod secret_field;
 mod secrets_panel;
+mod sidebar_layout_drag;
+mod sidebar_row_preview;
 mod snapshot_panel;
 mod source_control_panel;
 mod telemetry_export_panel;
