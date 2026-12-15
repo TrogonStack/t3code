@@ -9,7 +9,7 @@ mod add;
 mod links;
 mod rename;
 
-use super::components::{group, section, section_with_action, switch};
+use super::components::{group, row as settings_row, section, section_with_action, switch};
 use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
 use super::devices_panel::widgets::{
     Variant, button, icon_button, menu_item, note, problem, xs_button,
@@ -1245,20 +1245,19 @@ impl ConnectionsPanel {
                 control
             }
         };
-        h_flex()
-            .debug_selector(|| "client-storage-row".to_owned())
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .px_4()
-            .py(px(12.))
-            .child(note(description, cx).flex_1().min_w_0())
-            .child(
-                div()
-                    .debug_selector(|| "client-storage-switch".to_owned())
-                    .child(toggle),
-            )
-            .into_any_element()
+        settings_row(
+            tr("Memory-only client storage"),
+            tr(description),
+            None,
+            div()
+                .debug_selector(|| "client-storage-switch".to_owned())
+                .child(toggle)
+                .into_any_element(),
+            self.wide,
+            cx,
+        )
+        .debug_selector(|| "client-storage-row".to_owned())
+        .into_any_element()
     }
 
     /// `LocalEnvironmentSetting`: a description and the switch.
@@ -1301,19 +1300,18 @@ impl ConnectionsPanel {
                 control
             }
         };
-        let row = h_flex()
-            .debug_selector(|| "local-environment-row".to_owned())
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .px_4()
-            .py(px(12.))
-            .child(note(description, cx).flex_1().min_w_0())
-            .child(
-                div()
-                    .debug_selector(|| "local-environment-switch".to_owned())
-                    .child(toggle),
-            );
+        let row = settings_row(
+            tr("Local environment"),
+            tr(description),
+            None,
+            div()
+                .debug_selector(|| "local-environment-switch".to_owned())
+                .child(toggle)
+                .into_any_element(),
+            self.wide,
+            cx,
+        )
+        .debug_selector(|| "local-environment-row".to_owned());
         let summary = self.sandbox_summary("primary", cx);
         v_flex()
             .child(row)
