@@ -1,6 +1,7 @@
-use super::components::{group, outline_button, row, section, tab_stop};
+use super::components::{ghost_button, group, outline_button, row, section, tab_stop};
 use super::confirm_dialog::{ConfirmSpec, confirm_dialog};
 use super::devices_panel::widgets::{Variant, xs_button};
+use super::open_source_licenses::OpenSourceLicenses;
 use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::tokens::Tokens;
 use super::*;
@@ -20,6 +21,12 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const APP_STORE_URL: &str = "https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824";
 const GOOGLE_PLAY_URL: &str = "https://play.google.com/store/apps/details?id=com.t3tools.t3code";
 const PRIVACY_POLICY_URL: &str = "https://t3.codes/privacy-policy";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AboutRoute {
+    Main,
+    OpenSourceLicenses,
+}
 
 /// The row actions the About tab emits for the windowed welcome surface.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +69,8 @@ const MOBILE_STORES: [MobileStore; 2] = [
 ];
 
 pub struct AboutPanel {
+    route: AboutRoute,
+    open_source_licenses: Option<Entity<OpenSourceLicenses>>,
     managed_policy: Option<crate::providers::ManagedPolicy>,
     store: Option<&'static str>,
     wide: bool,
@@ -102,6 +111,8 @@ impl AboutPanel {
             .detach();
         }
         Self {
+            route: AboutRoute::Main,
+            open_source_licenses: None,
             managed_policy: None,
             store: None,
             wide: true,
@@ -114,6 +125,60 @@ impl AboutPanel {
             #[cfg(unix)]
             cli_busy: false,
         }
+    }
+
+    fn open_licenses(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_source_licenses = Some(cx.new(|cx| OpenSourceLicenses::new(window, cx)));
+        self.route = AboutRoute::OpenSourceLicenses;
+        cx.notify();
+    }
+
+    fn close_licenses(&mut self, cx: &mut Context<Self>) {
+        self.route = AboutRoute::Main;
+        self.open_source_licenses = None;
+        cx.notify();
+    }
+
+    fn licenses_route(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let back = ghost_button("about-licenses-back", true, cx)
+            .debug_selector(|| "about-licenses-back".to_owned())
+            .h(px(28.))
+            .px_2()
+            .gap_1()
+            .text_xs()
+            .child(
+                Icon::new(IconName::ArrowLeft)
+                    .size(px(14.))
+                    .text_color(theme.muted_foreground),
+            )
+            .child("About")
+            .on_click(cx.listener(|this, _, _, cx| this.close_licenses(cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.close_licenses(cx);
+                }
+            }));
+        let viewer = self
+            .open_source_licenses
+            .clone()
+            .map(IntoElement::into_any_element)
+            .unwrap_or_else(|| div().into_any_element());
+        v_flex()
+            .w_full()
+            .gap_6()
+            .child(
+                h_flex().px_4().items_center().gap_3().child(back).child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child("Open source licenses"),
+                ),
+            )
+            .child(viewer)
+            .into_any_element()
     }
 
     #[cfg(unix)]
@@ -373,7 +438,12 @@ impl AboutPanel {
         if closed {
             cx.notify();
         }
-        closed
+        if self.route == AboutRoute::OpenSourceLicenses {
+            self.close_licenses(cx);
+            true
+        } else {
+            closed
+        }
     }
 
     fn sender_for(&self, environment_id: &str) -> Option<ActionSender> {
@@ -736,6 +806,9 @@ impl AboutPanel {
 
 impl Render for AboutPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.route == AboutRoute::OpenSourceLicenses {
+            return self.licenses_route(window, cx);
+        }
         let wide = self.wide;
         let theme = Tokens::of(cx);
         let mut rows: Vec<gpui::Div> = Vec::new();
@@ -835,13 +908,38 @@ impl Render for AboutPanel {
             cx,
         );
         let legal = row("Privacy policy", privacy, None, policy_button, wide, cx);
+        let licenses_button = outline_button("about-open-licenses", cx)
+            .debug_selector(|| "about-open-licenses".to_owned())
+            .child("View licenses")
+            .on_click(cx.listener(|this, _, window, cx| this.open_licenses(window, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    this.open_licenses(window, cx);
+                }
+            }));
+        let licenses = row(
+            "Open source licenses",
+            "Notices for dependencies, assets, and optional tools used by T3 Code.",
+            None,
+            licenses_button.into_any_element(),
+            wide,
+            cx,
+        );
         let machines = self.update_track_section(cx);
         v_flex()
             .w_full()
             .gap_8()
             .child(section(FORK_NAME, group(rows, cx)))
             .children(machines)
-            .child(section("Legal", group(vec![legal.into_any_element()], cx)))
+            .child(section(
+                "Legal",
+                group(
+                    vec![legal.into_any_element(), licenses.into_any_element()],
+                    cx,
+                ),
+            ))
+            .into_any_element()
     }
 }
 
@@ -908,6 +1006,21 @@ mod tests {
         });
         click(cx, "about-open-welcome");
         assert_eq!(received.try_recv(), Ok(AboutEvent::OpenWelcome));
+    }
+
+    #[gpui::test]
+    fn open_source_licenses_is_a_route_with_a_way_back(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_component::init);
+        let (actions, _) = async_channel::unbounded();
+        let (_panel, cx) = cx.add_window_view(|_, cx| AboutPanel::new(actions, cx));
+        click(cx, "about-open-licenses");
+        assert!(cx.debug_bounds("about-licenses-back").is_some());
+        assert!(cx.debug_bounds("about-licenses-error").is_some());
+        assert!(cx.debug_bounds("about-open-licenses").is_none());
+
+        click(cx, "about-licenses-back");
+        assert!(cx.debug_bounds("about-open-licenses").is_some());
+        assert!(cx.debug_bounds("about-licenses-back").is_none());
     }
 
     #[cfg(feature = "headless-screenshots")]

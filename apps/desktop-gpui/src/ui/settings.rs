@@ -21,6 +21,7 @@ mod maintenance_panel;
 mod mcp_server_dialog;
 mod mcp_sign_in_dialog;
 mod model_chips;
+mod open_source_licenses;
 mod projects_panel;
 mod providers_panel;
 mod resource_monitor_panel;
