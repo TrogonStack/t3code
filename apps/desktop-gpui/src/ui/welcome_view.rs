@@ -639,6 +639,9 @@ impl WelcomeView {
     }
 
     fn start_auth(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.capabilities.providers_manage {
+            return;
+        }
         let Some(session) = self.provider_sessions.get(id) else {
             return;
         };
@@ -662,6 +665,9 @@ impl WelcomeView {
     }
 
     fn start_install(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.capabilities.providers_manage {
+            return;
+        }
         let Some(session) = self.provider_sessions.get(id) else {
             return;
         };
@@ -688,6 +694,9 @@ impl WelcomeView {
     }
 
     fn continue_provider(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.capabilities.providers_manage {
+            return;
+        }
         let Some(provider) = self.provider(id).cloned() else {
             return;
         };
@@ -709,6 +718,9 @@ impl WelcomeView {
     }
 
     pub fn set_up_provider(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.capabilities.providers_manage {
+            return;
+        }
         self.open_provider = Some(id.to_owned());
         self.start_provider(id, cx);
         cx.notify();
@@ -741,6 +753,9 @@ impl WelcomeView {
     }
 
     pub fn set_up_all(&mut self, cx: &mut Context<Self>) {
+        if !self.capabilities.providers_manage {
+            return;
+        }
         self.setup_queue = self
             .providers
             .iter()
@@ -1415,19 +1430,23 @@ impl WelcomeView {
             welcome_setup::Phase::SignIn | welcome_setup::Phase::TerminalSignIn => Some("Sign in"),
             _ => Some("Set up"),
         };
-        let action = action_label.map(|label| {
-            let id = id.clone();
-            button_outline(format!("welcome-provider-action-{}", provider.id), cx)
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("welcome-provider-action-{id}")
-                })
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_up_provider(&id, cx);
-                }))
-                .into_any_element()
-        });
+        let action = if self.capabilities.providers_manage {
+            action_label.map(|label| {
+                let id = id.clone();
+                button_outline(format!("welcome-provider-action-{}", provider.id), cx)
+                    .debug_selector({
+                        let id = id.clone();
+                        move || format!("welcome-provider-action-{id}")
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_up_provider(&id, cx);
+                    }))
+                    .into_any_element()
+            })
+        } else {
+            None
+        };
         let mut row = v_flex()
             .gap_2()
             .p(px(10.))
@@ -2795,6 +2814,41 @@ mod tests {
             payload["providerInstanceMutation"]["instance"]["config"]["setupMode"],
             "existing"
         );
+    }
+
+    #[gpui::test]
+    fn provider_controls_require_manage_permission(cx: &mut gpui::TestAppContext) {
+        let (view, calls, cx) = harness(cx);
+        open(&view, cx, "primary");
+        scan_finished(&view, &calls, cx);
+        let mut capabilities = test_capabilities();
+        capabilities.providers_manage = false;
+        cx.update(|_, cx| {
+            view.update(cx, |welcome, cx| welcome.set_capabilities(capabilities, cx));
+        });
+        let catalog = catalog(
+            json!([{
+                "instanceId": "claudeAgent",
+                "driver": "claudeAgent",
+                "status": "warning",
+                "enabled": true,
+                "installed": false,
+                "auth": {"status": "unauthenticated"},
+                "setup": {"canInstall": true, "canAuthenticate": true}
+            }]),
+            json!({}),
+        );
+        cx.update(|_, cx| {
+            view.update(cx, |welcome, cx| {
+                welcome.set_provider_catalog("primary", &catalog, cx)
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("welcome-provider-action-claudeAgent")
+                .is_none()
+        );
+        assert!(calls.try_recv().is_err());
     }
 
     #[gpui::test]
