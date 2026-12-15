@@ -95,6 +95,7 @@ pub struct ThreadScope {
     /// The provider instance that owns the thread, for usage and model-scoped rows.
     pub provider_instance: String,
     pub has_run: bool,
+    pub updated_at_ms: Option<i64>,
 }
 
 /// A saved environment other than the one this window attaches to, with its projects.

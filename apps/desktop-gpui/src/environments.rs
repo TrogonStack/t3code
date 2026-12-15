@@ -729,6 +729,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                                     worktree_path: row.worktree_path.clone(),
                                     provider_instance: row.provider_instance.clone(),
                                     has_run: row.has_run,
+                                    updated_at_ms: row.updated_at_ms,
                                 },
                             )
                         })
@@ -839,6 +840,18 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                             environment: id.clone(),
                             cwd,
                             status: vcs,
+                        },
+                    );
+                    continue;
+                }
+                Status::TerminalMetadata {
+                    running_by_thread, ..
+                } => {
+                    publish(
+                        &status,
+                        Status::TerminalMetadata {
+                            environment: id.clone(),
+                            running_by_thread,
                         },
                     );
                     continue;

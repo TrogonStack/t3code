@@ -85,13 +85,16 @@ mod tests {
     #[test]
     fn snapshot_upsert_and_remove_update_thread_counts() {
         let mut state = State::default();
-        state.apply(Event::Snapshot {
-            terminals: vec![Summary {
-                thread_id: "thread".into(),
-                terminal_id: "one".into(),
-                has_running_subprocess: true,
-            }],
-        });
+        state.apply(
+            serde_json::from_value(serde_json::json!({
+                "type": "snapshot",
+                "terminals": [
+                    {"threadId": "thread", "terminalId": "one", "hasRunningSubprocess": true},
+                    {"threadId": "thread", "terminalId": "idle", "hasRunningSubprocess": false}
+                ]
+            }))
+            .expect("terminal metadata snapshot"),
+        );
         assert_eq!(state.running_by_thread().get("thread"), Some(&1));
         state.apply(Event::Upsert {
             terminal: Summary {
@@ -101,10 +104,12 @@ mod tests {
             },
         });
         assert_eq!(state.running_by_thread().get("thread"), Some(&2));
-        state.apply(Event::Remove {
-            thread_id: "thread".into(),
-            terminal_id: "one".into(),
-        });
+        state.apply(
+            serde_json::from_value(serde_json::json!({
+                "type": "remove", "threadId": "thread", "terminalId": "one"
+            }))
+            .expect("terminal metadata removal"),
+        );
         assert_eq!(state.running_by_thread().get("thread"), Some(&1));
     }
 }

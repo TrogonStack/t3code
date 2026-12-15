@@ -2984,6 +2984,34 @@ mod tests {
             1
         );
 
+        let button = MouseButton::Left;
+        let modifiers = gpui::Modifiers::default();
+        let mut previous_growth: Option<f32> = None;
+        for _ in 0..2 {
+            let width_before = cx.update(|_, cx| panel.read(cx).row_preview.read(cx).width());
+            let handle = cx
+                .debug_bounds("sidebar-preview-width")
+                .expect("preview resize handle")
+                .center();
+            cx.simulate_mouse_down(handle, button, modifiers);
+            for delta in [8., 16., 24.] {
+                cx.simulate_mouse_move(handle + gpui::point(px(delta), px(0.)), button, modifiers);
+                draw(cx);
+            }
+            cx.simulate_mouse_up(handle + gpui::point(px(24.), px(0.)), button, modifiers);
+            draw(cx);
+            let growth =
+                cx.update(|_, cx| panel.read(cx).row_preview.read(cx).width()) - width_before;
+            assert!(growth > 0.);
+            if let Some(previous) = previous_growth {
+                assert!(
+                    (growth - previous).abs() < 1.,
+                    "resize must start at the current width"
+                );
+            }
+            previous_growth = Some(growth);
+        }
+
         let grip = cx
             .debug_bounds("sidebar-row-drag-time")
             .expect("time drag handle")
@@ -2992,8 +3020,6 @@ mod tests {
             .debug_bounds("sidebar-row-drag-agents")
             .expect("provider drag handle")
             .center();
-        let button = MouseButton::Left;
-        let modifiers = gpui::Modifiers::default();
         cx.simulate_mouse_down(grip, button, modifiers);
         for point in [grip + gpui::point(px(0.), px(8.)), target] {
             cx.simulate_mouse_move(point, button, modifiers);
