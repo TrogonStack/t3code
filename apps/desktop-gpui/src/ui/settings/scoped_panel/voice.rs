@@ -5,16 +5,20 @@
 use super::super::components::{
     disclosure, row, row_with_preview, row_with_status_preview, slider,
 };
-use super::super::devices_panel::widgets::{Variant, button, icon_button};
-use super::super::secret_field::sm_field;
+use super::super::devices_panel::widgets::{Variant, button, dialog_of, icon_button};
+use super::super::model_chips::{ChipHost, Slot};
+use super::super::scope_pickers::{self, Picker, PickerStyle};
+use super::super::secret_field::{SecretEvent, SecretField, sm_field};
 use super::*;
 use crate::connection::{Action, Call};
 use crate::permissions::ScopeRequirement;
+use crate::settings_labs::{Choice, ChoiceIcon};
 use crate::settings_voice::{
-    self as voice, CloudSpeechProvider, Destination, Mic, ModelSort, PendingKind, Word,
+    self as voice, CloudSpeechProvider, Destination, Mic, ModelSort, PendingKind,
+    SpeechSynthesisProvider, Word,
 };
 use crate::voice_audio::{self, CaptureEvent, PlaybackEvent, Recording};
-use gpui::relative;
+use gpui::{Subscription, relative};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -23,6 +27,65 @@ const FILESYSTEM_READ: &str = "filesystem:read";
 
 const SUCCESS: u32 = 0x10b981;
 const RECORDING_LIMIT: Duration = Duration::from_secs(voice_audio::TEST_RECORDING_SECONDS as u64);
+
+pub(super) const READ_ALOUD_SPEEDS: [f64; 4] = [0.75, 1., 1.25, 1.5];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ReadAloudChoice {
+    Off,
+    System,
+    Local {
+        environment: String,
+    },
+    Cloud {
+        environment: String,
+        provider: SpeechSynthesisProvider,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum KeyPurpose {
+    Transcription {
+        destination: Destination,
+    },
+    ReadAloud {
+        environment: String,
+        provider: SpeechSynthesisProvider,
+    },
+}
+
+pub(super) struct VoiceKeyDialog {
+    pub purpose: KeyPurpose,
+    pub provider: CloudSpeechProvider,
+    pub environment: String,
+    pub secret: Entity<SecretField>,
+    pub saved: Option<bool>,
+    pub busy: bool,
+    pub remove: bool,
+    pub error: Option<String>,
+    _subscription: Subscription,
+}
+
+pub(super) struct VoicePreview {
+    child: std::process::Child,
+    file: Option<std::path::PathBuf>,
+}
+
+impl VoicePreview {
+    fn stop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(file) = self.file.take() {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+impl Drop for VoicePreview {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MicTest {
@@ -48,6 +111,7 @@ impl ScopedPanel {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         self.sync_voice_device_poll(cx);
+        self.ensure_apple_speech(cx);
         self.prepare_voice_fields(window, cx);
         self.ensure_voice_models(cx);
         self.sync_voice_memory_poll(cx);
@@ -56,7 +120,33 @@ impl ScopedPanel {
             self.voice_transcription(window, cx),
             self.voice_dictionary(ctx, window, cx),
             self.voice_cleanup(ctx, window, cx),
+            self.voice_read_aloud(window, cx),
         ]
+    }
+
+    fn ensure_apple_speech(&mut self, cx: &mut Context<Self>) {
+        if self.voice_apple_probed || self.voice_apple_probe.is_some() {
+            return;
+        }
+        self.voice_apple_probed = true;
+        let executor = cx.background_executor().clone();
+        self.voice_apple_probe = Some(cx.spawn(async move |this, cx| {
+            let locales = executor
+                .spawn(async move {
+                    let Some(helper) = crate::apple_speech::helper_path() else {
+                        return Vec::new();
+                    };
+                    crate::apple_speech::available(&helper).unwrap_or_default()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.voice_apple_probe = None;
+                if this.voice_apple_locales != locales {
+                    this.voice_apple_locales = locales;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     pub(super) fn menu_labels(&self, pick: Pick, cx: &App) -> Vec<String> {
@@ -93,6 +183,34 @@ impl ScopedPanel {
                     }
                 })
                 .collect(),
+            Pick::Language => self
+                .language_choices()
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect(),
+            Pick::ReadAloudProvider => self
+                .read_aloud_choices(cx)
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect(),
+            Pick::ReadAloudModel => self
+                .voice_synthesis_catalog
+                .models
+                .iter()
+                .map(|model| model.name.clone())
+                .collect(),
+            Pick::ReadAloudVoice => std::iter::once("Default".to_owned())
+                .chain(self.read_aloud_voices().into_iter().map(|(_, name)| name))
+                .collect(),
+            Pick::ReadAloudSpeed => READ_ALOUD_SPEEDS
+                .iter()
+                .map(|speed| format!("{speed}×"))
+                .collect(),
+            Pick::CloudModel => self
+                .voice_cloud_models
+                .iter()
+                .map(|model| model.name.clone())
+                .collect(),
             _ if pick.is_browser() => Self::browser_labels(pick),
             _ => pick.labels().into_iter().map(str::to_owned).collect(),
         }
@@ -111,6 +229,16 @@ impl ScopedPanel {
                     Some(_) => Some(Icons::Monitor),
                 })
                 .collect(),
+            Pick::ReadAloudProvider => self
+                .read_aloud_choices(cx)
+                .into_iter()
+                .map(|(choice, _)| match choice {
+                    ReadAloudChoice::Off => Some(Icons::MicOff),
+                    ReadAloudChoice::System => Some(Icons::Play),
+                    ReadAloudChoice::Local { .. } => Some(Icons::Monitor),
+                    ReadAloudChoice::Cloud { .. } => Some(Icons::Cloud),
+                })
+                .collect(),
             Pick::Permissions => PERMISSION_ICONS.iter().copied().map(Some).collect(),
             _ => Vec::new(),
         }
@@ -119,6 +247,7 @@ impl ScopedPanel {
     pub(super) fn menu_headings(&self, pick: Pick, cx: &App) -> Vec<(usize, SharedString)> {
         match pick {
             Pick::Destination => self.destination_headings(cx),
+            Pick::ReadAloudProvider => self.read_aloud_headings(cx),
             Pick::Viewport => vec![(2, "Standard".into())],
             _ => Vec::new(),
         }
@@ -195,7 +324,8 @@ impl ScopedPanel {
         {
             out.push((Some(chosen.clone()), UNAVAILABLE.to_owned()));
         }
-        for environment in environments {
+        let cloud = self.cloud_transcription_environments(cx);
+        for environment in &cloud {
             for provider in CloudSpeechProvider::ALL {
                 out.push((
                     Some(Destination::Cloud {
@@ -208,7 +338,48 @@ impl ScopedPanel {
                 ));
             }
         }
+        if let Some(chosen @ Destination::Cloud { environment, .. }) = &self.grants.destination
+            && !cloud.iter().any(|candidate| &candidate.id == environment)
+        {
+            out.push((Some(chosen.clone()), UNAVAILABLE.to_owned()));
+        }
         out
+    }
+
+    pub(in crate::ui::settings) fn set_voice_cloud_capability(
+        &mut self,
+        environment: &str,
+        supported: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = if supported {
+            self.voice_linked_cloud.insert(environment.to_owned())
+        } else {
+            self.voice_linked_cloud.remove(environment)
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn cloud_transcription_environments<'a>(
+        &self,
+        cx: &'a App,
+    ) -> Vec<&'a crate::settings_labs::Environment> {
+        self.scope
+            .read(cx)
+            .data()
+            .environments
+            .iter()
+            .filter(|environment| {
+                environment.connected
+                    && if environment.id == "primary" {
+                        self.config.cloud_voice_transcription()
+                    } else {
+                        self.voice_linked_cloud.contains(&environment.id)
+                    }
+            })
+            .collect()
     }
 
     fn destination_headings(&self, cx: &App) -> Vec<(usize, SharedString)> {
@@ -235,7 +406,7 @@ impl ScopedPanel {
         {
             index += 1;
         }
-        for environment in environments {
+        for environment in self.cloud_transcription_environments(cx) {
             headings.push((index, format!("Cloud via {}", environment.label).into()));
             index += CloudSpeechProvider::ALL.len();
         }
@@ -257,7 +428,648 @@ impl ScopedPanel {
         }
     }
 
-    fn load_cloud_voice(&mut self, _cx: &mut Context<Self>) {}
+    fn load_cloud_voice(&mut self, cx: &mut Context<Self>) {
+        let Some(environment) = self.voice_destination_environment() else {
+            return;
+        };
+        self.voice_cloud_error = None;
+        self.send_voice(
+            &environment,
+            PendingKind::CloudKeys,
+            json!({"kind": "cloud-keys"}),
+        );
+        if matches!(
+            self.grants.destination,
+            Some(Destination::Cloud {
+                provider: CloudSpeechProvider::OpenRouter,
+                ..
+            })
+        ) {
+            self.send_voice(
+                &environment,
+                PendingKind::CloudModels,
+                json!({"kind": "cloud-models"}),
+            );
+        }
+        cx.notify();
+    }
+
+    pub(super) fn update_read_aloud(
+        &mut self,
+        change: impl FnOnce(&mut voice::ReadAloudSettings),
+        cx: &mut Context<Self>,
+    ) {
+        change(&mut self.voice.read_aloud);
+        self.voice.save();
+        cx.notify();
+    }
+
+    fn load_synthesis_catalog(&mut self, cx: &mut Context<Self>) {
+        let settings = self.voice.read_aloud.clone();
+        let Some(environment) = settings.environment else {
+            return;
+        };
+        let Some(provider) = SpeechSynthesisProvider::from_wire(&settings.provider) else {
+            return;
+        };
+        self.voice_synthesis_loading = true;
+        self.voice_synthesis_catalog = voice::SynthesisCatalog::default();
+        if !self.send_voice(
+            &environment,
+            PendingKind::SynthesisCatalog,
+            json!({"kind": "synthesis-catalog", "provider": provider.wire()}),
+        ) {
+            self.voice_synthesis_loading = false;
+            self.voice_synthesis_catalog.error =
+                Some("The environment's connection is unavailable.".to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_voice_key_dialog(
+        &mut self,
+        purpose: KeyPurpose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (environment, provider) = match &purpose {
+            KeyPurpose::Transcription {
+                destination:
+                    Destination::Cloud {
+                        environment,
+                        provider,
+                        ..
+                    },
+            } => (environment.clone(), *provider),
+            KeyPurpose::ReadAloud {
+                environment,
+                provider,
+            } => (
+                environment.clone(),
+                provider.cloud().unwrap_or(CloudSpeechProvider::OpenRouter),
+            ),
+            KeyPurpose::Transcription { .. } => return,
+        };
+        let config = if environment == "primary" {
+            Some(&self.config)
+        } else {
+            self.worktree_environments
+                .get(&environment)
+                .map(|settings| &settings.config)
+        };
+        let sources = config
+            .map(|config| config.secret_sources().to_vec())
+            .unwrap_or_default();
+        let existing = config
+            .and_then(|config| config.cloud_credential(provider.wire()))
+            .cloned();
+        let saved = self
+            .voice_cloud_keys
+            .as_ref()
+            .filter(|(keys_environment, _)| *keys_environment == environment)
+            .map(|(_, keys)| keys.get(provider))
+            .or_else(|| existing.as_ref().map(crate::secret_source::is_set));
+        let secret = cx.new(|cx| SecretField::new("voice-cloud-key", "API key", window, cx));
+        secret.update(cx, |field, cx| {
+            field.set_sources(&sources, cx);
+            if let Some(existing) = &existing {
+                field.load(existing, window, cx);
+            }
+        });
+        let subscription = cx.subscribe_in(
+            &secret,
+            window,
+            |this, _, event: &SecretEvent, window, cx| match event {
+                SecretEvent::Changed => cx.notify(),
+                SecretEvent::Submit => this.save_voice_key(window, cx),
+                _ => {}
+            },
+        );
+        self.voice_key_dialog = Some(VoiceKeyDialog {
+            purpose,
+            provider,
+            environment: environment.clone(),
+            secret,
+            saved,
+            busy: false,
+            remove: false,
+            error: None,
+            _subscription: subscription,
+        });
+        self.voice_cloud_error = None;
+        self.send_voice(
+            &environment,
+            PendingKind::CloudKeys,
+            json!({"kind": "cloud-keys"}),
+        );
+        if provider == CloudSpeechProvider::OpenRouter {
+            self.send_voice(
+                &environment,
+                PendingKind::CloudModels,
+                json!({"kind": "cloud-models"}),
+            );
+        }
+        cx.notify();
+    }
+
+    fn close_voice_key_dialog(&mut self, cx: &mut Context<Self>) {
+        self.voice_key_dialog = None;
+        cx.notify();
+    }
+
+    fn save_voice_key(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.voice_key_dialog.as_ref() else {
+            return;
+        };
+        if dialog.busy {
+            return;
+        }
+        if matches!(dialog.purpose, KeyPurpose::Transcription { .. })
+            && !self
+                .cloud_transcription_environments(cx)
+                .iter()
+                .any(|env| env.id == dialog.environment)
+        {
+            self.close_voice_key_dialog(cx);
+            return;
+        }
+        let key = if dialog.remove {
+            Some(Value::Null)
+        } else {
+            dialog.secret.read(cx).submission(cx)
+        };
+        let Some(key) = key else {
+            if dialog.saved == Some(true) && !dialog.remove {
+                self.activate_voice_key_choice(cx);
+            }
+            return;
+        };
+        let environment = dialog.environment.clone();
+        let provider = dialog.provider;
+        if let Some(dialog) = self.voice_key_dialog.as_mut() {
+            dialog.busy = true;
+            dialog.error = None;
+        }
+        if !self.send_voice(
+            &environment,
+            PendingKind::SetCloudKey,
+            json!({
+                "kind": "set-cloud-key",
+                "provider": provider.wire(),
+                "key": key,
+            }),
+        ) {
+            if let Some(dialog) = self.voice_key_dialog.as_mut() {
+                dialog.busy = false;
+                dialog.error = Some("The environment's connection is unavailable.".to_owned());
+            }
+        }
+        cx.notify();
+    }
+
+    fn activate_voice_key_choice(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.voice_key_dialog.take() else {
+            return;
+        };
+        match dialog.purpose {
+            KeyPurpose::Transcription { destination } => {
+                self.grants.destination = Some(destination);
+                self.grants.save();
+                self.voice_languages.clear();
+                self.voice_downloaded_only = false;
+                self.voice_languages_open = false;
+                self.voice_sort = ModelSort::Recommended;
+                self.voice_search_clear = true;
+                self.voice_link_clear = true;
+                self.reset_voice_models();
+                self.load_cloud_voice(cx);
+            }
+            KeyPurpose::ReadAloud {
+                environment,
+                provider,
+            } => {
+                self.update_read_aloud(
+                    |settings| {
+                        settings.provider = provider.wire().to_owned();
+                        settings.environment = Some(environment);
+                        settings.model.clear();
+                        settings.voice.clear();
+                    },
+                    cx,
+                );
+                self.load_synthesis_catalog(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(in crate::ui::settings) fn voice_overlay(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let dialog = self.voice_key_dialog.as_ref()?;
+        let theme = Tokens::of(cx);
+        let environment_label = self
+            .scope
+            .read(cx)
+            .data()
+            .environments
+            .iter()
+            .find(|environment| environment.id == dialog.environment)
+            .map(|environment| environment.label.clone())
+            .unwrap_or_else(|| dialog.environment.clone());
+        let connected = self.voice_connected(&dialog.environment, cx);
+        let can_manage =
+            self.voice_grants(
+                &dialog.environment,
+                ScopeRequirement::OrchestrationOperate,
+                cx,
+            ) && self.voice_grants(&dialog.environment, ScopeRequirement::SettingsWrite, cx);
+        let company = dialog.provider.company();
+        let title = if dialog.remove {
+            format!("Remove the {company} key?")
+        } else {
+            match &dialog.purpose {
+                KeyPurpose::Transcription { .. } => {
+                    format!("Use {} for dictation?", dialog.provider.label())
+                }
+                KeyPurpose::ReadAloud { .. } => {
+                    format!("Read replies aloud with {}?", dialog.provider.label())
+                }
+            }
+        };
+        let description = if dialog.remove {
+            format!(
+                "Everyone using {company} for dictation or read aloud on {environment_label} will lose access."
+            )
+        } else if matches!(dialog.purpose, KeyPurpose::ReadAloud { .. }) {
+            format!(
+                "Replies you play are sent to {company} through {environment_label}, which bills its API key. The key is shared with dictation."
+            )
+        } else {
+            format!(
+                "Audio is sent to {company} through {environment_label}, which bills its API key."
+            )
+        };
+        let mut body = Vec::new();
+        if !connected {
+            body.push(
+                div()
+                    .text_sm()
+                    .child(format!("Connect to {environment_label} to continue."))
+                    .into_any_element(),
+            );
+        } else if dialog.saved.is_none() {
+            body.push(
+                div()
+                    .text_sm()
+                    .child("Checking for an API key…")
+                    .into_any_element(),
+            );
+        } else if can_manage {
+            body.push(dialog.secret.clone().into_any_element());
+            if dialog.saved == Some(true) {
+                body.push(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Leave blank to keep the saved key.")
+                        .into_any_element(),
+                );
+            }
+        } else {
+            body.push(
+                div()
+                    .text_sm()
+                    .child(format!(
+                        "Ask an administrator on {environment_label} to add an API key."
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(error) = &dialog.error {
+            body.push(
+                div()
+                    .text_sm()
+                    .text_color(theme.destructive)
+                    .child(error.clone())
+                    .into_any_element(),
+            );
+        }
+        let typed = dialog.secret.read(cx).submission(cx).is_some();
+        let enabled = !dialog.busy && (dialog.remove || typed || dialog.saved == Some(true));
+        let label = if dialog.remove {
+            "Remove key"
+        } else if typed {
+            "Save and enable"
+        } else if dialog.saved == Some(true) {
+            "Use this provider"
+        } else {
+            "Save and enable"
+        };
+        let view = cx.entity();
+        let cancel = view.clone();
+        let mut footer = vec![
+            button("settings-voice-key-cancel", Variant::Outline, true, cx)
+                .child("Cancel")
+                .on_click(move |_, _, cx| {
+                    cancel.update(cx, |this, cx| this.close_voice_key_dialog(cx))
+                })
+                .into_any_element(),
+        ];
+        if dialog.saved == Some(true) && !dialog.remove {
+            let remove = view.clone();
+            footer.push(
+                button(
+                    "settings-voice-key-remove",
+                    Variant::GhostDestructive,
+                    !dialog.busy,
+                    cx,
+                )
+                .debug_selector(|| "settings-voice-key-remove".to_owned())
+                .child("Remove key…")
+                .on_click(move |_, _, cx| {
+                    remove.update(cx, |this, cx| {
+                        if let Some(dialog) = this.voice_key_dialog.as_mut() {
+                            dialog.remove = true;
+                            dialog.error = None;
+                        }
+                        cx.notify();
+                    })
+                })
+                .into_any_element(),
+            );
+        }
+        let save_view = view.clone();
+        footer.push(
+            button("settings-voice-key-save", Variant::Primary, enabled, cx)
+                .debug_selector(|| "settings-voice-key-save".to_owned())
+                .child(label)
+                .on_click(move |_, window, cx| {
+                    save_view.update(cx, |this, cx| this.save_voice_key(window, cx))
+                })
+                .into_any_element(),
+        );
+        let dismiss = view.clone();
+        Some(dialog_of(
+            "settings-voice-key-dialog",
+            448.,
+            title,
+            description,
+            body,
+            footer,
+            move |_, cx| dismiss.update(cx, |this, cx| this.close_voice_key_dialog(cx)),
+            cx,
+        ))
+    }
+
+    fn language_model(&self) -> Option<(Vec<String>, bool)> {
+        match self.grants.destination.as_ref()? {
+            Destination::Device => Some((self.voice_apple_locales.clone(), true)),
+            Destination::Cloud { .. } => Some((
+                voice::CLOUD_LANGUAGES
+                    .iter()
+                    .map(|code| (*code).to_owned())
+                    .collect(),
+                true,
+            )),
+            Destination::Environment { .. } => {
+                let status = self.voice_catalog.status.as_ref()?;
+                status
+                    .supported
+                    .then(|| (status.languages.clone(), status.supports_language_detection))
+            }
+        }
+    }
+
+    pub(super) fn language_choices(&self) -> Vec<(String, String)> {
+        let Some((languages, _)) = self.language_model() else {
+            return Vec::new();
+        };
+        let mut choices = vec![("auto".to_owned(), "Auto".to_owned())];
+        let mut languages = languages;
+        languages.sort_by_key(|code| voice::language_label(code).to_lowercase());
+        languages.dedup();
+        if self.voice.language != "auto"
+            && !languages.iter().any(|code| code == &self.voice.language)
+        {
+            choices.push((
+                self.voice.language.clone(),
+                format!(
+                    "{} unavailable",
+                    voice::language_label(&self.voice.language)
+                ),
+            ));
+        }
+        choices.extend(
+            languages
+                .into_iter()
+                .map(|code| (code.clone(), voice::language_label(&code))),
+        );
+        choices
+    }
+
+    pub(super) fn language_row_disabled(&self) -> Vec<bool> {
+        let Some((languages, _)) = self.language_model() else {
+            return Vec::new();
+        };
+        self.language_choices()
+            .into_iter()
+            .map(|(code, _)| code != "auto" && !languages.contains(&code))
+            .collect()
+    }
+
+    fn current_read_aloud_choice(&self) -> ReadAloudChoice {
+        let settings = &self.voice.read_aloud;
+        let environment = settings.environment.clone().unwrap_or_default();
+        match settings.provider.as_str() {
+            "system" => ReadAloudChoice::System,
+            "local" => ReadAloudChoice::Local { environment },
+            "xai" => ReadAloudChoice::Cloud {
+                environment,
+                provider: SpeechSynthesisProvider::Xai,
+            },
+            "openrouter" => ReadAloudChoice::Cloud {
+                environment,
+                provider: SpeechSynthesisProvider::OpenRouter,
+            },
+            "elevenlabs" => ReadAloudChoice::Cloud {
+                environment,
+                provider: SpeechSynthesisProvider::ElevenLabs,
+            },
+            _ => ReadAloudChoice::Off,
+        }
+    }
+
+    pub(super) fn read_aloud_choices(&self, cx: &App) -> Vec<(ReadAloudChoice, String)> {
+        let environments = &self.scope.read(cx).data().environments;
+        let mut choices = vec![
+            (ReadAloudChoice::Off, "Off".to_owned()),
+            (ReadAloudChoice::System, "System voices".to_owned()),
+        ];
+        for environment in environments {
+            choices.push((
+                ReadAloudChoice::Local {
+                    environment: environment.id.clone(),
+                },
+                environment.label.clone(),
+            ));
+        }
+        for environment in environments {
+            for provider in SpeechSynthesisProvider::CLOUD {
+                choices.push((
+                    ReadAloudChoice::Cloud {
+                        environment: environment.id.clone(),
+                        provider,
+                    },
+                    provider.label().to_owned(),
+                ));
+            }
+        }
+        let current = self.current_read_aloud_choice();
+        if !matches!(current, ReadAloudChoice::Off | ReadAloudChoice::System)
+            && !choices.iter().any(|(choice, _)| *choice == current)
+        {
+            choices.push((current, UNAVAILABLE.to_owned()));
+        }
+        choices
+    }
+
+    fn read_aloud_headings(&self, cx: &App) -> Vec<(usize, SharedString)> {
+        let environments = &self.scope.read(cx).data().environments;
+        let mut headings = vec![(1, "On this device".into())];
+        let mut index = 2;
+        if !environments.is_empty() {
+            headings.push((index, "On an environment".into()));
+            index += environments.len();
+        }
+        for environment in environments {
+            headings.push((index, format!("Cloud via {}", environment.label).into()));
+            index += SpeechSynthesisProvider::CLOUD.len();
+        }
+        headings
+    }
+
+    fn read_aloud_model(&self) -> String {
+        if self.voice.read_aloud.model.is_empty() {
+            self.voice_synthesis_catalog.default_model.clone()
+        } else {
+            self.voice.read_aloud.model.clone()
+        }
+    }
+
+    fn read_aloud_voices(&self) -> Vec<(String, String)> {
+        if self.voice.read_aloud.provider == "system" {
+            return Vec::new();
+        }
+        let model = self.read_aloud_model();
+        self.voice_synthesis_catalog
+            .model(&model)
+            .map(|model| {
+                model
+                    .voices
+                    .iter()
+                    .map(|voice| (voice.clone(), model.voice_name(voice)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn reap_voice_preview(&mut self) {
+        if self
+            .voice_preview
+            .as_mut()
+            .is_some_and(|preview| preview.child.try_wait().ok().flatten().is_some())
+        {
+            self.voice_preview = None;
+        }
+    }
+
+    pub(super) fn stop_voice_preview(&mut self) {
+        if let Some(mut preview) = self.voice_preview.take() {
+            preview.stop();
+        }
+    }
+
+    fn play_preview_file(&mut self, path: String, cx: &mut Context<Self>) {
+        self.stop_voice_preview();
+        match std::process::Command::new("/usr/bin/afplay")
+            .arg(&path)
+            .spawn()
+        {
+            Ok(child) => {
+                self.voice_preview = Some(VoicePreview {
+                    child,
+                    file: Some(path.into()),
+                });
+                self.voice_preview_error = None;
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(path);
+                self.voice_preview_error =
+                    Some("The generated speech could not be played.".to_owned());
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_read_aloud_preview(&mut self, cx: &mut Context<Self>) {
+        self.stop_voice_preview();
+        self.voice_preview_error = None;
+        let settings = self.voice.read_aloud.clone();
+        let text = "This is T3 Code. Your agent's response is ready to read aloud.";
+        if settings.provider == "system" {
+            let mut command = std::process::Command::new("/usr/bin/say");
+            command
+                .arg("-r")
+                .arg((175. * settings.speed).round().to_string());
+            if !settings.voice.is_empty() {
+                command.arg("-v").arg(&settings.voice);
+            }
+            match command.arg(text).spawn() {
+                Ok(child) => {
+                    self.voice_preview = Some(VoicePreview { child, file: None });
+                }
+                Err(_) => {
+                    self.voice_preview_error = Some("System voices are not available.".to_owned());
+                }
+            }
+            cx.notify();
+            return;
+        }
+        let Some(environment) = settings.environment.clone() else {
+            self.voice_preview_error =
+                Some("Connect to the read-aloud environment first.".to_owned());
+            cx.notify();
+            return;
+        };
+        let Some(provider) = SpeechSynthesisProvider::from_wire(&settings.provider) else {
+            return;
+        };
+        let request = json!({
+            "text": text,
+            "model": self.read_aloud_model(),
+            "voice": settings.voice,
+            "speed": settings.speed,
+            "language": settings.language,
+        });
+        self.voice_synthesis_loading = true;
+        if !self.send_voice(
+            &environment,
+            PendingKind::SynthesisStart,
+            json!({
+                "kind": "synthesis-start",
+                "provider": provider.wire(),
+                "request": request,
+            }),
+        ) {
+            self.voice_synthesis_loading = false;
+            self.voice_preview_error =
+                Some("The environment's connection is unavailable.".to_owned());
+        }
+        cx.notify();
+    }
 
     pub(super) fn pick_voice(
         &mut self,
@@ -275,18 +1087,122 @@ impl ScopedPanel {
                 if let Some((destination, _)) = self.destinations(cx).get(index).cloned()
                     && self.grants.destination != destination
                 {
-                    self.grants.destination = destination;
-                    self.grants.save();
-                    self.voice_languages.clear();
-                    self.voice_downloaded_only = false;
-                    self.voice_languages_open = false;
-                    self.voice_sort = ModelSort::Recommended;
-                    self.voice_search_clear = true;
-                    self.voice_link_clear = true;
-                    self.reset_voice_models();
-                    if matches!(self.grants.destination, Some(Destination::Cloud { .. })) {
-                        self.load_cloud_voice(cx);
+                    if let Some(Destination::Cloud { .. }) = destination {
+                        self.open_voice_key_dialog(
+                            KeyPurpose::Transcription {
+                                destination: destination.clone().expect("cloud destination"),
+                            },
+                            window,
+                            cx,
+                        );
+                    } else {
+                        self.grants.destination = destination;
+                        self.grants.save();
+                        self.voice_languages.clear();
+                        self.voice_downloaded_only = false;
+                        self.voice_languages_open = false;
+                        self.voice_sort = ModelSort::Recommended;
+                        self.voice_search_clear = true;
+                        self.voice_link_clear = true;
+                        self.reset_voice_models();
                     }
+                }
+            }
+            Pick::Language => {
+                if let Some((code, _)) = self.language_choices().get(index).cloned() {
+                    self.update_voice(|voice| voice.language = code, cx);
+                }
+            }
+            Pick::ReadAloudProvider => {
+                if let Some((choice, _)) = self.read_aloud_choices(cx).get(index).cloned() {
+                    match choice {
+                        ReadAloudChoice::Off => self.update_read_aloud(
+                            |settings| {
+                                settings.provider = "off".to_owned();
+                                settings.environment = None;
+                                settings.model.clear();
+                                settings.voice.clear();
+                            },
+                            cx,
+                        ),
+                        ReadAloudChoice::System => self.update_read_aloud(
+                            |settings| {
+                                settings.provider = "system".to_owned();
+                                settings.environment = None;
+                                settings.model.clear();
+                                settings.voice.clear();
+                            },
+                            cx,
+                        ),
+                        ReadAloudChoice::Local { environment } => {
+                            self.update_read_aloud(
+                                |settings| {
+                                    settings.provider = "local".to_owned();
+                                    settings.environment = Some(environment.clone());
+                                    settings.model.clear();
+                                    settings.voice.clear();
+                                },
+                                cx,
+                            );
+                            self.load_synthesis_catalog(cx);
+                        }
+                        ReadAloudChoice::Cloud {
+                            environment,
+                            provider,
+                        } => self.open_voice_key_dialog(
+                            KeyPurpose::ReadAloud {
+                                environment,
+                                provider,
+                            },
+                            window,
+                            cx,
+                        ),
+                    }
+                }
+            }
+            Pick::ReadAloudModel => {
+                if let Some(model) = self
+                    .voice_synthesis_catalog
+                    .models
+                    .get(index)
+                    .map(|model| model.id.clone())
+                {
+                    self.update_read_aloud(
+                        |settings| {
+                            settings.model = model;
+                            settings.voice.clear();
+                        },
+                        cx,
+                    );
+                }
+            }
+            Pick::ReadAloudVoice => {
+                let voice = if index == 0 {
+                    Some(String::new())
+                } else {
+                    self.read_aloud_voices()
+                        .get(index - 1)
+                        .map(|(id, _)| id.clone())
+                };
+                if let Some(voice) = voice {
+                    self.update_read_aloud(|settings| settings.voice = voice, cx);
+                }
+            }
+            Pick::ReadAloudSpeed => {
+                if let Some(speed) = READ_ALOUD_SPEEDS.get(index) {
+                    self.update_read_aloud(|settings| settings.speed = *speed, cx);
+                }
+            }
+            Pick::CloudModel => {
+                if let Some(model) = self.voice_cloud_models.get(index) {
+                    let model = model.id.clone();
+                    if let Some(Destination::Cloud { model: current, .. }) =
+                        &mut self.grants.destination
+                    {
+                        *current = Some(model);
+                        self.grants.save();
+                    }
+                    cx.notify();
                 }
             }
             Pick::Acceleration => {
@@ -346,6 +1262,12 @@ impl ScopedPanel {
         if !focused && self.correction.read(cx).value().as_ref() != want.as_str() {
             self.correction
                 .update(cx, |state, cx| state.set_value(want, window, cx));
+        }
+        let want = self.voice.read_aloud.voice.clone();
+        let voice_input = &self.voice_read_aloud_voice;
+        let focused = voice_input.read(cx).focus_handle(cx).is_focused(window);
+        if !focused && voice_input.read(cx).value().as_ref() != want.as_str() {
+            voice_input.update(cx, |state, cx| state.set_value(want, window, cx));
         }
     }
 
@@ -1191,49 +2113,115 @@ impl ScopedPanel {
             .iter()
             .position(|(id, _)| *id == self.grants.destination)
             .unwrap_or(0);
+        let destination_value = self.grants.destination.clone();
+        let is_device = matches!(destination_value, Some(Destination::Device));
+        let cloud_provider = destination_value.as_ref().and_then(Destination::provider);
+        let select = self.select(Pick::Destination, selected, 224., None, cx);
+        let destination_control = match &destination_value {
+            Some(destination @ Destination::Cloud { .. }) => {
+                let view = view.clone();
+                let destination = destination.clone();
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(select)
+                    .child(
+                        icon_button("settings-voice-manage-key", Variant::Ghost, true, cx)
+                            .debug_selector(|| "settings-voice-manage-key".to_owned())
+                            .tooltip(tooltip("Manage key"))
+                            .on_click(move |_, window, cx| {
+                                let destination = destination.clone();
+                                view.update(cx, |this, cx| {
+                                    this.open_voice_key_dialog(
+                                        KeyPurpose::Transcription { destination },
+                                        window,
+                                        cx,
+                                    )
+                                })
+                            })
+                            .child(Icon::new(Icons::KeyRound).size(px(14.))),
+                    )
+                    .into_any_element()
+            }
+            _ => select,
+        };
         let destination = row(
             "Transcribe with",
             "Where your speech is turned into text.",
             None,
-            self.select(Pick::Destination, selected, 224., None, cx),
+            destination_control,
             self.wide,
             cx,
         );
         let silence = self.voice.silence_filtering;
         let silence_view = view.clone();
+        let silence_reason = if is_device {
+            Some("Apple Speech handles silence itself.".to_owned())
+        } else if cloud_provider == Some(CloudSpeechProvider::OpenAi) {
+            Some("OpenAI handles silence itself.".to_owned())
+        } else {
+            None
+        };
+        let silence_enabled = silence_reason.is_none();
         let silence_row = row(
             "Silence filtering",
-            "Skip silence and background noise before transcribing.",
+            if is_device {
+                "Apple Speech handles silence itself."
+            } else if cloud_provider == Some(CloudSpeechProvider::OpenAi) {
+                "OpenAI handles silence itself."
+            } else {
+                "Skip silence and background noise before transcribing."
+            },
             None,
-            switch(
+            Self::inert(
                 "settings-speech-silence-filtering",
-                silence,
-                Rc::new(move |_, cx| {
-                    silence_view.update(cx, |this, cx| {
-                        this.update_voice(|v| v.silence_filtering = !silence, cx)
-                    })
-                }),
-                window,
-                cx,
+                silence_reason,
+                switch(
+                    "settings-speech-silence-filtering",
+                    silence,
+                    Rc::new(move |_, cx| {
+                        if !silence_enabled {
+                            return;
+                        }
+                        silence_view.update(cx, |this, cx| {
+                            this.update_voice(|v| v.silence_filtering = !silence, cx)
+                        })
+                    }),
+                    window,
+                    cx,
+                ),
             ),
             self.wide,
             cx,
         );
         let fillers = self.voice.remove_fillers;
+        let filler_reason = is_device.then(|| "Not available with Apple Speech.".to_owned());
+        let filler_enabled = filler_reason.is_none();
         let filler_row = row(
             "Remove filler words",
-            "Drop \u{201c}um\u{201d} and \u{201c}uh\u{201d} from transcripts.",
+            if is_device {
+                "Not available with Apple Speech."
+            } else {
+                "Drop \u{201c}um\u{201d} and \u{201c}uh\u{201d} from transcripts."
+            },
             None,
-            switch(
+            Self::inert(
                 "settings-remove-filler-words",
-                fillers,
-                Rc::new(move |_, cx| {
-                    view.update(cx, |this, cx| {
-                        this.update_voice(|v| v.remove_fillers = !fillers, cx)
-                    })
-                }),
-                window,
-                cx,
+                filler_reason,
+                switch(
+                    "settings-remove-filler-words",
+                    fillers,
+                    Rc::new(move |_, cx| {
+                        if !filler_enabled {
+                            return;
+                        }
+                        view.update(cx, |this, cx| {
+                            this.update_voice(|v| v.remove_fillers = !fillers, cx)
+                        })
+                    }),
+                    window,
+                    cx,
+                ),
             ),
             self.wide,
             cx,
@@ -1243,6 +2231,15 @@ impl ScopedPanel {
             silence_row.into_any_element(),
             filler_row.into_any_element(),
         ];
+        if let Some(language) = self.voice_language_row(window, cx) {
+            rows.push(language);
+        }
+        if let Some(translate) = self.voice_translate_row(window, cx) {
+            rows.push(translate);
+        }
+        if let Some(model) = self.voice_openrouter_row(window, cx) {
+            rows.push(model);
+        }
         if let Some(models) = self.voice_models_row(window, cx) {
             rows.push(models);
         }
@@ -1250,6 +2247,235 @@ impl ScopedPanel {
             rows.push(advanced);
         }
         section("Transcription", group(rows, cx)).into_any_element()
+    }
+
+    fn voice_language_row(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let destination = self.grants.destination.as_ref()?;
+        let model = self.language_model();
+        if model.is_none() {
+            if matches!(destination, Destination::Environment { .. })
+                && self.voice_catalog.environment.is_some()
+            {
+                return Some(
+                    row(
+                        "Language",
+                        "Checking which languages the model supports…",
+                        None,
+                        div().into_any_element(),
+                        self.wide,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
+            return None;
+        }
+        let detection = model.is_some_and(|(_, detection)| detection);
+        let choices = self.language_choices();
+        let selected = choices
+            .iter()
+            .position(|(code, _)| code == &self.voice.language)
+            .unwrap_or(0);
+        let description = match destination {
+            Destination::Device => {
+                "Automatic uses your Mac’s language. The first use of a language downloads it."
+            }
+            Destination::Cloud { .. } => "The provider detects your language automatically.",
+            Destination::Environment { .. } if detection => {
+                "The selected model detects the language automatically."
+            }
+            Destination::Environment { .. } => "This model uses one fixed language.",
+        };
+        Some(
+            row(
+                "Language",
+                description,
+                None,
+                self.select(Pick::Language, selected, 192., None, cx),
+                self.wide,
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn voice_translate_row(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !matches!(
+            self.grants.destination,
+            Some(Destination::Environment { .. })
+        ) {
+            return None;
+        }
+        let status = self.voice_catalog.status.as_ref()?;
+        if !status.supported || !status.supports_translation {
+            return None;
+        }
+        let view = cx.entity();
+        let checked = self.voice.translate_to_english;
+        let control = switch(
+            "settings-speech-translate",
+            checked,
+            Rc::new(move |_, cx| {
+                view.update(cx, |this, cx| {
+                    this.update_voice(|voice| voice.translate_to_english = !checked, cx)
+                })
+            }),
+            window,
+            cx,
+        );
+        #[cfg(test)]
+        let control = div()
+            .w(px(30.))
+            .h(px(18.))
+            .debug_selector(|| "settings-speech-translate".to_owned())
+            .child(control)
+            .into_any_element();
+        Some(
+            row(
+                "Translate to English",
+                "Speak any language and get English text.",
+                None,
+                control,
+                self.wide,
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn voice_openrouter_row(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let Some(
+            destination @ Destination::Cloud {
+                provider: CloudSpeechProvider::OpenRouter,
+                ..
+            },
+        ) = &self.grants.destination
+        else {
+            return None;
+        };
+        let current = destination
+            .model()
+            .unwrap_or(voice::DEFAULT_OPENROUTER_MODEL)
+            .to_owned();
+        let control = if self.voice_cloud_models.is_empty() {
+            if self.voice_cloud_error.is_some() {
+                let view = cx.entity();
+                button(
+                    "settings-openrouter-models-retry",
+                    Variant::Outline,
+                    true,
+                    cx,
+                )
+                .child("Retry loading models")
+                .on_click(move |_, _, cx| view.update(cx, |this, cx| this.load_cloud_voice(cx)))
+                .into_any_element()
+            } else {
+                div()
+                    .text_sm()
+                    .text_color(Tokens::of(cx).muted_foreground)
+                    .child("Loading transcription models…")
+                    .into_any_element()
+            }
+        } else {
+            let label = self
+                .voice_cloud_models
+                .iter()
+                .find(|model| model.id == current)
+                .map(|model| model.name.clone())
+                .unwrap_or_else(|| current.clone());
+            let choices = self
+                .voice_cloud_models
+                .iter()
+                .map(|model| Choice {
+                    value: model.id.clone(),
+                    label: model.name.clone(),
+                    secondary: String::new(),
+                    offline: false,
+                    icon: ChoiceIcon::None,
+                })
+                .collect();
+            let search = self.voice_search.clone();
+            let query = if self.voice_cloud_model_open {
+                search.read(cx).value().to_string()
+            } else {
+                String::new()
+            };
+            let view = cx.entity();
+            scope_pickers::picker(
+                Picker {
+                    id: "settings-openrouter-model",
+                    label,
+                    icon: None,
+                    all: None,
+                    choices,
+                    selected: current,
+                    open: self.voice_cloud_model_open,
+                    search: search.clone(),
+                    query,
+                    on_open: {
+                        let view = view.clone();
+                        Rc::new(move |open, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.voice_cloud_model_open = open;
+                                if open {
+                                    this.voice_search.update(cx, |state, cx| {
+                                        state.set_value(String::new(), window, cx)
+                                    });
+                                }
+                                cx.notify();
+                            })
+                        })
+                    },
+                    on_pick: Rc::new(move |model, _, cx| {
+                        view.update(cx, |this, cx| this.choose_cloud_model(model, cx))
+                    }),
+                    style: PickerStyle {
+                        select_width: Some(256.),
+                        always_search: true,
+                        ..PickerStyle::default()
+                    },
+                },
+                window,
+                cx,
+            )
+        };
+        #[cfg(test)]
+        let control = div()
+            .debug_selector(|| "settings-openrouter-model".to_owned())
+            .child(control)
+            .into_any_element();
+        Some(
+            row(
+                "Model",
+                "The OpenRouter model that transcribes your dictation.",
+                None,
+                control,
+                self.wide,
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn choose_cloud_model(&mut self, model: String, cx: &mut Context<Self>) {
+        if let Some(Destination::Cloud { model: current, .. }) = &mut self.grants.destination {
+            *current = Some(model);
+            self.grants.save();
+        }
+        self.voice_cloud_model_open = false;
+        cx.notify();
     }
 
     fn voice_dictionary(
@@ -1544,7 +2770,7 @@ impl ScopedPanel {
             .into_any_element()
     }
 
-    /// `CleanupModelRow`: the web's picker is not ported, so the switch and the model's name.
+    /// `CleanupModelRow`: the web's separate-model switch and picker.
     fn cleanup_model(
         &mut self,
         ctx: &Ctx,
@@ -1581,7 +2807,13 @@ impl ScopedPanel {
             h_flex()
                 .gap_3()
                 .items_center()
-                .children(name.map(|name| Self::label_control(name, cx)))
+                .children(
+                    (!dedicated)
+                        .then(|| name)
+                        .flatten()
+                        .map(|name| Self::label_control(name, cx)),
+                )
+                .children(dedicated.then(|| self.model_chips(Slot::Cleanup, cx)))
                 .child(switch)
                 .into_any_element()
         };
@@ -1735,6 +2967,10 @@ impl ScopedPanel {
             self.voice_mic_error = None;
             self.voice_mic_level = 0.;
             self.voice_recording = None;
+            self.voice_key_dialog = None;
+            self.stop_voice_preview();
+            self.voice_preview_error = None;
+            self.voice_synthesis_loading = false;
         }
     }
 
@@ -2064,7 +3300,31 @@ impl ScopedPanel {
         let Some(pending) = self.voice_pending.remove(&token) else {
             return false;
         };
-        if self.voice_destination_environment().as_deref() != Some(pending.environment.as_str()) {
+        let model_kind = matches!(
+            pending.kind,
+            PendingKind::Status
+                | PendingKind::MemoryStatus
+                | PendingKind::Models
+                | PendingKind::ModelsProgress
+                | PendingKind::Download
+                | PendingKind::Remove
+                | PendingKind::Select
+                | PendingKind::Cancel
+                | PendingKind::Link
+                | PendingKind::Acceleration
+                | PendingKind::Unload
+                | PendingKind::UnloadTimeout
+        );
+        let relevant = self.voice_destination_environment().as_deref()
+            == Some(pending.environment.as_str())
+            || (!model_kind
+                && (self
+                    .voice_key_dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.environment == pending.environment)
+                    || self.voice.read_aloud.environment.as_deref()
+                        == Some(pending.environment.as_str())));
+        if !relevant {
             cx.notify();
             return true;
         }
@@ -2103,6 +3363,23 @@ impl ScopedPanel {
                 self.voice_notice = Some(message.to_owned());
             }
             PendingKind::ModelsProgress => self.schedule_model_progress(cx),
+            PendingKind::CloudKeys | PendingKind::CloudModels => {
+                self.voice_cloud_error = Some(message.to_owned());
+            }
+            PendingKind::SetCloudKey => {
+                if let Some(dialog) = self.voice_key_dialog.as_mut() {
+                    dialog.busy = false;
+                    dialog.error = Some(message.to_owned());
+                }
+            }
+            PendingKind::SynthesisCatalog => {
+                self.voice_synthesis_loading = false;
+                self.voice_synthesis_catalog.error = Some(message.to_owned());
+            }
+            PendingKind::SynthesisStart => {
+                self.voice_synthesis_loading = false;
+                self.voice_preview_error = Some(message.to_owned());
+            }
             _ => {
                 self.voice_busy = false;
                 self.voice_download = None;
@@ -2206,6 +3483,73 @@ impl ScopedPanel {
                 self.voice_notice = None;
                 let _ =
                     self.send_voice(environment, PendingKind::Status, json!({"kind": "status"}));
+            }
+            PendingKind::CloudKeys => match voice::CloudKeys::decode(value) {
+                Some(keys) => {
+                    self.voice_cloud_error = None;
+                    if let Some(dialog) = self.voice_key_dialog.as_mut()
+                        && dialog.environment == environment
+                    {
+                        dialog.saved = Some(keys.get(dialog.provider));
+                        dialog.error = None;
+                    }
+                    self.voice_cloud_keys = Some((environment.to_owned(), keys));
+                }
+                None => {
+                    self.voice_cloud_error =
+                        Some("The environment's answer could not be read.".to_owned());
+                }
+            },
+            PendingKind::CloudModels => match voice::decode_cloud_models(value) {
+                Some(models) => {
+                    self.voice_cloud_error = None;
+                    self.voice_cloud_models = models;
+                }
+                None => {
+                    self.voice_cloud_error =
+                        Some("The environment's answer could not be read.".to_owned());
+                }
+            },
+            PendingKind::SetCloudKey => {
+                let remove = self
+                    .voice_key_dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.remove);
+                if remove {
+                    self.close_voice_key_dialog(cx);
+                } else {
+                    self.activate_voice_key_choice(cx);
+                }
+                self.send_voice(
+                    environment,
+                    PendingKind::CloudKeys,
+                    json!({"kind": "cloud-keys"}),
+                );
+            }
+            PendingKind::SynthesisCatalog => {
+                self.voice_synthesis_loading = false;
+                match voice::SynthesisCatalog::decode(value) {
+                    Some(mut catalog) => {
+                        catalog.environment = Some(environment.to_owned());
+                        catalog.provider =
+                            SpeechSynthesisProvider::from_wire(&self.voice.read_aloud.provider);
+                        self.voice_synthesis_catalog = catalog;
+                    }
+                    None => {
+                        self.voice_synthesis_catalog.error =
+                            Some("The environment's answer could not be read.".to_owned());
+                    }
+                }
+            }
+            PendingKind::SynthesisStart => {
+                self.voice_synthesis_loading = false;
+                match value.get("path").and_then(Value::as_str) {
+                    Some(path) => self.play_preview_file(path.to_owned(), cx),
+                    None => {
+                        self.voice_preview_error =
+                            Some("The environment's answer could not be read.".to_owned());
+                    }
+                }
             }
         }
     }
@@ -2814,6 +4158,242 @@ impl ScopedPanel {
         actions.into_any_element()
     }
 
+    fn voice_read_aloud(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.reap_voice_preview();
+        let theme = Tokens::of(cx);
+        let settings = self.voice.read_aloud.clone();
+        let current = self.current_read_aloud_choice();
+        let choices = self.read_aloud_choices(cx);
+        let selected = choices
+            .iter()
+            .position(|(choice, _)| *choice == current)
+            .unwrap_or(0);
+        let select = self.select(Pick::ReadAloudProvider, selected, 224., None, cx);
+        let provider_control = match &current {
+            ReadAloudChoice::Cloud {
+                environment,
+                provider,
+            } => {
+                let view = cx.entity();
+                let environment = environment.clone();
+                let provider = *provider;
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(select)
+                    .child(
+                        icon_button("settings-read-aloud-key", Variant::Ghost, true, cx)
+                            .debug_selector(|| "settings-read-aloud-key".to_owned())
+                            .tooltip(tooltip("Manage key"))
+                            .on_click(move |_, window, cx| {
+                                let environment = environment.clone();
+                                view.update(cx, |this, cx| {
+                                    this.open_voice_key_dialog(
+                                        KeyPurpose::ReadAloud {
+                                            environment,
+                                            provider,
+                                        },
+                                        window,
+                                        cx,
+                                    )
+                                })
+                            })
+                            .child(Icon::new(Icons::KeyRound).size(px(14.))),
+                    )
+                    .into_any_element()
+            }
+            _ => select,
+        };
+        let synthesis_provider = SpeechSynthesisProvider::from_wire(&settings.provider);
+        let cloud_provider = synthesis_provider.and_then(SpeechSynthesisProvider::cloud);
+        let key_missing = cloud_provider.is_some_and(|provider| {
+            self.voice_cloud_keys
+                .as_ref()
+                .filter(|(environment, _)| Some(environment) == settings.environment.as_ref())
+                .is_some_and(|(_, keys)| !keys.get(provider))
+        });
+        let description = if key_missing {
+            let company = cloud_provider
+                .map(CloudSpeechProvider::company)
+                .unwrap_or("this provider");
+            div()
+                .text_color(theme.destructive)
+                .child(format!(
+                    "The selected environment has no {company} API key. Add one with the key button."
+                ))
+                .into_any_element()
+        } else if let Some(error) = self
+            .voice_synthesis_catalog
+            .error
+            .as_ref()
+            .filter(|_| settings.provider != "off" && settings.provider != "system")
+        {
+            div()
+                .text_color(theme.destructive)
+                .child(error.clone())
+                .into_any_element()
+        } else {
+            div()
+                .child(
+                    "Read completed replies with the play button beside Copy. Hosted providers receive the response text through the selected environment; a local model runs on it.",
+                )
+                .into_any_element()
+        };
+        let mut rows = vec![
+            row(
+                "Speech provider",
+                description,
+                None,
+                provider_control,
+                self.wide,
+                cx,
+            )
+            .into_any_element(),
+        ];
+        if settings.provider != "off" {
+            let remote = settings.provider != "system";
+            let catalog = self.voice_synthesis_catalog.clone();
+            let model = self.read_aloud_model();
+            if remote && catalog.supports_model_selection && !catalog.models.is_empty() {
+                let selected = catalog
+                    .models
+                    .iter()
+                    .position(|entry| entry.id == model)
+                    .unwrap_or(0);
+                let company = synthesis_provider
+                    .map(SpeechSynthesisProvider::label)
+                    .unwrap_or("speech");
+                rows.push(
+                    row(
+                        "Model",
+                        format!("The {company} model that reads replies aloud."),
+                        None,
+                        self.select(Pick::ReadAloudModel, selected, 256., None, cx),
+                        self.wide,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
+            let voices = self.read_aloud_voices();
+            if settings.provider == "system"
+                || (catalog.supports_voice_selection && !catalog.models.is_empty())
+            {
+                let control = if voices.is_empty() {
+                    sm_field(
+                        &self.voice_read_aloud_voice,
+                        false,
+                        false,
+                        false,
+                        window,
+                        cx,
+                    )
+                    .into_any_element()
+                } else {
+                    let selected = voices
+                        .iter()
+                        .position(|(id, _)| *id == settings.voice)
+                        .map(|index| index + 1)
+                        .unwrap_or(0);
+                    self.select(Pick::ReadAloudVoice, selected, 224., None, cx)
+                };
+                rows.push(
+                    row(
+                        "Voice",
+                        "An empty value uses the provider's default voice.",
+                        None,
+                        control,
+                        self.wide,
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
+            let speed_selected = READ_ALOUD_SPEEDS
+                .iter()
+                .position(|speed| (*speed - settings.speed).abs() < f64::EPSILON)
+                .unwrap_or(1);
+            rows.push(
+                row(
+                    "Speed",
+                    "Playback speed.",
+                    None,
+                    self.select(Pick::ReadAloudSpeed, speed_selected, 112., None, cx),
+                    self.wide,
+                    cx,
+                )
+                .into_any_element(),
+            );
+            let skip = settings.skip_code_blocks;
+            let view = cx.entity();
+            rows.push(
+                row(
+                    "Skip code blocks",
+                    "Read the prose and inline identifiers without narrating fenced code blocks.",
+                    None,
+                    switch(
+                        "settings-read-aloud-skip-code",
+                        skip,
+                        Rc::new(move |_, cx| {
+                            view.update(cx, |this, cx| {
+                                this.update_read_aloud(
+                                    |settings| settings.skip_code_blocks = !skip,
+                                    cx,
+                                )
+                            })
+                        }),
+                        window,
+                        cx,
+                    ),
+                    self.wide,
+                    cx,
+                )
+                .into_any_element(),
+            );
+            let playing = self.voice_preview.is_some();
+            let preview_view = cx.entity();
+            let preview_button = button(
+                "settings-read-aloud-preview",
+                Variant::Outline,
+                !self.voice_synthesis_loading,
+                cx,
+            )
+            .debug_selector(|| "settings-read-aloud-preview".to_owned())
+            .child(if playing {
+                "Stop preview"
+            } else if self.voice_synthesis_loading {
+                "Generating…"
+            } else {
+                "Play preview"
+            })
+            .on_click(move |_, _, cx| {
+                preview_view.update(cx, |this, cx| {
+                    if this.voice_preview.is_some() {
+                        this.stop_voice_preview();
+                        cx.notify();
+                    } else {
+                        this.start_read_aloud_preview(cx);
+                    }
+                })
+            });
+            let preview_description = self.voice_preview_error.clone().unwrap_or_else(|| {
+                "Play a short sample using the selected speech provider.".to_owned()
+            });
+            rows.push(
+                row(
+                    "Preview",
+                    preview_description,
+                    None,
+                    preview_button.into_any_element(),
+                    self.wide,
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        section("Read aloud", group(rows, cx)).into_any_element()
+    }
+
     fn voice_advanced(
         &mut self,
         window: &mut Window,
@@ -2976,13 +4556,17 @@ fn microphone_error(message: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Action, Call, Page, ScopeBar, ScopedPanel};
-    use super::{MicTest, voice};
+    use super::super::super::model_chips::{ChipHost, Slot};
+    use super::super::{Action, Call, Page, Pick, ScopeBar, ScopedPanel};
+    use super::{KeyPurpose, MicTest, voice};
     use crate::permissions::{PermissionState, SessionGrants};
     use crate::projects::MachineKind;
+    use crate::providers::{Mark, PickerInstance, PickerModel};
     use crate::settings_labs::{Environment, ScopeData};
-    use crate::settings_voice::Destination;
-    use crate::settings_voice::InputDevice;
+    use crate::settings_source_control::SourceControlConfig;
+    use crate::settings_voice::{
+        CloudSpeechProvider, Destination, InputDevice, SpeechSynthesisProvider,
+    };
     use crate::status::CallEvent;
     use crate::voice_audio::{
         CaptureEvent, CaptureHandle, PlaybackEvent, PlaybackHandle, Recording, VoiceAudio,
@@ -3294,8 +4878,15 @@ mod tests {
                 cx,
             )
         });
+        cx.update(|window, _| {
+            window.resize(gpui::size(gpui::px(1400.), gpui::px(3600.)));
+        });
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
+                panel.config = SourceControlConfig::from_config(&json!({
+                    "environment": {"capabilities": {"cloudVoiceTranscription": true}},
+                }));
+                panel.set_voice_cloud_capability(environment_id, true, cx);
                 panel.grants.destination = Some(Destination::Environment {
                     id: environment_id.to_owned(),
                 });
@@ -3341,6 +4932,9 @@ mod tests {
                 cx,
                 audio,
             )
+        });
+        cx.update(|window, _| {
+            window.resize(gpui::size(gpui::px(1400.), gpui::px(3600.)));
         });
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -4163,6 +5757,482 @@ mod tests {
             cx.read(|cx| panel.read(cx).voice_session.as_ref().unwrap().phase()),
             crate::voice_input::SessionPhase::Done
         );
+    }
+
+    fn answer_initial_voice(
+        panel: &Entity<ScopedPanel>,
+        cx: &mut gpui::VisualTestContext,
+        calls: &Receiver<Action>,
+        status_value: Value,
+    ) {
+        let loaded = effects(calls);
+        if let Some((token, _)) = loaded
+            .iter()
+            .find(|(_, payload)| payload["kind"] == "status")
+        {
+            reply(panel, cx, *token, status_value);
+        }
+        if let Some((token, _)) = loaded
+            .iter()
+            .find(|(_, payload)| payload["kind"] == "models")
+        {
+            reply(panel, cx, *token, json!({"models": []}));
+        }
+    }
+
+    fn cloud_keys(openrouter: bool) -> Value {
+        json!({
+            "openai": false,
+            "xai": false,
+            "openrouter": openrouter,
+            "elevenlabs": false,
+        })
+    }
+
+    fn set_dialog_key(panel: &Entity<ScopedPanel>, cx: &mut gpui::VisualTestContext, key: &str) {
+        cx.update(|window, cx| {
+            let secret = panel
+                .read(cx)
+                .voice_key_dialog
+                .as_ref()
+                .expect("key dialog")
+                .secret
+                .clone();
+            secret.update(cx, |field, cx| field.set_typed(key, window, cx));
+        });
+    }
+
+    fn save_key_dialog(panel: &Entity<ScopedPanel>, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.save_voice_key(window, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn voice_language_and_translate_rows_persist(cx: &mut gpui::TestAppContext) {
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice(cx, "primary", actions);
+        let mut status = status(true, "auto", "min_5", "loaded");
+        status["supportsTranslation"] = json!(true);
+        status["supportsLanguageDetection"] = json!(true);
+        status["languages"] = json!(["en", "fr"]);
+        answer_initial_voice(&panel, cx, &calls, status);
+
+        assert!(painted(cx, "settings-speech-language"));
+        click(cx, "settings-speech-language");
+        click(cx, "settings-speech-language-2");
+        assert_eq!(cx.read(|cx| panel.read(cx).voice.language.clone()), "fr");
+
+        assert!(painted(cx, "settings-speech-translate"));
+        click(cx, "settings-speech-translate");
+        assert!(cx.read(|cx| panel.read(cx).voice.translate_to_english));
+        let document: Value =
+            serde_json::from_str(&cx.read(|cx| panel.read(cx).voice.to_json(None))).unwrap();
+        assert_eq!(document["speechLanguage"], "fr");
+        assert_eq!(document["speechTranslateToEnglish"], true);
+    }
+
+    #[gpui::test]
+    fn cloud_transcription_is_offered_only_by_capable_environments(cx: &mut gpui::TestAppContext) {
+        let (actions, _calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice(cx, "primary", actions);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.scope.update(cx, |scope, cx| {
+                    scope.set_data(
+                        ScopeData {
+                            ready: true,
+                            environments: vec![
+                                environment_with("primary", &[]),
+                                environment_with("remote", &[]),
+                            ],
+                            projects: Vec::new(),
+                        },
+                        cx,
+                    );
+                });
+                panel.config = SourceControlConfig::default();
+                panel.set_voice_cloud_capability("remote", true, cx);
+            });
+        });
+        let owners = cx.read(|cx| {
+            panel
+                .read(cx)
+                .destinations(cx)
+                .into_iter()
+                .filter_map(|(choice, _)| match choice {
+                    Some(Destination::Cloud { environment, .. }) => Some(environment),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(owners, vec!["remote"; CloudSpeechProvider::ALL.len()]);
+    }
+
+    #[gpui::test]
+    fn apple_speech_destination_uses_discovered_locales(cx: &mut gpui::TestAppContext) {
+        let (actions, _calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice(cx, "primary", actions);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.voice_apple_probe = None;
+                panel.voice_apple_probed = true;
+                panel.voice_apple_locales = vec!["en-US".to_owned(), "fr-FR".to_owned()];
+            })
+        });
+        let destinations = cx.read(|cx| panel.read(cx).destinations(cx));
+        assert!(matches!(destinations[1].0, Some(Destination::Device)));
+
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.pick_voice(Pick::Destination, 1, window, cx)
+            })
+        });
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).grants.destination.clone()),
+            Some(Destination::Device)
+        );
+        let choices = cx.read(|cx| panel.read(cx).language_choices());
+        assert!(choices.iter().any(|(code, _)| code == "fr-FR"));
+    }
+
+    #[gpui::test]
+    fn cloud_dictation_key_saves_activates_and_removes(cx: &mut gpui::TestAppContext) {
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice(cx, "primary", actions);
+        answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
+        let destination = Destination::Cloud {
+            environment: "primary".to_owned(),
+            provider: CloudSpeechProvider::OpenRouter,
+            model: Some(voice::DEFAULT_OPENROUTER_MODEL.to_owned()),
+        };
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_voice_key_dialog(
+                    KeyPurpose::Transcription {
+                        destination: destination.clone(),
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        let pending = effects(&calls);
+        if let Some((token, _)) = pending
+            .iter()
+            .find(|(_, payload)| payload["kind"] == "cloud-models")
+        {
+            reply(&panel, cx, *token, json!({"models": []}));
+        }
+        let keys_token = kind(&pending, "cloud-keys").0;
+        reply(&panel, cx, keys_token, cloud_keys(false));
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice_key_dialog.as_ref().unwrap().saved),
+            Some(false)
+        );
+
+        set_dialog_key(&panel, cx, "fixture-transcription-key");
+        save_key_dialog(&panel, cx);
+        let sent = effects(&calls);
+        let set = kind(&sent, "set-cloud-key");
+        assert_eq!(set.1["provider"], "openrouter");
+        assert_eq!(set.1["key"], "fixture-transcription-key");
+        reply(&panel, cx, set.0, cloud_keys(true));
+        assert!(matches!(
+            cx.read(|cx| panel.read(cx).grants.destination.clone()),
+            Some(Destination::Cloud {
+                provider: CloudSpeechProvider::OpenRouter,
+                ..
+            })
+        ));
+
+        let pending = effects(&calls);
+        if let Some((token, _)) = pending
+            .iter()
+            .find(|(_, payload)| payload["kind"] == "cloud-keys")
+        {
+            reply(&panel, cx, *token, cloud_keys(true));
+        }
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_voice_key_dialog(KeyPurpose::Transcription { destination }, window, cx)
+            })
+        });
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice_key_dialog.as_ref().unwrap().saved),
+            Some(true)
+        );
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.voice_key_dialog.as_mut().unwrap().remove = true;
+            })
+        });
+        save_key_dialog(&panel, cx);
+        let sent = effects(&calls);
+        let remove = kind(&sent, "set-cloud-key");
+        assert_eq!(remove.1["key"], Value::Null);
+        reply(&panel, cx, remove.0, cloud_keys(false));
+        assert!(cx.read(|cx| panel.read(cx).voice_key_dialog.is_none()));
+    }
+
+    #[gpui::test]
+    fn read_aloud_provider_uses_the_shared_cloud_key(cx: &mut gpui::TestAppContext) {
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice(cx, "primary", actions);
+        answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.voice_cloud_keys = Some((
+                    "primary".to_owned(),
+                    voice::CloudKeys {
+                        openrouter: true,
+                        ..voice::CloudKeys::default()
+                    },
+                ));
+            })
+        });
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_voice_key_dialog(
+                    KeyPurpose::ReadAloud {
+                        environment: "primary".to_owned(),
+                        provider: SpeechSynthesisProvider::OpenRouter,
+                    },
+                    window,
+                    cx,
+                )
+            })
+        });
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice_key_dialog.as_ref().unwrap().saved),
+            Some(true)
+        );
+        save_key_dialog(&panel, cx);
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice.read_aloud.provider.clone()),
+            "openrouter"
+        );
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice.read_aloud.environment.clone()),
+            Some("primary".to_owned())
+        );
+        let sent = effects(&calls);
+        assert!(
+            sent.iter()
+                .any(|(_, payload)| payload["kind"] == "synthesis-catalog")
+        );
+    }
+
+    #[gpui::test]
+    fn read_aloud_model_voice_speed_environment_and_preview_persist(cx: &mut gpui::TestAppContext) {
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice(cx, "primary", actions);
+        answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
+
+        click(cx, "settings-read-aloud-provider");
+        click(cx, "settings-read-aloud-provider-2");
+        let pending = effects(&calls);
+        let catalog = kind(&pending, "synthesis-catalog");
+        reply(
+            &panel,
+            cx,
+            catalog.0,
+            json!({
+                "defaultModel": "model-a",
+                "supportsModelSelection": true,
+                "supportsVoiceSelection": true,
+                "models": [
+                    {"id": "model-a", "name": "Model A", "voices": ["voice-a"]},
+                    {"id": "model-b", "name": "Model B", "voices": ["voice-a", "voice-b"]}
+                ]
+            }),
+        );
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice.read_aloud.provider.clone()),
+            "local"
+        );
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice.read_aloud.environment.clone()),
+            Some("primary".to_owned())
+        );
+
+        click(cx, "settings-read-aloud-model");
+        click(cx, "settings-read-aloud-model-1");
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice.read_aloud.model.clone()),
+            "model-b"
+        );
+
+        click(cx, "settings-read-aloud-voice");
+        click(cx, "settings-read-aloud-voice-2");
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice.read_aloud.voice.clone()),
+            "voice-b"
+        );
+
+        click(cx, "settings-read-aloud-speed");
+        click(cx, "settings-read-aloud-speed-3");
+        assert_eq!(cx.read(|cx| panel.read(cx).voice.read_aloud.speed), 1.5);
+        let document: Value =
+            serde_json::from_str(&cx.read(|cx| panel.read(cx).voice.to_json(None))).unwrap();
+        assert_eq!(document["readAloud"]["environmentId"], "primary");
+        assert_eq!(document["readAloud"]["model"], "model-b");
+        assert_eq!(document["readAloud"]["voice"], "voice-b");
+        assert_eq!(document["readAloud"]["speed"], 1.5);
+
+        click(cx, "settings-read-aloud-preview");
+        let pending = effects(&calls);
+        let start = kind(&pending, "synthesis-start");
+        assert_eq!(start.1["provider"], "local");
+        assert_eq!(start.1["request"]["voice"], "voice-b");
+        assert_eq!(start.1["request"]["speed"], 1.5);
+        assert!(cx.read(|cx| panel.read(cx).voice_synthesis_loading));
+        reply(&panel, cx, start.0, json!({}));
+        assert!(!cx.read(|cx| panel.read(cx).voice_synthesis_loading));
+        assert!(cx.read(|cx| panel.read(cx).voice_preview_error.is_some()));
+    }
+
+    #[gpui::test]
+    fn openrouter_model_picker_filters_and_saves(cx: &mut gpui::TestAppContext) {
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice(cx, "primary", actions);
+        answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.grants.destination = Some(Destination::Cloud {
+                    environment: "primary".to_owned(),
+                    provider: CloudSpeechProvider::OpenRouter,
+                    model: Some("fixture/first".to_owned()),
+                });
+                panel.voice_cloud_models = vec![
+                    voice::CloudModel {
+                        id: "fixture/first".to_owned(),
+                        name: "First model".to_owned(),
+                    },
+                    voice::CloudModel {
+                        id: "fixture/second".to_owned(),
+                        name: "Second model".to_owned(),
+                    },
+                ];
+            })
+        });
+        assert!(painted(cx, "settings-openrouter-model"));
+        click(cx, "settings-openrouter-model");
+        let search = cx.read(|cx| panel.read(cx).voice_search.clone());
+        set_text(cx, &search, "second");
+        assert!(painted(cx, "settings-openrouter-model-0"));
+        click(cx, "settings-openrouter-model-0");
+        assert!(matches!(
+            cx.read(|cx| panel.read(cx).grants.destination.clone()),
+            Some(Destination::Cloud {
+                model: Some(model),
+                ..
+            }) if model == "fixture/second"
+        ));
+    }
+
+    #[gpui::test]
+    fn cleanup_model_picker_writes_the_speech_selection(cx: &mut gpui::TestAppContext) {
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice(cx, "primary", actions);
+        answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
+        let config = SourceControlConfig::from_config(&json!({"settings": {
+            "textGenerationModelSelection": {"instanceId": "fixture-gen", "model": "model-a"},
+            "speechPostProcessingModelSelection": {"instanceId": "fixture-gen", "model": "model-a"}
+        }}));
+        let instance = PickerInstance {
+            instance_id: "fixture-gen".to_owned(),
+            mark: Mark {
+                driver: "openai".to_owned(),
+                display_name: "Fixture Generator".to_owned(),
+                badge: None,
+            },
+            name: "Fixture Generator".to_owned(),
+            unavailable: None,
+            models: ["model-a", "model-b"]
+                .into_iter()
+                .map(|slug| PickerModel {
+                    slug: slug.to_owned(),
+                    label: slug.to_owned(),
+                    title: slug.to_owned(),
+                    name: slug.to_owned(),
+                    short_name: None,
+                    sub_provider: None,
+                    disabled_reason: None,
+                    favorite: false,
+                    legacy: false,
+                    new: false,
+                })
+                .collect(),
+            driver: "openai".to_owned(),
+            text_only: true,
+        };
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.grants.cleanup = true;
+                panel.set_data(config, crate::settings_devices::ProjectIds::new(), cx);
+                panel.set_text_targets(vec![instance], cx);
+            })
+        });
+        assert!(painted(cx, "settings-use-a-separate-cleanup-model"));
+        assert!(painted(cx, "settings-model-pill-5"));
+
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.chip_pick(Slot::Cleanup, "fixture-gen", "model-b", cx)
+            })
+        });
+        let mut update = None;
+        while let Ok(action) = calls.try_recv() {
+            if let Action::Call {
+                call: Call::UpdateSettings,
+                payload,
+                ..
+            } = action
+            {
+                update = Some(payload);
+            }
+        }
+        let payload = update.expect("cleanup model write");
+        assert_eq!(
+            payload["patch"]["speechPostProcessingModelSelection"],
+            json!({"instanceId": "fixture-gen", "model": "model-b"})
+        );
+        let selection = cx.read(|cx| {
+            let panel = panel.read(cx);
+            let ctx = panel.ctx(cx);
+            panel.value(
+                crate::settings_source_control::Field::SpeechCleanupModel,
+                &ctx,
+            )
+        });
+        assert_eq!(
+            selection,
+            json!({"instanceId": "fixture-gen", "model": "model-b"})
+        );
+    }
+
+    #[gpui::test]
+    fn leaving_voice_closes_key_dialog_and_preview_state(cx: &mut gpui::TestAppContext) {
+        let (actions, _calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice(cx, "primary", actions);
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.voice_synthesis_loading = true;
+                panel.open_voice_key_dialog(
+                    KeyPurpose::ReadAloud {
+                        environment: "primary".to_owned(),
+                        provider: SpeechSynthesisProvider::OpenRouter,
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        assert!(cx.read(|cx| panel.read(cx).voice_key_dialog.is_some()));
+        cx.update(|_, cx| panel.update(cx, |panel, _| panel.set_voice_active(false)));
+        assert!(cx.read(|cx| panel.read(cx).voice_key_dialog.is_none()));
+        assert!(!cx.read(|cx| panel.read(cx).voice_synthesis_loading));
     }
 }
 

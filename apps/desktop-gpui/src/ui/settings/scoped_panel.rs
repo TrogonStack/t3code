@@ -7,7 +7,7 @@ use super::components::{
     HoverHandler, KeyHandler, Menu, PickHandler, SelectTrigger, Toggle, group,
     reset_button_labeled, section, select_menu_with_disabled_rows, switch, switch_with_focus,
 };
-use super::model_chips::{ChipCtx, ChipHost, Chips};
+use super::model_chips::{ChipCtx, ChipHost, Chips, Slot};
 use super::scope_inheritance::{Marker, marker_row_with};
 use super::scope_pickers::ScopeBar;
 use super::secret_field::sm_field;
@@ -60,6 +60,12 @@ enum Pick {
     Acceleration,
     UnloadTimeout,
     SpeechSort,
+    Language,
+    ReadAloudProvider,
+    ReadAloudModel,
+    ReadAloudVoice,
+    ReadAloudSpeed,
+    CloudModel,
     LinkTarget,
     SearchEngine,
     Viewport,
@@ -69,7 +75,7 @@ enum Pick {
 }
 
 impl Pick {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 25] = [
         Self::Permissions,
         Self::Workspace,
         Self::Streaming,
@@ -83,6 +89,12 @@ impl Pick {
         Self::Acceleration,
         Self::UnloadTimeout,
         Self::SpeechSort,
+        Self::Language,
+        Self::ReadAloudProvider,
+        Self::ReadAloudModel,
+        Self::ReadAloudVoice,
+        Self::ReadAloudSpeed,
+        Self::CloudModel,
         Self::LinkTarget,
         Self::SearchEngine,
         Self::Viewport,
@@ -152,6 +164,30 @@ impl Pick {
             Self::SpeechSort => (
                 "settings-speech-model-sort",
                 "settings-speech-model-sort-select",
+            ),
+            Self::Language => (
+                "settings-speech-language",
+                "settings-speech-language-select",
+            ),
+            Self::ReadAloudProvider => (
+                "settings-read-aloud-provider",
+                "settings-read-aloud-provider-select",
+            ),
+            Self::ReadAloudModel => (
+                "settings-read-aloud-model",
+                "settings-read-aloud-model-select",
+            ),
+            Self::ReadAloudVoice => (
+                "settings-read-aloud-voice",
+                "settings-read-aloud-voice-select",
+            ),
+            Self::ReadAloudSpeed => (
+                "settings-read-aloud-speed",
+                "settings-read-aloud-speed-select",
+            ),
+            Self::CloudModel => (
+                "settings-openrouter-model",
+                "settings-openrouter-model-select",
             ),
             Self::LinkTarget => (
                 "settings-browser-link-target",
@@ -489,6 +525,19 @@ pub struct ScopedPanel {
     voice_playback_position: f32,
     voice_playback_playing: bool,
     voice_apple_locales: Vec<String>,
+    voice_apple_probe: Option<gpui::Task<()>>,
+    voice_apple_probed: bool,
+    voice_cloud_keys: Option<(String, crate::settings_voice::CloudKeys)>,
+    voice_linked_cloud: std::collections::HashSet<String>,
+    voice_cloud_models: Vec<crate::settings_voice::CloudModel>,
+    voice_cloud_model_open: bool,
+    voice_cloud_error: Option<String>,
+    voice_key_dialog: Option<voice::VoiceKeyDialog>,
+    voice_synthesis_catalog: crate::settings_voice::SynthesisCatalog,
+    voice_synthesis_loading: bool,
+    voice_read_aloud_voice: Entity<InputState>,
+    voice_preview: Option<voice::VoicePreview>,
+    voice_preview_error: Option<String>,
     voice_session: Option<crate::voice_input::TranscriptionSession>,
     voice_session_transport: Option<crate::voice_input::EnvironmentTransport>,
     voice_session_events: Option<async_channel::Sender<crate::voice_input::TransportEvent>>,
@@ -672,6 +721,8 @@ impl ScopedPanel {
             InputState::new(window, cx)
                 .placeholder("Already downloaded elsewhere? Paste the model file or folder path")
         });
+        let read_aloud_voice =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Default voice"));
         if page == Page::Voice {
             subscriptions.push(cx.subscribe_in(
                 &voice_search,
@@ -690,6 +741,16 @@ impl ScopedPanel {
                         this.submit_voice_link(cx);
                     } else if matches!(event, InputEvent::Change) {
                         cx.notify();
+                    }
+                },
+            ));
+            subscriptions.push(cx.subscribe_in(
+                &read_aloud_voice,
+                window,
+                |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        let voice = this.voice_read_aloud_voice.read(cx).value().to_string();
+                        this.update_read_aloud(|settings| settings.voice = voice, cx);
                     }
                 },
             ));
@@ -763,6 +824,19 @@ impl ScopedPanel {
             voice_playback_position: 0.,
             voice_playback_playing: false,
             voice_apple_locales: Vec::new(),
+            voice_apple_probe: None,
+            voice_apple_probed: false,
+            voice_cloud_keys: None,
+            voice_linked_cloud: std::collections::HashSet::new(),
+            voice_cloud_models: Vec::new(),
+            voice_cloud_model_open: false,
+            voice_cloud_error: None,
+            voice_key_dialog: None,
+            voice_synthesis_catalog: crate::settings_voice::SynthesisCatalog::default(),
+            voice_synthesis_loading: false,
+            voice_read_aloud_voice: read_aloud_voice,
+            voice_preview: None,
+            voice_preview_error: None,
             voice_session: None,
             voice_session_transport: None,
             voice_session_events: None,
@@ -877,10 +951,15 @@ impl ScopedPanel {
         if self.page == Page::Voice {
             self.voice = VoiceSettings::load();
             self.grants = Grants::load();
+            self.voice_key_dialog = None;
             self.cancel_native_transcription();
             self.cancel_mic_test(cx);
+            self.stop_voice_preview();
+            self.voice_preview_error = None;
             self.voice_devices.clear();
             self.refresh_voice_devices(cx);
+            self.voice_apple_probe = None;
+            self.voice_apple_probed = false;
             self.reset_voice_models();
             for editor in &mut self.editors {
                 editor.alias_for = None;
@@ -895,6 +974,10 @@ impl ScopedPanel {
 
     /// Closes an open menu; returns whether there was one, so Escape stops there.
     pub fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.voice_key_dialog.take().is_some() {
+            cx.notify();
+            return true;
+        }
         if let Some(editor) = self.editors.iter_mut().find(|e| e.alias_for.is_some()) {
             editor.alias_for = None;
             cx.notify();
@@ -1622,7 +1705,13 @@ impl ScopedPanel {
             | Pick::Prompt
             | Pick::Acceleration
             | Pick::UnloadTimeout
-            | Pick::SpeechSort => self.pick_voice(pick, index, window, cx),
+            | Pick::SpeechSort
+            | Pick::Language
+            | Pick::ReadAloudProvider
+            | Pick::ReadAloudModel
+            | Pick::ReadAloudVoice
+            | Pick::ReadAloudSpeed
+            | Pick::CloudModel => self.pick_voice(pick, index, window, cx),
             _ if pick.is_browser() => self.pick_browser(pick, index, &ctx, cx),
             Pick::KeepWhen => {
                 if let Some(value) = pick.value(index) {
@@ -1650,6 +1739,8 @@ impl ScopedPanel {
                 .into_iter()
                 .map(|denial| denial.is_some())
                 .collect()
+        } else if pick == Pick::Language {
+            self.language_row_disabled()
         } else {
             Vec::new()
         }
@@ -2198,5 +2289,17 @@ impl ChipHost for ScopedPanel {
 
     fn chip_opened(&mut self) {
         self.menu = None;
+    }
+
+    fn chip_choice(&self, slot: Slot, ctx: &ChipCtx) -> Option<crate::providers::Pick> {
+        if slot != Slot::Cleanup {
+            return None;
+        }
+        let value = self.chip_value(Field::SpeechCleanupModel, ctx);
+        if !value.is_null() {
+            return crate::providers::Pick::from_setting(&value);
+        }
+        let text = self.config.text_generation(&ctx.members, ctx.in_project)?;
+        crate::providers::Pick::from_setting(&text)
     }
 }

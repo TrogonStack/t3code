@@ -362,6 +362,7 @@ pub struct SourceControlConfig {
     /// `environment.capabilities.projectCoordinator` from the same config payload. Instructions
     /// are offered only where the server advertises them.
     project_coordinator: bool,
+    cloud_voice_transcription: bool,
 }
 
 const TEXT_GENERATION: &str = "textGenerationModelSelection";
@@ -512,6 +513,10 @@ impl SourceControlConfig {
             .pointer("/environment/capabilities/projectCoordinator")
             .and_then(Value::as_bool)
             == Some(true);
+        decoded.cloud_voice_transcription = config
+            .pointer("/environment/capabilities/cloudVoiceTranscription")
+            .and_then(Value::as_bool)
+            == Some(true);
         decoded
     }
 
@@ -521,6 +526,10 @@ impl SourceControlConfig {
 
     pub fn project_coordinator(&self) -> bool {
         self.project_coordinator
+    }
+
+    pub fn cloud_voice_transcription(&self) -> bool {
+        self.cloud_voice_transcription
     }
 
     #[cfg(test)]
@@ -565,7 +574,7 @@ impl SourceControlConfig {
         for key in Field::ALL
             .iter()
             .map(|field| field.wire())
-            .chain([TEXT_GENERATION])
+            .chain([TEXT_GENERATION, "cloudSpeechCredentials"])
         {
             if let Some(value) = settings.get(key) {
                 environment.insert(key.to_owned(), value.clone());
@@ -597,6 +606,7 @@ impl SourceControlConfig {
             secret_sources: Vec::new(),
             worktree_layout_denial: None,
             project_coordinator: false,
+            cloud_voice_transcription: false,
         }
     }
 
@@ -637,6 +647,13 @@ impl SourceControlConfig {
 
     pub fn secret_sources(&self) -> &[crate::secret_source::SecretSource] {
         &self.secret_sources
+    }
+
+    /// `settings.cloudSpeechCredentials[provider]` as the server stores it.
+    pub fn cloud_credential(&self, provider: &str) -> Option<&Value> {
+        self.environment
+            .get("cloudSpeechCredentials")?
+            .get(provider)
     }
 
     pub(crate) fn offers(&self) -> &ProviderOffers {

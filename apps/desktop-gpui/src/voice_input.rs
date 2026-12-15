@@ -2,7 +2,7 @@
 //! transcription session. `speechStreaming` is read when a recording starts, like the web's
 //! `VoiceInputSession`; capture and transport are effects so tests use synthetic audio and APIs.
 
-use crate::settings_voice::{self, SpeechStatus, VoiceSettings, Word};
+use crate::settings_voice::{self, CloudSpeechProvider, SpeechStatus, VoiceSettings, Word};
 use async_channel::Sender;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -382,6 +382,181 @@ impl EnvironmentTransport {
                     command: crate::connection::VoiceStreamCommand::Cancel,
                 });
         }
+    }
+}
+
+/// A cloud transcription through the selected environment's `/api/voice/cloud/...` route.
+#[derive(Clone)]
+pub struct CloudTransport {
+    pub sender: crate::connection::ActionSender,
+    pub token: u64,
+    pub provider: CloudSpeechProvider,
+    pub model: Option<String>,
+    events: Rc<RefCell<Option<Sender<TransportEvent>>>>,
+}
+
+impl CloudTransport {
+    pub fn new(
+        sender: crate::connection::ActionSender,
+        token: u64,
+        provider: CloudSpeechProvider,
+        model: Option<String>,
+    ) -> Self {
+        Self {
+            sender,
+            token,
+            provider,
+            model,
+            events: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    pub fn on_call(&self, event: crate::status::CallEvent) {
+        let Some(events) = self.events.borrow().clone() else {
+            return;
+        };
+        let event = match event {
+            crate::status::CallEvent::Progress(_) => return,
+            crate::status::CallEvent::Done(value) => TransportEvent::Done(
+                value
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
+            crate::status::CallEvent::Failed(message) => TransportEvent::Error(message),
+        };
+        let _ = events.try_send(event);
+    }
+}
+
+impl TranscriptionTransport for CloudTransport {
+    fn status(&mut self) -> Result<TranscriptionStatus, String> {
+        Ok(TranscriptionStatus {
+            supported: true,
+            reason: String::new(),
+            supports_streaming: false,
+            supports_buffered_streaming: false,
+            supports_translation: false,
+            supports_language_detection: true,
+            languages: settings_voice::CLOUD_LANGUAGES
+                .iter()
+                .map(|code| (*code).to_owned())
+                .collect(),
+        })
+    }
+
+    fn start_stream(
+        &mut self,
+        _: &TranscriptionOptions,
+        _: Sender<TransportEvent>,
+    ) -> Result<(), String> {
+        Err("This provider transcribes after recording.".to_owned())
+    }
+
+    fn send_audio(&mut self, _: &[f32]) -> Result<(), String> {
+        Err("This provider transcribes after recording.".to_owned())
+    }
+
+    fn finish_stream(&mut self) -> Result<(), String> {
+        Err("This provider transcribes after recording.".to_owned())
+    }
+
+    fn cancel_stream(&mut self) {}
+
+    fn transcribe(
+        &mut self,
+        pcm: &[f32],
+        options: &TranscriptionOptions,
+        events: Sender<TransportEvent>,
+    ) -> Result<(), String> {
+        *self.events.borrow_mut() = Some(events);
+        self.sender
+            .try_send(crate::connection::Action::VoiceCloudTranscribe {
+                token: self.token,
+                provider: self.provider,
+                model: self.model.clone(),
+                pcm: std::sync::Arc::new(pcm_bytes(pcm)),
+                options: options.to_json(),
+            })
+            .map_err(|_| "The environment is not connected.".to_owned())
+    }
+}
+
+/// On-device Apple Speech through the macOS helper. It has no streaming or translation route.
+#[derive(Clone)]
+pub struct AppleTransport {
+    pub helper: std::path::PathBuf,
+    pub locale: String,
+    pub preferred_languages: Vec<String>,
+    events: Rc<RefCell<Option<Sender<TransportEvent>>>>,
+}
+
+impl AppleTransport {
+    pub fn new(
+        helper: std::path::PathBuf,
+        locale: String,
+        preferred_languages: Vec<String>,
+    ) -> Self {
+        Self {
+            helper,
+            locale,
+            preferred_languages,
+            events: Rc::new(RefCell::new(None)),
+        }
+    }
+}
+
+impl TranscriptionTransport for AppleTransport {
+    fn status(&mut self) -> Result<TranscriptionStatus, String> {
+        Ok(TranscriptionStatus {
+            supported: true,
+            reason: String::new(),
+            supports_streaming: false,
+            supports_buffered_streaming: false,
+            supports_translation: false,
+            supports_language_detection: true,
+            languages: Vec::new(),
+        })
+    }
+
+    fn start_stream(
+        &mut self,
+        _: &TranscriptionOptions,
+        _: Sender<TransportEvent>,
+    ) -> Result<(), String> {
+        Err("Apple Speech transcribes after recording.".to_owned())
+    }
+
+    fn send_audio(&mut self, _: &[f32]) -> Result<(), String> {
+        Err("Apple Speech transcribes after recording.".to_owned())
+    }
+
+    fn finish_stream(&mut self) -> Result<(), String> {
+        Err("Apple Speech transcribes after recording.".to_owned())
+    }
+
+    fn cancel_stream(&mut self) {}
+
+    fn transcribe(
+        &mut self,
+        pcm: &[f32],
+        _: &TranscriptionOptions,
+        events: Sender<TransportEvent>,
+    ) -> Result<(), String> {
+        *self.events.borrow_mut() = Some(events.clone());
+        let helper = self.helper.clone();
+        let locale = self.locale.clone();
+        let preferred = self.preferred_languages.clone();
+        let pcm = pcm.to_vec();
+        std::thread::spawn(move || {
+            let event = match crate::apple_speech::transcribe(&helper, &locale, &preferred, &pcm) {
+                Ok(text) => TransportEvent::Done(text),
+                Err(message) => TransportEvent::Error(message),
+            };
+            let _ = events.try_send(event);
+        });
+        Ok(())
     }
 }
 

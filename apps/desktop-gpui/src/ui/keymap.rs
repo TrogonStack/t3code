@@ -41,6 +41,7 @@ fn action_for(command: &str) -> Option<Box<dyn Action>> {
         "composer.workspace" => Box::new(OpenWorkspace),
         "composer.previousWorktree" => Box::new(UsePreviousWorktree),
         "composer.mode" => Box::new(OpenPermissions),
+        "composer.dictation" => Box::new(ToggleDictation),
         _ => return None,
     })
 }

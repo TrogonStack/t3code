@@ -84,6 +84,21 @@ if [ -n "$update_config" ]; then
   cp "$update_config" "$app/Contents/Resources/gpui-update.json"
 fi
 
+apple_arch="$(uname -m)"
+case "$apple_arch" in
+  arm64) apple_arch="arm64" ;;
+  x86_64) apple_arch="x64" ;;
+  *) apple_arch="" ;;
+esac
+apple_helper="$here/../../native/apple-speech/build/$apple_arch/t3-apple-speech"
+if [ -n "$apple_arch" ]; then
+  node "$here/../desktop/scripts/build-apple-speech.mjs" --arch "$apple_arch"
+  if [ -x "$apple_helper" ]; then
+    mkdir -p "$app/Contents/Resources/apple-speech"
+    cp -p "$apple_helper" "$app/Contents/Resources/apple-speech/t3-apple-speech"
+  fi
+fi
+
 source="$here/resources/$icon.png"
 icns="$here/target/bundle/$icon.icns"
 if [ ! -f "$icns" ] || [ "$source" -nt "$icns" ]; then
@@ -112,6 +127,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>T3 Code uses your microphone for voice input and microphone tests.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>T3 Code transcribes your dictation on this Mac when you choose Apple Speech.</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

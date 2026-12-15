@@ -28,6 +28,7 @@ pub(super) enum Slot {
     Text,
     ReviewGuide,
     Writer,
+    Cleanup,
 }
 
 impl Slot {
@@ -38,6 +39,7 @@ impl Slot {
             Self::Text => Field::TextModel,
             Self::ReviewGuide => Field::ReviewModel,
             Self::Writer => Field::WriterModel,
+            Self::Cleanup => Field::SpeechCleanupModel,
         }
     }
 
@@ -48,6 +50,7 @@ impl Slot {
             Self::Text => 2,
             Self::ReviewGuide => 3,
             Self::Writer => 4,
+            Self::Cleanup => 5,
         }
     }
 }
@@ -260,7 +263,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
 
     fn chip_instances(&self, slot: Slot, ctx: &ChipCtx, cx: &App) -> Vec<PickerInstance> {
         let mut instances = match (slot, self.chip_catalog(ctx)) {
-            (Slot::Text | Slot::Writer, _) => self.chip_text_targets(ctx),
+            (Slot::Text | Slot::Writer | Slot::Cleanup, _) => self.chip_text_targets(ctx),
             (Slot::ReviewGuide, Some(catalog)) => catalog.agent_picker(ctx.project().as_deref()),
             (_, Some(catalog)) => self.chip_model_instances(ctx, catalog),
             (_, None) => Vec::new(),
@@ -300,7 +303,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
                     .is_some_and(|instance| instance.text_only)
                     || !catalog.is_some_and(|catalog| catalog.has_provider(&picked.instance_id))
             });
-        if slot == Slot::Text || writer_generator {
+        if matches!(slot, Slot::Text | Slot::Cleanup) || writer_generator {
             let picked = picked?;
             let found = instances
                 .iter()
@@ -593,7 +596,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
             self.chips_mut().close();
         }
         let open = self.chips().open == Some(slot);
-        let instances = if open || matches!(slot, Slot::Text | Slot::Writer) {
+        let instances = if open || matches!(slot, Slot::Text | Slot::Writer | Slot::Cleanup) {
             self.chip_instances(slot, ctx, cx)
         } else {
             Vec::new()
@@ -606,7 +609,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
                 .child(text)
                 .into_any_element()
         };
-        if slot == Slot::Text {
+        if matches!(slot, Slot::Text | Slot::Cleanup) {
             if !ctx.connected {
                 return muted("Connect an environment to choose its text generation model.".into());
             }

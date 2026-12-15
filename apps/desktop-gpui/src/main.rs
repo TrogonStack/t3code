@@ -1,5 +1,6 @@
 mod add_environment;
 mod app_update;
+mod apple_speech;
 mod asset_fetch;
 mod assets;
 mod attachments;
@@ -22,6 +23,7 @@ mod credentials;
 mod desktop_settings;
 mod details;
 mod details_card;
+mod dictation;
 mod diff;
 mod dpop;
 mod environment_map;
