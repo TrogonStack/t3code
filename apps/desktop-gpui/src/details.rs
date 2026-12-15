@@ -5,6 +5,8 @@
 
 use serde_json::Value;
 
+use crate::settings_appearance::{ChatWidth, HtmlPreviewWidth};
+
 /// The web's default binding for `threadPanel.toggle` and `editor.openFavorite` on macOS.
 pub const TOGGLE_SHORTCUT: &str = "\u{21e7}\u{2318}B";
 pub const OPEN_FAVORITE_SHORTCUT: &str = "\u{2318}O";
@@ -18,6 +20,7 @@ pub const CARD_GAP: f32 = 12.;
 /// `DETAILS_CARD_CLEARANCE`, and the chat lane's padding and minimum width (`canvasStore.ts`).
 const CARD_CLEARANCE: f32 = 32.;
 const LANE_PADDING: f32 = 48.;
+pub const TRANSCRIPT_ROW_PADDING: f32 = 24.;
 const MIN_CHAT_WIDTH: f32 = 640.;
 const MIN_CARD_HEIGHT: f32 = 160.;
 /// A `h-8` row, and a section's `pt-2 pb-2.5` with its 1px divider when separated.
@@ -43,21 +46,14 @@ const MAX_CHAT_WIDTH: f32 = 768.;
 /// The chat lane's left and right insets in the main area (`resolveChatCanvasLayout`). The lane
 /// stays centered in the full width, and only slides left, as little as it must, to keep
 /// `CARD_CLEARANCE` between it and the floating card.
-pub fn lane_insets(
-    container_width: f32,
-    card_shown: bool,
-    chat_width: crate::settings_appearance::ChatWidth,
-) -> (f32, f32) {
+pub fn lane_insets(container_width: f32, card_shown: bool, chat_width: ChatWidth) -> (f32, f32) {
     if !card_shown {
         return (0., 0.);
     }
     let max_chat = match chat_width {
-        crate::settings_appearance::ChatWidth::Comfortable => MAX_CHAT_WIDTH,
-        crate::settings_appearance::ChatWidth::Wide => {
-            MAX_CHAT_WIDTH + crate::settings_appearance::ChatWidth::WIDE_MAX
-                - crate::settings_appearance::ChatWidth::COMFORTABLE_MAX
-        }
-        crate::settings_appearance::ChatWidth::Full => f32::INFINITY,
+        ChatWidth::Comfortable => MAX_CHAT_WIDTH,
+        ChatWidth::Wide => MAX_CHAT_WIDTH + ChatWidth::WIDE_MAX - ChatWidth::COMFORTABLE_MAX,
+        ChatWidth::Full => f32::INFINITY,
     };
     let centered = (container_width - LANE_PADDING * 2.).clamp(0., max_chat);
     let lane_right = container_width - CARD_WIDTH - CARD_GAP - CARD_CLEARANCE;
@@ -65,6 +61,27 @@ pub fn lane_insets(
     let center_left = (container_width - width) / 2.;
     let left = center_left.min(lane_right - width).max(LANE_PADDING);
     (left, (container_width - left - width).max(0.))
+}
+
+pub fn preview_lane_insets(
+    container: f32,
+    chat: (f32, f32),
+    preview_width: HtmlPreviewWidth,
+) -> (f32, f32) {
+    let lane_end = container - CARD_WIDTH - CARD_GAP - CARD_CLEARANCE;
+    let available = (lane_end - LANE_PADDING).max(0.);
+    let chat_span = container - chat.0 - chat.1;
+    let row_padding = TRANSCRIPT_ROW_PADDING * 2.;
+    let preview_span =
+        preview_width.resolve(chat_span - row_padding, available - row_padding) + row_padding;
+    if preview_width == HtmlPreviewWidth::Chat || preview_span <= chat_span {
+        return chat;
+    }
+    let left = (chat.0 + (chat_span - preview_span) / 2.)
+        .min(lane_end - preview_span)
+        .max(LANE_PADDING);
+    let right = container - left - preview_span;
+    (left, right)
 }
 
 /// How much of the card shows: rows drop out as the available height shrinks.
