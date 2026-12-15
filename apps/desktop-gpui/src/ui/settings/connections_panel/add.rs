@@ -384,6 +384,14 @@ impl ConnectionsPanel {
     ) {
         match result {
             Ok(credential) => {
+                let environment = credential.environment_id.clone();
+                environment_prefs::set_route_hidden(&environment, "direct", false);
+                environment_prefs::remember_direct_route(&environment, &credential.http_base);
+                environment_state::update(&environment, |state| {
+                    state.saved = true;
+                    state.direct_url = Some(credential.http_base.clone());
+                    state.refused_route_ids.remove("direct");
+                });
                 crate::environments::attach(credential);
                 self.add = None;
                 match route_label {
