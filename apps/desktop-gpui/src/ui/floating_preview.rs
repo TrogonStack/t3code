@@ -116,6 +116,30 @@ impl MainView {
         self.previews.thread(&self.preview_thread()?)
     }
 
+    pub(super) fn show_linked_server_preview(
+        &mut self,
+        event: &crate::details_card::ServerPreviewOpened,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preview_thread().as_ref() != Some(&event.owner)
+            || !self
+                .linked_details_props(0.)
+                .is_some_and(|props| props.can_open_servers)
+        {
+            return;
+        }
+        let Some(source) = self
+            .previews
+            .open_server_reply(&event.owner, event.snapshot.clone())
+        else {
+            return;
+        };
+        self.right_panel_open.insert(event.owner.clone());
+        self.right_panel_active
+            .insert(event.owner.clone(), Active::Preview(source));
+        cx.notify();
+    }
+
     pub(super) fn update_previews(
         &mut self,
         environment: &str,

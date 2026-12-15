@@ -94,6 +94,7 @@ enum Pending {
     AutomationRunNow,
     ServerWatch,
     ServerStop,
+    ServerOpen,
     HostResources,
 }
 
@@ -158,12 +159,17 @@ impl LocalServer {
 
     fn browser_url(&self, props: &Props) -> Option<url::Url> {
         let url = url::Url::parse(&self.url).ok()?;
-        // A linked environment's loopback needs an authorized forward or preview.open. GPUI has
-        // neither, so linked server rows stay stop-only until that support exists.
+        // The attached environment opens its own loopback in the system browser. A linked
+        // environment's loopback is opened by that environment's server browser, so only a
+        // loopback URL may be sent to it.
+        let host_allowed = url.host().is_some_and(|host| {
+            props.environment_is_local
+                || (is_loopback(host)
+                    && url.port_or_known_default().map(u64::from) == Some(self.port))
+        });
         (props.can_open_servers
-            && props.environment_is_local
+            && host_allowed
             && matches!(url.scheme(), "http" | "https")
-            && url.host().is_some()
             && url.username().is_empty()
             && url.password().is_none())
         .then_some(url)
@@ -234,6 +240,13 @@ pub struct OpenThread {
 }
 
 impl EventEmitter<OpenThread> for DetailsCard {}
+
+pub struct ServerPreviewOpened {
+    pub owner: crate::preview::Thread,
+    pub snapshot: crate::preview::Browser,
+}
+
+impl EventEmitter<ServerPreviewOpened> for DetailsCard {}
 
 /// Opens a subagent or side chat using the Chat setting, on the environment that owns it.
 pub struct OpenRelated {
@@ -421,7 +434,10 @@ impl DetailsCard {
         self.pending.retain(|_, request| {
             !matches!(
                 request,
-                Pending::AutomationSetEnabled | Pending::AutomationRunNow | Pending::ServerStop
+                Pending::AutomationSetEnabled
+                    | Pending::AutomationRunNow
+                    | Pending::ServerStop
+                    | Pending::ServerOpen
             )
         });
     }
@@ -818,6 +834,20 @@ impl DetailsCard {
                         );
                     }
                 }
+                Some(Pending::ServerOpen) => {
+                    if let Some(props) = self.props.as_ref().filter(|props| props.can_open_servers)
+                        && let Some(id) = &props.thread_id
+                        && let Ok(snapshot) = serde_json::from_value(value)
+                    {
+                        cx.emit(ServerPreviewOpened {
+                            owner: crate::preview::Thread {
+                                environment: props.environment_id.clone(),
+                                id: id.clone(),
+                            },
+                            snapshot,
+                        });
+                    }
+                }
                 Some(
                     Pending::Refresh
                     | Pending::AutomationSetEnabled
@@ -861,7 +891,7 @@ impl DetailsCard {
                 Some(Pending::AutomationSetEnabled | Pending::AutomationRunNow) => {
                     self.notice = Some(Notice::Error(message));
                 }
-                Some(Pending::ServerStop) => {
+                Some(Pending::ServerStop | Pending::ServerOpen) => {
                     self.notice = Some(Notice::Error(message));
                 }
                 Some(Pending::Refresh) | None => {}
@@ -911,14 +941,64 @@ impl DetailsCard {
         cx.notify();
     }
 
-    fn open_server(&mut self, server: &LocalServer, cx: &mut Context<Self>) {
-        if let Some(url) = self
-            .props
-            .as_ref()
-            .and_then(|props| server.browser_url(props))
-        {
+    /// The row's server must still be in the latest discovery snapshot. A row can outlive the
+    /// server it was rendered for, and opening a stale target would aim the owner's browser at a
+    /// port that may now belong to something else.
+    fn discovered_server(&self, server: &LocalServer) -> Option<&LocalServer> {
+        let Load::Loaded(servers) = &self.servers else {
+            return None;
+        };
+        servers.iter().find(|candidate| {
+            candidate.host == server.host
+                && candidate.port == server.port
+                && candidate.pid == server.pid
+                && candidate.url == server.url
+        })
+    }
+
+    fn open_server(
+        &mut self,
+        server: &LocalServer,
+        owner: &crate::preview::Thread,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((url, discovered_url, thread_id, local)) = self.props.as_ref().and_then(|props| {
+            if props.environment_id != owner.environment
+                || props.thread_id.as_deref() != Some(owner.id.as_str())
+            {
+                return None;
+            }
+            let server = self.discovered_server(server)?;
+            let url = server.browser_url(props)?;
+            Some((
+                url,
+                server.url.clone(),
+                props.thread_id.clone(),
+                props.environment_is_local,
+            ))
+        }) else {
+            return;
+        };
+        if local {
             cx.open_url(url.as_str());
+            return;
         }
+        let Some(thread_id) = thread_id else {
+            return;
+        };
+        // The tab runs in the owning environment's server browser, which is on the same machine
+        // as the discovered loopback. The owning connection enforces preview:operate.
+        self.call(
+            Call::OpenPreview,
+            json!({
+                "threadId": thread_id,
+                "url": discovered_url,
+                "runtime": "server",
+                "reveal": true,
+            }),
+            Pending::ServerOpen,
+        );
+        cx.notify();
     }
 
     fn open_related(&mut self, related: &RelatedThread, cx: &mut Context<Self>) {
@@ -2061,10 +2141,14 @@ impl DetailsCard {
                                             .child(detail),
                                     ),
                             );
-                        if openable {
-                            row = row.cursor_pointer().on_click(
-                                cx.listener(move |this, _, _, cx| this.open_server(&open, cx)),
-                            );
+                        if openable && let Some(thread_id) = &props.thread_id {
+                            let owner = crate::preview::Thread {
+                                environment: props.environment_id.clone(),
+                                id: thread_id.clone(),
+                            };
+                            row = row.cursor_pointer().on_click(cx.listener(
+                                move |this, _, _, cx| this.open_server(&open, &owner, cx),
+                            ));
                         }
                         if stoppable {
                             let stop_selector = format!("details-server-stop-{}", server.port);
@@ -3457,12 +3541,23 @@ mod tests {
     }
 
     #[test]
-    fn linked_loopback_urls_do_not_open_without_forwarding() {
+    fn linked_loopback_urls_open_only_with_preview_access() {
         let (actions, _) = async_channel::unbounded();
         let mut props = props(actions, &["servers"]);
         props.environment_is_local = false;
         props.can_open_servers = true;
+        assert_eq!(
+            server(0).browser_url(&props).map(|url| url.to_string()),
+            Some("http://127.0.0.1:3000/".to_owned())
+        );
+
+        props.can_open_servers = false;
         assert!(server(0).browser_url(&props).is_none());
+
+        props.can_open_servers = true;
+        let mut remote = server(0);
+        remote.url = "http://192.168.1.20:3000".to_owned();
+        assert!(remote.browser_url(&props).is_none());
     }
 
     #[gpui::test]
@@ -3493,6 +3588,91 @@ mod tests {
         let (_, call, payload) = calls.last().unwrap();
         assert_eq!(*call, Call::StopLocalServer);
         assert_eq!(payload, &json!({"pid": 1234, "port": 3000}));
+    }
+
+    #[gpui::test]
+    fn linked_server_open_uses_the_owning_preview(cx: &mut TestAppContext) {
+        let (actions, calls) = async_channel::unbounded();
+        let mut props = props(actions, &["servers"]);
+        props.environment_id = "linked".to_owned();
+        props.environment_is_local = false;
+        props.can_open_servers = true;
+        props.can_stop_servers = true;
+        let (card, cx) = mount(cx, props);
+        let token = token_for(&take_calls(&calls), Call::SubscribeDiscoveredLocalServers);
+        feed(
+            &card,
+            cx,
+            token,
+            CallEvent::Progress(json!({"servers": [{
+                "host": "127.0.0.1",
+                "port": 3000,
+                "url": "http://127.0.0.1:3000",
+                "processName": "vite",
+                "pid": 1234,
+                "terminal": {"threadId": "thread-1", "terminalId": "terminal-1"}
+            }]})),
+        );
+
+        click(cx, "details-server-3000");
+
+        let calls = take_calls(&calls);
+        let (_, call, payload) = calls.last().unwrap();
+        assert_eq!(*call, Call::OpenPreview);
+        assert_eq!(
+            payload,
+            &json!({
+                "threadId": "thread-1",
+                "url": "http://127.0.0.1:3000",
+                "runtime": "server",
+                "reveal": true,
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn linked_server_open_rejects_stale_or_missing_targets(cx: &mut TestAppContext) {
+        let (actions, calls) = async_channel::unbounded();
+        let mut props = props(actions, &["servers"]);
+        props.environment_id = "linked".to_owned();
+        props.environment_is_local = false;
+        props.can_open_servers = true;
+        let (card, cx) = mount(cx, props);
+        let token = token_for(&take_calls(&calls), Call::SubscribeDiscoveredLocalServers);
+        feed(
+            &card,
+            cx,
+            token,
+            CallEvent::Progress(json!({"servers": [{
+                "host": "127.0.0.1",
+                "port": 3000,
+                "url": "http://127.0.0.1:3000",
+                "processName": "vite",
+                "pid": 1234,
+                "terminal": {"threadId": "thread-1", "terminalId": "terminal-1"}
+            }]})),
+        );
+
+        let mut stale = server(0);
+        stale.pid = Some(9999);
+        let missing = server(1);
+        cx.update(|_, cx| {
+            card.update(cx, |card, cx| {
+                let owner = crate::preview::Thread {
+                    environment: "linked".to_owned(),
+                    id: "thread-1".to_owned(),
+                };
+                card.open_server(&stale, &owner, cx);
+                card.open_server(&missing, &owner, cx);
+                let previous_owner = crate::preview::Thread {
+                    environment: "other".to_owned(),
+                    ..owner
+                };
+                card.open_server(&server(0), &previous_owner, cx);
+            })
+        });
+
+        assert!(take_calls(&calls).is_empty());
     }
 
     #[gpui::test]
