@@ -1690,6 +1690,21 @@ impl ProvidersPanel {
             .debug_selector(|| "provider-show-more".to_owned())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_more(cx)));
         body = body.child(h_flex().child(toggle));
+        if driver == "codex"
+            && self.driver_allowed("codex")
+            && self
+                .locks("codex")
+                .is_none_or(|locks| !locks.config_keys.iter().any(|key| key == "setupMode"))
+        {
+            body = body.child(
+                button("provider-add-codex-account", Variant::GhostMuted, !busy, cx)
+                    .child("Connect a ChatGPT account instead")
+                    .debug_selector(|| "provider-add-codex-account".to_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_codex_account_dialog(window, cx)
+                    })),
+            );
+        }
         if show_more && self.driver_allowed(ACP_REGISTRY_DRIVER) {
             body = body.child(self.acp_registry_section(window, cx));
         }
