@@ -92,6 +92,7 @@ mod html_source;
 mod issues_page;
 mod keymap;
 mod model_popover;
+mod popout;
 mod project_icon;
 mod project_source;
 mod pull_request_panel;
@@ -496,6 +497,10 @@ pub struct MainView {
     notification_delivery_tx: async_channel::Sender<NotificationDeliveryEvent>,
     _notification_activation: gpui::Subscription,
     notification_window: gpui::AnyWindowHandle,
+    /// Threads shown in their own windows. They are views of this same entity.
+    popouts: Vec<popout::Popout>,
+    popout_windows_enabled: bool,
+    _window_closed: gpui::Subscription,
     /// The main area's width at the last render, for fitting the details card.
     main_width: Cell<f32>,
     /// The send on its way to the server, which keeps the composer's text until it answers.
@@ -745,6 +750,10 @@ impl MainView {
                 settings::SettingsEvent::OpenWelcome { environment, label } => {
                     this.open_welcome(environment, label, window, cx)
                 }
+                settings::SettingsEvent::PopoutWindowsChanged(enabled) => {
+                    this.popout_windows_enabled = *enabled;
+                    cx.notify();
+                }
             },
         )
         .detach();
@@ -875,6 +884,12 @@ impl MainView {
                 this.clear_pending_notifications(cx);
             }
         });
+        let window_closed = {
+            let this = cx.entity();
+            cx.on_window_closed(move |cx, id| {
+                this.update(cx, |this, cx| this.on_popout_window_closed(id, cx));
+            })
+        };
         Self {
             status,
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
@@ -1006,6 +1021,10 @@ impl MainView {
             notification_delivery_tx,
             _notification_activation: notification_activation,
             notification_window: window.window_handle(),
+            popouts: Vec::new(),
+            popout_windows_enabled: crate::settings_labs::LabsSettings::load()
+                .thread_popout_windows,
+            _window_closed: window_closed,
             main_width: Cell::new(0.),
             sending: None,
             clear_composer: false,
@@ -1089,6 +1108,10 @@ impl MainView {
                 }
                 settings::SettingsEvent::OpenWelcome { environment, label } => {
                     this.open_welcome(environment, label, window, cx)
+                }
+                settings::SettingsEvent::PopoutWindowsChanged(enabled) => {
+                    this.popout_windows_enabled = *enabled;
+                    cx.notify();
                 }
             },
         )
@@ -1721,6 +1744,8 @@ impl MainView {
     }
 
     fn sync_labs(&mut self, cx: &mut Context<Self>) {
+        self.popout_windows_enabled =
+            crate::settings_labs::LabsSettings::load().thread_popout_windows;
         let (label, machine, environment_id, entries) = match &self.status {
             Status::Connected {
                 label,
@@ -2800,6 +2825,7 @@ impl MainView {
                 {
                     self.close_panel_linked_thread();
                 }
+                self.fail_group_environment(&environment_id, cx);
                 self.settings.update(cx, |settings, cx| {
                     settings.set_environment_connected(&environment_id, false, cx);
                     settings.set_environment_permission(
@@ -2874,8 +2900,17 @@ impl MainView {
             }
             return cx.notify();
         }
-        if let Status::Thread { id, transcript } = status {
-            self.set_transcript(id, transcript);
+        if let Status::Thread {
+            key,
+            id,
+            transcript,
+        } = status
+        {
+            if key == 0 {
+                self.set_transcript(id, transcript);
+            } else {
+                self.route_popout_transcript(key, id, transcript, cx);
+            }
             return cx.notify();
         }
         if let Status::ThreadWatch { id, transcript } = status {
@@ -2884,7 +2919,10 @@ impl MainView {
             }
             return;
         }
-        if let Status::ThreadDetails { id, details } = status {
+        if let Status::ThreadDetails { key, id, details } = status {
+            if key != 0 {
+                return cx.notify();
+            }
             if self.selected_thread.as_deref() == Some(id.as_str()) {
                 self.thread_details = Some((id, details));
                 return cx.notify();
@@ -3020,6 +3058,10 @@ impl MainView {
                 for pane in self.panel_panes.values() {
                     pane.update(cx, |pane, cx| pane.on_call(token, event.clone(), cx));
                 }
+                return;
+            }
+            if popout::owns(token) {
+                self.on_popout_call(token, event, cx);
                 return;
             }
             if token == VISIT_THREAD_TOKEN {
@@ -3212,6 +3254,13 @@ impl MainView {
             return;
         }
         if matches!(status, Status::Connecting | Status::Failed(_)) {
+            for popout in &mut self.popouts {
+                if popout.send_token.take().is_some() {
+                    popout.sending = false;
+                    popout.error =
+                        Some("The connection closed before the send was confirmed.".into());
+                }
+            }
             if let Some(environment_id) = self.primary_environment_id.clone() {
                 crate::server_maintenance::set_connected(&environment_id, false);
                 self.session_permissions.remove(&environment_id);
@@ -3300,6 +3349,7 @@ impl MainView {
                 if let Some(previous) = self.primary_environment_id.clone() {
                     self.clear_html_source_on(&previous);
                     self.transcript = None;
+                    self.close_all_thread_popouts(cx);
                 }
                 self.reset_group_operations(cx);
                 self.pending_project_actions.clear();
@@ -5983,7 +6033,12 @@ impl MainView {
     }
 
     /// The web's mobile `Sheet`: a dimmed backdrop and a left drawer sliding in over the content.
-    fn sidebar_drawer(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn sidebar_drawer(
+        &self,
+        width: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let drawer = div()
             .absolute()
             .top_0()
@@ -6109,16 +6164,10 @@ impl MainView {
             )
     }
 
-    fn sidebar(&self, width: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.rendered_sidebar_width.set(width);
-        let scope = self.scope();
-        let scoped = self
-            .shell()
-            .map(|shell| projects::scoped_rows(&shell.rows, &shell.project_entries, &scope));
-        let grouped = thread_groups::for_display(
-            scoped.as_deref().unwrap_or(&[]),
-            self.thread_groups_enabled(),
-        );
+        let rows = self.sidebar_rows();
+        let grouped = thread_groups::for_display(&rows, true);
         let rows: &[ThreadRow] = grouped.as_ref();
         let shelves = shelves(rows, self.shelves);
         let top = top_rows(rows);
@@ -6126,9 +6175,9 @@ impl MainView {
             rows,
             &top,
             None,
-            self.thread_groups_enabled(),
+            true,
             &self.collapsed_groups,
-            self.selected_thread.as_deref(),
+            self.sidebar_selection(),
         );
         let appearance = settings_appearance::runtime();
         let mut list = v_flex()
@@ -6154,6 +6203,49 @@ impl MainView {
             .child(self.sidebar_footer(cx))
     }
 
+    /// The attached environment's rows plus each connected environment's own rows. A machine
+    /// with Thread groups off keeps its rows but reads them as ungrouped, matching the web.
+    fn sidebar_rows(&self) -> Vec<ThreadRow> {
+        let mut rows = Vec::new();
+        let scope = self.scope();
+        if let Some(environment) = self.connected_environment_id() {
+            let enabled = self.thread_group_menu_available_for(environment);
+            if let Some(shell) = self.shell() {
+                let scoped = projects::scoped_rows(&shell.rows, &shell.project_entries, &scope);
+                rows.extend(scoped.iter().cloned().map(|mut row| {
+                    row.environment = environment.to_owned();
+                    if !enabled {
+                        row.group = None;
+                    }
+                    row
+                }));
+            }
+        }
+        for environment in &self.environments {
+            if !environment.connected {
+                continue;
+            }
+            let enabled = environment.thread_groups && environment.thread_groups_supported;
+            let scoped = projects::scoped_rows(&environment.rows, &environment.projects, &scope);
+            rows.extend(scoped.iter().cloned().map(|mut row| {
+                row.environment = environment.id.clone();
+                if !enabled {
+                    row.group = None;
+                }
+                row
+            }));
+        }
+        rows
+    }
+
+    fn sidebar_selection(&self) -> Option<(&str, &str)> {
+        if let Some(linked) = &self.linked_thread {
+            return Some((&linked.environment, &linked.thread_id));
+        }
+        self.connected_environment_id()
+            .zip(self.selected_thread.as_deref())
+    }
+
     /// A sidebar row; picking it opens the thread, and closes the overlay like the web.
     fn thread_item(
         &self,
@@ -6161,23 +6253,59 @@ impl MainView {
         appearance: &settings_appearance::RuntimeAppearance,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = self.selected_thread.as_deref() == Some(row.id.as_str());
+        let attached = self.connected_environment_id() == Some(row.environment.as_str());
+        let selected = if attached {
+            self.selected_thread.as_deref() == Some(row.id.as_str())
+        } else {
+            self.linked_thread.as_ref().is_some_and(|linked| {
+                linked.environment == row.environment && linked.thread_id == row.id
+            })
+        };
         let id = row.id.clone();
-        let project = self.shell().and_then(|shell| {
-            shell
-                .project_entries
+        let project = if attached {
+            self.shell().and_then(|shell| {
+                shell
+                    .project_entries
+                    .iter()
+                    .find(|e| e.contains(&row.project_id))
+            })
+        } else {
+            self.environments
                 .iter()
-                .find(|e| e.contains(&row.project_id))
-        });
-        let provider = self
-            .providers
-            .as_ref()
-            .and_then(|catalog| catalog.instance(&row.provider_instance));
-        let environment = match &self.status {
-            Status::Connected { label, machine, .. } => {
-                Some((strip::environment_label(label), *machine))
+                .find(|environment| environment.id == row.environment)
+                .and_then(|environment| {
+                    environment
+                        .projects
+                        .iter()
+                        .find(|entry| entry.contains(&row.project_id))
+                })
+        };
+        let provider = if attached {
+            self.providers
+                .as_ref()
+                .and_then(|catalog| catalog.instance(&row.provider_instance))
+        } else {
+            None
+        };
+        let environment = if attached {
+            match &self.status {
+                Status::Connected { label, machine, .. } => {
+                    Some((strip::environment_label(label), *machine))
+                }
+                _ => None,
             }
-            _ => None,
+        } else {
+            self.environments
+                .iter()
+                .find(|environment| environment.id == row.environment)
+                .map(|environment| {
+                    let label = if environment.label.trim().is_empty() {
+                        "Linked".to_owned()
+                    } else {
+                        strip::environment_label(&environment.label)
+                    };
+                    (label, environment.machine)
+                })
         };
         let running_terminals = match &self.status {
             Status::Connected { environment_id, .. } => self
@@ -6198,39 +6326,51 @@ impl MainView {
         );
         let theme = cx.theme();
         let (muted, dark) = (theme.muted_foreground, theme.is_dark());
-        let pr_control = row.pr.as_ref().map(|badge| {
-            let weak = cx.weak_entity();
-            let list_id = row.id.clone();
-            let (open_weak, thread, project_id) =
-                (weak.clone(), row.id.clone(), row.project_id.clone());
-            let open: OpenPullRequest = Rc::new(move |line, cx| {
-                let reference = crate::pull_request::Reference {
-                    project_id: project_id.clone(),
-                    host: Some(line.host.clone()).filter(|host| !host.is_empty()),
-                    repository: line.repository.clone(),
-                    number: line.number,
-                };
-                let (thread, url) = (thread.clone(), Some(line.url.clone()));
-                open_weak
-                    .update(cx, |this, cx| {
-                        this.open_pull_request(thread, reference, url, cx)
-                    })
-                    .ok();
-            });
-            pr_badge_control(
-                row,
-                badge,
-                muted,
-                dark,
-                move |cx| {
-                    let list_id = list_id.clone();
-                    weak.update(cx, |this, cx| this.open_thread(Some(list_id), cx))
-                        .ok();
-                },
-                open,
-            )
-        });
-        let menu_thread = self.thread_group_menu_available().then(|| row.id.clone());
+        let pr_control = attached
+            .then(|| {
+                row.pr.as_ref().map(|badge| {
+                    let weak = cx.weak_entity();
+                    let list_id = row.id.clone();
+                    let (open_weak, thread, project_id) =
+                        (weak.clone(), row.id.clone(), row.project_id.clone());
+                    let open: OpenPullRequest = Rc::new(move |line, cx| {
+                        let reference = crate::pull_request::Reference {
+                            project_id: project_id.clone(),
+                            host: Some(line.host.clone()).filter(|host| !host.is_empty()),
+                            repository: line.repository.clone(),
+                            number: line.number,
+                        };
+                        let (thread, url) = (thread.clone(), Some(line.url.clone()));
+                        open_weak
+                            .update(cx, |this, cx| {
+                                this.open_pull_request(thread, reference, url, cx)
+                            })
+                            .ok();
+                    });
+                    pr_badge_control(
+                        row,
+                        badge,
+                        muted,
+                        dark,
+                        move |cx| {
+                            let list_id = list_id.clone();
+                            weak.update(cx, |this, cx| this.open_thread(Some(list_id), cx))
+                                .ok();
+                        },
+                        open,
+                    )
+                })
+            })
+            .flatten();
+        let environment_id = row.environment.clone();
+        let dom_id = if attached {
+            row.id.clone()
+        } else {
+            format!("{}:{}", row.environment, row.id)
+        };
+        let menu_thread = (self.thread_group_menu_available_for(&row.environment)
+            || self.thread_popout_menu_available_for(&row.environment))
+        .then(|| (row.environment.clone(), row.id.clone()));
         let menu_view = cx.entity();
         let row = thread_row(
             row,
@@ -6238,6 +6378,7 @@ impl MainView {
             provider,
             environment,
             selected,
+            dom_id,
             self.rendered_sidebar_width.get(),
             &appearance.sidebar_row_layout,
             running_terminals,
@@ -6252,24 +6393,40 @@ impl MainView {
             let place = card_offset(anchor.get(), window.mouse_position());
             cx.new(|_| ThreadHoverCard { card, place }).into()
         })
-        .on_click(cx.listener(move |this, _, _, cx| this.open_thread(Some(id.clone()), cx)));
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if this.connected_environment_id() == Some(environment_id.as_str()) {
+                this.open_thread(Some(id.clone()), cx);
+            } else {
+                this.open_thread_target(&environment_id, &id, window, cx);
+            }
+        }));
         let Some(menu_thread) = menu_thread else {
             return row.into_any_element();
         };
         row.context_menu(move |menu, window, cx| {
             let view = menu_view.clone();
-            let (target, enabled, groups) = {
+            let (environment, thread) = menu_thread.clone();
+            let (target, state) = {
                 let this = menu_view.read(cx);
-                let Some(target) = this.group_target_for_thread(&menu_thread) else {
-                    return menu;
-                };
-                let (available, enabled, groups) = this.thread_menu_state(&target);
-                if !available {
-                    return menu;
-                }
-                (target, enabled, groups)
+                let target = this.group_target_for_thread(&environment, &thread);
+                let state = target.as_ref().map(|target| this.thread_menu_state(target));
+                (target, state)
             };
-            MainView::thread_context_menu(menu, target, groups, enabled, view, window, cx)
+            let menu = match (target, state) {
+                (Some(target), Some((true, enabled, groups))) => MainView::thread_context_menu(
+                    menu,
+                    target,
+                    groups,
+                    enabled,
+                    view.clone(),
+                    window,
+                    cx,
+                ),
+                _ => menu,
+            };
+            menu_view
+                .read(cx)
+                .thread_popout_context_menu(menu, &environment, &thread, view)
         })
         .into_any_element()
     }
@@ -6309,7 +6466,12 @@ impl MainView {
         let theme = cx.theme();
         let (muted, hover, foreground) =
             (theme.muted_foreground, theme.list_hover, theme.foreground);
-        let can_manage = self.can_manage_thread_groups() && self.group_operation.is_none();
+        let can_manage = self.can_manage_thread_groups()
+            && self.group_operation.is_none()
+            && self
+                .group_targets_for_group(&group.id)
+                .iter()
+                .any(|target| self.connected_environment_id() == Some(target.environment.as_str()));
         let collapsed = self
             .collapsed_groups
             .contains(&thread_groups::collapse_key(section, &group.id));
@@ -6380,7 +6542,11 @@ impl MainView {
             .child(div().text_xs().text_color(muted).child(count))
             .children(new_button)
             .on_click(toggle);
-        if !self.thread_group_menu_available() {
+        if !self
+            .group_targets_for_group(&group.id)
+            .iter()
+            .any(|target| self.thread_group_menu_available_for(&target.environment))
+        {
             return heading.into_any_element();
         }
         let menu_group = group.id.clone();
@@ -6424,7 +6590,7 @@ impl MainView {
         ];
         let mut more = 0;
         {
-            let selected = self.selected_thread.as_deref();
+            let selected = self.sidebar_selection();
             let mut rows = shelf_rows(all, section, expanded, selected);
             if section == Section::Settled && expanded {
                 let window = settled_window(&rows, all, self.settled_shown, selected);
@@ -6439,16 +6605,9 @@ impl MainView {
                 None
             };
             items.extend(
-                thread_groups::items(
-                    all,
-                    &rows,
-                    full,
-                    self.thread_groups_enabled(),
-                    &self.collapsed_groups,
-                    selected,
-                )
-                .into_iter()
-                .map(|item| self.thread_list_item(item, all, appearance, cx)),
+                thread_groups::items(all, &rows, full, true, &self.collapsed_groups, selected)
+                    .into_iter()
+                    .map(|item| self.thread_list_item(item, all, appearance, cx)),
             );
         }
         if more > 0 {
@@ -6786,6 +6945,11 @@ impl MainView {
 
     /// The main content, with the thread details card floating at its top right when it fits.
     fn main_area(&self, viewport_height: f32, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(thread) = self.selected_thread.as_deref()
+            && self.is_thread_popped_out(thread)
+        {
+            return self.popped_out_placeholder(thread, cx);
+        }
         if self.pull_requests_open || self.issues_open {
             self.card.update(cx, |card, _| card.suspend());
         }
@@ -10088,12 +10252,13 @@ fn shelf_rows(
     rows: &[ThreadRow],
     section: Section,
     expanded: bool,
-    selected: Option<&str>,
+    selected: Option<(&str, &str)>,
 ) -> Vec<usize> {
     (0..rows.len())
         .filter(|&index| {
             let row = &rows[index];
-            row.section == section && (expanded || selected == Some(row.id.as_str()))
+            row.section == section
+                && (expanded || selected == Some((row.environment.as_str(), row.id.as_str())))
         })
         .collect()
 }
@@ -10109,14 +10274,13 @@ fn settled_window(
     rows: &[usize],
     all: &[ThreadRow],
     shown: usize,
-    selected: Option<&str>,
+    selected: Option<(&str, &str)>,
 ) -> SettledWindow {
     let hidden = rows.len().saturating_sub(shown);
-    let open = rows
-        .iter()
-        .skip(shown)
-        .copied()
-        .find(|&index| selected == Some(all[index].id.as_str()));
+    let open = rows.iter().skip(shown).copied().find(|&index| {
+        let row = &all[index];
+        selected == Some((row.environment.as_str(), row.id.as_str()))
+    });
     let mut window = rows[..rows.len().min(shown)].to_vec();
     window.extend(open);
     SettledWindow {
@@ -10719,6 +10883,7 @@ fn thread_row(
     provider: Option<Mark>,
     environment: Option<(String, MachineKind)>,
     selected: bool,
+    dom_id: String,
     sidebar_width: f32,
     layout: &sidebar_row_layout::Layout,
     running_terminals: usize,
@@ -10732,7 +10897,7 @@ fn thread_row(
     let theme = cx.theme();
     let dark = theme.is_dark();
     let (muted, foreground) = (theme.muted_foreground, theme.foreground);
-    let group = gpui::SharedString::from(format!("thread-{}", row.id));
+    let group = gpui::SharedString::from(format!("thread-{dom_id}"));
     let name = project_name(row, project);
     let provider_present = provider.is_some();
     let unread = row.unread && !selected;
@@ -11021,9 +11186,9 @@ fn thread_row(
         rendered_lines.push(rendered.into_any_element());
     }
     div()
-        .id(row.id.clone())
+        .id(dom_id.clone())
         .debug_selector({
-            let id = row.id.clone();
+            let id = dom_id.clone();
             move || id.clone()
         })
         .group(group)
@@ -11084,7 +11249,19 @@ fn reconcile_transcript(
 }
 
 impl Render for MainView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    #[allow(refining_impl_trait)]
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(index) = self.popout_index_for_window(window) {
+            return self.render_popout(index, window, cx);
+        }
+        if window.window_handle().window_id() != self.notification_window.window_id() {
+            // `open_thread_popout` opens the native window before its entry lands; keep that
+            // first frame blank instead of drawing the main window into it.
+            return div()
+                .size_full()
+                .bg(cx.theme().background)
+                .into_any_element();
+        }
         if std::mem::take(&mut self.clear_composer) {
             self.composer
                 .update(cx, |composer, cx| composer.set_value("", window, cx));
@@ -11184,6 +11361,7 @@ impl Render for MainView {
             .children(close_confirm)
             .children(self.group_dialog_view(cx))
             .child(self.toasts.clone())
+            .into_any_element()
     }
 }
 
@@ -11839,6 +12017,63 @@ mod tests {
                         thread_scopes,
                         notification_activities: Vec::new(),
                         relationships: Default::default(),
+                        thread_groups: false,
+                        thread_groups_supported: false,
+                        rows: Vec::new(),
+                        group_threads: Default::default(),
+                    }),
+                    cx,
+                );
+                this.set_status(
+                    Status::Permissions {
+                        environment_id: environment.to_owned(),
+                        generation: 1,
+                        state: PermissionState::Unknown,
+                    },
+                    cx,
+                );
+                this.set_status(
+                    Status::Permissions {
+                        environment_id: environment.to_owned(),
+                        generation: 1,
+                        state: permission,
+                    },
+                    cx,
+                );
+            });
+        });
+    }
+
+    fn synthetic_group_environment(
+        view: &Entity<MainView>,
+        cx: &mut gpui::VisualTestContext,
+        environment: &str,
+        connected: bool,
+        rows: Vec<ThreadRow>,
+        group_threads: std::sync::Arc<[crate::settings_archive::Thread]>,
+        thread_groups: bool,
+        thread_groups_supported: bool,
+        permission: PermissionState,
+    ) {
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Environment(EnvironmentProjects {
+                        id: environment.to_owned(),
+                        label: "Linked".to_owned(),
+                        url: "https://linked.example.invalid".to_owned(),
+                        connected,
+                        machine: MachineKind::Laptop,
+                        projects: Vec::new(),
+                        thread_titles: Default::default(),
+                        project_scripts: Default::default(),
+                        thread_scopes: Default::default(),
+                        notification_activities: Vec::new(),
+                        thread_groups,
+                        thread_groups_supported,
+                        rows,
+                        group_threads,
+                        relationships: Default::default(),
                     }),
                     cx,
                 );
@@ -11904,6 +12139,10 @@ mod tests {
             project_scripts: Default::default(),
             thread_scopes: Default::default(),
             relationships: Default::default(),
+            thread_groups: false,
+            thread_groups_supported: false,
+            rows: Vec::new(),
+            group_threads: Default::default(),
         })
     }
 
@@ -12940,6 +13179,7 @@ mod tests {
             view.update(cx, |this, cx| {
                 this.set_status(
                     Status::Thread {
+                        key: 0,
                         id: "thread-linked".to_owned(),
                         transcript: Ok(Vec::new()),
                     },
@@ -13299,6 +13539,10 @@ mod tests {
                     project_scripts: Default::default(),
                     thread_scopes: Default::default(),
                     relationships: Default::default(),
+                    thread_groups: false,
+                    thread_groups_supported: false,
+                    rows: Vec::new(),
+                    group_threads: Default::default(),
                 });
             })
         });
@@ -14219,6 +14463,7 @@ mod tests {
 
     fn row(project_id: &str) -> ThreadRow {
         ThreadRow {
+            environment: String::new(),
             id: project_id.to_owned(),
             project_id: project_id.to_owned(),
             project: project_id.to_owned(),
@@ -14748,6 +14993,438 @@ mod tests {
     }
 
     #[gpui::test]
+    fn group_rename_reaches_each_environment_and_skips_archived(cx: &mut gpui::TestAppContext) {
+        let launch = group("launch", "Launch week");
+        let (view, calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        enable_thread_groups(&view, cx, true);
+        grant_group_permission(
+            &view,
+            cx,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        let mut linked_one = grouped_row(
+            "thread-1",
+            "linked-project",
+            launch.clone(),
+            Section::Active,
+        );
+        linked_one.environment = "group-reach-linked".to_owned();
+        let mut linked_two = grouped_row(
+            "linked-2",
+            "linked-project",
+            launch.clone(),
+            Section::Active,
+        );
+        linked_two.environment = "group-reach-linked".to_owned();
+        let hidden = crate::settings_archive::Thread {
+            id: "linked-hidden".to_owned(),
+            project_id: "linked-project".to_owned(),
+            group: Some(launch.clone()),
+            ..Default::default()
+        };
+        let archived = crate::settings_archive::Thread {
+            id: "archived-linked".to_owned(),
+            project_id: "linked-project".to_owned(),
+            group: Some(launch.clone()),
+            archived_at: Some("2026-01-01T00:00:00Z".to_owned()),
+            ..Default::default()
+        };
+        synthetic_group_environment(
+            &view,
+            cx,
+            "group-reach-linked",
+            true,
+            vec![linked_one, linked_two],
+            std::sync::Arc::from(vec![hidden, archived]),
+            true,
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        let (linked_sender, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("group-reach-linked", Some(linked_sender));
+        draw(cx);
+
+        right_click(cx, "thread-group-1-launch");
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).group_dialog_request()),
+            Some(group_menu::Request::Rename)
+        );
+        set_group_dialog_name(&view, cx, "Launch");
+        click(cx, "thread-group-confirm");
+
+        let local = group_calls(&calls);
+        let mut local_ids: Vec<_> = local
+            .iter()
+            .map(|(_, payload)| payload["threadId"].as_str().unwrap())
+            .collect();
+        local_ids.sort_unstable();
+        assert_eq!(local_ids, ["thread-1", "thread-2"]);
+
+        let remote = group_calls(&linked_calls);
+        let mut remote_ids: Vec<_> = remote
+            .iter()
+            .map(|(_, payload)| payload["threadId"].as_str().unwrap())
+            .collect();
+        remote_ids.sort_unstable();
+        assert_eq!(remote_ids, ["linked-2", "linked-hidden", "thread-1"]);
+        for (_, payload) in local.iter().chain(&remote) {
+            assert_eq!(
+                payload["group"],
+                serde_json::json!({"id": "launch", "name": "Launch"})
+            );
+            assert_eq!(
+                payload["expectedGroup"],
+                serde_json::json!({"id": "launch", "name": "Launch week"})
+            );
+        }
+        crate::environments::set_sender_for_test("group-reach-linked", None);
+    }
+
+    #[gpui::test]
+    fn group_menus_follow_each_environments_toggle_and_permission(cx: &mut gpui::TestAppContext) {
+        let launch = group("launch", "Launch week");
+        let (view, _calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        enable_thread_groups(&view, cx, true);
+        grant_group_permission(
+            &view,
+            cx,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        let mut linked = grouped_row("linked-1", "linked-project", launch, Section::Active);
+        linked.environment = "group-toggle-linked".to_owned();
+        synthetic_group_environment(
+            &view,
+            cx,
+            "group-toggle-linked",
+            true,
+            vec![linked],
+            Default::default(),
+            false,
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        draw(cx);
+
+        let targets = cx.update(|_, cx| view.read(cx).group_targets_for_group("launch"));
+        assert!(
+            targets
+                .iter()
+                .all(|target| target.environment != "group-toggle-linked")
+        );
+        let target = cx
+            .update(|_, cx| {
+                view.read(cx)
+                    .group_target_for_thread("group-toggle-linked", "linked-1")
+            })
+            .unwrap();
+        let (available, enabled, _) = cx.update(|_, cx| view.read(cx).thread_menu_state(&target));
+        assert!(!available);
+        assert!(!enabled);
+
+        synthetic_group_environment(
+            &view,
+            cx,
+            "group-toggle-linked",
+            true,
+            vec![{
+                let mut row = grouped_row(
+                    "linked-1",
+                    "linked-project",
+                    group("launch", "Launch week"),
+                    Section::Active,
+                );
+                row.environment = "group-toggle-linked".to_owned();
+                row
+            }],
+            Default::default(),
+            true,
+            true,
+            PermissionState::denied(),
+        );
+        let (available, enabled, _) = cx.update(|_, cx| view.read(cx).thread_menu_state(&target));
+        assert!(available);
+        assert!(!enabled);
+    }
+
+    fn linked_group_row(environment: &str, id: &str, group: &ThreadGroup) -> ThreadRow {
+        let mut row = grouped_row(id, "linked-project", group.clone(), Section::Active);
+        row.environment = environment.to_owned();
+        row
+    }
+
+    #[gpui::test]
+    fn group_rename_settles_when_one_environment_rejects(cx: &mut gpui::TestAppContext) {
+        let launch = group("launch", "Launch week");
+        let (view, calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        enable_thread_groups(&view, cx, true);
+        grant_group_permission(
+            &view,
+            cx,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        synthetic_group_environment(
+            &view,
+            cx,
+            "group-reject-linked",
+            true,
+            vec![linked_group_row("group-reject-linked", "linked-1", &launch)],
+            Default::default(),
+            true,
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        let (linked_sender, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("group-reject-linked", Some(linked_sender));
+        draw(cx);
+        let targets = cx.update(|_, cx| view.read(cx).group_targets_for_group("launch"));
+        assert!(
+            targets
+                .iter()
+                .any(|target| target.environment == "group-reject-linked"),
+            "{targets:?}"
+        );
+        right_click(cx, "thread-group-1-launch");
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
+        set_group_dialog_name(&view, cx, "Launch");
+        click(cx, "thread-group-confirm");
+
+        let local = group_calls(&calls);
+        let remote = group_calls(&linked_calls);
+        assert_eq!(local.len(), 2);
+        assert_eq!(remote.len(), 1);
+        for (token, _) in local {
+            reply_group(&view, cx, token, CallEvent::Done(serde_json::json!({})));
+        }
+        reply_group(
+            &view,
+            cx,
+            remote[0].0,
+            CallEvent::Failed("expectedGroup mismatch".to_owned()),
+        );
+        assert!(cx.update(|_, cx| view.read(cx).group_operation.is_none()));
+        assert!(cx.update(|_, cx| view.read(cx).group_calls.is_empty()));
+        crate::environments::set_sender_for_test("group-reject-linked", None);
+    }
+
+    #[gpui::test]
+    fn group_rename_reports_an_offline_member_without_writing_it(cx: &mut gpui::TestAppContext) {
+        let launch = group("launch", "Launch week");
+        let (view, calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        enable_thread_groups(&view, cx, true);
+        grant_group_permission(
+            &view,
+            cx,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        synthetic_group_environment(
+            &view,
+            cx,
+            "group-offline-linked",
+            false,
+            vec![linked_group_row(
+                "group-offline-linked",
+                "linked-1",
+                &launch,
+            )],
+            Default::default(),
+            true,
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        let (linked_sender, linked_calls) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("group-offline-linked", Some(linked_sender));
+        draw(cx);
+        right_click(cx, "thread-group-1-launch");
+        cx.simulate_keystrokes("down enter");
+        draw(cx);
+        set_group_dialog_name(&view, cx, "Launch");
+        click(cx, "thread-group-confirm");
+
+        let local = group_calls(&calls);
+        assert_eq!(local.len(), 2);
+        assert!(group_calls(&linked_calls).is_empty());
+        for (token, _) in local {
+            reply_group(&view, cx, token, CallEvent::Done(serde_json::json!({})));
+        }
+        assert!(cx.update(|_, cx| view.read(cx).group_operation.is_none()));
+        crate::environments::set_sender_for_test("group-offline-linked", None);
+    }
+
+    #[gpui::test]
+    fn popout_windows_restore_their_thread_to_the_main_window(cx: &mut gpui::TestAppContext) {
+        let launch = group("launch", "Launch week");
+        let (view, _calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
+        draw(cx);
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread(Some("thread-1".to_owned()), cx)
+            })
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_popout("thread-1".to_owned(), window, cx)
+            })
+        });
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(cx.update(|_, cx| view.read(cx).popouts.len()), 1);
+        assert!(cx.update(|_, cx| cx.windows().len() >= 2));
+        assert!(cx.debug_bounds("popout-placeholder").is_some());
+
+        cx.update(|_, cx| view.update(cx, |this, cx| this.close_thread_popout("thread-1", cx)));
+        cx.run_until_parked();
+        draw(cx);
+        assert!(cx.update(|_, cx| view.read(cx).popouts.is_empty()));
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+        assert!(cx.debug_bounds("popout-placeholder").is_none());
+    }
+
+    #[gpui::test]
+    fn popout_send_dispatches_and_restores_the_composer(cx: &mut gpui::TestAppContext) {
+        let launch = group("launch", "Launch week");
+        let (view, calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        grant_group_permission(
+            &view,
+            cx,
+            PermissionState::granted(ScopeRequirement::OrchestrationOperate),
+        );
+        cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
+        draw(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_popout("thread-1".to_owned(), window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let composer = cx.update(|_, cx| view.read(cx).popouts[0].composer.clone());
+        cx.update(|window, cx| {
+            composer.update(cx, |composer, cx| composer.set_value("hello", window, cx))
+        });
+        cx.update(|_, cx| view.update(cx, |this, cx| this.popout_send(0, cx)));
+        let (token, payload) = std::iter::from_fn(|| calls.try_recv().ok())
+            .find_map(|action| match action {
+                Action::Call {
+                    token,
+                    call: Call::DispatchCommand,
+                    payload,
+                } if popout::owns(token) => Some((token, payload)),
+                _ => None,
+            })
+            .expect("the pop-out dispatches its message");
+        assert_eq!(payload["type"], "message.dispatch");
+        assert_eq!(payload["threadId"], "thread-1");
+        assert_eq!(payload["text"], "hello");
+        assert!(cx.update(|_, cx| view.read(cx).popouts[0].sending));
+
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Call {
+                        token,
+                        event: CallEvent::Done(serde_json::json!({})),
+                    },
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        let (sending, value) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            (
+                view.popouts[0].sending,
+                view.popouts[0].composer.read(cx).value(),
+            )
+        });
+        assert!(!sending);
+        assert!(value.is_empty());
+    }
+
+    #[gpui::test]
+    fn popout_transcript_uses_its_own_subscription(cx: &mut gpui::TestAppContext) {
+        let launch = group("launch", "Launch week");
+        let (view, _calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
+        draw(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_popout("thread-1".to_owned(), window, cx)
+            })
+        });
+        cx.run_until_parked();
+        let key = cx.update(|_, cx| view.read(cx).popouts[0].key);
+        let entry = Entry {
+            id: "entry-1".to_owned(),
+            kind: Kind::User,
+            text: Arc::from("hello"),
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Thread {
+                        key,
+                        id: "thread-1".to_owned(),
+                        transcript: Ok(vec![entry]),
+                    },
+                    cx,
+                );
+            })
+        });
+        let (popout, main) = cx.update(|_, cx| {
+            let view = view.read(cx);
+            (
+                view.popouts[0].transcript.clone(),
+                view.transcript
+                    .as_ref()
+                    .map(|transcript| transcript.id.clone()),
+            )
+        });
+        assert_eq!(popout.unwrap().unwrap()[0].text.as_ref(), "hello");
+        assert!(main.is_none(), "the main window's subscription is separate");
+    }
+
+    #[gpui::test]
+    fn popout_windows_close_with_the_main_window(cx: &mut gpui::TestAppContext) {
+        let launch = group("launch", "Launch week");
+        let (view, _calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
+        draw(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_popout("thread-1".to_owned(), window, cx)
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| view.read(cx).popouts.len()), 1);
+        let main = cx.update(|_, cx| view.read(cx).notification_window.window_id());
+        cx.update(|_, cx| view.update(cx, |this, cx| this.on_popout_window_closed(main, cx)));
+        assert!(cx.update(|_, cx| view.read(cx).popouts.is_empty()));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+    }
+
+    #[gpui::test]
+    fn popout_menu_requires_the_labs_switch_and_the_attached_environment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, _calls, cx) = view(cx, connected(ShellView::default()));
+        assert!(!cx.update(|_, cx| {
+            view.read(cx)
+                .thread_popout_menu_available_for("primary-real")
+        }));
+        cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
+        assert!(cx.update(|_, cx| {
+            view.read(cx)
+                .thread_popout_menu_available_for("primary-real")
+        }));
+        assert!(!cx.update(|_, cx| { view.read(cx).thread_popout_menu_available_for("linked-a") }));
+    }
+
+    #[gpui::test]
     fn an_environment_change_cancels_an_in_flight_group_write(cx: &mut gpui::TestAppContext) {
         let launch = group("launch", "Launch week");
         let (view, calls, cx) = view(cx, connected(grouped_shell(&[launch])));
@@ -14841,8 +15518,11 @@ mod tests {
         );
         assert_eq!(shelf_rows(&rows, Section::Settled, true, None), [3]);
         assert!(shelf_rows(&rows, Section::Settled, false, None).is_empty());
-        assert!(shelf_rows(&rows, Section::Settled, false, Some("w")).is_empty());
-        assert_eq!(shelf_rows(&rows, Section::Settled, false, Some("s")), [3]);
+        assert!(shelf_rows(&rows, Section::Settled, false, Some(("", "w"))).is_empty());
+        assert_eq!(
+            shelf_rows(&rows, Section::Settled, false, Some(("", "s"))),
+            [3]
+        );
         assert!(shelves(&[], [true; 3]).is_empty());
 
         let settled: Vec<ThreadRow> = (0..40)
@@ -14851,7 +15531,7 @@ mod tests {
         let all = shelf_rows(&settled, Section::Settled, true, None);
         let first = settled_window(&all, &settled, 10, None);
         assert_eq!((first.rows.len(), first.more), (10, 25));
-        let open = settled_window(&all, &settled, 10, Some("s30"));
+        let open = settled_window(&all, &settled, 10, Some(("", "s30")));
         assert_eq!((open.rows.len(), open.rows[10], open.more), (11, 30, 25));
         let last = settled_window(&all, &settled, 35, None);
         assert_eq!((last.rows.len(), last.more), (35, 5));

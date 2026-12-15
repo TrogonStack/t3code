@@ -651,6 +651,9 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
         let mut last_project_settings = None;
         let mut archive_hidden: Option<Vec<String>> = None;
         let mut archive_live: Arc<[crate::settings_archive::Thread]> = Arc::default();
+        let mut thread_groups = (false, false);
+        let mut rows: Vec<crate::status::ThreadRow> = Vec::new();
+        let mut group_threads: Arc<[crate::settings_archive::Thread]>;
         while let Ok(update) = own_rx.recv().await {
             if matches!(
                 &update,
@@ -691,8 +694,20 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 thread_scopes,
                 relationships,
                 connected,
+                next_rows,
+                next_group_threads,
             ) = match update {
                 Status::Providers(catalog) => {
+                    let flags = catalog.labs_flags();
+                    let next_groups = (flags.thread_groups, flags.thread_groups_supported);
+                    if thread_groups != next_groups {
+                        thread_groups = next_groups;
+                        if let Some(last) = &mut last {
+                            last.thread_groups = thread_groups.0;
+                            last.thread_groups_supported = thread_groups.1;
+                            publish(&status, Status::Environment(last.clone()));
+                        }
+                    }
                     let label = catalog
                         .environment_label()
                         .map(str::to_owned)
@@ -809,6 +824,15 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 } => {
                     crate::server_maintenance::set_connected(&id, true);
                     let notification_activities = shell.notification_activities.clone();
+                    rows = shell
+                        .rows
+                        .iter()
+                        .cloned()
+                        .map(|mut row| {
+                            row.environment = id.clone();
+                            row
+                        })
+                        .collect();
                     if shell.archive_threads != archive_live {
                         archive_live = shell.archive_threads.clone();
                         publish_archive_visibility(&status, &id, &archive_hidden, &archive_live);
@@ -844,6 +868,8 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         thread_scopes,
                         relationships,
                         true,
+                        rows.clone(),
+                        shell.archive_threads.clone(),
                     )
                 }
                 Status::Connected { .. } => continue,
@@ -875,6 +901,8 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         Default::default(),
                         Default::default(),
                         false,
+                        Vec::new(),
+                        Arc::default(),
                     )
                 }
                 Status::NotConnected | Status::Starting | Status::Connecting => {
@@ -891,11 +919,14 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         Default::default(),
                         Default::default(),
                         false,
+                        Vec::new(),
+                        Arc::default(),
                     )
                 }
                 // The linked shell is a full connection, so its selected thread can be shown
                 // without borrowing the attached environment's identity.
                 Status::Thread {
+                    key: 0,
                     id: thread_id,
                     transcript,
                 } => {
@@ -910,6 +941,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     continue;
                 }
                 Status::ThreadDetails {
+                    key: 0,
                     id: thread_id,
                     details,
                 } => {
@@ -975,6 +1007,18 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 last_tools = None;
                 last_project_settings = None;
             }
+            if connected {
+                rows = next_rows;
+                group_threads = next_group_threads;
+            } else if let Some(previous) = &last {
+                // Keep the last known group membership so a group write can report the
+                // offline members it could not update instead of silently skipping them.
+                rows = previous.rows.clone();
+                group_threads = previous.group_threads.clone();
+            } else {
+                rows.clear();
+                group_threads = Arc::default();
+            }
             let next = EnvironmentProjects {
                 id: id.clone(),
                 label: label.lock().map(|label| label.clone()).unwrap_or_default(),
@@ -990,6 +1034,10 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 project_scripts,
                 thread_scopes,
                 relationships,
+                thread_groups: thread_groups.0,
+                thread_groups_supported: thread_groups.1,
+                rows: rows.clone(),
+                group_threads: group_threads.clone(),
             };
             if last.as_ref() != Some(&next) {
                 publish(&status, Status::Environment(next.clone()));
@@ -1034,6 +1082,10 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         project_scripts: Default::default(),
                         thread_scopes: Default::default(),
                         relationships: Default::default(),
+                        thread_groups: false,
+                        thread_groups_supported: false,
+                        rows: Vec::new(),
+                        group_threads: Arc::default(),
                     }),
                 );
                 if !resumed(&id).await {

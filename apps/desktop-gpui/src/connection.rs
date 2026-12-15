@@ -204,6 +204,12 @@ pub enum Action {
         thread_id: String,
         watch: bool,
     },
+    /// A secondary transcript subscription, such as a pop-out window. `key` 0 is the main
+    /// window's `SelectThread` subscription.
+    SubscribeThread {
+        key: u64,
+        thread_id: Option<String>,
+    },
     ViewBrowserPreview {
         environment_id: String,
         thread_id: String,
@@ -502,6 +508,7 @@ impl Action {
             Self::SelectThread(_) => "open the thread",
             Self::WatchThread { watch: true, .. } => "watch the thread",
             Self::WatchThread { watch: false, .. } => "stop watching the thread",
+            Self::SubscribeThread { .. } => "open the thread in another window",
             Self::ViewBrowserPreview { .. } => "view the browser preview",
             Self::ViewDevicePreview { .. } => "view the device preview",
             Self::FetchHtmlSource { .. } => "load HTML source",
@@ -1133,6 +1140,7 @@ pub async fn run(
     let mut bearer: Option<String> = None;
     // Outlives a socket: a reconnect subscribes to the thread again.
     let mut selected: Option<String> = None;
+    let mut subscriptions: HashMap<u64, String> = HashMap::new();
     let mut watched: Option<String> = None;
     let mut terminal: Vec<Target> = Vec::new();
     let mut backoff = Backoff::new();
@@ -1195,7 +1203,12 @@ pub async fn run(
                     environment,
                     (&uploader, &fetcher),
                     actions,
-                    (&mut selected, &mut watched, &mut terminal),
+                    (
+                        &mut selected,
+                        &mut subscriptions,
+                        &mut watched,
+                        &mut terminal,
+                    ),
                     (environment_http, route.is_none()),
                     status,
                 );
@@ -2173,8 +2186,9 @@ async fn serve(
     environment: &Environment,
     (uploader, fetcher): (&Uploader, &Fetcher),
     actions: &ActionReceiver,
-    (selected, watched, wanted_terminal): (
+    (selected, subscriptions, watched, wanted_terminal): (
         &mut Option<String>,
+        &mut HashMap<u64, String>,
         &mut Option<String>,
         &mut Vec<Target>,
     ),
@@ -2244,6 +2258,15 @@ async fn serve(
     while let Ok(action) = actions.try_recv() {
         match action {
             Action::SelectThread(id) => *selected = id,
+            Action::SubscribeThread { key, thread_id } => {
+                if key == 0 {
+                    *selected = thread_id;
+                } else if let Some(thread_id) = thread_id {
+                    subscriptions.insert(key, thread_id);
+                } else {
+                    subscriptions.remove(&key);
+                }
+            }
             Action::WatchVcs(cwd) => *watched = cwd,
             Action::AttachTerminals(targets) => *wanted_terminal = targets,
             _ => {}
@@ -2251,10 +2274,18 @@ async fn serve(
     }
     let mut threads = Threads::default();
     if let Err(error) = threads
-        .select(selected.as_deref(), &mut session, &mut sink)
+        .select(0, selected.as_deref(), &mut session, &mut sink)
         .await
     {
         return error;
+    }
+    for (key, thread_id) in subscriptions.iter() {
+        if let Err(error) = threads
+            .select(*key, Some(thread_id), &mut session, &mut sink)
+            .await
+        {
+            return error;
+        }
     }
     let mut vcs = VcsWatch::default();
     if let Err(error) = vcs
@@ -2834,7 +2865,7 @@ async fn serve(
                         let changed = *selected != *id;
                         *selected = id.clone();
                         if let Err(error) =
-                            threads.select(id.as_deref(), &mut session, &mut sink).await
+                            threads.select(0, id.as_deref(), &mut session, &mut sink).await
                         {
                             return error;
                         }
@@ -2852,6 +2883,38 @@ async fn serve(
                             .await
                         {
                             return error;
+                        }
+                        continue;
+                    }
+                    Action::SubscribeThread { key, thread_id } => {
+                        if *key == 0 {
+                            let changed = *selected != *thread_id;
+                            *selected = thread_id.clone();
+                            if let Err(error) = threads
+                                .select(0, thread_id.as_deref(), &mut session, &mut sink)
+                                .await
+                            {
+                                return error;
+                            }
+                            if changed
+                                && let Err(error) = preview_watches
+                                    .list(thread_id.as_deref(), &mut session, &mut sink)
+                                    .await
+                            {
+                                return error;
+                            }
+                        } else {
+                            if let Some(thread_id) = thread_id {
+                                subscriptions.insert(*key, thread_id.clone());
+                            } else {
+                                subscriptions.remove(key);
+                            }
+                            if let Err(error) = threads
+                                .select(*key, thread_id.as_deref(), &mut session, &mut sink)
+                                .await
+                            {
+                                return error;
+                            }
                         }
                         continue;
                     }
@@ -3410,10 +3473,10 @@ impl PreviewWatches {
     }
 }
 
-/// The open thread subscription, and the interrupted ones whose last frames still arrive.
+/// The open thread subscriptions, and the interrupted ones whose last frames still arrive.
 #[derive(Default)]
 struct Threads {
-    open: Option<OpenThread>,
+    open: HashMap<u64, OpenThread>,
     /// Secondary subscriptions for attached side-panel threads.
     extra: HashMap<String, OpenThread>,
     stale: HashSet<String>,
@@ -3426,17 +3489,18 @@ struct OpenThread {
 }
 
 impl Threads {
-    /// Switches the subscription to `wanted`, interrupting the previous one.
+    /// Switches one subscription to `wanted`, interrupting its previous one.
     async fn select(
         &mut self,
+        key: u64,
         wanted: Option<&str>,
         session: &mut Session,
         sink: &mut Sink,
     ) -> Result<(), String> {
-        if self.open.as_ref().map(|open| open.thread_id.as_str()) == wanted {
+        if self.open.get(&key).map(|open| open.thread_id.as_str()) == wanted {
             return Ok(());
         }
-        if let Some(open) = self.open.take() {
+        if let Some(open) = self.open.remove(&key) {
             let frame = session.interrupt(&open.request_id);
             self.stale.insert(open.request_id);
             sink.send(Message::text(frame))
@@ -3461,11 +3525,14 @@ impl Threads {
             thread_id: thread_id.to_owned(),
         };
         let (request_id, frame) = session.request::<SubscribeThread>(&payload)?;
-        self.open = Some(OpenThread {
-            thread_id: thread_id.to_owned(),
-            request_id,
-            state: ThreadState::default(),
-        });
+        self.open.insert(
+            key,
+            OpenThread {
+                thread_id: thread_id.to_owned(),
+                request_id,
+                state: ThreadState::default(),
+            },
+        );
         sink.send(Message::text(frame))
             .await
             .map_err(|error| error.to_string())
@@ -3566,12 +3633,23 @@ impl Threads {
             }
             return None;
         }
-        let Some(open) = self.open.as_mut().filter(|open| open.request_id == id) else {
+        let Some(key) = self
+            .open
+            .iter()
+            .find(|(_, open)| open.request_id == id)
+            .map(|(key, _)| *key)
+        else {
             return Some(event);
         };
-        let thread_id = open.thread_id.clone();
+        let thread_id = self
+            .open
+            .get(&key)
+            .expect("the open subscription")
+            .thread_id
+            .clone();
         match event {
             Event::Item { value, .. } => {
+                let open = self.open.get_mut(&key).expect("the open subscription");
                 let seeded = open.state.is_seeded();
                 let revision = open.state.details_revision();
                 let entries_changed = open.state.apply(&value);
@@ -3580,6 +3658,7 @@ impl Threads {
                         publish(
                             status,
                             Status::Thread {
+                                key,
                                 id: thread_id.clone(),
                                 transcript: Ok(open.state.entries()),
                             },
@@ -3589,6 +3668,7 @@ impl Threads {
                         publish(
                             status,
                             Status::ThreadDetails {
+                                key,
                                 id: thread_id,
                                 details: open.state.details().clone(),
                             },
@@ -3597,16 +3677,19 @@ impl Threads {
                 }
             }
             Event::Failed { message, .. } => {
-                self.open = None;
+                self.open.remove(&key);
                 publish(
                     status,
                     Status::Thread {
+                        key,
                         id: thread_id,
                         transcript: Err(message),
                     },
                 );
             }
-            _ => self.open = None,
+            _ => {
+                self.open.remove(&key);
+            }
         }
         None
     }
@@ -5244,11 +5327,14 @@ mod tests {
             }]},
         });
         let mut threads = Threads {
-            open: Some(OpenThread {
-                thread_id: "t1".to_owned(),
-                request_id: "5".to_owned(),
-                state: ThreadState::default(),
-            }),
+            open: HashMap::from([(
+                0,
+                OpenThread {
+                    thread_id: "t1".to_owned(),
+                    request_id: "5".to_owned(),
+                    state: ThreadState::default(),
+                },
+            )]),
             extra: HashMap::new(),
             stale: HashSet::from(["4".to_owned()]),
         };
@@ -5271,14 +5357,14 @@ mod tests {
         assert!(threads.stale.is_empty());
         assert!(published.try_recv().is_err());
         assert!(threads.route(item("5", snapshot), &status).is_none());
-        let Ok(Status::Thread { id, transcript }) = published.try_recv() else {
+        let Ok(Status::Thread { id, transcript, .. }) = published.try_recv() else {
             panic!("the open thread publishes its transcript");
         };
         assert_eq!(
             (id.as_str(), transcript.map(|rows| rows.len())),
             ("t1", Ok(1))
         );
-        let Ok(Status::ThreadDetails { id, details }) = published.try_recv() else {
+        let Ok(Status::ThreadDetails { id, details, .. }) = published.try_recv() else {
             panic!("the first snapshot also publishes empty details");
         };
         assert_eq!(id, "t1");
@@ -5289,7 +5375,7 @@ mod tests {
             error: None,
         };
         assert!(threads.route(failed, &status).is_none());
-        assert!(threads.open.is_none());
+        assert!(threads.open.is_empty());
         assert!(matches!(
             published.try_recv(),
             Ok(Status::Thread {

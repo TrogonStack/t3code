@@ -40,7 +40,6 @@ pub(super) enum Request {
 }
 
 pub(super) struct Dialog {
-    environment: String,
     request: Request,
     targets: Vec<Target>,
     groups: Vec<ThreadGroup>,
@@ -50,7 +49,6 @@ pub(super) struct Dialog {
 }
 
 pub(super) struct Operation {
-    environment: String,
     pending: usize,
     failed: usize,
     last_error: Option<String>,
@@ -61,95 +59,220 @@ pub(super) struct Call {
 }
 
 impl MainView {
-    /// The attached environment's Labs switch. Linked sidebar aggregation is a separate surface.
+    /// The attached environment's Labs switch. Linked rows ask their own environment.
     pub(super) fn thread_group_menu_available(&self) -> bool {
-        self.providers.as_ref().is_some_and(|catalog| {
-            let flags = catalog.labs_flags();
-            flags.thread_groups && flags.thread_groups_supported
-        })
+        self.connected_environment_id()
+            .is_some_and(|environment| self.thread_group_menu_available_for(environment))
     }
 
-    /// Group writes need the attached connection's orchestrate scope, like the web's menu lock.
-    pub(super) fn can_manage_thread_groups(&self) -> bool {
-        let Status::Connected { environment_id, .. } = &self.status else {
+    pub(super) fn thread_group_menu_available_for(&self, environment: &str) -> bool {
+        if !self.environment_connected(environment) {
             return false;
-        };
-        self.thread_group_menu_available()
+        }
+        let (enabled, supported) = self.environment_group_flags(environment);
+        enabled && supported
+    }
+
+    /// Group writes need the owning connection's orchestrate scope, like the web's menu lock.
+    pub(super) fn can_manage_thread_groups(&self) -> bool {
+        self.connected_environment_id()
+            .is_some_and(|environment| self.can_manage_thread_groups_for(environment))
+    }
+
+    pub(super) fn can_manage_thread_groups_for(&self, environment: &str) -> bool {
+        self.thread_group_menu_available_for(environment)
+            && self.group_operation.is_none()
             && self
                 .session_permissions
-                .get(environment_id)
+                .get(environment)
                 .is_some_and(|permission| permission.grants(ScopeRequirement::OrchestrationOperate))
     }
 
-    pub(super) fn group_target_for_thread(&self, thread_id: &str) -> Option<Target> {
-        let Status::Connected { environment_id, .. } = &self.status else {
-            return None;
-        };
-        let row = self.shell()?.rows.iter().find(|row| row.id == thread_id)?;
+    fn environment_connected(&self, environment: &str) -> bool {
+        if self.connected_environment_id() == Some(environment) {
+            return true;
+        }
+        self.environments
+            .iter()
+            .any(|candidate| candidate.id == environment && candidate.connected)
+    }
+
+    fn environment_group_flags(&self, environment: &str) -> (bool, bool) {
+        if self.connected_environment_id() == Some(environment) {
+            return self.providers.as_ref().map_or((false, false), |catalog| {
+                let flags = catalog.labs_flags();
+                (flags.thread_groups, flags.thread_groups_supported)
+            });
+        }
+        self.environments
+            .iter()
+            .find(|candidate| candidate.id == environment)
+            .map(|candidate| (candidate.thread_groups, candidate.thread_groups_supported))
+            .unwrap_or((false, false))
+    }
+
+    pub(super) fn group_target_for_thread(
+        &self,
+        environment: &str,
+        thread_id: &str,
+    ) -> Option<Target> {
+        let row = self
+            .environment_rows(environment)
+            .into_iter()
+            .find(|row| row.id == thread_id)?;
         Some(Target {
-            environment: environment_id.clone(),
+            environment: environment.to_owned(),
             project: row.project_id.clone(),
             thread: row.id.clone(),
             expected_group: row.group.clone(),
         })
     }
 
-    /// Every active member of a group on the attached environment, across projects and hidden
-    /// rows. `archive_threads` is the shell's active set, not the Archive panel's snapshot, so
-    /// the web's rule that Rename and Ungroup do not reach archived threads holds here too.
-    fn group_targets_for_group(&self, group_id: &str) -> Option<(String, Vec<Target>)> {
-        let Status::Connected { environment_id, .. } = &self.status else {
-            return None;
-        };
-        let shell = self.shell()?;
-        let mut targets = Vec::new();
-        let mut seen = HashSet::new();
-        for row in shell
-            .rows
+    /// The sidebar rows one environment owns. The attached environment is stamped from the
+    /// live connection; linked environments publish their rows with `Status::Environment`.
+    fn environment_rows(&self, environment: &str) -> Vec<ThreadRow> {
+        if self.connected_environment_id() == Some(environment) {
+            let Some(shell) = self.shell() else {
+                return Vec::new();
+            };
+            return shell
+                .rows
+                .iter()
+                .cloned()
+                .map(|mut row| {
+                    row.environment = environment.to_owned();
+                    row
+                })
+                .collect();
+        }
+        self.environments
             .iter()
-            .filter(|row| row.group.as_ref().is_some_and(|group| group.id == group_id))
+            .find(|candidate| candidate.id == environment)
+            .map(|candidate| candidate.rows.clone())
+            .unwrap_or_default()
+    }
+
+    /// Every environment the sidebar can group right now. Offline environments keep their
+    /// stored groups but cannot be written, so they are not offered as targets.
+    fn group_environments(&self) -> Vec<String> {
+        let mut environments = Vec::new();
+        if let Some(environment) = self.connected_environment_id()
+            && self.thread_group_menu_available_for(environment)
         {
-            if seen.insert(row.id.clone()) {
-                targets.push(Target {
-                    environment: environment_id.clone(),
-                    project: row.project_id.clone(),
-                    thread: row.id.clone(),
-                    expected_group: row.group.clone(),
-                });
+            environments.push(environment.to_owned());
+        }
+        for environment in &self.environments {
+            if environment.connected
+                && self.thread_group_menu_available_for(&environment.id)
+                && !environments.contains(&environment.id)
+            {
+                environments.push(environment.id.clone());
             }
         }
-        for thread in shell.archive_threads.iter().filter(|thread| {
-            thread.archived_at.is_none()
-                && thread
-                    .group
-                    .as_ref()
-                    .is_some_and(|group| group.id == group_id)
-        }) {
-            if seen.insert(thread.id.clone()) {
-                targets.push(Target {
-                    environment: environment_id.clone(),
-                    project: thread.project_id.clone(),
-                    thread: thread.id.clone(),
-                    expected_group: thread.group.clone(),
-                });
+        environments
+    }
+
+    /// Environments whose active group membership a write should account for. This includes an
+    /// offline linked machine's last known rows so the operation can report that machine as
+    /// failed instead of pretending its members do not exist.
+    fn group_write_environments(&self) -> Vec<String> {
+        let mut environments = self.group_environments();
+        for environment in &self.environments {
+            if environment.thread_groups
+                && environment.thread_groups_supported
+                && !environment.rows.is_empty()
+                && !environments.contains(&environment.id)
+            {
+                environments.push(environment.id.clone());
             }
         }
-        (!targets.is_empty()).then(|| (environment_id.clone(), targets))
+        environments
+    }
+
+    /// Every active member of a group on every machine that has Thread groups on, across
+    /// projects and hidden rows. `archive_threads` is the shell's active set, not the Archive
+    /// panel's snapshot, so Rename and Ungroup never reach archived threads.
+    pub(super) fn group_targets_for_group(&self, group_id: &str) -> Vec<Target> {
+        let mut targets = Vec::new();
+        for environment in self.group_write_environments() {
+            let mut seen = HashSet::new();
+            for row in self
+                .environment_rows(&environment)
+                .into_iter()
+                .filter(|row| row.group.as_ref().is_some_and(|group| group.id == group_id))
+            {
+                if seen.insert(row.id.clone()) {
+                    targets.push(Target {
+                        environment: environment.clone(),
+                        project: row.project_id.clone(),
+                        thread: row.id.clone(),
+                        expected_group: row.group.clone(),
+                    });
+                }
+            }
+            for thread in self
+                .environment_group_threads(&environment)
+                .iter()
+                .filter(|thread| {
+                    thread.archived_at.is_none()
+                        && thread
+                            .group
+                            .as_ref()
+                            .is_some_and(|group| group.id == group_id)
+                })
+            {
+                if seen.insert(thread.id.clone()) {
+                    targets.push(Target {
+                        environment: environment.clone(),
+                        project: thread.project_id.clone(),
+                        thread: thread.id.clone(),
+                        expected_group: thread.group.clone(),
+                    });
+                }
+            }
+        }
+        targets
+    }
+
+    fn environment_group_threads(
+        &self,
+        environment: &str,
+    ) -> std::sync::Arc<[crate::settings_archive::Thread]> {
+        if self.connected_environment_id() == Some(environment) {
+            return self
+                .shell()
+                .map(|shell| shell.archive_threads.clone())
+                .unwrap_or_default();
+        }
+        self.environments
+            .iter()
+            .find(|candidate| candidate.id == environment)
+            .map(|candidate| candidate.group_threads.clone())
+            .unwrap_or_default()
     }
 
     /// The web's `joinableGroups`: active, visible groups that do not already hold every target.
+    /// A target whose machine has Thread groups off gets no group items, as on the web.
     fn joinable_groups(&self, targets: &[Target]) -> Vec<ThreadGroup> {
-        let Some(shell) = self.shell() else {
+        if targets
+            .iter()
+            .any(|target| !self.thread_group_menu_available_for(&target.environment))
+        {
             return Vec::new();
-        };
+        }
         let mut groups: Vec<ThreadGroup> = Vec::new();
-        for group in shell.rows.iter().filter_map(|row| row.group.as_ref()) {
+        for group in self
+            .group_environments()
+            .iter()
+            .flat_map(|environment| self.environment_rows(environment))
+            .filter_map(|row| row.group)
+        {
             if targets
                 .iter()
                 .any(|target| target.expected_group.as_ref().map(|g| &g.id) != Some(&group.id))
                 && !groups.iter().any(|known| known.id == group.id)
             {
-                groups.push(group.clone());
+                groups.push(group);
             }
         }
         groups.sort_by(|a, b| {
@@ -163,16 +286,17 @@ impl MainView {
 
     fn group_named(&self, name: &str) -> Option<ThreadGroup> {
         let name = name.trim().to_lowercase();
-        self.shell()?.rows.iter().find_map(|row| {
-            let group = row.group.as_ref()?;
-            (group.name.to_lowercase() == name).then(|| group.clone())
-        })
+        self.group_environments()
+            .iter()
+            .flat_map(|environment| self.environment_rows(environment))
+            .filter_map(|row| row.group)
+            .find(|group| group.name.to_lowercase() == name)
     }
 
     pub(super) fn thread_menu_state(&self, target: &Target) -> (bool, bool, Vec<ThreadGroup>) {
         (
-            self.thread_group_menu_available(),
-            self.can_manage_thread_groups() && self.group_operation.is_none(),
+            self.thread_group_menu_available_for(&target.environment),
+            self.can_manage_thread_groups_for(&target.environment),
             self.joinable_groups(std::slice::from_ref(target)),
         )
     }
@@ -255,11 +379,7 @@ impl MainView {
                     .disabled(!enabled)
                     .on_click(move |_, _, cx| {
                         view.update(cx, |this, cx| {
-                            this.start_group_changes(
-                                target.environment.clone(),
-                                vec![(target.clone(), None)],
-                                cx,
-                            );
+                            this.start_group_changes(vec![(target.clone(), None)], cx);
                         });
                     }),
             );
@@ -273,10 +393,18 @@ impl MainView {
         group_id: String,
         view: Entity<Self>,
     ) -> PopupMenu {
-        if !self.thread_group_menu_available() {
+        let targets = self.group_targets_for_group(&group_id);
+        if targets.is_empty()
+            || !targets
+                .iter()
+                .any(|target| self.thread_group_menu_available_for(&target.environment))
+        {
             return menu;
         }
-        let enabled = self.can_manage_thread_groups() && self.group_operation.is_none();
+        let enabled = self.group_operation.is_none()
+            && targets
+                .iter()
+                .any(|target| self.can_manage_thread_groups_for(&target.environment));
         let rename = group_id.clone();
         let mut menu = menu.item(
             PopupMenuItem::new("Rename group")
@@ -305,18 +433,12 @@ impl MainView {
     }
 
     fn open_add_dialog(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_manage_thread_groups() || self.group_operation.is_some() {
+        if !self.can_manage_thread_groups_for(&target.environment) || self.group_operation.is_some()
+        {
             return;
         }
         let groups = self.joinable_groups(std::slice::from_ref(&target));
-        self.open_dialog(
-            Request::Add,
-            target.environment.clone(),
-            vec![target],
-            groups,
-            window,
-            cx,
-        );
+        self.open_dialog(Request::Add, vec![target], groups, window, cx);
     }
 
     fn open_group_dialog(
@@ -326,29 +448,23 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.can_manage_thread_groups() || self.group_operation.is_some() {
+        let targets = self.group_targets_for_group(group_id);
+        if self.group_operation.is_some()
+            || !targets
+                .iter()
+                .any(|target| self.can_manage_thread_groups_for(&target.environment))
+        {
             return;
         }
-        let Some((environment, targets)) = self.group_targets_for_group(group_id) else {
-            return;
-        };
         let group = targets
             .first()
             .and_then(|target| target.expected_group.clone());
-        self.open_dialog(
-            request,
-            environment,
-            targets,
-            group.into_iter().collect(),
-            window,
-            cx,
-        );
+        self.open_dialog(request, targets, group.into_iter().collect(), window, cx);
     }
 
     fn open_dialog(
         &mut self,
         request: Request,
-        environment: String,
         targets: Vec<Target>,
         groups: Vec<ThreadGroup>,
         window: &mut Window,
@@ -380,7 +496,6 @@ impl MainView {
         });
         window.focus(&input.read(cx).focus_handle(cx), cx);
         self.group_dialog = Some(Dialog {
-            environment,
             request,
             targets,
             groups,
@@ -400,20 +515,20 @@ impl MainView {
     }
 
     fn join_group(&mut self, target: Target, group_id: String, cx: &mut Context<Self>) {
-        if !self.can_manage_thread_groups() || self.group_operation.is_some() {
+        if !self.can_manage_thread_groups_for(&target.environment) || self.group_operation.is_some()
+        {
             return;
         }
-        let Some(group) = self.shell().and_then(|shell| {
-            shell
-                .rows
-                .iter()
-                .filter_map(|row| row.group.as_ref())
-                .find(|group| group.id == group_id)
-                .cloned()
-        }) else {
+        let Some(group) = self
+            .group_environments()
+            .iter()
+            .flat_map(|environment| self.environment_rows(environment))
+            .filter_map(|row| row.group)
+            .find(|group| group.id == group_id)
+        else {
             return;
         };
-        self.start_group_changes(target.environment.clone(), vec![(target, Some(group))], cx);
+        self.start_group_changes(vec![(target, Some(group))], cx);
     }
 
     fn join_dialog_group(&mut self, group: ThreadGroup, cx: &mut Context<Self>) {
@@ -423,14 +538,13 @@ impl MainView {
         if dialog.request != Request::Add || self.group_operation.is_some() {
             return;
         }
-        let environment = dialog.environment.clone();
         let changes = dialog
             .targets
             .iter()
             .cloned()
             .map(|target| (target, Some(group.clone())))
             .collect();
-        self.start_group_changes(environment, changes, cx);
+        self.start_group_changes(changes, cx);
     }
 
     fn submit_group_dialog(&mut self, cx: &mut Context<Self>) {
@@ -440,12 +554,12 @@ impl MainView {
         let Some(dialog) = &self.group_dialog else {
             return;
         };
-        if !self.can_manage_thread_groups() {
+        if !dialog
+            .targets
+            .iter()
+            .any(|target| self.can_manage_thread_groups_for(&target.environment))
+        {
             self.group_dialog_error("This connection cannot change thread groups.", cx);
-            return;
-        }
-        if dialog.environment != self.connected_environment_id().unwrap_or_default() {
-            self.group_dialog_error("Reconnect to this environment to change thread groups.", cx);
             return;
         }
         let name = dialog.input.read(cx).value().trim().to_owned();
@@ -500,8 +614,7 @@ impl MainView {
                 .map(|target| (target, None))
                 .collect(),
         };
-        let environment = dialog.environment.clone();
-        if !self.start_group_changes(environment, changes, cx) {
+        if !self.start_group_changes(changes, cx) {
             self.group_dialog = None;
             cx.notify();
         }
@@ -514,7 +627,7 @@ impl MainView {
         cx.notify();
     }
 
-    fn connected_environment_id(&self) -> Option<&str> {
+    pub(super) fn connected_environment_id(&self) -> Option<&str> {
         match &self.status {
             Status::Connected { environment_id, .. } => Some(environment_id),
             _ => None,
@@ -524,17 +637,12 @@ impl MainView {
     /// A thread id is only unique within its environment. If the row is still present, it must
     /// also still belong to the project the menu captured.
     fn target_project_matches(&self, target: &Target) -> bool {
-        let Some(shell) = self.shell() else {
-            return false;
-        };
-        shell
-            .rows
+        self.environment_rows(&target.environment)
             .iter()
             .find(|row| row.id == target.thread)
             .map(|row| row.project_id == target.project)
             .or_else(|| {
-                shell
-                    .archive_threads
+                self.environment_group_threads(&target.environment)
                     .iter()
                     .find(|thread| thread.id == target.thread)
                     .map(|thread| {
@@ -544,33 +652,84 @@ impl MainView {
             .unwrap_or(false)
     }
 
-    /// Sends one fenced command per affected thread. A failed send or server rejection is
-    /// reported after all members settle; successful writes are never rolled back.
+    fn environment_label(&self, environment: &str) -> String {
+        if self.connected_environment_id() == Some(environment) {
+            return match &self.status {
+                Status::Connected { label, .. } if !label.trim().is_empty() => label.clone(),
+                _ => "This machine".to_owned(),
+            };
+        }
+        self.environments
+            .iter()
+            .find(|candidate| candidate.id == environment)
+            .map(|candidate| {
+                if candidate.label.trim().is_empty() {
+                    "The other machine".to_owned()
+                } else {
+                    candidate.label.clone()
+                }
+            })
+            .unwrap_or_else(|| "The other machine".to_owned())
+    }
+
+    /// Sends one fenced command per affected thread to the environment that owns it. A failed
+    /// send or server rejection is reported after all members settle; successful writes are
+    /// never rolled back.
     fn start_group_changes(
         &mut self,
-        environment: String,
         changes: Vec<(Target, Option<ThreadGroup>)>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.group_operation.is_some()
-            || !self.can_manage_thread_groups()
-            || self.connected_environment_id() != Some(environment.as_str())
-        {
+        if self.group_operation.is_some() {
             return false;
         }
-        let changes: Vec<_> = changes
-            .into_iter()
-            .filter(|(target, group)| {
-                target.environment == environment
-                    && self.target_project_matches(target)
-                    && target.expected_group != *group
-            })
-            .collect();
-        if changes.is_empty() {
-            return false;
-        }
+        let mut operation = Operation {
+            pending: 0,
+            failed: 0,
+            last_error: None,
+        };
+        let attached = self.connected_environment_id().map(str::to_owned);
         let mut calls = Vec::new();
         for (target, group) in changes {
+            if target.expected_group == group {
+                continue;
+            }
+            let label = self.environment_label(&target.environment);
+            if !self.target_project_matches(&target) {
+                operation.failed += 1;
+                operation.last_error =
+                    Some(format!("A thread on {label} changed before this update."));
+                continue;
+            }
+            if !self.environment_connected(&target.environment) {
+                operation.failed += 1;
+                operation.last_error =
+                    Some(format!("{label} is offline; its threads were not updated."));
+                continue;
+            }
+            if !self.thread_group_menu_available_for(&target.environment) {
+                operation.failed += 1;
+                operation.last_error = Some(format!(
+                    "Thread groups is off or unsupported on {label}; its threads were not updated."
+                ));
+                continue;
+            }
+            if !self.environment_has_group_permission(&target.environment) {
+                operation.failed += 1;
+                operation.last_error = Some(format!("{label} is read-only for thread groups."));
+                continue;
+            }
+            let sender = if attached.as_deref() == Some(target.environment.as_str()) {
+                Some(self.actions.clone())
+            } else {
+                crate::environments::sender(&target.environment)
+            };
+            let Some(sender) = sender else {
+                operation.failed += 1;
+                operation.last_error =
+                    Some(format!("{label} is offline; its threads were not updated."));
+                continue;
+            };
             let token = next_token();
             let payload = crate::send::group_payload(
                 &crate::connection::command_id(),
@@ -578,31 +737,23 @@ impl MainView {
                 group.as_ref(),
                 target.expected_group.as_ref(),
             );
-            calls.push((token, payload));
+            calls.push((token, sender, target.environment.clone(), payload));
         }
-        self.group_operation = Some(Operation {
-            environment: environment.clone(),
-            pending: 0,
-            failed: 0,
-            last_error: None,
-        });
-        for (token, payload) in calls {
+        if calls.is_empty() && operation.failed == 0 {
+            return false;
+        }
+        operation.pending = calls.len();
+        self.group_operation = Some(operation);
+        for (token, sender, environment, payload) in calls {
             let action = Action::Call {
                 token,
                 call: crate::connection::Call::DispatchCommand,
                 payload,
             };
-            if self.actions.try_send(action).is_ok() {
-                self.group_calls.insert(
-                    token,
-                    Call {
-                        environment: environment.clone(),
-                    },
-                );
-                if let Some(operation) = &mut self.group_operation {
-                    operation.pending += 1;
-                }
+            if sender.try_send(action).is_ok() {
+                self.group_calls.insert(token, Call { environment });
             } else if let Some(operation) = &mut self.group_operation {
+                operation.pending = operation.pending.saturating_sub(1);
                 operation.failed += 1;
                 operation.last_error = Some("The connection is not ready.".to_owned());
             }
@@ -623,19 +774,12 @@ impl MainView {
         if matches!(event, CallEvent::Progress(_)) {
             return;
         }
-        let Some(call) = self.group_calls.remove(&token) else {
+        let Some(_call) = self.group_calls.remove(&token) else {
             return;
         };
         let Some(operation) = &mut self.group_operation else {
             return;
         };
-        if operation.environment != call.environment {
-            operation.pending = operation.pending.saturating_sub(1);
-            if operation.pending == 0 {
-                self.finish_group_operation(cx);
-            }
-            return;
-        }
         operation.pending = operation.pending.saturating_sub(1);
         if let CallEvent::Failed(error) = event {
             operation.failed += 1;
@@ -670,6 +814,46 @@ impl MainView {
         self.group_operation = None;
         self.group_dialog = None;
         cx.notify();
+    }
+
+    /// An environment going offline cannot answer its in-flight group writes. Settle those
+    /// calls as failures rather than leaving the dialog busy forever.
+    pub(super) fn fail_group_environment(&mut self, environment: &str, cx: &mut Context<Self>) {
+        let tokens: Vec<u64> = self
+            .group_calls
+            .iter()
+            .filter(|(_, call)| call.environment == environment)
+            .map(|(token, _)| *token)
+            .collect();
+        if tokens.is_empty() {
+            return;
+        }
+        let label = self.environment_label(environment);
+        let Some(operation) = self.group_operation.as_mut() else {
+            self.group_calls
+                .retain(|_, call| call.environment != environment);
+            return;
+        };
+        for token in tokens {
+            self.group_calls.remove(&token);
+            operation.pending = operation.pending.saturating_sub(1);
+            operation.failed += 1;
+        }
+        operation.last_error = Some(format!(
+            "{label} went offline; its threads were not updated."
+        ));
+        let done = operation.pending == 0;
+        if done {
+            self.finish_group_operation(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn environment_has_group_permission(&self, environment: &str) -> bool {
+        self.session_permissions
+            .get(environment)
+            .is_some_and(|permission| permission.grants(ScopeRequirement::OrchestrationOperate))
     }
 
     #[cfg(test)]
