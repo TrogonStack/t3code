@@ -621,6 +621,8 @@ impl SettingsDialog {
             let targets = providers.read(cx).text_targets();
             this.threads
                 .update(cx, |panel, cx| panel.set_text_targets(targets.clone(), cx));
+            this.voice
+                .update(cx, |panel, cx| panel.set_text_targets(targets.clone(), cx));
             this.source_control
                 .update(cx, |panel, cx| panel.set_text_targets(targets, cx));
         });
@@ -765,6 +767,9 @@ impl SettingsDialog {
             .providers
             .update(cx, |panel, _| panel.warm_text_targets());
         self.threads.update(cx, |panel, cx| {
+            panel.set_text_targets(generators.clone(), cx)
+        });
+        self.voice.update(cx, |panel, cx| {
             panel.set_text_targets(generators.clone(), cx)
         });
         self.source_control
@@ -1317,6 +1322,15 @@ impl SettingsDialog {
             .update(cx, |panel, cx| panel.set_data(config, projects, cx));
     }
 
+    pub fn set_voice_catalog(
+        &mut self,
+        catalog: Option<crate::providers::Catalog>,
+        cx: &mut Context<Self>,
+    ) {
+        self.voice
+            .update(cx, |panel, cx| panel.set_catalog(catalog, cx));
+    }
+
     pub fn on_voice_call(
         &mut self,
         token: u64,
@@ -1399,6 +1413,9 @@ impl SettingsDialog {
         self.threads.update(cx, |panel, cx| {
             panel.set_environment_catalog(environment.clone(), Some(&catalog), cx)
         });
+        self.voice.update(cx, |panel, cx| {
+            panel.set_environment_catalog(environment.clone(), Some(&catalog), cx)
+        });
         self.worktrees.update(cx, |panel, cx| {
             panel.set_environment_catalog(environment.clone(), Some(&catalog), cx)
         });
@@ -1426,11 +1443,23 @@ impl SettingsDialog {
         config: crate::settings_source_control::SourceControlConfig,
         cx: &mut Context<Self>,
     ) {
+        self.set_voice_cloud_capability(&environment, config.cloud_voice_transcription(), cx);
         self.projects.update(cx, |panel, cx| {
             panel.set_linked_config(environment.clone(), config.clone(), cx)
         });
         self.source_control.update(cx, |panel, cx| {
             panel.set_linked_config(environment, config, cx)
+        });
+    }
+
+    pub(super) fn set_voice_cloud_capability(
+        &mut self,
+        environment: &str,
+        supported: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.voice.update(cx, |panel, cx| {
+            panel.set_voice_cloud_capability(environment, supported, cx)
         });
     }
 
@@ -2152,6 +2181,9 @@ impl Render for SettingsDialog {
         let appearance = self
             .appearance
             .update(cx, |panel, cx| panel.overlay(window, cx));
+        let voice = self
+            .voice
+            .update(cx, |panel, cx| panel.voice_overlay(window, cx));
         div()
             .absolute()
             .inset_0()
@@ -2228,6 +2260,7 @@ impl Render for SettingsDialog {
             .children(access)
             .children(about)
             .children(appearance)
+            .children(voice)
             .into_any_element()
     }
 }

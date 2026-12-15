@@ -338,6 +338,14 @@ pub enum Action {
         pcm: std::sync::Arc<Vec<u8>>,
         options: serde_json::Value,
     },
+    /// One cloud transcription through this environment's own HTTP route.
+    VoiceCloudTranscribe {
+        token: u64,
+        provider: crate::settings_voice::CloudSpeechProvider,
+        model: Option<String>,
+        pcm: std::sync::Arc<Vec<u8>>,
+        options: serde_json::Value,
+    },
     /// One live local transcription stream on this environment.
     VoiceStream {
         token: u64,
@@ -537,6 +545,7 @@ impl Action {
             Self::LoadBranch { .. } => "load the branch",
             Self::Fetch { .. } => "load the asset",
             Self::VoiceTranscribe { .. } => "transcribe voice input",
+            Self::VoiceCloudTranscribe { .. } => "transcribe voice input",
             Self::VoiceStream { .. } => "stream voice input",
             Self::SelectThread(_) => "open the thread",
             Self::WatchThread { watch: true, .. } => "watch the thread",
@@ -1988,11 +1997,40 @@ async fn fetch_voice_effect(
                 .unwrap_or("The transcription model request was refused.");
             return Err(format!("{message} (HTTP {status})"));
         }
-        if bytes.is_empty() {
-            return Ok(serde_json::Value::Null);
+        let value = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .map_err(|_| "The environment's answer could not be read.".to_owned())?
+        };
+        if payload.get("kind").and_then(serde_json::Value::as_str) == Some("synthesis-start") {
+            let token = value
+                .get("token")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "The environment's answer could not be read.".to_owned())?;
+            let query = url::form_urlencoded::byte_serialize(token.as_bytes()).collect::<String>();
+            let path = format!("/api/voice/synthesis/audio?token={query}");
+            let response = http
+                .auth
+                .get(&http.client, &http.base, &path)
+                .await
+                .map_err(|_| "The generated speech could not be read.".to_owned())?;
+            if !response.status().is_success() {
+                return Err("The generated speech could not be read.".to_owned());
+            }
+            let audio = response
+                .bytes()
+                .await
+                .map_err(|_| "The generated speech could not be read.".to_owned())?;
+            let file = std::env::temp_dir().join(format!(
+                "t3-gpui-read-aloud-{}.mp3",
+                crate::settings_voice::uuid()
+            ));
+            std::fs::write(&file, &audio)
+                .map_err(|_| "The generated speech could not be saved.".to_owned())?;
+            return Ok(serde_json::json!({"path": file.to_string_lossy()}));
         }
-        serde_json::from_slice(&bytes)
-            .map_err(|_| "The environment's answer could not be read.".to_owned())
+        Ok(value)
     };
     tokio::time::timeout(Duration::from_secs(request.timeout_secs), call)
         .await
@@ -2055,11 +2093,55 @@ async fn transcribe_environment(
     pcm: std::sync::Arc<Vec<u8>>,
     options: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
+    transcribe_on_path(http, "/api/voice/transcribe", pcm, options).await
+}
+
+/// One cloud transcription through the environment; the provider key stays on that environment.
+async fn transcribe_cloud_environment(
+    http: &EnvironmentHttp,
+    provider: crate::settings_voice::CloudSpeechProvider,
+    model: Option<String>,
+    pcm: std::sync::Arc<Vec<u8>>,
+    options: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let path = cloud_transcribe_path(provider, model.as_deref());
+    transcribe_on_path(http, &path, pcm, options).await
+}
+
+fn cloud_transcribe_path(
+    provider: crate::settings_voice::CloudSpeechProvider,
+    model: Option<&str>,
+) -> String {
+    let base = match provider {
+        crate::settings_voice::CloudSpeechProvider::OpenAi => "/api/voice/cloud/openai/transcribe",
+        crate::settings_voice::CloudSpeechProvider::Xai => "/api/voice/cloud/xai/transcribe",
+        crate::settings_voice::CloudSpeechProvider::OpenRouter => {
+            "/api/voice/cloud/openrouter/transcribe"
+        }
+        crate::settings_voice::CloudSpeechProvider::ElevenLabs => {
+            "/api/voice/cloud/elevenlabs/transcribe"
+        }
+    };
+    match model {
+        Some(model) if provider == crate::settings_voice::CloudSpeechProvider::OpenRouter => {
+            let query = url::form_urlencoded::byte_serialize(model.as_bytes()).collect::<String>();
+            format!("{base}?model={query}")
+        }
+        _ => base.to_owned(),
+    }
+}
+
+async fn transcribe_on_path(
+    http: &EnvironmentHttp,
+    path: &str,
+    pcm: std::sync::Arc<Vec<u8>>,
+    options: serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let body = crate::voice_input::frame_speech_request(pcm.as_slice(), &options);
     let request = async {
         let response = http
             .auth
-            .post_bytes(&http.client, &http.base, "/api/voice/transcribe", body)
+            .post_bytes(&http.client, &http.base, path, body)
             .await
             .map_err(|_| "The transcription request could not be sent.".to_owned())?;
         let status = response.status();
@@ -2421,6 +2503,46 @@ async fn serve(
                             let options = options.clone();
                             tokio::spawn(async move {
                                 let event = match transcribe_environment(&http, pcm, options).await
+                                {
+                                    Ok(value) => CallEvent::Done(value),
+                                    Err(message) => CallEvent::Failed(message),
+                                };
+                                publish(&status, Status::Call { token, event });
+                            });
+                        }
+                        None => publish(
+                            &status,
+                            Status::Call {
+                                token,
+                                event: CallEvent::Failed(
+                                    "The environment is not connected.".to_owned(),
+                                ),
+                            },
+                        ),
+                    }
+                    continue;
+                }
+                if let Action::VoiceCloudTranscribe {
+                    token,
+                    provider,
+                    model,
+                    pcm,
+                    options,
+                } = &action
+                {
+                    let token = *token;
+                    let provider = *provider;
+                    let model = model.clone();
+                    let status = status.clone();
+                    match environment_http.clone() {
+                        Some(http) => {
+                            let pcm = pcm.clone();
+                            let options = options.clone();
+                            tokio::spawn(async move {
+                                let event = match transcribe_cloud_environment(
+                                    &http, provider, model, pcm, options,
+                                )
+                                .await
                                 {
                                     Ok(value) => CallEvent::Done(value),
                                     Err(message) => CallEvent::Failed(message),
@@ -2847,7 +2969,9 @@ async fn serve(
                     continue;
                 }
                 let request = match &action {
-                    Action::VoiceTranscribe { .. } | Action::VoiceStream { .. } => continue,
+                    Action::VoiceTranscribe { .. }
+                    | Action::VoiceCloudTranscribe { .. }
+                    | Action::VoiceStream { .. } => continue,
                     Action::Upload { token, relative_url, path, mime } => {
                         uploader.start(*token, relative_url, path.clone(), mime.clone(), status);
                         continue;
@@ -5604,5 +5728,35 @@ mod tests {
         let custom = socket_url_with("wss://h.example/socket", "t", "relay").expect("url");
         assert_eq!(custom.path(), "/socket");
         assert!(socket_url_with("ftp://h", "t", "relay").is_err());
+    }
+
+    #[test]
+    fn cloud_transcription_routes_cover_every_supported_provider() {
+        use crate::settings_voice::CloudSpeechProvider;
+
+        for (provider, path) in [
+            (
+                CloudSpeechProvider::OpenAi,
+                "/api/voice/cloud/openai/transcribe",
+            ),
+            (CloudSpeechProvider::Xai, "/api/voice/cloud/xai/transcribe"),
+            (
+                CloudSpeechProvider::OpenRouter,
+                "/api/voice/cloud/openrouter/transcribe",
+            ),
+            (
+                CloudSpeechProvider::ElevenLabs,
+                "/api/voice/cloud/elevenlabs/transcribe",
+            ),
+        ] {
+            assert_eq!(cloud_transcribe_path(provider, None), path);
+        }
+        assert_eq!(
+            cloud_transcribe_path(
+                CloudSpeechProvider::OpenRouter,
+                Some("openai/whisper-large-v3-turbo")
+            ),
+            "/api/voice/cloud/openrouter/transcribe?model=openai%2Fwhisper-large-v3-turbo"
+        );
     }
 }

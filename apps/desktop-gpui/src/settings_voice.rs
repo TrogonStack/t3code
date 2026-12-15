@@ -5,6 +5,7 @@
 
 use crate::settings::{SearchItem, Section, fields};
 use serde_json::{Map, Value, json};
+use std::fmt;
 use std::path::PathBuf;
 
 /// Call tokens of the Voice tab's requests start here.
@@ -20,6 +21,13 @@ pub const INSTRUCTIONS_MAX: usize = 10_000;
 
 /// `DEFAULT_OPENROUTER_TRANSCRIPTION_MODEL` (contracts/speech.ts).
 pub const DEFAULT_OPENROUTER_MODEL: &str = "openai/whisper-large-v3-turbo";
+
+/// The language hints every cloud provider accepts (`cloudSpeechLanguages`).
+pub const CLOUD_LANGUAGES: &[&str] = &[
+    "ar", "bg", "ca", "cs", "da", "de", "el", "en", "es", "fa", "fi", "fr", "hi", "hr", "hu", "id",
+    "it", "ja", "ko", "mk", "ms", "nl", "pl", "pt", "ro", "ru", "sk", "sv", "th", "tr", "uk", "ur",
+    "vi", "zh",
+];
 
 /// `DEFAULT_SPEECH_POST_PROCESSING_PROMPT` (contracts/speech.ts).
 pub const DEFAULT_PROMPT: &str = r#"Clean this speech-to-text transcript. Fix punctuation, capitalization, and obvious spelling errors. Convert spoken numbers and punctuation where appropriate. Remove hesitation sounds and filler words, except when they contribute to the speaker's meaning. For example, keep words such as "like" when they serve a purpose in the sentence, and keep repetition used for emphasis.
@@ -199,9 +207,55 @@ impl CloudSpeechProvider {
             Self::ElevenLabs => "ElevenLabs",
         }
     }
+}
 
-    pub fn supports_synthesis(self) -> bool {
-        !matches!(self, Self::OpenAi)
+/// The providers read-aloud can synthesize with (`SpeechSynthesisProvider`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeechSynthesisProvider {
+    Local,
+    Xai,
+    OpenRouter,
+    ElevenLabs,
+}
+
+impl SpeechSynthesisProvider {
+    pub const CLOUD: [Self; 3] = [Self::Xai, Self::OpenRouter, Self::ElevenLabs];
+
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Xai => "xai",
+            Self::OpenRouter => "openrouter",
+            Self::ElevenLabs => "elevenlabs",
+        }
+    }
+
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "local" => Some(Self::Local),
+            "xai" => Some(Self::Xai),
+            "openrouter" => Some(Self::OpenRouter),
+            "elevenlabs" => Some(Self::ElevenLabs),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Local => "Local model",
+            Self::Xai => "Grok TTS",
+            Self::OpenRouter => "OpenRouter",
+            Self::ElevenLabs => "ElevenLabs",
+        }
+    }
+
+    pub fn cloud(self) -> Option<CloudSpeechProvider> {
+        match self {
+            Self::Local => None,
+            Self::Xai => Some(CloudSpeechProvider::Xai),
+            Self::OpenRouter => Some(CloudSpeechProvider::OpenRouter),
+            Self::ElevenLabs => Some(CloudSpeechProvider::ElevenLabs),
+        }
     }
 }
 
@@ -952,6 +1006,180 @@ pub struct Catalog {
     pub error: Option<String>,
 }
 
+/// `CloudSpeechKeys`: whether each provider has a key on the environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CloudKeys {
+    pub openai: bool,
+    pub xai: bool,
+    pub openrouter: bool,
+    pub elevenlabs: bool,
+}
+
+impl CloudKeys {
+    pub fn decode(value: &Value) -> Option<Self> {
+        Some(Self {
+            openai: value.get("openai")?.as_bool()?,
+            xai: value.get("xai")?.as_bool()?,
+            openrouter: value
+                .get("openrouter")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            elevenlabs: value
+                .get("elevenlabs")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+
+    pub fn get(&self, provider: CloudSpeechProvider) -> bool {
+        match provider {
+            CloudSpeechProvider::OpenAi => self.openai,
+            CloudSpeechProvider::Xai => self.xai,
+            CloudSpeechProvider::OpenRouter => self.openrouter,
+            CloudSpeechProvider::ElevenLabs => self.elevenlabs,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CloudModel {
+    pub id: String,
+    pub name: String,
+}
+
+pub fn decode_cloud_models(value: &Value) -> Option<Vec<CloudModel>> {
+    value
+        .get("models")?
+        .as_array()?
+        .iter()
+        .map(|model| {
+            Some(CloudModel {
+                id: model.get("id")?.as_str()?.to_owned(),
+                name: model.get("name")?.as_str()?.to_owned(),
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SynthesisModel {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub voices: Vec<String>,
+    pub voice_names: Vec<(String, String)>,
+    pub languages: Vec<String>,
+    pub recommended: bool,
+    pub speed_applied_by_provider: Option<bool>,
+}
+
+impl SynthesisModel {
+    fn decode(value: &Value) -> Option<Self> {
+        let voice_names = value
+            .get("voiceNames")
+            .and_then(Value::as_object)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|(id, name)| Some((id.clone(), name.as_str()?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            id: value.get("id")?.as_str()?.to_owned(),
+            name: value.get("name")?.as_str()?.to_owned(),
+            description: value
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            voices: value
+                .get("voices")?
+                .as_array()?
+                .iter()
+                .filter_map(|voice| voice.as_str().map(str::to_owned))
+                .collect(),
+            voice_names,
+            languages: value
+                .get("languages")
+                .and_then(Value::as_array)
+                .map(|languages| {
+                    languages
+                        .iter()
+                        .filter_map(|language| language.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            recommended: value
+                .get("recommended")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            speed_applied_by_provider: value.get("speedAppliedByProvider").and_then(Value::as_bool),
+        })
+    }
+
+    pub fn voice_name(&self, id: &str) -> String {
+        self.voice_names
+            .iter()
+            .find(|(voice, _)| voice == id)
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| id.to_owned())
+    }
+}
+
+/// `SpeechSynthesisCatalog`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SynthesisCatalog {
+    pub environment: Option<String>,
+    pub provider: Option<SpeechSynthesisProvider>,
+    pub default_model: String,
+    pub supports_model_selection: bool,
+    pub supports_voice_selection: bool,
+    pub speed_applied_by_provider: bool,
+    pub models: Vec<SynthesisModel>,
+    pub error: Option<String>,
+}
+
+impl SynthesisCatalog {
+    pub fn decode(value: &Value) -> Option<Self> {
+        Some(Self {
+            environment: None,
+            provider: None,
+            default_model: value
+                .get("defaultModel")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            supports_model_selection: value
+                .get("supportsModelSelection")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            supports_voice_selection: value
+                .get("supportsVoiceSelection")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            speed_applied_by_provider: value
+                .get("speedAppliedByProvider")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            models: value
+                .get("models")?
+                .as_array()?
+                .iter()
+                .filter_map(SynthesisModel::decode)
+                .collect(),
+            error: value
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        })
+    }
+
+    pub fn model(&self, id: &str) -> Option<&SynthesisModel> {
+        self.models.iter().find(|model| model.id == id)
+    }
+}
+
 /// Which voice HTTP effect a token is waiting on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PendingKind {
@@ -968,6 +1196,11 @@ pub enum PendingKind {
     Acceleration,
     Unload,
     UnloadTimeout,
+    CloudKeys,
+    CloudModels,
+    SetCloudKey,
+    SynthesisCatalog,
+    SynthesisStart,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -977,12 +1210,24 @@ pub struct Pending {
 }
 
 /// The environment HTTP call for one `Call::VoiceEffect` payload.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct VoiceHttp {
     pub method: &'static str,
     pub path: &'static str,
     pub body: Option<Value>,
     pub timeout_secs: u64,
+}
+
+impl fmt::Debug for VoiceHttp {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("VoiceHttp")
+            .field("method", &self.method)
+            .field("path", &self.path)
+            .field("body", &self.body.as_ref().map(|_| "<redacted>"))
+            .field("timeout_secs", &self.timeout_secs)
+            .finish()
+    }
 }
 
 const MODEL_EFFECTS: &[(&str, &str)] = &[
@@ -1046,6 +1291,102 @@ pub fn voice_http(payload: &Value) -> Result<VoiceHttp, String> {
             Some(json!({ "timeout": unload_timeout_wire(payload)? })),
             30,
         ),
+        "cloud-keys" => get("/api/voice/cloud/keys"),
+        "cloud-models" => get("/api/voice/cloud/openrouter/models"),
+        "set-cloud-key" => {
+            let provider = cloud_provider(payload)?;
+            let key = payload.get("key").cloned().unwrap_or(Value::Null);
+            post(
+                cloud_key_path(provider),
+                Some(json!({ "key": cloud_key(key)? })),
+                30,
+            )
+        }
+        "synthesis-catalog" => {
+            let provider = synthesis_provider(payload)?;
+            get(synthesis_models_path(provider))
+        }
+        "synthesis-start" => {
+            let provider = synthesis_provider(payload)?;
+            let request = payload.get("request").cloned().unwrap_or(Value::Null);
+            if !request.is_object() {
+                return Err(refused());
+            }
+            post(synthesis_stream_path(provider), Some(request), 130)
+        }
+        _ => Err(refused()),
+    }
+}
+
+fn cloud_provider(payload: &Value) -> Result<CloudSpeechProvider, String> {
+    CloudSpeechProvider::from_wire(
+        payload
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    )
+    .ok_or_else(refused)
+}
+
+fn synthesis_provider(payload: &Value) -> Result<SpeechSynthesisProvider, String> {
+    SpeechSynthesisProvider::from_wire(
+        payload
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    )
+    .ok_or_else(refused)
+}
+
+fn cloud_key_path(provider: CloudSpeechProvider) -> &'static str {
+    match provider {
+        CloudSpeechProvider::OpenAi => "/api/voice/cloud/openai/key",
+        CloudSpeechProvider::Xai => "/api/voice/cloud/xai/key",
+        CloudSpeechProvider::OpenRouter => "/api/voice/cloud/openrouter/key",
+        CloudSpeechProvider::ElevenLabs => "/api/voice/cloud/elevenlabs/key",
+    }
+}
+
+fn synthesis_models_path(provider: SpeechSynthesisProvider) -> &'static str {
+    match provider {
+        SpeechSynthesisProvider::Local => "/api/voice/synthesis/local/models",
+        SpeechSynthesisProvider::Xai => "/api/voice/synthesis/xai/models",
+        SpeechSynthesisProvider::OpenRouter => "/api/voice/synthesis/openrouter/models",
+        SpeechSynthesisProvider::ElevenLabs => "/api/voice/synthesis/elevenlabs/models",
+    }
+}
+
+fn synthesis_stream_path(provider: SpeechSynthesisProvider) -> &'static str {
+    match provider {
+        SpeechSynthesisProvider::Local => "/api/voice/synthesis/local/stream",
+        SpeechSynthesisProvider::Xai => "/api/voice/synthesis/xai/stream",
+        SpeechSynthesisProvider::OpenRouter => "/api/voice/synthesis/openrouter/stream",
+        SpeechSynthesisProvider::ElevenLabs => "/api/voice/synthesis/elevenlabs/stream",
+    }
+}
+
+/// A literal API key or a secret-provider reference; anything else is refused before it leaves.
+fn cloud_key(value: Value) -> Result<Value, String> {
+    match &value {
+        Value::Null => Ok(value),
+        Value::String(key) => {
+            let valid = (1..=4096).contains(&key.chars().count())
+                && key.bytes().all(|byte| byte.is_ascii_graphic())
+                && !key.contains("://");
+            valid.then_some(value).ok_or_else(refused)
+        }
+        Value::Object(object) => {
+            let provider = object.get("provider").and_then(Value::as_str).unwrap_or("");
+            let reference = object
+                .get("reference")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let valid = !provider.is_empty()
+                && provider.chars().count() <= 200
+                && !reference.is_empty()
+                && reference.chars().count() <= 1024;
+            valid.then_some(value).ok_or_else(refused)
+        }
         _ => Err(refused()),
     }
 }
@@ -2080,6 +2421,30 @@ mod tests {
         assert!(voice_http(&json!({"kind": "acceleration", "acceleration": "gpu:"})).is_err());
         assert!(voice_http(&json!({"kind": "unload-timeout", "timeout": "soon"})).is_err());
         assert!(voice_http(&json!({"kind": "link"})).is_err());
+    }
+
+    #[test]
+    fn cloud_key_routes_cover_every_supported_provider() {
+        for (provider, path) in [
+            (CloudSpeechProvider::OpenAi, "/api/voice/cloud/openai/key"),
+            (CloudSpeechProvider::Xai, "/api/voice/cloud/xai/key"),
+            (
+                CloudSpeechProvider::OpenRouter,
+                "/api/voice/cloud/openrouter/key",
+            ),
+            (
+                CloudSpeechProvider::ElevenLabs,
+                "/api/voice/cloud/elevenlabs/key",
+            ),
+        ] {
+            let call = voice_http(&json!({
+                "kind": "set-cloud-key",
+                "provider": provider.wire(),
+                "key": null,
+            }))
+            .unwrap();
+            assert_eq!(call.path, path);
+        }
     }
 
     #[test]

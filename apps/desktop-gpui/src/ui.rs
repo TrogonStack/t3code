@@ -163,6 +163,7 @@ actions!(
     t3,
     [
         ToggleSidebar,
+        ToggleDictation,
         DismissSidebar,
         OpenPermissions,
         OpenWorkspace,
@@ -341,6 +342,12 @@ pub struct MainView {
     reserved_composer_height: Cell<f32>,
     /// Hover styles cannot change layout, so the send button's hover growth is view state.
     send_hovered: bool,
+    dictation: crate::dictation::Dictation,
+    dictation_task: Option<gpui::Task<()>>,
+    dictation_next_token: u64,
+    dictation_pending_status: Option<(u64, crate::settings_voice::Destination)>,
+    dictation_destination: Option<crate::settings_voice::Destination>,
+    dictation_error: Option<String>,
     permissions_open: bool,
     workspace_open: bool,
     host_open: bool,
@@ -908,6 +915,10 @@ impl MainView {
                 }
             }))
         };
+        #[cfg(test)]
+        let dictation_audio = crate::voice_audio::detached();
+        #[cfg(not(test))]
+        let dictation_audio = crate::voice_audio::system();
         Self {
             status,
             search: cx.new(|cx| InputState::new(window, cx).placeholder("Search")),
@@ -928,6 +939,12 @@ impl MainView {
             composer_height: Rc::new(Cell::new(0.)),
             reserved_composer_height: Cell::new(0.),
             send_hovered: false,
+            dictation: crate::dictation::Dictation::new(dictation_audio),
+            dictation_task: None,
+            dictation_next_token: crate::dictation::TOKEN_BASE,
+            dictation_pending_status: None,
+            dictation_destination: None,
+            dictation_error: None,
             permissions_open: false,
             workspace_open: false,
             host_open: false,
@@ -1084,6 +1101,7 @@ impl MainView {
         if self.settings.read(cx).is_open() {
             return;
         }
+        self.cancel_dictation();
         let actions = self.actions.clone();
         let notification_platform = self.notification_platform.clone();
         self.settings = cx.new(|cx| {
@@ -1137,6 +1155,15 @@ impl MainView {
         )
         .detach();
         self.sync_labs(cx);
+        self.settings.update(cx, |settings, cx| {
+            for (environment, config) in &self.linked_project_settings {
+                settings.set_voice_cloud_capability(
+                    environment,
+                    config.cloud_voice_transcription(),
+                    cx,
+                );
+            }
+        });
         self.settings
             .update(cx, |settings, cx| settings.open(window, cx));
         cx.notify();
@@ -1949,6 +1976,7 @@ impl MainView {
                 settings.set_worktrees_data(config.clone(), project_ids.clone(), cx);
                 settings.set_worktrees_catalog(threads_catalog.clone(), cx);
                 settings.set_voice_data(config.clone(), project_ids.clone(), cx);
+                settings.set_voice_catalog(self.providers.clone(), cx);
                 settings.set_browser_data(config.clone(), project_ids.clone(), server_browser, cx);
                 settings.set_source_control_data(config, project_ids, cx);
                 settings.set_issue_tracker_facts(
@@ -2477,6 +2505,7 @@ impl MainView {
         self.pull_requests_open = false;
         self.issues_open = false;
         self.clear_html_previews();
+        self.cancel_dictation();
         self.linked_thread = Some(LinkedThread {
             environment: environment.to_owned(),
             thread_id: thread_id.to_owned(),
@@ -2708,6 +2737,9 @@ impl MainView {
             if !accepted {
                 return;
             }
+            if !state.grants(ScopeRequirement::OrchestrationOperate) {
+                self.cancel_dictation_on(&environment_id);
+            }
             if !state.grants_named("terminal:read") {
                 self.terminal_running.remove(&environment_id);
             }
@@ -2784,6 +2816,11 @@ impl MainView {
             config,
         } = status
         {
+            if !config.cloud_voice_transcription()
+                && matches!(&self.dictation_destination, Some(crate::settings_voice::Destination::Cloud { environment: owner, .. }) if owner == &environment)
+            {
+                self.cancel_dictation();
+            }
             self.linked_project_settings
                 .insert(environment.clone(), (*config).clone());
             self.project_source.update(cx, |dialog, cx| {
@@ -2846,6 +2883,7 @@ impl MainView {
         if let Status::Environment(other) = status {
             let environment_id = other.id.clone();
             if !other.connected {
+                self.cancel_dictation_on(&environment_id);
                 crate::favicon::reset(Some(&other.id), cx);
                 self.terminal_running.remove(&environment_id);
                 self.issue_capabilities.insert(other.id.clone(), false);
@@ -2859,6 +2897,9 @@ impl MainView {
                 self.session_permissions.remove(&environment_id);
                 self.session_permission_generations.remove(&environment_id);
                 self.linked_project_settings.remove(&environment_id);
+                self.settings.update(cx, |settings, cx| {
+                    settings.set_voice_cloud_capability(&environment_id, false, cx);
+                });
                 self.linked_providers.remove(&environment_id);
                 self.linked_thread_details
                     .retain(|(environment, _), _| environment != &environment_id);
@@ -3132,6 +3173,10 @@ impl MainView {
                 self.on_popout_call(token, event, cx);
                 return;
             }
+            if crate::dictation::owns(token) {
+                self.on_dictation_call(token, event, cx);
+                return;
+            }
             if token == VISIT_THREAD_TOKEN {
                 return;
             }
@@ -3330,6 +3375,7 @@ impl MainView {
                 }
             }
             if let Some(environment_id) = self.primary_environment_id.clone() {
+                self.cancel_dictation_on(&environment_id);
                 crate::server_maintenance::set_connected(&environment_id, false);
                 self.session_permissions.remove(&environment_id);
                 self.terminal_running.remove(&environment_id);
@@ -3495,6 +3541,7 @@ impl MainView {
         if !self.selected_thread_accepts_messages() {
             return;
         }
+        self.cancel_dictation();
         let text = self.composer.read(cx).value().to_string();
         if !send::can_send(&text, &self.attachments, self.sending.is_some()) {
             return;
@@ -4217,6 +4264,9 @@ impl MainView {
     }
 
     fn apply_route(&mut self, route: Route, cx: &mut Context<Self>) {
+        if self.selected_thread != route.thread || self.selected_project != route.project {
+            self.cancel_dictation();
+        }
         let opened = route
             .thread
             .as_deref()
@@ -6744,6 +6794,7 @@ impl MainView {
                         )
                         .debug_selector(|| "sidebar-pull-requests".to_owned())
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_dictation();
                             this.pull_requests_open = true;
                             this.issues_open = false;
                             this.close_linked_thread(cx);
@@ -6762,6 +6813,7 @@ impl MainView {
                         footer_button("issues", Icon::new(Icons::CircleDot), tr("Issues"), cx)
                             .debug_selector(|| "sidebar-issues".to_owned())
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.cancel_dictation();
                                 this.issues_open = true;
                                 this.pull_requests_open = false;
                                 this.close_linked_thread(cx);
@@ -9172,6 +9224,310 @@ impl MainView {
         )
     }
 
+    fn next_dictation_token(&mut self) -> u64 {
+        let token = self.dictation_next_token;
+        self.dictation_next_token += 1;
+        token
+    }
+
+    pub fn toggle_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.linked_thread.is_some()
+            || !self.selected_thread_accepts_messages()
+            || self.settings.read(cx).is_open()
+            || self.issues_open
+            || self.pull_requests_open
+        {
+            return;
+        }
+        if self.dictation.active() {
+            let events = self.dictation.finish();
+            self.apply_dictation_events(events, window, cx);
+            return;
+        }
+        if self.dictation_pending_status.take().is_some() {
+            self.dictation_error = None;
+            cx.notify();
+            return;
+        }
+        self.start_dictation(cx);
+    }
+
+    fn cancel_dictation(&mut self) {
+        self.dictation_pending_status = None;
+        self.dictation_destination = None;
+        self.dictation_task = None;
+        self.dictation.cancel();
+        self.dictation_error = None;
+    }
+
+    fn cancel_dictation_on(&mut self, environment: &str) {
+        let destination = self.dictation_destination.as_ref().or_else(|| {
+            self.dictation_pending_status
+                .as_ref()
+                .map(|(_, destination)| destination)
+        });
+        if destination
+            .and_then(crate::settings_voice::Destination::environment)
+            .is_some_and(|owner| {
+                owner == environment
+                    || (owner == "primary"
+                        && self.primary_environment_id.as_deref() == Some(environment))
+            })
+        {
+            self.cancel_dictation();
+        }
+    }
+
+    fn dictation_sender(&self, environment: &str) -> Option<ActionSender> {
+        let id = if environment == "primary" {
+            let Status::Connected { environment_id, .. } = &self.status else {
+                return None;
+            };
+            environment_id
+        } else {
+            environment
+        };
+        if !self
+            .session_permissions
+            .get(id)
+            .is_some_and(|permission| permission.grants(ScopeRequirement::OrchestrationOperate))
+        {
+            return None;
+        }
+        if environment == "primary" {
+            Some(self.actions.clone())
+        } else {
+            crate::environments::sender(environment)
+        }
+    }
+
+    fn start_dictation(&mut self, cx: &mut Context<Self>) {
+        self.dictation_error = None;
+        let grants = crate::settings_voice::Grants::load();
+        let Some(destination) = grants.destination.clone() else {
+            self.dictation_error = Some(
+                "Voice transcription is off. Choose a destination in Settings → Voice.".to_owned(),
+            );
+            cx.notify();
+            return;
+        };
+        match &destination {
+            crate::settings_voice::Destination::Environment { id } => {
+                let sender = self.dictation_sender(id);
+                let Some(sender) = sender else {
+                    self.dictation_error = Some("The environment is not connected.".to_owned());
+                    cx.notify();
+                    return;
+                };
+                let token = self.next_dictation_token();
+                self.dictation_pending_status = Some((token, destination.clone()));
+                if sender
+                    .try_send(Action::Call {
+                        token,
+                        call: Call::VoiceEffect,
+                        payload: serde_json::json!({"kind": "status"}),
+                    })
+                    .is_err()
+                {
+                    self.dictation_pending_status = None;
+                    self.dictation_error = Some("The environment is not connected.".to_owned());
+                }
+            }
+            crate::settings_voice::Destination::Cloud { environment, .. } => {
+                let config = if environment == "primary" {
+                    self.providers.as_ref().map(Catalog::source_control)
+                } else {
+                    self.linked_project_settings.get(environment)
+                };
+                if !config.is_some_and(SourceControlConfig::cloud_voice_transcription) {
+                    self.dictation_error =
+                        Some("This environment does not offer cloud transcription.".to_owned());
+                    cx.notify();
+                    return;
+                }
+                let sender = self.dictation_sender(environment);
+                if sender.is_none() {
+                    self.dictation_error = Some("The environment is not connected.".to_owned());
+                } else {
+                    self.start_dictation_with(destination.clone(), sender, None, cx);
+                }
+            }
+            crate::settings_voice::Destination::Device => {
+                self.start_dictation_with(destination.clone(), None, None, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_dictation_with(
+        &mut self,
+        destination: crate::settings_voice::Destination,
+        sender: Option<ActionSender>,
+        status: Option<crate::voice_input::TranscriptionStatus>,
+        cx: &mut Context<Self>,
+    ) {
+        let settings = crate::settings_voice::VoiceSettings::load();
+        self.start_dictation_with_settings(destination, sender, status, settings, cx);
+    }
+
+    fn start_dictation_with_settings(
+        &mut self,
+        destination: crate::settings_voice::Destination,
+        sender: Option<ActionSender>,
+        status: Option<crate::voice_input::TranscriptionStatus>,
+        settings: crate::settings_voice::VoiceSettings,
+        cx: &mut Context<Self>,
+    ) {
+        let token = self.next_dictation_token();
+        let preferred = self.dictation.preferred_languages();
+        let helper = crate::apple_speech::helper_path();
+        match self.dictation.start(
+            &settings,
+            &destination,
+            sender,
+            token,
+            status,
+            helper,
+            preferred,
+        ) {
+            Ok(()) => {
+                self.dictation_destination = Some(destination);
+                self.dictation_error = None;
+                self.start_dictation_pump(cx);
+            }
+            Err(error) => self.dictation_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn start_dictation_pump(&mut self, cx: &mut Context<Self>) {
+        self.dictation_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let (events, active) = this
+                    .update(cx, |this, _| {
+                        let events = this.dictation.tick();
+                        (events, this.dictation.active())
+                    })
+                    .unwrap_or_default();
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.apply_dictation_events(events, window, cx)
+                });
+                if !active {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn apply_dictation_events(
+        &mut self,
+        events: Vec<crate::dictation::Event>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for event in events {
+            match event {
+                crate::dictation::Event::Done(text) => {
+                    self.insert_dictation_text(&text, window, cx);
+                    self.dictation_error = None;
+                }
+                crate::dictation::Event::Error(error) => {
+                    self.dictation_error = Some(error);
+                }
+                crate::dictation::Event::Cancelled => {}
+                crate::dictation::Event::Level(_) | crate::dictation::Event::Preview { .. } => {}
+            }
+        }
+        if !self.dictation.active() {
+            self.dictation_destination = None;
+        }
+        cx.notify();
+    }
+
+    fn insert_dictation_text(
+        &mut self,
+        transcript: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let transcript = transcript.trim();
+        if transcript.is_empty() {
+            return;
+        }
+        let text = self.composer.read(cx).value().to_string();
+        let cursor = self.composer.read(cx).cursor().min(text.len());
+        let needs_space = cursor > 0
+            && !text[..cursor]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+        let inserted = if needs_space {
+            format!(" {transcript}")
+        } else {
+            transcript.to_owned()
+        };
+        self.composer.update(cx, |composer, cx| {
+            composer.set_selected_range(cursor..cursor, cx);
+            composer.insert(&inserted, window, cx);
+        });
+        window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub fn on_dictation_call(&mut self, token: u64, event: CallEvent, cx: &mut Context<Self>) {
+        if let Some((pending, _)) = &self.dictation_pending_status
+            && *pending == token
+        {
+            if matches!(event, CallEvent::Progress(_)) {
+                return;
+            }
+            let (_, destination) = self
+                .dictation_pending_status
+                .take()
+                .expect("pending dictation");
+            match event {
+                CallEvent::Done(value) => {
+                    let status = crate::settings_voice::decode_status(&value)
+                        .map(|status| crate::voice_input::TranscriptionStatus::from(&status));
+                    let grants = crate::settings_voice::Grants::load();
+                    if grants.destination.as_ref() == Some(&destination) {
+                        let sender = destination
+                            .environment()
+                            .and_then(|id| self.dictation_sender(id));
+                        self.start_dictation_with(destination, sender, status, cx);
+                    }
+                }
+                CallEvent::Failed(message) => {
+                    self.dictation_error = Some(message);
+                    cx.notify();
+                }
+                CallEvent::Progress(_) => {}
+            }
+            return;
+        }
+        self.dictation.on_call(token, event);
+    }
+
+    #[cfg(test)]
+    pub fn set_dictation_audio_for_test(&mut self, audio: Box<dyn crate::voice_audio::VoiceAudio>) {
+        self.dictation = crate::dictation::Dictation::new(audio);
+    }
+
+    #[cfg(test)]
+    pub fn start_dictation_for_test(
+        &mut self,
+        destination: crate::settings_voice::Destination,
+        sender: Option<ActionSender>,
+        status: Option<crate::voice_input::TranscriptionStatus>,
+        settings: crate::settings_voice::VoiceSettings,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_dictation_with_settings(destination, sender, status, settings, cx);
+    }
+
     fn composer_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let model_picker = self
             .model_popover(cx)
@@ -9183,6 +9539,8 @@ impl MainView {
             self.sending.is_some(),
         );
         let chips = chip_infos(&self.attachments);
+        let dictation_active = self.dictation.active();
+        let dictation_error = self.dictation_error.clone();
         let prompt = cx
             .try_global::<crate::settings_typography::RenderedTypography>()
             .map(|fonts| fonts.prompt.clone());
@@ -9191,7 +9549,16 @@ impl MainView {
             .px_4()
             .pt_4()
             .pb_2()
-            .children(self.attachment_strip(cx));
+            .children(self.attachment_strip(cx))
+            .when_some(dictation_error, |body, error| {
+                body.child(
+                    div()
+                        .pb_2()
+                        .text_xs()
+                        .text_color(gpui::rgb(0xef4444))
+                        .child(error),
+                )
+            });
         #[cfg(test)]
         let body = body.when_some(prompt.as_ref(), |body, font| {
             let selector = format!("composer-font-{}", f32::from(font.size));
@@ -9230,14 +9597,43 @@ impl MainView {
                     .pb_2()
                     .justify_between()
                     .child(
-                        header_icon_button(
-                            "attach",
-                            gpui_kit_assets::IconName::Paperclip,
-                            "Attach files".into(),
-                            true,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| this.attach_files(window, cx))),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                header_icon_button(
+                                    "attach",
+                                    gpui_kit_assets::IconName::Paperclip,
+                                    "Attach files".into(),
+                                    true,
+                                    cx,
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.attach_files(window, cx)
+                                    }),
+                                ),
+                            )
+                            .child(
+                                header_icon_button(
+                                    "dictation",
+                                    if dictation_active {
+                                        Icons::Square
+                                    } else {
+                                        Icons::Mic
+                                    },
+                                    if dictation_active {
+                                        "Stop dictation".into()
+                                    } else {
+                                        "Start dictation".into()
+                                    },
+                                    true,
+                                    cx,
+                                )
+                                .debug_selector(|| "composer-dictation".to_owned())
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.toggle_dictation(window, cx),
+                                )),
+                            ),
                     )
                     .child(
                         h_flex().gap_2().children(model_picker).child(
@@ -11427,6 +11823,9 @@ impl Render for MainView {
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(narrow_window(window), cx)
             }))
+            .on_action(cx.listener(|this, _: &ToggleDictation, window, cx| {
+                this.toggle_dictation(window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &DismissSidebar, _, cx| this.close_sidebar_overlay(cx)),
             )
@@ -11555,6 +11954,8 @@ fn sandbox_thread_url(base: &str, environment: &str, thread: &str) -> Option<url
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
     use crate::status::{RelatedThread, RelationshipKind, ThreadIssue};
 
@@ -16631,5 +17032,82 @@ mod tests {
             active_project(None, &empty).map(|e| e.id.as_str()),
             Some("alpha")
         );
+    }
+
+    #[gpui::test]
+    fn composer_dictation_button_starts_finishes_and_inserts(cx: &mut gpui::TestAppContext) {
+        let (view, _calls, cx) = view(cx, connected(ShellView::default()));
+        let audio_state = Rc::new(RefCell::new(
+            crate::dictation::testing::FakeAudioState::default(),
+        ));
+        let audio = Box::new(crate::dictation::testing::FakeAudio {
+            state: audio_state.clone(),
+        });
+        let (sender, actions) = async_channel::unbounded();
+        let settings = crate::settings_voice::VoiceSettings {
+            speech_streaming: true,
+            ..crate::settings_voice::VoiceSettings::default()
+        };
+        let status = crate::voice_input::TranscriptionStatus {
+            supported: true,
+            reason: String::new(),
+            supports_streaming: true,
+            supports_buffered_streaming: false,
+            supports_translation: false,
+            supports_language_detection: true,
+            languages: vec!["en".to_owned()],
+        };
+        view.update(cx, |view, cx| {
+            view.set_dictation_audio_for_test(audio);
+            view.start_dictation_for_test(
+                crate::settings_voice::Destination::Environment {
+                    id: "primary".to_owned(),
+                },
+                Some(sender),
+                Some(status),
+                settings,
+                cx,
+            );
+        });
+        draw(cx);
+        assert!(cx.read(|app| view.read(app).dictation.active()));
+        assert!(matches!(
+            actions.try_recv().unwrap(),
+            Action::VoiceStream {
+                command: crate::connection::VoiceStreamCommand::Start { .. },
+                ..
+            }
+        ));
+        assert!(cx.debug_bounds("composer-dictation").is_some());
+
+        click(cx, "composer-dictation");
+        assert_eq!(
+            cx.read(|app| view.read(app).dictation.phase),
+            crate::dictation::Phase::Finishing
+        );
+        assert!(matches!(
+            actions.try_recv().unwrap(),
+            Action::VoiceStream {
+                command: crate::connection::VoiceStreamCommand::Finish,
+                ..
+            }
+        ));
+
+        let token = cx.read(|app| view.read(app).dictation.token.unwrap());
+        view.update(cx, |view, cx| {
+            view.set_status(
+                Status::Call {
+                    token,
+                    event: CallEvent::Done(serde_json::json!({"text": "dictated words"})),
+                },
+                cx,
+            );
+        });
+        cx.read(|app| app.background_executor().clone())
+            .advance_clock(Duration::from_millis(40));
+        cx.run_until_parked();
+        draw(cx);
+        let text = cx.read(|app| view.read(app).composer.read(app).value().to_string());
+        assert!(text.contains("dictated words"));
     }
 }
