@@ -47,7 +47,9 @@ Set `T3CODE_GPUI_CLI_RUNTIME_DIR` to the extracted macOS archive produced by
 [`scripts/build-cli-archive.ts`](../../scripts/build-cli-archive.ts), then run
 `vp run --filter @t3tools/desktop-gpui bundle`. Pass the directory containing
 `t3`, `client/`, `resource-monitor/`, and `node_modules/` for the build's architecture.
-The packager checks `t3 --version` and copies the runtime into the app.
+The packager checks `t3 --version` and copies the runtime into the app. Set
+`T3CODE_GPUI_CLI_VERSION` to require an exact version, and `T3CODE_GPUI_UPDATE_CONFIG` to
+embed the signed-feed public configuration. The standard fork release task sets both.
 
 In that bundle, Settings → About can install or remove `~/.local/bin/t3` and
 append its directory to PATH for zsh and fish. After moving the app, remove the

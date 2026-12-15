@@ -11,12 +11,25 @@ on:
         description: Desktop CalVer (YYYY.MDD.N)
         type: string
         required: true
+      release_tag:
+        description: Published release tag for the update feed
+        type: string
+        required: false
+        default: ""
+    secrets:
+      T3CODE_GPUI_UPDATE_SIGNING_KEY:
+        required: false
   workflow_dispatch:
     inputs:
       version:
         description: Desktop CalVer (YYYY.MDD.N)
         type: string
         required: true
+      release_tag:
+        description: Published release tag for the update feed
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -47,6 +60,10 @@ jobs:
       attestations: write
     env:
       VERSION: ${{ inputs.version }}
+      REPOSITORY: ${{ github.repository }}
+      INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+      T3CODE_GPUI_UPDATE_SIGNING_KEY: ${{ secrets.T3CODE_GPUI_UPDATE_SIGNING_KEY }}
+      T3CODE_GPUI_NIGHTLY_FEED_URL: ${{ vars.GPUI_NIGHTLY_FEED_URL }}
     steps:
       - name: Check out trusted release tasks
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -98,6 +115,60 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-darwin
 
+      - name: Align release versions
+        run: node scripts/update-release-package-versions.ts "$VERSION"
+
+      - name: Build the JS bundle for the standalone CLI
+        run: vp run build:desktop:bundle
+
+      - name: Build the standalone CLI archive
+        run: |
+          set -euo pipefail
+          node apps/server/scripts/cli.ts build-exe --verbose
+          cargo build --locked --release \
+            --manifest-path native/resource-monitor/Cargo.toml \
+            --target aarch64-apple-darwin
+          monitor="$RUNNER_TEMP/gpui-cli-resource-monitor"
+          mkdir -p "$monitor"
+          cp native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor "$monitor/"
+          node scripts/build-cli-archive.ts \
+            --platform mac \
+            --arch arm64 \
+            --version "$VERSION" \
+            --resource-monitor-dir "$monitor" \
+            --output-dir "$RUNNER_TEMP/gpui-cli"
+          archive="$(find "$RUNNER_TEMP/gpui-cli" -maxdepth 1 -name 't3-*-darwin-arm64.tar.gz' -print -quit)"
+          test -n "$archive"
+          {
+            echo "CLI_ARCHIVE=$archive"
+            echo "CLI_SHA256=$(shasum -a 256 "$archive" | awk '{print $1}')"
+          } >> "$GITHUB_ENV"
+
+      - name: Build and verify the GPUI app
+        run: |
+          set -euo pipefail
+          release_tag="$INPUT_RELEASE_TAG"
+          if [[ -z "$release_tag" ]]; then
+            component="$(jq -r '.packages["."].component' .github/release-please-config.json)"
+            release_tag="${component}@v${VERSION}"
+          fi
+          if [[ -n "$T3CODE_GPUI_UPDATE_SIGNING_KEY" ]]; then
+            key="$RUNNER_TEMP/gpui-update-signing-key.pem"
+            (umask 077 && printf '%s' "$T3CODE_GPUI_UPDATE_SIGNING_KEY" > "$key")
+            export T3CODE_GPUI_UPDATE_SIGNING_KEY_FILE="$key"
+          fi
+          if [[ -n "${{ vars.GPUI_RELEASE_ASSET_BASE_URL }}" ]]; then
+            export T3CODE_GPUI_RELEASE_ASSET_BASE_URL="${{ vars.GPUI_RELEASE_ASSET_BASE_URL }}"
+          fi
+          VERSION="$VERSION" \
+          CLI_ARCHIVE="$CLI_ARCHIVE" \
+          CLI_SHA256="$CLI_SHA256" \
+          OUTPUT_DIR="$RUNNER_TEMP/gpui-build" \
+          REPOSITORY="$REPOSITORY" \
+          RELEASE_TAG="$release_tag" \
+          T3CODE_GPUI_NIGHTLY_FEED_URL="$T3CODE_GPUI_NIGHTLY_FEED_URL" \
+            bash apps/desktop-gpui/scripts/package-release.sh
+
       - name: Build the ad hoc Apple Silicon DMG
         run: mise run github:workflows:fork-desktop-package:build
 
@@ -114,6 +185,15 @@ jobs:
         with:
           name: fork-desktop-macos-arm64
           path: ${{ runner.temp }}/desktop-build/TrogonAi-Code-Desktop-${{ inputs.version }}-arm64.dmg
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+      - name: Upload the verified GPUI app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fork-gpui-macos-arm64
+          path: ${{ runner.temp }}/gpui-build/*
           if-no-files-found: error
           compression-level: 0
           overwrite: true
