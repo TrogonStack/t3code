@@ -1476,7 +1476,7 @@ impl SourceControlPanel {
     ) -> AnyElement {
         marker_row_with(
             id,
-            title,
+            tr(title),
             description,
             Some(self.marker(marker_id(id), field, ctx)),
             reset,
@@ -1499,16 +1499,16 @@ impl SourceControlPanel {
         mixed: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (id, popover, labels): (&'static str, &'static str, Vec<&'static str>) = match pick {
+        let (id, popover, labels): (&'static str, &'static str, Vec<String>) = match pick {
             Pick::Merge => (
                 "settings-merge-method",
                 "settings-merge-method-select",
-                MERGE_METHODS.iter().map(|(_, label)| *label).collect(),
+                MERGE_METHODS.iter().map(|(_, label)| tr(label)).collect(),
             ),
             Pick::Style => (
                 "settings-source-control-writing-style",
                 "settings-source-control-writing-style-select",
-                STYLE_MODES.iter().map(|(_, label)| *label).collect(),
+                STYLE_MODES.iter().map(|(_, label)| tr(label)).collect(),
             ),
         };
         let view = cx.entity();
@@ -1525,9 +1525,9 @@ impl SourceControlPanel {
             })
         };
         let label: SharedString = if mixed {
-            "Mixed".into()
+            tr("Mixed").into()
         } else {
-            labels[selected].into()
+            labels[selected].clone().into()
         };
         let trigger = SelectTrigger::new(
             id,
@@ -1635,7 +1635,7 @@ impl SourceControlPanel {
                             .appearance(false)
                             .bordered(false)
                             .disabled(disabled)
-                            .aria_label(label),
+                            .aria_label(tr(label)),
                     ),
             )
             .into_any_element()
@@ -1650,9 +1650,9 @@ impl SourceControlPanel {
                 "automatic-pull",
                 "Automatically pull",
                 if project {
-                    "Keeps this project's default branch current when the checkout has no local changes or commits."
+                    tr("Keeps this project's default branch current when the checkout has no local changes or commits.")
                 } else {
-                    "Keeps the default branch current when the checkout has no local changes or commits. Projects can override it."
+                    tr("Keeps the default branch current when the checkout has no local changes or commits. Projects can override it.")
                 },
                 Field::AutoPull,
                 self.reset(
@@ -1672,7 +1672,7 @@ impl SourceControlPanel {
             self.setting(
                 "remove-agent-credits-on-merge",
                 "Remove agent credits when merging",
-                "Remove recognized agent credit lines from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits.",
+                tr("Remove recognized agent credit lines from merge and squash messages on hosts that support it, keeping human co-authors. Includes auto-merge. Excludes merge queues, stack merges, and existing commits."),
                 Field::AgentCredits,
                 self.reset(
                     "settings-agent-credits-reset",
@@ -1692,9 +1692,9 @@ impl SourceControlPanel {
                 "pull-request-merge-method",
                 "Default merge method",
                 if project {
-                    "Pull requests in this project start with this method."
+                    tr("Pull requests in this project start with this method.")
                 } else {
-                    "Pull requests start with this method. Last selected reuses whatever you chose most recently on this device."
+                    tr("Pull requests start with this method. Last selected reuses whatever you chose most recently on this device.")
                 },
                 Field::MergeMethod,
                 self.reset(
@@ -1712,7 +1712,7 @@ impl SourceControlPanel {
                 cx,
             ),
         ];
-        section("Repositories", group(rows, cx))
+        section(tr("Repositories"), group(rows, cx))
     }
 
     fn scan_button(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1731,7 +1731,7 @@ impl SourceControlPanel {
             cx,
         )
         .size(px(24.))
-        .tooltip(tooltip("Rescan Git and hosting integrations"))
+        .tooltip(tooltip(tr("Rescan Git and hosting integrations")))
         .when(idle, |button| {
             button.on_click(move |_, _, cx| view.update(cx, |this, cx| this.scan(cx)))
         })
@@ -2060,7 +2060,7 @@ impl SourceControlPanel {
             } else {
                 spinner(14., theme.foreground)
             })
-            .child("Scan");
+            .child(tr("Scan"));
         let card = v_flex()
             .items_center()
             .gap_4()
@@ -2089,9 +2089,9 @@ impl SourceControlPanel {
                             .text_base()
                             .font_weight(FontWeight::MEDIUM)
                             .child(if failed {
-                                "Could not scan the server environment"
+                                tr("Could not scan the server environment")
                             } else {
-                                "Nothing detected yet"
+                                tr("Nothing detected yet")
                             }),
                     )
                     .child(
@@ -2100,14 +2100,14 @@ impl SourceControlPanel {
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(self.scan_error.clone().unwrap_or_else(|| {
-                                "Install Git on the server, add optional hosting integrations or credentials your workspace needs, then rescan."
+                                tr("Install Git on the server, add optional hosting integrations or credentials your workspace needs, then rescan.")
                                     .to_owned()
                             })),
                     ),
             )
             .child(scan);
         section(
-            "Server environment",
+            tr("Server environment"),
             group(vec![card.into_any_element()], cx),
         )
     }
@@ -2117,7 +2117,9 @@ impl SourceControlPanel {
         let theme = Tokens::of(cx);
         if !ctx.connected {
             let message = note(
-                "Connect an environment to inspect its version control tools and hosting integrations.",
+                tr(
+                    "Connect an environment to inspect its version control tools and hosting integrations.",
+                ),
                 cx,
             );
             let message = div()
@@ -2128,7 +2130,7 @@ impl SourceControlPanel {
                 .child(message.text_sm());
             return vec![
                 section(
-                    "Server environment",
+                    tr("Server environment"),
                     group(vec![message.into_any_element()], cx),
                 )
                 .into_any_element(),
@@ -2147,7 +2149,7 @@ impl SourceControlPanel {
             return vec![
                 self.skeleton(format!("Version Control{suffix}"), Some(action), cx)
                     .into_any_element(),
-                self.skeleton("Source control providers".to_owned(), None, cx)
+                self.skeleton(tr("Source control providers"), None, cx)
                     .into_any_element(),
             ];
         };
@@ -2180,7 +2182,7 @@ impl SourceControlPanel {
         if !discovery.providers.is_empty() {
             let body = rows(&discovery.providers, self, window, cx);
             let (title, action) = if has_vcs {
-                ("Source control providers".to_owned(), None)
+                (tr("Source control providers"), None)
             } else {
                 (
                     format!("Source control providers{suffix}"),
@@ -2496,7 +2498,9 @@ impl SourceControlPanel {
             return div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("Connect an environment to choose its source control writer model.")
+                .child(tr(
+                    "Connect an environment to choose its source control writer model.",
+                ))
                 .into_any_element();
         }
         let uses = self.value(Field::WriterModel, ctx).is_object();
@@ -2508,11 +2512,11 @@ impl SourceControlPanel {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No text generation providers available."),
+                    .child(tr("No text generation providers available.")),
             );
         }
         if uses && can {
-            self.chip_label = mixed.then(|| SharedString::from("Mixed"));
+            self.chip_label = mixed.then(|| SharedString::from(tr("Mixed")));
             self.chip_preserves_current = !mixed;
             self.chip_shows_traits = !mixed;
             row = row.child(self.model_chips(Slot::Writer, cx));
@@ -2563,7 +2567,9 @@ impl SourceControlPanel {
             return div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("Connect an environment to choose its review guide model.")
+                .child(tr(
+                    "Connect an environment to choose its review guide model.",
+                ))
                 .into_any_element();
         }
         let uses = self.value(Field::ReviewModel, ctx).is_object();
@@ -2571,7 +2577,7 @@ impl SourceControlPanel {
         let can = self.scoped_model_seed(Field::ReviewModel, ctx).is_some();
         let mut row = h_flex().flex_wrap().items_center().justify_end().gap_2();
         if (uses || mixed) && can {
-            self.chip_label = mixed.then(|| SharedString::from("Mixed"));
+            self.chip_label = mixed.then(|| SharedString::from(tr("Mixed")));
             self.chip_preserves_current = !mixed;
             self.chip_shows_traits = uses && !mixed;
             row = row.child(self.model_chips(Slot::ReviewGuide, cx));
@@ -2645,7 +2651,7 @@ impl SourceControlPanel {
                     enabled,
                     cx,
                 )
-                .child("Apply instructions to all")
+                .child(tr("Apply instructions to all"))
                 .on_click(move |_, _, cx| {
                     if !enabled {
                         return;
@@ -2677,7 +2683,7 @@ impl SourceControlPanel {
                     enabled,
                     cx,
                 )
-                .child("Write custom instructions for all")
+                .child(tr("Write custom instructions for all"))
                 .on_click(move |_, window, cx| {
                     if !enabled {
                         return;
@@ -2712,7 +2718,7 @@ impl SourceControlPanel {
             self.setting(
                 "source-control-writing-style",
                 "Commit and pull request writing",
-                sc::style_description(&mode),
+                tr(sc::style_description(&mode)),
                 Field::StyleMode,
                 self.reset(
                     "settings-writing-style-reset",
@@ -2731,7 +2737,7 @@ impl SourceControlPanel {
             self.setting(
                 "review-guides",
                 "Review guides (beta)",
-                "Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review.",
+                tr("Add a Guide tab to pull requests. An agent explains the changes and points out decisions that need review."),
                 Field::ReviewGuides,
                 None,
                 self.flag_mixed(
@@ -2754,7 +2760,7 @@ impl SourceControlPanel {
             rows.push(self.setting(
                 "review-guide-model",
                 "Review guide model",
-                "Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator.",
+                tr("Must be a coding agent: it reads the pull request over many steps. Off uses the writer model, or Codex or Claude if that model is a text generator."),
                 Field::ReviewModel,
                 None,
                 model,
@@ -2779,7 +2785,7 @@ impl SourceControlPanel {
             rows.push(self.setting(
                 "review-guide-instructions",
                 "Review guide instructions",
-                "Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same.",
+                tr("Your preferences for review guides: what to show first, dwell on, or skip. The guide's format and coverage stay the same."),
                 Field::ReviewInstructions,
                 self.reset(
                     "settings-review-instructions-reset",
@@ -2801,7 +2807,7 @@ impl SourceControlPanel {
             self.setting(
                 "follow-change-request-templates",
                 "Follow pull request templates",
-                "Use the repository's pull request template when it has one.",
+                tr("Use the repository's pull request template when it has one."),
                 Field::FollowTemplates,
                 self.reset(
                     "settings-follow-templates-reset",
@@ -2829,7 +2835,7 @@ impl SourceControlPanel {
                 self.setting(
                     "source-control-writer-model",
                     "Source control writer model",
-                    "Model for commit messages, pull request text, and branch or bookmark names. When disabled, use the text generation model configured for this environment.",
+                    tr("Model for commit messages, pull request text, and branch or bookmark names. When disabled, use the text generation model configured for this environment."),
                     Field::WriterModel,
                     None,
                     model,
@@ -2854,7 +2860,7 @@ impl SourceControlPanel {
             window,
             cx,
         ));
-        section("Commits & pull requests", group(rows, cx))
+        section(tr("Commits & pull requests"), group(rows, cx))
             .debug_selector(|| "source-control-text-generation".to_owned())
     }
 }

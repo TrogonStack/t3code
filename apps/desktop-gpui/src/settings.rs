@@ -395,6 +395,14 @@ impl SendShortcut {
 /// The Follow-up behavior row's description (`SettingsPanels.tsx` Follow-ups section).
 pub fn follow_up_description(send: SendShortcut, mac: bool) -> String {
     let m = mod_label(mac);
+    let key = match send {
+        SendShortcut::Enter => "8c117d69555d4a8d",
+        SendShortcut::ModEnterMultiline => "1f17a69cfdc736ab",
+        SendShortcut::ModEnter => "c799dfbe897ec20c",
+    };
+    if let Some(description) = crate::localization::format(key, &[("modifier", m)]) {
+        return description;
+    }
     let opposite = if send == SendShortcut::ModEnterMultiline {
         format!(
             "Press {m} + Enter for single-line prompts or {m} + Shift + Enter for multiline prompts to do the opposite for one message."

@@ -17,6 +17,7 @@ use crate::keybinding_rules::{
     filter_rows, group_rows, is_mac, pill_parts, record_input, target_payload, upsert_payload,
 };
 use crate::keybindings::{Keybindings, When};
+use crate::localization::{format, text as tr};
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::status::CallEvent;
 use gpui::{
@@ -52,6 +53,23 @@ pub(in crate::ui::settings) fn capture(keystroke: &Keystroke) -> Option<String> 
 }
 
 const CONFLICT_TIP: &str = "The most recent matching binding wins when both conditions can apply.";
+
+fn conflict_text(conflicts: &[String]) -> String {
+    let names = conflicts
+        .iter()
+        .take(3)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let label = if conflicts.len() > 3 {
+        format("dfe66420cf2c4485", &[("commands", &names)])
+            .unwrap_or_else(|| format!("Conflicts with {names}, and more."))
+    } else {
+        format("123d5a1dc0423a93", &[("commands", &names)])
+            .unwrap_or_else(|| format!("Conflicts with {names}."))
+    };
+    format!("{label} {}", tr(CONFLICT_TIP))
+}
 
 /// Where a recorded shortcut or an edited `when` goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1014,17 +1032,21 @@ impl KeybindingsPanel {
             .gap_2()
             .child(operator_select)
             .child(
-                Self::compact_button(format!("when-add-condition-{key}"), false, "Condition", cx)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_tree(&condition_path, rules::Edit::AddCondition, window, cx)
-                    })),
+                Self::compact_button(
+                    format!("when-add-condition-{key}"),
+                    false,
+                    &tr("Condition"),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.edit_tree(&condition_path, rules::Edit::AddCondition, window, cx)
+                })),
             )
             .child(
-                Self::compact_button(format!("when-add-group-{key}"), false, "Group", cx).on_click(
-                    cx.listener(move |this, _, window, cx| {
+                Self::compact_button(format!("when-add-group-{key}"), false, &tr("Group"), cx)
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.edit_tree(&group_path, rules::Edit::AddGroup, window, cx)
-                    }),
-                ),
+                    })),
             )
             .children(remove.map(|remove| div().ml_auto().child(remove)));
         let children = rules::flatten(node, operator)
@@ -1084,20 +1106,25 @@ impl KeybindingsPanel {
                     .text_size(px(14.))
                     .line_height(px(20.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child("When"),
+                    .child(tr("When")),
             )
             .child(
                 h_flex()
                     .flex_shrink_0()
                     .gap_2()
                     .child(
-                        Self::compact_button("when-root-condition".into(), false, "Condition", cx)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.add_root(false, window, cx)),
-                            ),
+                        Self::compact_button(
+                            "when-root-condition".into(),
+                            false,
+                            &tr("Condition"),
+                            cx,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.add_root(false, window, cx)),
+                        ),
                     )
                     .child(
-                        Self::compact_button("when-root-group".into(), false, "Group", cx)
+                        Self::compact_button("when-root-group".into(), false, &tr("Group"), cx)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.add_root(true, window, cx)),
                             ),
@@ -1154,7 +1181,7 @@ impl KeybindingsPanel {
                             Self::compact_button(
                                 "when-empty-condition".into(),
                                 true,
-                                "Condition",
+                                &tr("Condition"),
                                 cx,
                             )
                             .on_click(
@@ -1162,10 +1189,15 @@ impl KeybindingsPanel {
                             ),
                         )
                         .child(
-                            Self::compact_button("when-empty-group".into(), false, "Group", cx)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.add_root(true, window, cx)
-                                })),
+                            Self::compact_button(
+                                "when-empty-group".into(),
+                                false,
+                                &tr("Group"),
+                                cx,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.add_root(true, window, cx)),
+                            ),
                         ),
                 )
                 .into_any_element(),
@@ -1264,11 +1296,11 @@ impl KeybindingsPanel {
         let theme = Tokens::of(cx);
         let recording = self.recording.as_ref() == Some(&target);
         let (text, color) = if recording {
-            ("Press shortcut", theme.muted_foreground)
+            (tr("Press shortcut"), theme.muted_foreground)
         } else if key.is_empty() {
-            ("Unassigned", theme.muted_foreground)
+            (tr("Unassigned"), theme.muted_foreground)
         } else {
-            (key, theme.foreground)
+            (key.to_owned(), theme.foreground)
         };
         let background = if theme.dark {
             theme.input.opacity(0.32)
@@ -1311,7 +1343,7 @@ impl KeybindingsPanel {
             .truncate()
             .when(editable, |cell| cell.cursor_text())
             .when(!editable, |cell| cell.opacity(0.64))
-            .child(text.to_owned())
+            .child(text)
             .when(editable, |cell| {
                 cell.on_click(
                     cx.listener(move |this, _, _, cx| this.start_recording(target.clone(), cx)),
@@ -1336,7 +1368,7 @@ impl KeybindingsPanel {
             div()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("Unassigned")
+                .child(tr("Unassigned"))
                 .into_any_element()
         } else {
             Self::pill(key, cx).into_any_element()
@@ -1389,11 +1421,7 @@ impl KeybindingsPanel {
         let bounds = self.when_trigger.clone();
         let current = when.to_owned();
         let set = !when.is_empty();
-        let label = if set {
-            when.to_owned()
-        } else {
-            "Always".to_owned()
-        };
+        let label = if set { when.to_owned() } else { tr("Always") };
         let accent = theme.accent;
         let foreground = theme.foreground;
         let trigger = div()
@@ -1470,7 +1498,7 @@ impl KeybindingsPanel {
                     .text_xs()
                     .line_height(px(12.))
                     .text_color(Tokens::of(cx).muted_foreground.opacity(0.7))
-                    .child("When"),
+                    .child(tr("When")),
             )
             .child(trigger)
     }
@@ -1484,16 +1512,7 @@ impl KeybindingsPanel {
         if conflicts.is_empty() {
             return None;
         }
-        let mut names = conflicts
-            .iter()
-            .take(3)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        if conflicts.len() > 3 {
-            names.push_str(", and more");
-        }
-        let text = format!("Conflicts with {names}. {CONFLICT_TIP}");
+        let text = conflict_text(conflicts);
         Some(
             div()
                 .id(id)
@@ -1533,9 +1552,15 @@ impl KeybindingsPanel {
             if can_unassign {
                 let (view, row) = (view.clone(), row.clone());
                 items = items.child(
-                    menu_item(eid("keybinding-unassign", &row.id), "Unassign", true, cx).on_click(
-                        move |_, _, cx| view.update(cx, |this, cx| this.unassign_row(&row, cx)),
-                    ),
+                    menu_item(
+                        eid("keybinding-unassign", &row.id),
+                        tr("Unassign"),
+                        true,
+                        cx,
+                    )
+                    .on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| this.unassign_row(&row, cx))
+                    }),
                 );
             }
             if can_reset {
@@ -1543,7 +1568,7 @@ impl KeybindingsPanel {
                 items = items.child(
                     menu_item(
                         eid("keybinding-reset", &row.id),
-                        "Reset to default",
+                        tr("Reset to default"),
                         false,
                         cx,
                     )
@@ -1553,7 +1578,7 @@ impl KeybindingsPanel {
             if can_remove {
                 let (view, row) = (view.clone(), row.clone());
                 items = items.child(
-                    menu_item(eid("keybinding-remove", &row.id), "Remove", true, cx).on_click(
+                    menu_item(eid("keybinding-remove", &row.id), tr("Remove"), true, cx).on_click(
                         move |_, _, cx| view.update(cx, |this, cx| this.remove_row(&row, cx)),
                     ),
                 );
@@ -1603,7 +1628,7 @@ impl KeybindingsPanel {
                 .border_color(theme.border)
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(row.source.label())
+                .child(tr(row.source.label()))
         });
         let title = h_flex()
             .gap_2()
@@ -1617,7 +1642,7 @@ impl KeybindingsPanel {
             .children(badge);
         let when_line = if row.is_unassigned() && !dirty {
             note(
-                "No keyboard shortcut assigned. Click Unassigned to set one.",
+                tr("No keyboard shortcut assigned. Click Unassigned to set one."),
                 cx,
             )
         } else {
@@ -1644,7 +1669,7 @@ impl KeybindingsPanel {
                 editable && self.pending.is_empty() && !self.when_invalid(&target),
                 cx,
             )
-            .child(if is_saving { "Saving" } else { "Save" })
+            .child(if is_saving { tr("Saving") } else { tr("Save") })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.editable(cx) {
                     this.save_row(&saved, cx)
@@ -1769,11 +1794,11 @@ impl KeybindingsPanel {
                         .w_full()
                         .menu_width(px(384.))
                         .small()
-                        .placeholder("Command")
-                        .accessibility_label("Command")
-                        .search_placeholder("Search")
+                        .placeholder(tr("Command"))
+                        .accessibility_label(tr("Command"))
+                        .search_placeholder(tr("Search"))
                         .disabled(!editable || !self.pending.is_empty())
-                        .empty(|_, _| div().px_3().py_2().child("No results found.")),
+                        .empty(|_, _| div().px_3().py_2().child(tr("No results found."))),
                 ),
             )
             .children(Self::conflict_icon(
@@ -1790,7 +1815,7 @@ impl KeybindingsPanel {
             ))
             .child(
                 button(save_id, Variant::Primary, ready, cx)
-                    .child(if is_saving { "Saving" } else { "Save" })
+                    .child(if is_saving { tr("Saving") } else { tr("Save") })
                     .when_some(save_focus, |button, focus| {
                         button
                             .track_focus(&focus)
@@ -1810,7 +1835,7 @@ impl KeybindingsPanel {
                     self.pending.is_empty(),
                     cx,
                 )
-                .tooltip(tooltip("Cancel"))
+                .tooltip(tooltip(tr("Cancel")))
                 .child(Icon::new(IconName::Close).size(px(14.)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.new = None;
@@ -1823,7 +1848,7 @@ impl KeybindingsPanel {
         div()
             .bg(theme.muted.opacity(0.15))
             .child(row(
-                "New keybinding",
+                tr("New keybinding"),
                 when_line,
                 None,
                 control,
@@ -1845,11 +1870,13 @@ impl Render for KeybindingsPanel {
         let can_open = self.can_open_file(cx);
         let open_file = icon_button("keybindings-open-file", Variant::Outline, can_open, cx)
             .debug_selector(|| "keybindings-open-file".to_owned())
-            .tooltip(tooltip("Open keybindings.json"))
+            .tooltip(tooltip(tr("Open keybindings.json")))
             .child(Icon::new(Icons::ExternalLink).size(px(16.)))
             .when(can_open, |button| {
                 button.on_click(cx.listener(|this, _, _, cx| this.open_keybindings_file(cx)))
             });
+        let add_label = tr("Add keybinding");
+        let add_selector = format!("keybindings-add-{add_label}");
         let toolbar = h_flex()
             .px_4()
             .py_3()
@@ -1862,8 +1889,9 @@ impl Render for KeybindingsPanel {
             )
             .child(
                 button("keybindings-add", Variant::Outline, editable, cx)
+                    .debug_selector(move || add_selector.clone())
                     .child(Icon::new(Icons::Plus).size(px(14.)))
-                    .child("Add keybinding")
+                    .child(add_label)
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.editable(cx) && this.new.is_none() {
                             this.start_new_binding(window, cx);
@@ -1872,14 +1900,16 @@ impl Render for KeybindingsPanel {
             )
             .child(open_file)
             .into_any_element();
-        let mut page = v_flex()
-            .gap_8()
-            .child(section("Keybindings", group(vec![toolbar], cx)));
+        let title = tr("Keybindings");
+        let title_selector = format!("keybindings-section-{title}");
+        let mut page = v_flex().gap_8().child(
+            section(title, group(vec![toolbar], cx)).debug_selector(move || title_selector.clone()),
+        );
         if !editable {
             let text = if self.connected(cx) {
-                "This connection can view keybindings but cannot change them."
+                tr("This connection can view keybindings but cannot change them.")
             } else {
-                "Connect an environment to change keybindings."
+                tr("Connect an environment to change keybindings.")
             };
             page = page.child(note(text, cx));
         }
@@ -1902,7 +1932,7 @@ impl Render for KeybindingsPanel {
                         .justify_center()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("No keybindings match your search.")
+                        .child(tr("No keybindings match your search."))
                         .into_any_element(),
                 ],
                 cx,
@@ -1913,7 +1943,10 @@ impl Render for KeybindingsPanel {
                 .into_iter()
                 .map(|row| self.row_view(row, &all, editable, window, cx))
                 .collect();
-            page = page.child(section(title, group(rows, cx)));
+            let title = tr(&title);
+            let selector = format!("keybindings-section-{title}");
+            page = page
+                .child(section(title, group(rows, cx)).debug_selector(move || selector.clone()));
         }
         page
     }
@@ -2009,6 +2042,34 @@ mod tests {
             .center();
         cx.simulate_click(point, gpui::Modifiers::default());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn keybindings_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let (panel, _calls, cx) = panel(cx, Some("/fixture/.t3/keybindings.json"), &["zed"]);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.activate_window();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        };
+        draw(cx);
+        assert!(cx.debug_bounds("keybindings-section-Keybindings").is_some());
+        assert!(cx.debug_bounds("keybindings-add-Add keybinding").is_some());
+
+        let _german = crate::localization::test_locale("de");
+        cx.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("keybindings-section-Tastenkürzel")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("keybindings-add-Tastenkürzel hinzufügen")
+                .is_some()
+        );
     }
 
     #[gpui::test]

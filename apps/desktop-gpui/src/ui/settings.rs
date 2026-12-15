@@ -112,6 +112,25 @@ pub fn bindings() -> Vec<KeyBinding> {
 /// Whether the primary modifier prints as the Command symbol (`isMacPlatform`).
 const MAC: bool = cfg!(target_os = "macos");
 
+fn chat_row(
+    title: &'static str,
+    description: impl IntoElement,
+    reset: Option<AnyElement>,
+    control: AnyElement,
+    wide: bool,
+    cx: &App,
+) -> gpui::Div {
+    let title = tr(title);
+    let selector = format!("chat-row-{title}");
+    row(title, description, reset, control, wide, cx).debug_selector(move || selector.clone())
+}
+
+fn chat_section(title: &'static str, group: impl IntoElement) -> gpui::Div {
+    let title = tr(title);
+    let selector = format!("chat-section-{title}");
+    section(title, group).debug_selector(move || selector.clone())
+}
+
 /// The selects of the General and Chat tabs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
@@ -3039,9 +3058,9 @@ impl SettingsDialog {
         let s = self.settings;
         let d = DeviceSettings::default();
         let view = cx.entity();
-        let skills = row(
+        let skills = chat_row(
             "Show skills in slash menu",
-            "Also include skills in the / command menu. Skills always appear when you type $.",
+            tr("Also include skills in the / command menu. Skills always appear when you type $."),
             self.reset(
                 "settings-reset-skills-in-slash-menu",
                 s.skills_in_slash_menu != d.skills_in_slash_menu,
@@ -3074,9 +3093,9 @@ impl SettingsDialog {
         );
         let composer = group(
             vec![
-                row(
+                chat_row(
                     "Rich text composer",
-                    "Show formatted Markdown as you type.",
+                    tr("Show formatted Markdown as you type."),
                     self.reset(
                         "settings-reset-rich-text-composer",
                         s.composer_rich_text != d.composer_rich_text,
@@ -3095,9 +3114,9 @@ impl SettingsDialog {
                     cx,
                 )
                 .into_any_element(),
-                row(
+                chat_row(
                     "Send shortcut",
-                    "Choose when Enter sends a prompt or inserts a new line",
+                    tr("Choose when Enter sends a prompt or inserts a new line"),
                     self.reset(
                         "settings-reset-send-shortcut",
                         s.send_shortcut != d.send_shortcut,
@@ -3116,7 +3135,7 @@ impl SettingsDialog {
         );
         let follow_ups = group(
             vec![
-                row(
+                chat_row(
                     "Follow-up behavior",
                     model::follow_up_description(s.send_shortcut, MAC),
                     self.reset(
@@ -3136,9 +3155,9 @@ impl SettingsDialog {
         );
         let side_threads = group(
             vec![
-                row(
+                chat_row(
                     "Open subagents and side chats in",
-                    "Where a click opens a subagent, a side chat, or a thread on a linked environment.",
+                    tr("Where a click opens a subagent, a side chat, or a thread on a linked environment."),
                     self.reset(
                         "settings-reset-side-thread-open-target",
                         s.side_thread_open_target != d.side_thread_open_target,
@@ -3156,9 +3175,9 @@ impl SettingsDialog {
         );
         let activity = group(
             vec![
-                row(
+                chat_row(
                     "Tool calls in chat",
-                    "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+                    tr("Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."),
                     self.reset(
                         "settings-reset-tool-calls",
                         s.tool_calls != d.tool_calls,
@@ -3176,9 +3195,9 @@ impl SettingsDialog {
         );
         let screen_reader = group(
             vec![
-                row(
+                chat_row(
                     "Screen reader announcements",
-                    "What a screen reader hears from the open thread: a turn starting, needing you, and ending. Status and messages adds what the agent writes before its last message. Everything adds each step.",
+                    tr("What a screen reader hears from the open thread: a turn starting, needing you, and ending. Status and messages adds what the agent writes before its last message. Everything adds each step."),
                     self.reset(
                         "settings-reset-screen-reader-announcements",
                         s.screen_reader_announcements != d.screen_reader_announcements,
@@ -3191,9 +3210,9 @@ impl SettingsDialog {
                     cx,
                 )
                 .into_any_element(),
-                row(
+                chat_row(
                     "Screen reader window title",
-                    "Start the window title with the thread's status, like Needs approval, and its name, so screen readers read them first when you switch apps. Taskbars, shared screens, and time trackers see it too.",
+                    tr("Start the window title with the thread's status, like Needs approval, and its name, so screen readers read them first when you switch apps. Taskbars, shared screens, and time trackers see it too."),
                     self.reset(
                         "settings-reset-screen-reader-window-title",
                         s.screen_reader_window_title != d.screen_reader_window_title,
@@ -3216,11 +3235,11 @@ impl SettingsDialog {
             cx,
         );
         vec![
-            section("Composer", composer).into_any_element(),
-            section("Follow-ups", follow_ups).into_any_element(),
-            section("Subagents and side chats", side_threads).into_any_element(),
-            section("Activity", activity).into_any_element(),
-            section("Screen reader", screen_reader).into_any_element(),
+            chat_section("Composer", composer).into_any_element(),
+            chat_section("Follow-ups", follow_ups).into_any_element(),
+            chat_section("Subagents and side chats", side_threads).into_any_element(),
+            chat_section("Activity", activity).into_any_element(),
+            chat_section("Screen reader", screen_reader).into_any_element(),
         ]
     }
 
@@ -3744,6 +3763,59 @@ mod tests {
             cx.update(|_, cx| dialog.read(cx).settings.side_thread_open_target),
             model::SideThreadOpenTarget::Panel
         );
+    }
+
+    #[gpui::test]
+    fn chat_settings_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let (dialog, _calls, cx) = dialog(cx, scope(vec![environment("primary", "Primary")]));
+        cx.update(|window, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.enter_section(Section::Chat, window, cx);
+            });
+        });
+        draw(cx);
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, _| {
+                dialog.scroll.set_offset(gpui::point(px(0.), px(-2000.)));
+            });
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("chat-row-Rich text composer").is_some());
+        super::test_support::click(cx, "settings-advanced");
+
+        let _german = crate::localization::test_locale("de");
+        cx.update(|_, cx| dialog.update(cx, |_, cx| cx.notify()));
+        let selectors = [
+            "chat-row-Skills im Slash-Menü anzeigen",
+            "chat-row-Rich-Text-Eingabefeld",
+            "chat-row-Tastenkürzel zum Senden",
+            "chat-row-Verhalten bei Folgenachrichten",
+            "chat-row-Subagenten und Nebenchats öffnen in",
+            "chat-row-Tool-Aufrufe im Chat",
+            "chat-row-Screenreader-Ansagen",
+            "chat-row-Fenstertitel für Screenreader",
+            "chat-section-Eingabefeld",
+            "chat-section-Folgenachrichten",
+            "chat-section-Subagenten und Nebenchats",
+            "chat-section-Aktivität",
+            "chat-section-Screenreader",
+        ];
+        let mut rendered = vec![false; selectors.len()];
+        for offset in [0., -700., -1400., -2100., -2800.] {
+            cx.update(|_, cx| {
+                dialog.update(cx, |dialog, _| {
+                    dialog.scroll.set_offset(gpui::point(px(0.), px(offset)));
+                });
+            });
+            draw(cx);
+            for (index, selector) in selectors.iter().enumerate() {
+                rendered[index] |= cx.debug_bounds(selector).is_some();
+            }
+        }
+        for (selector, rendered) in selectors.iter().zip(rendered) {
+            assert!(rendered, "{selector} should be rendered");
+        }
     }
 
     #[gpui::test]
