@@ -10822,7 +10822,7 @@ mod tests {
     fn preview_browser_reveal_dismiss_dock_and_panel_close_use_the_native_controls(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, calls, cx) = preview_view(cx);
+        let (view, _, cx) = preview_view(cx);
         let event = |view: &_, cx: &mut _, revision, reveal| {
             preview_status(
                 view,

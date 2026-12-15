@@ -458,6 +458,8 @@ mod tests {
                 can_install: true,
                 documentation_url: None,
             }),
+            native_sessions: None,
+            configurable_providers: false,
             update_state: None,
             unavailable_reason: None,
             version_advisory: None,
