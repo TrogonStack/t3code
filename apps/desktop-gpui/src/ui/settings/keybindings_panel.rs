@@ -17,7 +17,7 @@ use crate::keybinding_rules::{
     filter_rows, group_rows, is_mac, pill_parts, record_input, target_payload, upsert_payload,
 };
 use crate::keybindings::{Keybindings, When};
-use crate::localization::{format, text as tr};
+use crate::localization::{format, key_or_text, text as tr};
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::status::CallEvent;
 use gpui::{
@@ -1106,7 +1106,7 @@ impl KeybindingsPanel {
                     .text_size(px(14.))
                     .line_height(px(20.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(tr("When")),
+                    .child(key_or_text("a8719ef28bc70f35", "When")),
             )
             .child(
                 h_flex()
@@ -1498,7 +1498,7 @@ impl KeybindingsPanel {
                     .text_xs()
                     .line_height(px(12.))
                     .text_color(Tokens::of(cx).muted_foreground.opacity(0.7))
-                    .child(tr("When")),
+                    .child(key_or_text("a8719ef28bc70f35", "When")),
             )
             .child(trigger)
     }

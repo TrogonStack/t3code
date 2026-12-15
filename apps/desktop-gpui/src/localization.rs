@@ -108,6 +108,10 @@ struct Catalog {
 }
 
 fn catalog(locale: &str) -> &'static Catalog {
+    find_catalog(locale).unwrap_or_else(|| find_catalog(DEFAULT_LOCALE).expect("English catalog"))
+}
+
+fn find_catalog(locale: &str) -> Option<&'static Catalog> {
     static CATALOGS_BY_LOCALE: OnceLock<HashMap<&'static str, Catalog>> = OnceLock::new();
     CATALOGS_BY_LOCALE
         .get_or_init(|| {
@@ -142,13 +146,6 @@ fn catalog(locale: &str) -> &'static Catalog {
             catalogs
         })
         .get(locale)
-        .unwrap_or_else(|| {
-            // Every supported locale is in CATALOGS; this keeps a bad setting on English.
-            CATALOGS_BY_LOCALE
-                .get()
-                .and_then(|catalogs| catalogs.get(DEFAULT_LOCALE))
-                .expect("English catalog")
-        })
 }
 
 fn parse(locale: &str) -> HashMap<String, Message> {
@@ -447,15 +444,18 @@ fn render_in(
     counts: &[(&str, u64)],
     selections: &[(&str, &str)],
 ) -> Option<String> {
-    let english = catalog(DEFAULT_LOCALE).by_key.get(key);
-    let message = if locale == DEFAULT_LOCALE {
-        english
-    } else {
-        catalog(locale).by_key.get(key).or(english)
-    }?;
-    message
-        .render(locale, variables, slots, counts, selections)
-        .or_else(|| english?.render(DEFAULT_LOCALE, variables, slots, counts, selections))
+    find_catalog(locale)
+        .and_then(|catalog| catalog.by_key.get(key))
+        .and_then(|message| message.render(locale, variables, slots, counts, selections))
+        .or_else(|| {
+            catalog(DEFAULT_LOCALE).by_key.get(key)?.render(
+                DEFAULT_LOCALE,
+                variables,
+                slots,
+                counts,
+                selections,
+            )
+        })
 }
 
 /// Resolves an interpolated catalog message, leaving variable values exactly as supplied.
@@ -637,6 +637,10 @@ mod tests {
 
     #[test]
     fn plural_and_select_messages_use_the_active_catalog_forms() {
+        let cpu_count =
+            |locale| render_in(locale, "9086c514bf648d6b", &[], &[], &[("count", 0)], &[]);
+        assert_eq!(cpu_count("fr").as_deref(), Some("0 processeur"));
+        assert_eq!(cpu_count("fr-CA").as_deref(), Some("0 CPUs"));
         assert_eq!(
             render_in("de", "9d9449dceadb1b2c", &[], &[], &[("count", 1)], &[]).as_deref(),
             Some("1 weiteren anzeigen")
