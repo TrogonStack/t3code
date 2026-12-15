@@ -245,6 +245,9 @@ impl WelcomeView {
 
     pub fn set_capabilities(&mut self, capabilities: Capabilities, cx: &mut Context<Self>) {
         if self.capabilities != capabilities {
+            if self.capabilities.providers_manage && !capabilities.providers_manage {
+                self.clear_provider_setup();
+            }
             self.capabilities = capabilities;
             cx.notify();
         }
@@ -281,6 +284,18 @@ impl WelcomeView {
         self.open = false;
         self.reset_results();
         self.phase = Phase::Loading;
+        self.clear_provider_setup();
+        self.phone_open = false;
+        self.phone_pending = None;
+        self.phone = None;
+        self.phone_error = None;
+        if let Some(previous) = self.previous_focus.take() {
+            window.focus(&previous, cx);
+        }
+        cx.notify();
+    }
+
+    fn clear_provider_setup(&mut self) {
         if let Some(sender) = self.sender() {
             for session in self.provider_sessions.values() {
                 for token in [session.auth_stream, session.install_stream]
@@ -293,16 +308,9 @@ impl WelcomeView {
         }
         self.provider_sessions.clear();
         self.provider_tokens.clear();
+        self.provider_inputs.clear();
         self.open_provider = None;
         self.setup_queue.clear();
-        self.phone_open = false;
-        self.phone_pending = None;
-        self.phone = None;
-        self.phone_error = None;
-        if let Some(previous) = self.previous_focus.take() {
-            window.focus(&previous, cx);
-        }
-        cx.notify();
     }
 
     #[cfg(test)]
@@ -316,6 +324,7 @@ impl WelcomeView {
 
     pub(super) fn invalidate_primary(&mut self, cx: &mut Context<Self>) {
         if self.target() == Some("primary") {
+            self.clear_provider_setup();
             self.environment.clear();
             self.access = Access::Unavailable;
             self.reset_results();
@@ -579,6 +588,9 @@ impl WelcomeView {
         call: Call,
         payload: serde_json::Value,
     ) -> Option<u64> {
+        if !self.capabilities.providers_manage {
+            return None;
+        }
         let token = welcome::next_token();
         let sender = self.sender()?;
         sender
@@ -839,9 +851,13 @@ impl WelcomeView {
     }
 
     pub fn copy_auth_code(&mut self, id: &str, code: String, cx: &mut Context<Self>) {
-        if let Some(session) = self.provider_sessions.get_mut(id) {
-            session.marks.copied = true;
+        if !self.capabilities.providers_manage {
+            return;
         }
+        let Some(session) = self.provider_sessions.get_mut(id) else {
+            return;
+        };
+        session.marks.copied = true;
         cx.write_to_clipboard(ClipboardItem::new_string(code));
         cx.notify();
     }
@@ -2824,7 +2840,9 @@ mod tests {
         let mut capabilities = test_capabilities();
         capabilities.providers_manage = false;
         cx.update(|_, cx| {
-            view.update(cx, |welcome, cx| welcome.set_capabilities(capabilities, cx));
+            view.update(cx, |welcome, cx| {
+                welcome.set_capabilities(capabilities.clone(), cx)
+            });
         });
         let catalog = catalog(
             json!([{
@@ -2848,6 +2866,32 @@ mod tests {
             cx.debug_bounds("welcome-provider-action-claudeAgent")
                 .is_none()
         );
+        assert!(calls.try_recv().is_err());
+
+        cx.update(|_, cx| {
+            view.update(cx, |welcome, cx| {
+                welcome.set_capabilities(test_capabilities(), cx)
+            });
+        });
+        draw(cx);
+        click(cx, "welcome-provider-action-claudeAgent");
+        let (install_stream, _) = expect_call(&calls, Call::ProviderInstallSubscribe);
+        let (install_start, _) = expect_call(&calls, Call::ProviderInstallStart);
+        cx.update(|_, cx| {
+            view.update(cx, |welcome, cx| {
+                welcome.set_capabilities(capabilities, cx);
+                welcome.on_call(
+                    install_start,
+                    CallEvent::Done(json!({"phase": "succeeded", "operationId": "op-1"})),
+                    cx,
+                );
+                assert!(welcome.open_provider.is_none());
+            });
+        });
+        assert!(matches!(
+            calls.try_recv(),
+            Ok(Action::EndCall { token }) if token == install_stream
+        ));
         assert!(calls.try_recv().is_err());
     }
 
