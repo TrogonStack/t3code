@@ -11,9 +11,17 @@ use super::super::devices_panel::widgets::{
     Variant, button, icon_button, menu_item, note, problem,
 };
 use super::super::scope_inheritance::{PopTrigger, popup_shell};
+use super::super::wizard::{wizard_footer, wizard_panel, wizard_popup_with_close};
 use super::*;
-use crate::settings_browser::{self as web, BrowserSettings, ImportSource, Profile};
+use crate::browser_import::{
+    Check, CookieSource, CookieTarget, FailureReason, FullDiskResume, ImportCoordinator,
+    ImportPolicy, ImportRequest, ImportStage, ImportTarget, ImportWizard, TargetProfile,
+    TargetSelection, WizardStep,
+};
+use crate::browser_import_platform::BrowserImportPlatform;
+use crate::settings_browser::{self as web, BrowserSettings, Profile};
 use gpui::ElementId;
+use std::sync::Arc;
 
 const RESET: &str = "Reset to default";
 const REFUSED: &str = "This setting is environment-wide and cannot be overridden by a project.";
@@ -24,6 +32,339 @@ struct Name {
     id: String,
     input: Entity<InputState>,
     _subscription: Subscription,
+}
+
+fn format_skipped_domains(domains: &[String]) -> String {
+    match domains {
+        [] => String::new(),
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [one, two, three] => format!("{one}, {two}, and {three}"),
+        [one, two, three, rest @ ..] => {
+            format!("{one}, {two}, {three}, and {} more", rest.len())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser_import::{
+        CookieBatch, CookieTarget, CookieValue, ImportOutcome, ImportSource, ImportedCookie,
+        SameSite, SourceProfile, TargetCapability, UnavailableReason,
+    };
+    use crate::permissions::{PermissionState, ScopeRequirement};
+    use crate::settings_labs::{Environment, ScopeData};
+    use gpui::Entity;
+    use std::sync::Mutex;
+
+    struct Harness {
+        panel: Entity<ScopedPanel>,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let overlay = self.panel.update(cx, |panel, cx| panel.overlay(window, cx));
+            div()
+                .size_full()
+                .child(self.panel.clone())
+                .children(overlay)
+        }
+    }
+
+    struct FakeSource {
+        source: ImportSource,
+        reads: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CookieSource for FakeSource {
+        fn discover(&self) -> Vec<ImportSource> {
+            vec![self.source.clone()]
+        }
+
+        fn source(&self, id: &str) -> Option<ImportSource> {
+            (id == self.source.id).then(|| self.source.clone())
+        }
+
+        fn read_cookies(
+            &self,
+            _source_id: &str,
+            profile_directory: &str,
+        ) -> Result<CookieBatch, FailureReason> {
+            self.reads
+                .lock()
+                .unwrap()
+                .push(profile_directory.to_owned());
+            Ok(CookieBatch {
+                cookies: vec![ImportedCookie {
+                    url: "https://example.test/".into(),
+                    name: "session".into(),
+                    value: CookieValue::new("disposable-secret"),
+                    domain: None,
+                    path: "/".into(),
+                    secure: true,
+                    http_only: true,
+                    expiration_unix_seconds: None,
+                    same_site: SameSite::Lax,
+                }],
+                skipped: 0,
+                skipped_domains: Vec::new(),
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeTarget {
+        writes: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CookieTarget for FakeTarget {
+        fn capability(&self) -> TargetCapability {
+            TargetCapability::Available
+        }
+
+        fn write(
+            &self,
+            _target: &ImportTarget,
+            cookies: &[ImportedCookie],
+        ) -> Result<(u32, u32, Vec<String>), FailureReason> {
+            self.writes.lock().unwrap().extend(
+                cookies
+                    .iter()
+                    .map(|cookie| cookie.value.expose().to_owned()),
+            );
+            Ok((cookies.len() as u32, 0, Vec::new()))
+        }
+    }
+
+    fn source() -> ImportSource {
+        ImportSource {
+            id: "chrome".into(),
+            name: "Chrome".into(),
+            profiles: vec![SourceProfile {
+                directory: "Default".into(),
+                name: "Personal".into(),
+                cookie_count: Some(1),
+            }],
+            unavailable: None,
+        }
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        draw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+            .center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        cx.run_until_parked();
+        draw(cx);
+    }
+
+    fn open_panel<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        source: Arc<dyn CookieSource>,
+        target: Arc<dyn CookieTarget>,
+    ) -> (Entity<Harness>, &'a mut gpui::VisualTestContext) {
+        crate::settings_browser::suppress_saves_for_test();
+        cx.update(gpui_component::init);
+        let (actions, _calls) = async_channel::unbounded();
+        let (harness, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut bar = crate::ui::settings::scope_pickers::ScopeBar::new(window, cx);
+                bar.set_data(
+                    ScopeData {
+                        ready: true,
+                        environments: vec![Environment {
+                            id: "primary".into(),
+                            label: "Primary".into(),
+                            address: String::new(),
+                            display_url: String::new(),
+                            machine: crate::projects::MachineKind::Desktop,
+                            connected: true,
+                            writable: true,
+                            permission: PermissionState::granted(
+                                ScopeRequirement::OrchestrationRead,
+                            ),
+                        }],
+                        projects: Vec::new(),
+                    },
+                    cx,
+                );
+                bar
+            });
+            let panel = cx.new(|cx| {
+                let mut panel =
+                    ScopedPanel::new(Page::Browser, 0, actions.clone(), scope, window, cx);
+                panel.set_browser_import_adapters_for_test(source, target, ImportPolicy::allowed());
+                panel
+            });
+            Harness { panel }
+        });
+        draw(cx);
+        (harness, cx)
+    }
+
+    fn panel(harness: &Entity<Harness>, cx: &mut gpui::VisualTestContext) -> Entity<ScopedPanel> {
+        cx.update(|_, cx| harness.read(cx).panel.clone())
+    }
+
+    #[gpui::test]
+    fn add_profile_detects_disposable_browsers_and_opens_the_wizard(cx: &mut gpui::TestAppContext) {
+        let (harness, cx) = open_panel(
+            cx,
+            Arc::new(FakeSource {
+                source: source(),
+                reads: Arc::new(Mutex::new(Vec::new())),
+            }),
+            Arc::new(FakeTarget::default()),
+        );
+        click(cx, "settings-browser-add-profile");
+        assert!(cx.debug_bounds("settings-browser-import-0").is_some());
+        click(cx, "settings-browser-import-0");
+        assert!(cx.debug_bounds("cookie-import-wizard").is_some());
+        let panel = panel(&harness, cx);
+        let wizard = cx.update(|_, cx| panel.read(cx).browser.wizard.clone().unwrap());
+        assert_eq!(wizard.step, WizardStep::Configure);
+        assert_eq!(wizard.source_profile_directory, "Default");
+    }
+
+    #[gpui::test]
+    fn add_profile_shows_detection_and_managed_policy_states(cx: &mut gpui::TestAppContext) {
+        let (harness, cx) = open_panel(
+            cx,
+            Arc::new(FakeSource {
+                source: source(),
+                reads: Arc::new(Mutex::new(Vec::new())),
+            }),
+            Arc::new(FakeTarget::default()),
+        );
+        let panel = panel(&harness, cx);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.browser.sources = None;
+                panel.browser.detecting_sources = true;
+            })
+        });
+        click(cx, "settings-browser-add-profile");
+        assert!(cx.debug_bounds("settings-browser-detecting").is_some());
+    }
+
+    #[gpui::test]
+    fn wizard_imports_disposable_cookies_through_both_platform_boundaries(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let (harness, cx) = open_panel(
+            cx,
+            Arc::new(FakeSource {
+                source: source(),
+                reads: reads.clone(),
+            }),
+            Arc::new(FakeTarget {
+                writes: writes.clone(),
+            }),
+        );
+        let panel = panel(&harness, cx);
+        let new_profile_id = cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_import_wizard(source(), cx);
+                panel
+                    .browser
+                    .wizard
+                    .as_ref()
+                    .unwrap()
+                    .new_profile_id
+                    .clone()
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("cookie-import-start").is_some());
+        click(cx, "cookie-import-start");
+        let (step, profile) = cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            (
+                panel.browser.wizard.as_ref().unwrap().step.clone(),
+                panel
+                    .browser
+                    .settings
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.id == new_profile_id)
+                    .cloned(),
+            )
+        });
+        assert_eq!(
+            step,
+            WizardStep::Done {
+                imported: 1,
+                skipped: 0,
+                skipped_domains: Vec::new(),
+                target_name: "Chrome".into(),
+            }
+        );
+        assert_eq!(profile.unwrap().name, "Chrome");
+        assert_eq!(*reads.lock().unwrap(), ["Default"]);
+        assert_eq!(*writes.lock().unwrap(), ["disposable-secret"]);
+    }
+
+    #[gpui::test]
+    fn managed_policy_denial_is_exposed_to_the_import_menu(cx: &mut gpui::TestAppContext) {
+        let (harness, _cx) = open_panel(
+            cx,
+            Arc::new(FakeSource {
+                source: source(),
+                reads: Arc::new(Mutex::new(Vec::new())),
+            }),
+            Arc::new(FakeTarget::default()),
+        );
+        let panel = panel(&harness, _cx);
+        let policy: crate::providers::ManagedPolicy = serde_json::from_value(json!({
+            "organization": "Example Org",
+            "limits": {"browserCookieImport": false}
+        }))
+        .unwrap();
+        _cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.set_browser_managed_policy(Some(&policy))
+            })
+        });
+        click(_cx, "settings-browser-add-profile");
+        assert!(_cx.debug_bounds("settings-browser-import-policy").is_some());
+        assert!(_cx.debug_bounds("settings-browser-import-0").is_none());
+        let denial = _cx.update(|_, cx| panel.read(cx).browser.import_policy.denial.clone());
+        assert_eq!(
+            denial.as_deref(),
+            Some("Example Org's policy does not allow importing browser cookies.")
+        );
+    }
+
+    #[test]
+    fn unavailable_sources_keep_their_reason_and_never_read_cookies() {
+        let source = ImportSource {
+            unavailable: Some(UnavailableReason::BrowserRunning),
+            ..source()
+        };
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let fake = FakeSource {
+            source: source.clone(),
+            reads: reads.clone(),
+        };
+        assert_eq!(
+            fake.source("chrome").unwrap().unavailable,
+            Some(UnavailableReason::BrowserRunning)
+        );
+        assert!(reads.lock().unwrap().is_empty());
+    }
 }
 
 /// A clear or remove the user is asked to confirm, or that is on its way to the server.
@@ -49,13 +390,18 @@ struct Notice {
 pub(super) struct State {
     pub settings: BrowserSettings,
     server_browser: bool,
+    sources: Option<Vec<crate::browser_import::ImportSource>>,
+    detecting_sources: bool,
+    wizard: Option<ImportWizard>,
+    import_policy: ImportPolicy,
+    cookie_source: Arc<dyn CookieSource>,
+    cookie_target: Arc<dyn CookieTarget>,
     names: Vec<Name>,
     add_menu: bool,
     row_menu: Option<String>,
     confirm: Option<Confirm>,
     job: Option<Job>,
     notice: Option<Notice>,
-    sources: Vec<&'static ImportSource>,
 }
 
 impl State {
@@ -63,13 +409,18 @@ impl State {
         Self {
             settings: BrowserSettings::load(),
             server_browser: false,
+            sources: None,
+            detecting_sources: false,
+            wizard: None,
+            import_policy: ImportPolicy::allowed(),
+            cookie_source: Arc::new(BrowserImportPlatform::system()),
+            cookie_target: Arc::new(crate::browser_import::UnavailableCookieTarget),
             names: Vec::new(),
             add_menu: false,
             row_menu: None,
             confirm: None,
             job: None,
             notice: None,
-            sources: web::installed_sources(),
         }
     }
 }
@@ -95,12 +446,20 @@ impl ScopedPanel {
     pub(super) fn reload_browser(&mut self) {
         let browser = &mut self.browser;
         browser.settings = BrowserSettings::load();
-        browser.sources = web::installed_sources();
+        browser.sources = None;
+        browser.detecting_sources = false;
         browser.add_menu = false;
         browser.row_menu = None;
         browser.notice = None;
         if browser.job.is_none() {
             browser.confirm = None;
+        }
+        if browser
+            .wizard
+            .as_ref()
+            .is_none_or(|wizard| wizard.step.can_close())
+        {
+            browser.wizard = None;
         }
     }
 
@@ -115,7 +474,248 @@ impl ScopedPanel {
         if browser.job.is_none() && browser.confirm.take().is_some() {
             return true;
         }
+        if browser
+            .wizard
+            .as_ref()
+            .is_some_and(|wizard| wizard.step.can_close())
+        {
+            browser.wizard = None;
+            return true;
+        }
         false
+    }
+
+    pub(crate) fn set_browser_managed_policy(
+        &mut self,
+        policy: Option<&crate::providers::ManagedPolicy>,
+    ) {
+        self.browser.import_policy = ImportPolicy {
+            denial: policy.and_then(|policy| policy.browser_cookie_import_denial()),
+            readable: true,
+        };
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_browser_import_adapters_for_test(
+        &mut self,
+        source: Arc<dyn CookieSource>,
+        target: Arc<dyn CookieTarget>,
+        policy: ImportPolicy,
+    ) {
+        self.browser.cookie_source = source;
+        self.browser.cookie_target = target;
+        self.browser.import_policy = policy;
+        self.browser.sources = None;
+    }
+
+    fn add_menu_changed(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.browser.add_menu = open;
+        if open {
+            self.refresh_import_sources(cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_import_sources(&mut self, cx: &mut Context<Self>) {
+        if self.browser.detecting_sources || self.browser.import_policy.denial.is_some() {
+            return;
+        }
+        self.browser.detecting_sources = true;
+        let source = self.browser.cookie_source.clone();
+        cx.spawn(async move |this, cx| {
+            let sources = cx
+                .background_executor()
+                .spawn(async move { source.discover() })
+                .await;
+            this.update(cx, |this, cx| {
+                this.browser.sources = Some(sources);
+                this.browser.detecting_sources = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_import_wizard(
+        &mut self,
+        source: crate::browser_import::ImportSource,
+        cx: &mut Context<Self>,
+    ) {
+        let target_profiles = self
+            .browser
+            .settings
+            .listed()
+            .into_iter()
+            .map(|profile| TargetProfile {
+                id: profile.id,
+                name: profile.name,
+            })
+            .collect();
+        let can_create = !self.browser.settings.at_profile_limit();
+        let new_profile_id = format!("profile-{}", crate::settings_voice::uuid());
+        let mut wizard = ImportWizard::new(source, target_profiles, can_create, new_profile_id);
+        let needs_permission = matches!(wizard.step, WizardStep::FullDiskAccess { .. });
+        if needs_permission {
+            wizard.begin_full_disk_access_check();
+        }
+        self.browser.wizard = Some(wizard);
+        self.browser.add_menu = false;
+        if needs_permission {
+            self.check_full_disk_access(cx);
+        }
+        cx.notify();
+    }
+
+    fn check_full_disk_access(&mut self, cx: &mut Context<Self>) {
+        let Some(wizard) = self.browser.wizard.as_mut() else {
+            return;
+        };
+        wizard.begin_full_disk_access_check();
+        let source = self.browser.cookie_source.clone();
+        cx.spawn(async move |this, cx| {
+            let granted = cx
+                .background_executor()
+                .spawn(async move { source.full_disk_access_granted() })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(wizard) = this.browser.wizard.as_mut() {
+                    wizard.finish_full_disk_access_check(granted);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_full_disk_access_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = self.browser.cookie_source.full_disk_access_settings_url() else {
+            if let Some(wizard) = self.browser.wizard.as_mut() {
+                wizard.permission_error = Some(
+                    "Could not open System Settings. Open Privacy & Security manually.".into(),
+                );
+                cx.notify();
+            }
+            return;
+        };
+        if let Some(wizard) = self.browser.wizard.as_mut() {
+            wizard.opening_settings = true;
+            cx.notify();
+        }
+        cx.open_url(url);
+        if let Some(wizard) = self.browser.wizard.as_mut() {
+            wizard.opening_settings = false;
+        }
+        self.check_full_disk_access(cx);
+    }
+
+    fn recheck_import_source(&mut self, full_disk_access: bool, cx: &mut Context<Self>) {
+        let Some(wizard) = self.browser.wizard.as_mut() else {
+            return;
+        };
+        let source_id = wizard.source.id.clone();
+        wizard.recheck(if full_disk_access {
+            Check::FullDiskAccess
+        } else {
+            Check::Browser
+        });
+        let source = self.browser.cookie_source.clone();
+        cx.spawn(async move |this, cx| {
+            let refreshed = cx
+                .background_executor()
+                .spawn(async move { source.source(&source_id) })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(wizard) = this.browser.wizard.as_mut() {
+                    wizard.apply_recheck(refreshed, full_disk_access);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn start_cookie_import(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self
+            .browser
+            .wizard
+            .as_mut()
+            .and_then(ImportWizard::begin_import)
+        else {
+            cx.notify();
+            return;
+        };
+        let coordinator = ImportCoordinator::new(
+            self.browser.cookie_source.clone(),
+            self.browser.cookie_target.clone(),
+        );
+        let policy = self.browser.import_policy.clone();
+        let (progress_tx, progress_rx) = async_channel::unbounded();
+        let task = cx.background_executor().spawn(async move {
+            let progress = move |stage| {
+                let _ = progress_tx.try_send(stage);
+            };
+            let outcome = coordinator.import(&request, &policy, &progress);
+            (request, outcome)
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(stage) = progress_rx.recv().await {
+                if this
+                    .update(cx, |this, cx| {
+                        if let Some(wizard) = this.browser.wizard.as_mut() {
+                            wizard.progress = Some(stage);
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let (request, outcome) = task.await;
+            this.update(cx, |this, cx| {
+                this.finish_cookie_import(request, outcome, cx)
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_cookie_import(
+        &mut self,
+        request: ImportRequest,
+        mut outcome: crate::browser_import::ImportOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(result) = &mut outcome
+            && let ImportTarget::New { profile_id, .. } = &request.target
+            && result.imported > 0
+        {
+            match self
+                .browser
+                .settings
+                .add_imported_profile(profile_id, &result.target_name)
+            {
+                Some(profile) => {
+                    self.browser.settings.save();
+                    result.target_name = profile.name;
+                }
+                None => {
+                    outcome = Err(crate::browser_import::ImportError::new(
+                        FailureReason::ProfileNotSaved,
+                    ));
+                }
+            }
+        }
+        if let Some(wizard) = self.browser.wizard.as_mut() {
+            wizard.finish(outcome);
+        }
+        cx.notify();
     }
 
     pub(super) fn browser_labels(pick: Pick) -> Vec<String> {
@@ -827,6 +1427,14 @@ impl ScopedPanel {
 
     /// A menu item that cannot be chosen: `data-disabled:opacity-64`.
     fn dead_item(id: impl Into<ElementId>, label: &str, cx: &App) -> AnyElement {
+        Self::dead_item_element(id, label, cx).into_any_element()
+    }
+
+    fn dead_item_element(
+        id: impl Into<ElementId>,
+        label: &str,
+        cx: &App,
+    ) -> gpui::Stateful<gpui::Div> {
         div()
             .id(id)
             .min_h(px(28.))
@@ -839,6 +1447,11 @@ impl ScopedPanel {
             .opacity(0.64)
             .text_color(Tokens::of(cx).foreground)
             .child(label.to_owned())
+    }
+
+    fn dead_item_debug(id: &'static str, label: &str, cx: &App) -> AnyElement {
+        Self::dead_item_element(id, label, cx)
+            .debug_selector(move || id.to_owned())
             .into_any_element()
     }
 
@@ -859,7 +1472,16 @@ impl ScopedPanel {
         let removal = self.removal_available(ctx);
         let at_limit = self.browser.settings.at_profile_limit();
         let connected = ctx.connected;
-        let sources = self.browser.sources.clone();
+        let sources: Vec<_> = self
+            .browser
+            .sources
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(crate::browser_import::ImportSource::importable)
+            .collect();
+        let detecting_sources = self.browser.detecting_sources || self.browser.sources.is_none();
+        let import_denial = self.browser.import_policy.denial.clone();
         let view = cx.entity();
 
         let trigger = button(
@@ -869,7 +1491,8 @@ impl ScopedPanel {
             cx,
         )
         .child(Icon::new(Icons::Plus).size(px(14.)))
-        .child("Add profile");
+        .child("Add profile")
+        .debug_selector(|| "settings-browser-add-profile".to_owned());
         let add = if disabled {
             trigger.into_any_element()
         } else {
@@ -882,10 +1505,7 @@ impl ScopedPanel {
                 .p_0()
                 .appearance(false)
                 .on_open_change(move |next, _, cx| {
-                    opened.update(cx, |this, cx| {
-                        this.browser.add_menu = *next;
-                        cx.notify();
-                    })
+                    opened.update(cx, |this, cx| this.add_menu_changed(*next, cx))
                 })
                 .trigger(PopTrigger::new(trigger))
                 .content(move |_, _, cx| {
@@ -910,7 +1530,7 @@ impl ScopedPanel {
                             .into_any_element()
                     });
                     if at_limit {
-                        menu = menu.child(Self::dead_item(
+                        menu = menu.child(Self::dead_item_debug(
                             "settings-browser-profile-limit",
                             "You\u{2019}ve reached the profile limit",
                             cx,
@@ -925,7 +1545,19 @@ impl ScopedPanel {
                             .text_color(theme.muted_foreground)
                             .child("Import from"),
                     );
-                    if sources.is_empty() {
+                    if let Some(denial) = &import_denial {
+                        menu = menu.child(Self::dead_item_debug(
+                            "settings-browser-import-policy",
+                            denial,
+                            cx,
+                        ));
+                    } else if detecting_sources {
+                        menu = menu.child(Self::dead_item_debug(
+                            "settings-browser-detecting",
+                            "Looking for browsers\u{2026}",
+                            cx,
+                        ));
+                    } else if sources.is_empty() {
                         menu = menu.child(Self::dead_item(
                             "settings-browser-no-sources",
                             "No supported browsers found",
@@ -933,16 +1565,24 @@ impl ScopedPanel {
                         ));
                     } else {
                         for (index, source) in sources.iter().enumerate() {
+                            if !source.importable() {
+                                continue;
+                            }
                             let id = ("settings-browser-import", index);
                             menu = menu.child(if connected {
-                                let (view, name) = (content_view.clone(), source.name);
-                                menu_item(id, name, false, cx)
+                                let (view, source) = (content_view.clone(), source.clone());
+                                menu_item(id, source.name.clone(), false, cx)
+                                    .debug_selector(move || {
+                                        format!("settings-browser-import-{index}")
+                                    })
                                     .on_click(move |_, _, cx| {
-                                        view.update(cx, |this, cx| this.import_cookies(name, cx))
+                                        view.update(cx, |this, cx| {
+                                            this.open_import_wizard(source.clone(), cx)
+                                        })
                                     })
                                     .into_any_element()
                             } else {
-                                Self::dead_item(id, source.name, cx)
+                                Self::dead_item(id, &source.name, cx)
                             });
                         }
                         if !connected {
@@ -1139,24 +1779,641 @@ impl ScopedPanel {
         menu
     }
 
-    /// The cookie import wizard needs the desktop bridge's keychain and browser profile access,
-    /// which is Electron-only, so the menu lists the installed browsers and says so.
-    fn import_cookies(&mut self, source: &str, cx: &mut Context<Self>) {
-        self.browser.add_menu = false;
-        self.browser.notice = Some(Notice {
-            title: format!("Could not import from {source}"),
-            description: Some(
-                "Importing cookies is only available in the Electron desktop app.".to_owned(),
+    fn wizard_header_text(title: String, description: Option<String>, cx: &App) -> AnyElement {
+        let theme = Tokens::of(cx);
+        v_flex()
+            .gap_2()
+            .px_6()
+            .pt_6()
+            .pb_3()
+            .child(
+                div()
+                    .text_xl()
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .children(description.map(|description| {
+                div()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(theme.muted_foreground)
+                    .child(description)
+            }))
+            .into_any_element()
+    }
+
+    fn cookie_button(
+        id: &'static str,
+        variant: Variant,
+        enabled: bool,
+        cx: &App,
+    ) -> gpui::Stateful<gpui::Div> {
+        button(id, variant, enabled, cx).debug_selector(move || id.to_owned())
+    }
+
+    fn wizard_tile(
+        id: impl Into<ElementId>,
+        selector: String,
+        title: String,
+        subtitle: Option<String>,
+        selected: bool,
+        on_click: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = Tokens::of(cx);
+        div()
+            .id(id)
+            .debug_selector(move || selector.clone())
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if selected {
+                theme.primary
+            } else {
+                theme.border.opacity(0.6)
+            })
+            .bg(if selected {
+                theme.primary.opacity(0.08)
+            } else {
+                gpui::transparent_black()
+            })
+            .px_3()
+            .py_2()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.accent.opacity(0.5)))
+            .on_click(move |_, window, cx| on_click(window, cx))
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .children(subtitle.map(|subtitle| {
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(subtitle)
+                    })),
+            )
+            .child(
+                div()
+                    .size(px(16.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if selected { theme.primary } else { theme.input })
+                    .bg(if selected {
+                        theme.primary
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .when(selected, |circle| {
+                        circle.child(
+                            Icon::new(Icons::Check)
+                                .size(px(10.))
+                                .text_color(gpui::white()),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn import_progress_label(stage: Option<ImportStage>) -> &'static str {
+        match stage {
+            Some(ImportStage::CheckingPolicy) => "Checking policy…",
+            Some(ImportStage::CheckingSource) => "Checking browser…",
+            Some(ImportStage::ReadingCookies) => "Reading cookies…",
+            Some(ImportStage::WritingTarget) => "Adding cookies to the profile…",
+            None => "Importing…",
+        }
+    }
+
+    fn cookie_count(count: u32) -> String {
+        match count {
+            0 => "no cookies".to_owned(),
+            1 => "1 cookie".to_owned(),
+            count => format!("{count} cookies"),
+        }
+    }
+
+    fn import_wizard_overlay(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let wizard = self.browser.wizard.clone()?;
+        let destination = self.ctx(cx).label;
+        let view = cx.entity();
+        let dismiss = {
+            let view = view.clone();
+            std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| {
+                    if this.close_browser_menus() {
+                        cx.notify();
+                    }
+                })
+            })
+        };
+        let (title, description, body, actions) = match &wizard.step {
+            WizardStep::Quit => {
+                let view = view.clone();
+                (
+                    format!("Quit {} to import", wizard.source.name),
+                    Some(format!(
+                        "{} is open, so its cookies can't be read yet. Quit it, then continue.",
+                        wizard.source.name
+                    )),
+                    div().into_any_element(),
+                    vec![
+                        Self::cookie_button("cookie-import-cancel", Variant::Outline, true, cx)
+                            .child("Cancel")
+                            .on_click({
+                                let view = view.clone();
+                                move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.browser.wizard = None;
+                                        cx.notify();
+                                    })
+                                }
+                            })
+                            .into_any_element(),
+                        Self::cookie_button(
+                            "cookie-import-quit-recheck",
+                            Variant::Primary,
+                            true,
+                            cx,
+                        )
+                        .child("I've quit it")
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| this.recheck_import_source(false, cx))
+                        })
+                        .into_any_element(),
+                    ],
+                )
+            }
+            WizardStep::FullDiskAccess { resume, checked } => {
+                let view = view.clone();
+                let allow_view = view.clone();
+                let continue_view = view.clone();
+                let resume_import = *resume == FullDiskResume::Import;
+                let granted = wizard.full_disk_access == Some(true);
+                let permission = v_flex()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                Icon::new(Icons::HardDrive)
+                                    .size(px(24.))
+                                    .text_color(Tokens::of(cx).muted_foreground),
+                            )
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("Full Disk Access"),
+                                    )
+                                    .child(div().text_xs().text_color(Tokens::of(cx).muted_foreground).child(
+                                        format!("Read {}'s cookies for this import.", wizard.source.name),
+                                    )),
+                            )
+                            .child(
+                                Self::cookie_button(
+                                    "cookie-import-allow",
+                                    Variant::Outline,
+                                    !wizard.opening_settings,
+                                    cx,
+                                )
+                                    .child(if wizard.opening_settings { "Opening…" } else { "Allow" })
+                                    .on_click(move |_, _, cx| {
+                                        allow_view.update(cx, |this, cx| {
+                                            this.open_full_disk_access_settings(cx)
+                                        })
+                                    }),
+                            )
+                            .child(div().text_sm().child(if granted { "Allowed" } else { "Not allowed" })),
+                    )
+                    .children(wizard.permission_error.clone().map(|error| {
+                        div()
+                            .text_xs()
+                            .text_color(Tokens::of(cx).muted_foreground)
+                            .child(error)
+                    }))
+                    .when(!granted, |permission| {
+                        permission.child(
+                            div()
+                                .text_xs()
+                                .text_color(Tokens::of(cx).muted_foreground)
+                                .child(if *checked {
+                                    "Access is still required. Quit and reopen T3 Code if you just allowed it, then retry the import."
+                                } else {
+                                    "If access doesn't update after you allow it, quit and reopen T3 Code, then retry the import."
+                                }),
+                        )
+                    });
+                (
+                    format!("Let T3 Code read {}'s cookies", wizard.source.name),
+                    Some(format!(
+                        "To import cookies from {}, T3 Code needs Full Disk Access. Turn it on in System Settings, then come back to finish the import. You can revoke it again once the import is done.",
+                        wizard.source.name
+                    )),
+                    permission.into_any_element(),
+                    vec![
+                        Self::cookie_button("cookie-import-cancel", Variant::Outline, true, cx)
+                            .child("Cancel")
+                            .on_click({
+                                let view = view.clone();
+                                move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.browser.wizard = None;
+                                        cx.notify();
+                                    })
+                                }
+                            })
+                            .into_any_element(),
+                        Self::cookie_button(
+                            "cookie-import-permission-continue",
+                            Variant::Primary,
+                            !wizard.opening_settings,
+                            cx,
+                        )
+                        .child("Continue")
+                        .on_click(move |_, _, cx| {
+                            continue_view.update(cx, |this, cx| {
+                                let granted = this
+                                    .browser
+                                    .wizard
+                                    .as_ref()
+                                    .and_then(|wizard| wizard.full_disk_access)
+                                    == Some(true);
+                                if !granted {
+                                    this.check_full_disk_access(cx);
+                                } else if resume_import {
+                                    this.start_cookie_import(cx);
+                                } else {
+                                    this.recheck_import_source(true, cx);
+                                }
+                            })
+                        })
+                        .into_any_element(),
+                    ],
+                )
+            }
+            WizardStep::Configure => {
+                let mut source_tiles = v_flex().gap_2();
+                for (index, profile) in wizard.source.profiles.iter().enumerate() {
+                    let selected = wizard.source_profile_directory == profile.directory;
+                    let view = view.clone();
+                    let directory = profile.directory.clone();
+                    source_tiles = source_tiles.child(Self::wizard_tile(
+                        ("cookie-import-source", index),
+                        format!("cookie-import-source-{index}"),
+                        profile.name.clone(),
+                        profile.cookie_count.map(Self::cookie_count),
+                        selected,
+                        move |_, cx| {
+                            view.update(cx, |this, cx| {
+                                if let Some(wizard) = this.browser.wizard.as_mut() {
+                                    wizard.source_profile_directory = directory.clone();
+                                    wizard.target_error = None;
+                                    cx.notify();
+                                }
+                            })
+                        },
+                        cx,
+                    ));
+                }
+                let mut target_tiles = v_flex().gap_2();
+                if wizard.can_create_profile {
+                    let view = view.clone();
+                    target_tiles = target_tiles.child(Self::wizard_tile(
+                        "cookie-import-target-new",
+                        "cookie-import-target-new".to_owned(),
+                        "New profile".to_owned(),
+                        Some("Created for these cookies".to_owned()),
+                        matches!(wizard.target, TargetSelection::New),
+                        move |_, cx| {
+                            view.update(cx, |this, cx| {
+                                if let Some(wizard) = this.browser.wizard.as_mut() {
+                                    wizard.select_target(TargetSelection::New);
+                                    cx.notify();
+                                }
+                            })
+                        },
+                        cx,
+                    ));
+                }
+                for (index, profile) in wizard.target_profiles.iter().enumerate() {
+                    let view = view.clone();
+                    let profile_id = profile.id.clone();
+                    target_tiles = target_tiles.child(Self::wizard_tile(
+                        ("cookie-import-target", index),
+                        format!("cookie-import-target-{index}"),
+                        profile.name.clone(),
+                        Some("Existing profile".to_owned()),
+                        matches!(&wizard.target, TargetSelection::Existing { profile_id: selected } if selected == &profile.id),
+                        move |_, cx| {
+                            view.update(cx, |this, cx| {
+                                if let Some(wizard) = this.browser.wizard.as_mut() {
+                                    wizard.select_target(TargetSelection::Existing {
+                                        profile_id: profile_id.clone(),
+                                    });
+                                    cx.notify();
+                                }
+                            })
+                        },
+                        cx,
+                    ));
+                }
+                let feedback = wizard.target_error.clone().or_else(|| {
+                    if wizard.target_missing() {
+                        Some(
+                            "That profile is no longer available. Choose where to import these cookies."
+                                .to_owned(),
+                        )
+                    } else if wizard.target_uncreatable() {
+                        Some(
+                            "You've reached the profile limit. Choose an existing profile to import into."
+                                .to_owned(),
+                        )
+                    } else {
+                        None
+                    }
+                });
+                let body = v_flex()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .items_start()
+                            .gap_4()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(Tokens::of(cx).muted_foreground)
+                                            .child("From"),
+                                    )
+                                    .child(source_tiles),
+                            )
+                            .child(
+                                div()
+                                    .pt_8()
+                                    .text_color(Tokens::of(cx).muted_foreground)
+                                    .child(Icon::new(Icons::ArrowRight).size(px(16.))),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(Tokens::of(cx).muted_foreground)
+                                            .child("Into"),
+                                    )
+                                    .child(target_tiles),
+                            ),
+                    )
+                    .children(feedback.map(|feedback| {
+                        div()
+                            .text_sm()
+                            .text_color(Tokens::of(cx).destructive)
+                            .child(feedback)
+                    }))
+                    .into_any_element();
+                (
+                    format!("Import from {}", wizard.source.name),
+                    Some(format!("Choose which cookies to import for {destination}.")),
+                    body,
+                    vec![
+                        Self::cookie_button("cookie-import-cancel", Variant::Outline, true, cx)
+                            .child("Cancel")
+                            .on_click({
+                                let view = view.clone();
+                                move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.browser.wizard = None;
+                                        cx.notify();
+                                    })
+                                }
+                            })
+                            .into_any_element(),
+                        Self::cookie_button(
+                            "cookie-import-start",
+                            Variant::Primary,
+                            wizard.can_import(),
+                            cx,
+                        )
+                        .child("Import")
+                        .on_click({
+                            let view = view.clone();
+                            move |_, _, cx| view.update(cx, |this, cx| this.start_cookie_import(cx))
+                        })
+                        .into_any_element(),
+                    ],
+                )
+            }
+            WizardStep::Checking { check } => (
+                format!("Checking {}", wizard.source.name),
+                Some(match check {
+                    Check::FullDiskAccess => "Checking Full Disk Access.".to_owned(),
+                    Check::Browser => "Checking whether the browser has closed.".to_owned(),
+                }),
+                h_flex()
+                    .items_center()
+                    .gap_3()
+                    .py_2()
+                    .child(super::super::devices_panel::widgets::spinner(
+                        16.,
+                        Tokens::of(cx).muted_foreground,
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(Tokens::of(cx).muted_foreground)
+                            .child(match check {
+                                Check::FullDiskAccess => "Checking access…",
+                                Check::Browser => "Checking…",
+                            }),
+                    )
+                    .into_any_element(),
+                Vec::new(),
             ),
-            error: false,
-        });
-        cx.notify();
+            WizardStep::Importing => (
+                "Importing cookies".to_owned(),
+                Some("This may take a moment.".to_owned()),
+                h_flex()
+                    .items_center()
+                    .gap_3()
+                    .py_2()
+                    .child(super::super::devices_panel::widgets::spinner(
+                        16.,
+                        Tokens::of(cx).muted_foreground,
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(Tokens::of(cx).muted_foreground)
+                            .child(Self::import_progress_label(wizard.progress)),
+                    )
+                    .into_any_element(),
+                Vec::new(),
+            ),
+            WizardStep::Done {
+                imported,
+                skipped,
+                skipped_domains,
+                target_name,
+            } => {
+                let title = if *imported > 0 {
+                    format!(
+                        "Imported {imported} {}",
+                        if *imported == 1 { "cookie" } else { "cookies" }
+                    )
+                } else if *skipped > 0 {
+                    format!(
+                        "Skipped {skipped} {}",
+                        if *skipped == 1 { "cookie" } else { "cookies" }
+                    )
+                } else {
+                    "No cookies found".to_owned()
+                };
+                let description = if *imported > 0 {
+                    let mut text = format!("Added to {target_name} for {destination}.");
+                    if *skipped > 0 {
+                        text.push_str(&format!(
+                            " {skipped} {} skipped.",
+                            if *skipped == 1 { "cookie" } else { "cookies" }
+                        ));
+                    }
+                    text
+                } else if *skipped > 0 {
+                    format!("No cookies were imported for {destination}.")
+                } else {
+                    format!("There were no cookies to import for {destination}.")
+                };
+                let body = if skipped_domains.is_empty() {
+                    div().into_any_element()
+                } else {
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(Tokens::of(cx).muted_foreground)
+                                .child("Skipped"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(format_skipped_domains(skipped_domains)),
+                        )
+                        .into_any_element()
+                };
+                (
+                    title,
+                    Some(description),
+                    body,
+                    vec![
+                        Self::cookie_button("cookie-import-done", Variant::Primary, true, cx)
+                            .child("Done")
+                            .on_click({
+                                let view = view.clone();
+                                move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.browser.wizard = None;
+                                        cx.notify();
+                                    })
+                                }
+                            })
+                            .into_any_element(),
+                    ],
+                )
+            }
+            WizardStep::Blocked { reason, message } => {
+                let retryable = message.is_none() && reason.retryable();
+                let description = message
+                    .clone()
+                    .unwrap_or_else(|| reason.message().to_owned());
+                let mut actions = vec![
+                    Self::cookie_button("cookie-import-close", Variant::Outline, true, cx)
+                        .child("Close")
+                        .on_click({
+                            let view = view.clone();
+                            move |_, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.browser.wizard = None;
+                                    cx.notify();
+                                })
+                            }
+                        })
+                        .into_any_element(),
+                ];
+                if retryable {
+                    actions.push(
+                        Self::cookie_button("cookie-import-retry", Variant::Primary, true, cx)
+                            .child("Try again")
+                            .on_click({
+                                let view = view.clone();
+                                move |_, _, cx| {
+                                    view.update(cx, |this, cx| this.start_cookie_import(cx))
+                                }
+                            })
+                            .into_any_element(),
+                    );
+                }
+                (
+                    format!("Couldn't import from {}", wizard.source.name),
+                    Some(description),
+                    div().into_any_element(),
+                    actions,
+                )
+            }
+        };
+        let header = Self::wizard_header_text(title, description, cx);
+        let panel = wizard_panel(body, cx);
+        let footer = wizard_footer(None, actions);
+        Some(wizard_popup_with_close(
+            "cookie-import-wizard",
+            [header, panel, footer],
+            dismiss,
+            wizard.step.can_close(),
+            cx,
+        ))
     }
 
     /// The clear and remove confirmations (`AlertDialog`s of `BrowserProfilesSetting`).
     pub fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.page != Page::Browser {
             return None;
+        }
+        if self.browser.wizard.is_some() {
+            return self.import_wizard_overlay(window, cx);
         }
         let confirm = self.browser.confirm.clone()?;
         let ctx = self.ctx(cx);
