@@ -491,6 +491,8 @@ struct EnvironmentCapabilities {
     usage_model_aliases: bool,
     #[serde(default, rename = "serverBrowser")]
     server_browser: bool,
+    #[serde(default, rename = "localServerStop")]
+    local_server_stop: bool,
     #[serde(default, rename = "fastWorktreeCheckout")]
     fast_worktree_checkout: bool,
     #[serde(default, rename = "agentFeedback")]
@@ -733,6 +735,7 @@ pub struct Catalog {
     usage_model_aliases: bool,
     /// `environment.capabilities.serverBrowser`: the server runs browser tabs and owns profile data.
     server_browser: bool,
+    local_server_stop: bool,
     /// `environment.capabilities.worktreesDirectory`.
     worktrees_directory: bool,
     /// `environment.capabilities.settledWorktreeCleanup`.
@@ -1516,6 +1519,9 @@ impl Catalog {
             server_browser: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.server_browser),
+            local_server_stop: environment
+                .as_ref()
+                .is_some_and(|environment| environment.capabilities.local_server_stop),
             fast_worktree_checkout_supported: environment
                 .as_ref()
                 .is_some_and(|environment| environment.capabilities.fast_worktree_checkout),
@@ -1674,6 +1680,10 @@ impl Catalog {
     /// Whether the attached environment runs server browsers (`capabilities.serverBrowser`).
     pub fn server_browser(&self) -> bool {
         self.server_browser
+    }
+
+    pub fn local_server_stop(&self) -> bool {
+        self.local_server_stop
     }
 
     /// Whether the attached environment supports custom worktree directory (`capabilities.worktreesDirectory`).

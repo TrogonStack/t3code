@@ -87,10 +87,29 @@ pub struct Inputs {
     pub git_activity: bool,
     /// The rows the usage limits would take: one per window, or one for the notice; 0 for none.
     pub usage_rows: usize,
+    /// Rows the other details blocks would take; 0 keeps the block out of the card.
+    pub environment_rows: usize,
+    pub scripts_rows: usize,
+    pub repositories_rows: usize,
+    pub servers_rows: usize,
+    pub automations_rows: usize,
+    pub lineage_rows: usize,
+    pub side_chat_rows: usize,
+    pub task_rows: usize,
+    pub context_rows: usize,
+    pub machine_load_rows: usize,
 }
 
-/// The rows each section renders, as `ThreadDetailsPanel` flags them. Environment and scripts
-/// are not in this client yet.
+/// One configured repository the thread's project can reach. Native does not yet subscribe to
+/// per-repository VCS state, so only the branch of the active checkout is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repository {
+    pub name: String,
+    pub path: String,
+    pub branch: Option<String>,
+}
+
+/// The rows each section renders, as `ThreadDetailsPanel` flags them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Show {
     pub open_in: bool,
@@ -98,6 +117,16 @@ pub struct Show {
     pub git_actions: bool,
     pub changes: bool,
     pub usage: bool,
+    pub environment: bool,
+    pub scripts: bool,
+    pub repositories: bool,
+    pub servers: bool,
+    pub automations: bool,
+    pub lineage: bool,
+    pub side_chats: bool,
+    pub tasks: bool,
+    pub context: bool,
+    pub machine_load: bool,
 }
 
 impl Show {
@@ -111,41 +140,100 @@ impl Show {
                 && (density == Density::Full || inputs.git_activity),
             changes: inputs.has_cwd && inputs.is_repo && !inputs.quiet_empty_draft,
             usage: inputs.usage_rows > 0 && density != Density::Essential,
+            environment: inputs.environment_rows > 0 && density == Density::Full,
+            scripts: inputs.scripts_rows > 0,
+            repositories: inputs.repositories_rows > 0 && density != Density::Essential,
+            servers: inputs.servers_rows > 0 && density == Density::Full,
+            automations: inputs.automations_rows > 0 && density == Density::Full,
+            lineage: inputs.lineage_rows > 0 && density == Density::Full,
+            side_chats: inputs.side_chat_rows > 0 && density == Density::Full,
+            tasks: inputs.task_rows > 0,
+            context: inputs.context_rows > 0,
+            machine_load: inputs.machine_load_rows > 0,
         }
     }
 
     /// Nothing to render, so the card is left out rather than drawn empty.
     pub fn is_empty(self) -> bool {
-        !(self.open_in || self.branch || self.git_actions || self.changes || self.usage)
+        !(self.open_in
+            || self.branch
+            || self.git_actions
+            || self.changes
+            || self.usage
+            || self.environment
+            || self.scripts
+            || self.repositories
+            || self.servers
+            || self.automations
+            || self.lineage
+            || self.side_chats
+            || self.tasks
+            || self.context
+            || self.machine_load)
     }
 
     /// The card's content height at `density`, standing in for the web's measured heights.
-    pub fn content_height(self, density: Density, usage_rows: usize) -> f32 {
-        let workspace = self.open_in as u8 as f32 * ROW_HEIGHT;
-        let version =
-            (self.branch as u8 + self.git_actions as u8 + self.changes as u8) as f32 * ROW_HEIGHT;
+    pub fn content_height(self, density: Density, inputs: Inputs) -> f32 {
+        let workspace = (if self.environment {
+            inputs.environment_rows as f32
+        } else {
+            0.
+        } + if self.open_in { 1. } else { 0. }
+            + if self.scripts {
+                inputs.scripts_rows as f32
+            } else {
+                0.
+            })
+            * ROW_HEIGHT;
+        let version = (self.branch as u8 as f32
+            + self.git_actions as u8 as f32
+            + self.changes as u8 as f32
+            + if self.repositories {
+                inputs.repositories_rows as f32
+            } else {
+                0.
+            })
+            * ROW_HEIGHT;
         let usage = if self.usage {
-            usage_rows as f32 * USAGE_ROW_HEIGHT
+            inputs.usage_rows as f32 * USAGE_ROW_HEIGHT
         } else {
             0.
         };
-        let sections = [workspace, version, usage]
+        let other = [
+            (self.servers && inputs.servers_rows > 0)
+                .then_some(ROW_HEIGHT * (1. + inputs.servers_rows as f32)),
+            (self.automations && inputs.automations_rows > 0)
+                .then_some(ROW_HEIGHT * (1. + inputs.automations_rows as f32)),
+            (self.lineage && inputs.lineage_rows > 0)
+                .then_some(ROW_HEIGHT * (1. + inputs.lineage_rows as f32)),
+            (self.side_chats && inputs.side_chat_rows > 0)
+                .then_some(ROW_HEIGHT * (1. + inputs.side_chat_rows as f32)),
+            (self.tasks && inputs.task_rows > 0)
+                .then_some(ROW_HEIGHT * (1. + inputs.task_rows as f32)),
+            self.context.then_some(USAGE_ROW_HEIGHT),
+            (self.machine_load && inputs.machine_load_rows > 0)
+                .then_some(USAGE_ROW_HEIGHT * inputs.machine_load_rows as f32),
+        ]
+        .into_iter()
+        .flatten();
+        let sections: Vec<f32> = [workspace, version, usage]
             .into_iter()
-            .filter(|rows| *rows > 0.);
-        let count = sections.clone().count() as f32;
+            .chain(other)
+            .filter(|rows| *rows > 0.)
+            .collect();
+        let count = sections.len() as f32;
         let divider = if density == Density::Full {
             (count - 1.).max(0.)
         } else {
             0.
         };
-        sections.sum::<f32>() + count * SECTION_PADDING + divider
+        sections.into_iter().sum::<f32>() + count * SECTION_PADDING + divider
     }
 }
 
 /// The density for `height`, from the content each density would render.
 pub fn density_for(height: f32, inputs: Inputs) -> Density {
-    let heights =
-        |density| Show::resolve(density, inputs).content_height(density, inputs.usage_rows);
+    let heights = |density| Show::resolve(density, inputs).content_height(density, inputs);
     resolve_density(height, heights(Density::Full), heights(Density::Compact))
 }
 
@@ -448,6 +536,16 @@ mod tests {
             quiet_empty_draft: false,
             git_activity: false,
             usage_rows: 0,
+            environment_rows: 0,
+            scripts_rows: 0,
+            repositories_rows: 0,
+            servers_rows: 0,
+            automations_rows: 0,
+            lineage_rows: 0,
+            side_chat_rows: 0,
+            task_rows: 0,
+            context_rows: 0,
+            machine_load_rows: 0,
         }
     }
 
@@ -509,7 +607,17 @@ mod tests {
                 branch: true,
                 git_actions: true,
                 changes: true,
-                usage: false
+                usage: false,
+                environment: false,
+                scripts: false,
+                repositories: false,
+                servers: false,
+                automations: false,
+                lineage: false,
+                side_chats: false,
+                tasks: false,
+                context: false,
+                machine_load: false,
             }
         );
         assert!(show(Density::Full, |i| i.usage_rows = 1).usage);

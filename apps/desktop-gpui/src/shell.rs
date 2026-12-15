@@ -4,7 +4,8 @@
 use crate::projects;
 use crate::settings_projects::Script;
 use crate::status::{
-    LastError, PrBadge, PrState, Section, ShellView, ThreadGroup, ThreadRow, TopStatus,
+    LastError, PrBadge, PrState, RelatedThread, RelationshipKind, Section, ShellView, ThreadGroup,
+    ThreadRow, TopStatus,
 };
 use crate::thread_card;
 use crate::wire::generated::{
@@ -489,6 +490,48 @@ impl ShellState {
             has_run: thread.latest_run_id.is_some(),
             updated_at_ms: timestamp_ms(&thread.updated_at),
         };
+        let related_row = |thread: &Thread, kind| RelatedThread {
+            id: thread.id.clone(),
+            project_id: thread.project_id.clone(),
+            title: thread.title.clone(),
+            kind,
+            active: is_working(thread),
+            failed: runtime_status(thread) == Some(RunStatus::Failed),
+        };
+        let mut relationships: HashMap<String, Vec<RelatedThread>> = HashMap::new();
+        for thread in self.threads.values() {
+            if let Some(parent_id) = thread.lineage.parent_thread_id.as_deref()
+                && parent_id != thread.id
+                && let Some(parent) = self.threads.get(parent_id)
+            {
+                let kind = if thread.lineage.side_chat == Some(true) {
+                    RelationshipKind::SideChat
+                } else {
+                    match thread.lineage.relationship_to_parent {
+                        Some(LineageRelationship::Subagent) => RelationshipKind::Subagent,
+                        Some(LineageRelationship::Fork) => RelationshipKind::Fork,
+                        None => RelationshipKind::Parent,
+                    }
+                };
+                relationships
+                    .entry(parent.id.clone())
+                    .or_default()
+                    .push(related_row(thread, kind));
+                relationships
+                    .entry(thread.id.clone())
+                    .or_default()
+                    .push(related_row(parent, RelationshipKind::Parent));
+            }
+        }
+        for related in relationships.values_mut() {
+            related.sort_by(|left, right| {
+                (left.kind == RelationshipKind::SideChat)
+                    .cmp(&(right.kind == RelationshipKind::SideChat))
+                    .then_with(|| left.kind.label().cmp(right.kind.label()))
+                    .then_with(|| left.title.to_lowercase().cmp(&right.title.to_lowercase()))
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+        }
         let rows = SECTION_ORDER
             .into_iter()
             .zip(&sections)
@@ -532,6 +575,7 @@ impl ShellState {
                     (id.clone(), scripts)
                 })
                 .collect(),
+            relationships,
         }
     }
 
@@ -850,6 +894,52 @@ mod tests {
         let mut state = seeded();
         state.threads = threads.into_iter().map(|t| (t.id.clone(), t)).collect();
         state.view_at(NOW)
+    }
+
+    #[test]
+    fn the_shell_keeps_parent_child_and_side_chat_relationships() {
+        let parent = thread("parent", |thread| {
+            thread["title"] = "Parent".into();
+            thread["lineage"] = serde_json::json!({
+                "parentThreadId": null,
+                "relationshipToParent": null,
+                "rootThreadId": "parent",
+            });
+        });
+        let child = thread("child", |thread| {
+            thread["title"] = "Child".into();
+            thread["lineage"] = serde_json::json!({
+                "parentThreadId": "parent",
+                "relationshipToParent": "subagent",
+                "rootThreadId": "parent",
+            });
+        });
+        let side = thread("side", |thread| {
+            thread["title"] = "Side".into();
+            thread["lineage"] = serde_json::json!({
+                "parentThreadId": "parent",
+                "relationshipToParent": null,
+                "rootThreadId": "parent",
+                "sideChat": true,
+            });
+        });
+        let view = view_of(vec![parent, child, side]);
+        let related = &view.relationships["parent"];
+        assert_eq!(related.len(), 2);
+        assert_eq!(
+            related
+                .iter()
+                .map(|related| (related.title.as_str(), related.kind))
+                .collect::<Vec<_>>(),
+            [
+                ("Child", RelationshipKind::Subagent),
+                ("Side", RelationshipKind::SideChat)
+            ]
+        );
+        assert_eq!(
+            view.relationships["child"][0].kind,
+            RelationshipKind::Parent
+        );
     }
 
     fn ids(view: &ShellView) -> Vec<&str> {

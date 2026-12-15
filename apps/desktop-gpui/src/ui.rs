@@ -359,6 +359,7 @@ pub struct MainView {
     model_keys: Option<gpui::Subscription>,
     selected_thread: Option<String>,
     transcript: Option<Transcript>,
+    thread_details: Option<(String, crate::thread::ThreadDetails)>,
     transcript_list: ListState,
     html_source: Option<html_source::Preview>,
     /// A linked environment's thread, open in this window without changing the attached
@@ -700,6 +701,26 @@ impl MainView {
         let card = cx.new(|cx| DetailsCard::new(actions.clone(), window, cx));
         cx.subscribe(&card, |this, _, _: &OpenDiff, cx| this.open_diff(cx))
             .detach();
+        cx.subscribe_in(
+            &card,
+            window,
+            |this, _, event: &crate::details_card::OpenThread, window, cx| {
+                if this.primary_environment_id.as_deref() == Some(event.environment.as_str()) {
+                    this.open_thread(Some(event.thread_id.clone()), cx);
+                } else {
+                    this.open_thread_target(&event.environment, &event.thread_id, window, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &card,
+            window,
+            |this, _, script: &crate::details_card::RunProjectScript, window, cx| {
+                this.launch_project_action(&script.0, window, cx);
+            },
+        )
+        .detach();
         let project_source =
             cx.new(|cx| project_source::ProjectSource::new(actions.clone(), window, cx));
         cx.subscribe_in(&card, window, |this, _, OpenPublish(cwd), window, cx| {
@@ -826,6 +847,7 @@ impl MainView {
             model_keys: None,
             selected_thread: None,
             transcript: None,
+            thread_details: None,
             html_source: None,
             // Overdraw keeps a screenful of rows measured beyond each edge.
             transcript_list: ListState::new(0, ListAlignment::Top, px(600.)),
@@ -2492,6 +2514,13 @@ impl MainView {
             self.set_transcript(id, transcript);
             return cx.notify();
         }
+        if let Status::ThreadDetails { id, details } = status {
+            if self.selected_thread.as_deref() == Some(id.as_str()) {
+                self.thread_details = Some((id, details));
+                return cx.notify();
+            }
+            return;
+        }
         if let Status::EnvironmentThread {
             environment,
             thread_id,
@@ -2843,6 +2872,7 @@ impl MainView {
                 self.pending_project_actions.clear();
                 self.draft_group = None;
                 self.collapsed_groups.clear();
+                self.thread_details = None;
                 self.settings.update(cx, |settings, cx| {
                     settings.set_environment_themes(Vec::new(), cx)
                 });
@@ -2853,6 +2883,7 @@ impl MainView {
             self.primary_environment_id = Some(environment_id.clone());
         } else {
             self.pending_project_actions.clear();
+            self.thread_details = None;
             if self.group_operation.is_some() || self.group_dialog.is_some() {
                 self.reset_group_operations(cx);
             }
@@ -3557,6 +3588,9 @@ impl MainView {
         if self.selected_thread.as_deref() != Some(id.as_str()) {
             return;
         }
+        if result.is_err() {
+            self.thread_details = None;
+        }
         let previous = self.transcript.take().filter(|t| t.id == id);
         reconcile_transcript(
             &mut self.transcript_list,
@@ -3898,7 +3932,11 @@ impl MainView {
             None if self.selected_thread.is_some() => None,
             None => active_project(self.selected_project.as_deref(), shell),
         }?;
-        (!entry.scratch && !entry.root.is_empty()).then(|| entry.root.clone())
+        let root = match row {
+            Some(row) => entry.root_for(&row.project_id)?,
+            None => &entry.root,
+        };
+        (!entry.scratch && !root.is_empty()).then(|| root.to_owned())
     }
 
     fn toggle_details(&mut self, cx: &mut Context<Self>) {
@@ -3983,8 +4021,12 @@ impl MainView {
             None => active_project(self.selected_project.as_deref(), shell),
         };
         let project_root = entry
-            .map(|entry| entry.root.clone())
+            .and_then(|entry| match row {
+                Some(row) => entry.root_for(&row.project_id),
+                None => Some(&*entry.root),
+            })
             .filter(|root| !root.is_empty())
+            .map(str::to_owned)
             .unwrap_or(cwd);
         Some(Target {
             thread_id: key,
@@ -4921,13 +4963,78 @@ impl MainView {
         .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx)))
     }
 
+    fn details_repositories(
+        &self,
+        project: Option<&ProjectEntry>,
+        project_id: Option<&str>,
+        cwd: &str,
+        status: Option<&VcsStatus>,
+    ) -> Vec<crate::details::Repository> {
+        let mut repositories: Vec<crate::details::Repository> = Vec::new();
+        let branch_at = |path: &str| {
+            if path == cwd {
+                status.and_then(|status| status.local.ref_name.clone())
+            } else {
+                self.branches
+                    .get(path)
+                    .and_then(Option::as_ref)
+                    .and_then(|branch| branch.name.clone())
+            }
+        };
+        let mut push = |name: String, path: String| {
+            if path.is_empty() || repositories.iter().any(|repo| repo.path == path) {
+                return;
+            }
+            let name = if name.trim().is_empty() {
+                path.rsplit('/').next().unwrap_or(&path).to_owned()
+            } else {
+                name
+            };
+            repositories.push(crate::details::Repository {
+                name,
+                branch: branch_at(&path),
+                path,
+            });
+        };
+        if let Some(project) = project {
+            let project_id = project_id.unwrap_or(&project.id);
+            let member = project
+                .members
+                .iter()
+                .find(|member| member.id == project_id);
+            if let Some(member) = member {
+                let root_is_repository = project.repository.is_some()
+                    || status.is_some_and(|status| status.local.is_repo);
+                if root_is_repository {
+                    push(member.title.clone(), member.root.clone());
+                }
+                for folder in &member.tracked_folders {
+                    push(folder.name.clone(), folder.path.clone());
+                }
+            } else if project_id == project.id
+                && (project.repository.is_some()
+                    || status.is_some_and(|status| status.local.is_repo))
+            {
+                push(project.title.clone(), project.root.clone());
+            }
+        }
+        repositories
+    }
+
     /// The web's `ThreadDetailsCard`, fed the open thread's directory, status and limits.
     fn details_card(&self, available: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.details_open() {
+            self.card.update(cx, |card, _| card.suspend());
             return None;
         }
-        let cwd = self.details_cwd()?;
-        let max_height = details::card_height(self.main_width.get(), available)?;
+        let Some(max_height) = details::card_height(self.main_width.get(), available) else {
+            self.card.update(cx, |card, _| card.suspend());
+            return None;
+        };
+        let Some(cwd) = self.details_cwd() else {
+            self.card.update(cx, |card, _| card.suspend());
+            return None;
+        };
         let shell = self.shell();
         let row = self
             .selected_thread
@@ -4940,17 +5047,42 @@ impl MainView {
                 .find(|entry| entry.contains(&row.project_id)),
             None => active_project(self.selected_project.as_deref(), shell),
         });
+        let status = self.vcs.get(&cwd).and_then(Option::as_ref).cloned();
+        let project_id = row
+            .map(|row| row.project_id.clone())
+            .or_else(|| project.map(|entry| entry.id.clone()));
+        let scripts = match (shell, project_id.as_deref()) {
+            (Some(shell), Some(id)) => {
+                let project_scripts = self.project_scripts_of(shell, id);
+                self.resolved_project_scripts(id, &project_scripts)
+            }
+            _ => Vec::new(),
+        };
+        let (environment_id, environment_label) = match &self.status {
+            Status::Connected {
+                environment_id,
+                label,
+                ..
+            } => (environment_id.clone(), strip::environment_label(label)),
+            _ => (
+                self.primary_environment_id.clone().unwrap_or_default(),
+                "This device".to_owned(),
+            ),
+        };
+        let permission = self.session_permissions.get(&environment_id);
         let props = Props {
-            project_cwd: project.map_or_else(|| cwd.clone(), |entry| entry.root.clone()),
-            status: self.vcs.get(&cwd).and_then(Option::as_ref).cloned(),
+            project_cwd: project
+                .zip(project_id.as_deref())
+                .and_then(|(entry, id)| entry.root_for(id))
+                .unwrap_or(&cwd)
+                .to_owned(),
+            status: status.clone(),
             editors: self.installed_editors(),
             limits: row
                 .zip(self.providers.as_ref())
                 .and_then(|(row, catalog)| catalog.usage_limits(&row.provider_instance)),
             thread_id: row.map(|row| row.id.clone()),
-            project_id: row
-                .map(|row| row.project_id.clone())
-                .or_else(|| project.map(|entry| entry.id.clone())),
+            project_id: project_id.clone(),
             has_run: row.is_some_and(|row| row.has_run),
             can_publish: self
                 .primary_environment_id
@@ -4959,9 +5091,49 @@ impl MainView {
                 .is_some_and(|state| state.grants_named("source-control:write")),
             max_height,
             appearance: settings_appearance::runtime(),
+            sender: self.actions.clone(),
+            environment_id: environment_id.clone(),
+            environment_label,
+            environment_is_local: url::Url::parse(&crate::config::primary_url())
+                .ok()
+                .and_then(|url| url.host().map(crate::details_card::is_loopback))
+                .unwrap_or(false),
+            live_generation: permission
+                .filter(|state| state.grants(ScopeRequirement::OrchestrationRead))
+                .and_then(|_| {
+                    self.session_permission_generations
+                        .get(&environment_id)
+                        .copied()
+                }),
+            project_name: project.map(|entry| entry.title.clone()),
+            scripts,
+            repositories: self.details_repositories(
+                project,
+                project_id.as_deref(),
+                &cwd,
+                status.as_ref(),
+            ),
+            relationships: row
+                .and_then(|row| shell?.relationships.get(&row.id))
+                .cloned()
+                .unwrap_or_default(),
+            thread_details: row
+                .and_then(|row| self.thread_details.as_ref().filter(|(id, _)| id == &row.id))
+                .map(|(_, details)| details.clone())
+                .unwrap_or_default(),
+            can_operate: permission
+                .is_some_and(|state| state.grants(ScopeRequirement::OrchestrationOperate)),
+            can_run_scripts: row.is_some()
+                && self.environment_can_operate_terminal(&environment_id),
+            can_open_servers: permission.is_some_and(|state| state.grants_named("preview:operate")),
+            can_stop_servers: self
+                .providers
+                .as_ref()
+                .is_some_and(Catalog::local_server_stop)
+                && self.environment_can_operate_terminal(&environment_id),
             cwd,
         };
-        self.card.update(cx, |card, _| card.sync(props));
+        self.card.update(cx, |card, cx| card.sync(props, cx));
         Some(
             div()
                 .absolute()
@@ -5907,6 +6079,9 @@ impl MainView {
 
     /// The main content, with the thread details card floating at its top right when it fits.
     fn main_area(&self, viewport_height: f32, cx: &mut Context<Self>) -> AnyElement {
+        if self.pull_requests_open || self.issues_open {
+            self.card.update(cx, |card, _| card.suspend());
+        }
         if self.pull_requests_open {
             return self.pull_requests_page.clone().into_any_element();
         }
