@@ -114,6 +114,7 @@ mod usage_prices;
 mod voice_audio;
 mod voice_input;
 mod vscode_theme;
+mod welcome_setup;
 mod wire;
 mod workspace;
 
