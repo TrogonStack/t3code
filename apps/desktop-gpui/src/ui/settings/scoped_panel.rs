@@ -533,6 +533,7 @@ pub struct ScopedPanel {
     voice_cloud_model_open: bool,
     voice_cloud_error: Option<String>,
     voice_key_dialog: Option<voice::VoiceKeyDialog>,
+    voice_oauth_effects: Box<dyn voice::VoiceOAuthEffects>,
     voice_synthesis_catalog: crate::settings_voice::SynthesisCatalog,
     voice_synthesis_loading: bool,
     voice_read_aloud_voice: Entity<InputState>,
@@ -832,6 +833,7 @@ impl ScopedPanel {
             voice_cloud_model_open: false,
             voice_cloud_error: None,
             voice_key_dialog: None,
+            voice_oauth_effects: Box::new(voice::GpuiVoiceOAuthEffects),
             voice_synthesis_catalog: crate::settings_voice::SynthesisCatalog::default(),
             voice_synthesis_loading: false,
             voice_read_aloud_voice: read_aloud_voice,
@@ -951,6 +953,7 @@ impl ScopedPanel {
         if self.page == Page::Voice {
             self.voice = VoiceSettings::load();
             self.grants = Grants::load();
+            self.discard_all_openrouter_requests();
             self.voice_key_dialog = None;
             self.cancel_native_transcription();
             self.cancel_mic_test(cx);
@@ -975,6 +978,7 @@ impl ScopedPanel {
     /// Closes an open menu; returns whether there was one, so Escape stops there.
     pub fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.voice_key_dialog.take().is_some() {
+            self.discard_all_openrouter_requests();
             cx.notify();
             return true;
         }

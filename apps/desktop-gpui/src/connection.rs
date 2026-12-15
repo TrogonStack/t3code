@@ -200,6 +200,49 @@ pub struct Environment {
     pub access_token_renewal: bool,
 }
 
+/// An OpenRouter sign-in request. Its state and code are one-time credentials, so Debug only
+/// records which parts are present.
+#[derive(Clone, PartialEq, Eq)]
+pub enum OpenRouterSignInRequest {
+    Start,
+    Status { state: String },
+    Finish { state: String, code: String },
+}
+
+impl OpenRouterSignInRequest {
+    pub fn payload(&self) -> serde_json::Value {
+        match self {
+            Self::Start => serde_json::json!({"kind": "openrouter-sign-in-start"}),
+            Self::Status { state } => serde_json::json!({
+                "kind": "openrouter-sign-in-status",
+                "state": state,
+            }),
+            Self::Finish { state, code } => serde_json::json!({
+                "kind": "openrouter-sign-in-finish",
+                "state": state,
+                "code": code,
+            }),
+        }
+    }
+}
+
+impl std::fmt::Debug for OpenRouterSignInRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Start => formatter.write_str("Start"),
+            Self::Status { state } => formatter
+                .debug_struct("Status")
+                .field("has_state", &!state.is_empty())
+                .finish(),
+            Self::Finish { state, code } => formatter
+                .debug_struct("Finish")
+                .field("has_state", &!state.is_empty())
+                .field("has_code", &!code.is_empty())
+                .finish(),
+        }
+    }
+}
+
 impl Environment {
     pub fn supports_direct_pairing(&self) -> bool {
         self.session_key_pairing && self.access_token_renewal
@@ -327,6 +370,10 @@ pub enum Action {
     CompleteMcpSignIn {
         token: u64,
         input: McpGatewaySignInCompleteInput,
+    },
+    OpenRouterSignIn {
+        token: u64,
+        request: OpenRouterSignInRequest,
     },
     /// Stops a streaming `Call`; nothing more arrives under `token`.
     EndCall {
@@ -567,6 +614,7 @@ impl Action {
             Self::AccessMutation { .. } => "update sharing and access",
             Self::PairRouteDirect { .. } => "pair the route directly",
             Self::CompleteMcpSignIn { .. } => "finish the MCP sign-in",
+            Self::OpenRouterSignIn { .. } => "sign in with OpenRouter",
             Self::EndCall { .. } => "end the request",
         }
     }
@@ -1959,12 +2007,53 @@ async fn fetch_pull_request_diff(
     }
 }
 
+fn spawn_voice_effect(
+    http: Option<EnvironmentHttp>,
+    token: u64,
+    payload: serde_json::Value,
+    status: &StatusSender,
+) {
+    match http {
+        Some(http) => {
+            let status = status.clone();
+            tokio::spawn(async move {
+                let event = match fetch_voice_effect(&http, &payload).await {
+                    Ok(value) => CallEvent::Done(value),
+                    Err(message) => CallEvent::Failed(message),
+                };
+                publish(&status, Status::Call { token, event });
+            });
+        }
+        None => publish(
+            status,
+            Status::Call {
+                token,
+                event: CallEvent::Failed("The environment is not connected.".to_owned()),
+            },
+        ),
+    }
+}
+
 /// One speech-model effect on the environment's own HTTP route (`SpeechService`).
 async fn fetch_voice_effect(
     http: &EnvironmentHttp,
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let request = crate::settings_voice::voice_http(payload)?;
+    let kind = payload.get("kind").and_then(serde_json::Value::as_str);
+    let openrouter_sign_in = matches!(
+        kind,
+        Some(
+            "openrouter-sign-in-start" | "openrouter-sign-in-status" | "openrouter-sign-in-finish"
+        )
+    );
+    let mut request = crate::settings_voice::voice_http(payload)?;
+    let paste_code = if kind == Some("openrouter-sign-in-start") {
+        let callback = openrouter_callback_url(&http.base);
+        request.body = Some(serde_json::json!({ "callbackUrl": callback.clone() }));
+        callback.is_none()
+    } else {
+        false
+    };
     let call = async {
         let response = match request.method {
             "GET" => http.auth.get(&http.client, &http.base, request.path).await,
@@ -1982,10 +2071,31 @@ async fn fetch_voice_effect(
         }
         .map_err(|_| "The transcription model request could not be sent.".to_owned())?;
         let status = response.status();
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|_| "The environment's answer could not be read.".to_owned())?;
+        let bytes = if openrouter_sign_in {
+            if !status.is_success() {
+                return Err(format!(
+                    "OpenRouter sign-in could not be completed (HTTP {status})."
+                ));
+            }
+            let mut response = response;
+            let mut data = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|_| "The environment's answer could not be read.".to_owned())?
+            {
+                if data.len() + chunk.len() > 64 * 1024 {
+                    return Err("The environment's sign-in answer was too large.".to_owned());
+                }
+                data.extend_from_slice(&chunk);
+            }
+            data.into()
+        } else {
+            response
+                .bytes()
+                .await
+                .map_err(|_| "The environment's answer could not be read.".to_owned())?
+        };
         if !status.is_success() {
             let value = serde_json::from_slice::<serde_json::Value>(&bytes)
                 .unwrap_or(serde_json::Value::Null);
@@ -1997,12 +2107,18 @@ async fn fetch_voice_effect(
                 .unwrap_or("The transcription model request was refused.");
             return Err(format!("{message} (HTTP {status})"));
         }
-        let value = if bytes.is_empty() {
+        let mut value = if bytes.is_empty() {
             serde_json::Value::Null
         } else {
             serde_json::from_slice(&bytes)
                 .map_err(|_| "The environment's answer could not be read.".to_owned())?
         };
+        if kind == Some("openrouter-sign-in-start") {
+            let Some(value) = value.as_object_mut() else {
+                return Err("The environment's sign-in answer could not be read.".to_owned());
+            };
+            value.insert("pasteCode".to_owned(), serde_json::Value::Bool(paste_code));
+        }
         if payload.get("kind").and_then(serde_json::Value::as_str) == Some("synthesis-start") {
             let token = value
                 .get("token")
@@ -2035,6 +2151,21 @@ async fn fetch_voice_effect(
     tokio::time::timeout(Duration::from_secs(request.timeout_secs), call)
         .await
         .unwrap_or_else(|_| Err("The transcription model request timed out.".to_owned()))
+}
+
+/// OpenRouter can return to an HTTPS environment, or to localhost while developing.
+fn openrouter_callback_url(base: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(base).ok()?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    url.set_path("/api/voice/cloud/openrouter/callback");
+    url.set_query(None);
+    url.set_fragment(None);
+    let allowed =
+        url.scheme() == "https" || (url.scheme() == "http" && url.host_str() == Some("localhost"));
+    let callback: String = url.into();
+    (allowed && callback.encode_utf16().count() <= 2048).then_some(callback)
 }
 
 /// `/ws/voice` on the environment's own origin, with the media ticket in the query.
@@ -2871,29 +3002,21 @@ async fn serve(
                         call: Call::VoiceEffect,
                         payload,
                     } => {
-                        let token = *token;
-                        let payload = payload.clone();
-                        let status = status.clone();
-                        match environment_http.clone() {
-                            Some(http) => {
-                                tokio::spawn(async move {
-                                    let event = match fetch_voice_effect(&http, &payload).await {
-                                        Ok(value) => CallEvent::Done(value),
-                                        Err(message) => CallEvent::Failed(message),
-                                    };
-                                    publish(&status, Status::Call { token, event });
-                                });
-                            }
-                            None => publish(
-                                &status,
-                                Status::Call {
-                                    token,
-                                    event: CallEvent::Failed(
-                                        "The environment is not connected.".to_owned(),
-                                    ),
-                                },
-                            ),
-                        }
+                        spawn_voice_effect(
+                            environment_http.clone(),
+                            *token,
+                            payload.clone(),
+                            status,
+                        );
+                        continue;
+                    }
+                    Action::OpenRouterSignIn { token, request } => {
+                        spawn_voice_effect(
+                            environment_http.clone(),
+                            *token,
+                            request.payload(),
+                            status,
+                        );
                         continue;
                     }
                     Action::Call { token, call, payload } => {
@@ -3261,6 +3384,7 @@ async fn serve(
                     | Action::AccessMutation { .. }
                     | Action::PairRouteDirect { .. }
                     | Action::CompleteMcpSignIn { .. }
+                    | Action::OpenRouterSignIn { .. }
                     | Action::EndCall { .. } => continue,
                 };
                 match request {
@@ -5758,5 +5882,34 @@ mod tests {
             ),
             "/api/voice/cloud/openrouter/transcribe?model=openai%2Fwhisper-large-v3-turbo"
         );
+    }
+
+    #[test]
+    fn openrouter_callbacks_follow_the_environment_origin() {
+        assert_eq!(
+            openrouter_callback_url("https://environment.example/base?old=1").as_deref(),
+            Some("https://environment.example/api/voice/cloud/openrouter/callback")
+        );
+        assert_eq!(
+            openrouter_callback_url("http://localhost:3773").as_deref(),
+            Some("http://localhost:3773/api/voice/cloud/openrouter/callback")
+        );
+        assert!(openrouter_callback_url("http://127.0.0.1:3773").is_none());
+        assert!(openrouter_callback_url("https://person@localhost").is_none());
+        assert!(openrouter_callback_url("not a URL").is_none());
+    }
+
+    #[test]
+    fn openrouter_sign_in_debug_redacts_state_and_code() {
+        let action = Action::OpenRouterSignIn {
+            token: 7,
+            request: OpenRouterSignInRequest::Finish {
+                state: "synthetic-state".to_owned(),
+                code: "synthetic-code".to_owned(),
+            },
+        };
+        let debug = format!("{action:?}");
+        assert!(!debug.contains("synthetic-state"));
+        assert!(!debug.contains("synthetic-code"));
     }
 }

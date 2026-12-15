@@ -5,12 +5,14 @@
 use super::super::components::{
     disclosure, row, row_with_preview, row_with_status_preview, slider,
 };
-use super::super::devices_panel::widgets::{Variant, button, dialog_of, icon_button};
+use super::super::devices_panel::widgets::{
+    Variant, button, dialog_of, field, icon_button, labeled, spinner,
+};
 use super::super::model_chips::{ChipHost, Slot};
 use super::super::scope_pickers::{self, Picker, PickerStyle};
 use super::super::secret_field::{SecretEvent, SecretField, sm_field};
 use super::*;
-use crate::connection::{Action, Call};
+use crate::connection::{Action, Call, OpenRouterSignInRequest};
 use crate::permissions::ScopeRequirement;
 use crate::settings_labs::{Choice, ChoiceIcon};
 use crate::settings_voice::{
@@ -19,6 +21,7 @@ use crate::settings_voice::{
 };
 use crate::voice_audio::{self, CaptureEvent, PlaybackEvent, Recording};
 use gpui::{Subscription, relative};
+use gpui_component::input::{InputEvent, InputState};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -27,6 +30,18 @@ const FILESYSTEM_READ: &str = "filesystem:read";
 
 const SUCCESS: u32 = 0x10b981;
 const RECORDING_LIMIT: Duration = Duration::from_secs(voice_audio::TEST_RECORDING_SECONDS as u64);
+
+pub(super) trait VoiceOAuthEffects: 'static {
+    fn open(&mut self, url: &str, cx: &mut App);
+}
+
+pub(super) struct GpuiVoiceOAuthEffects;
+
+impl VoiceOAuthEffects for GpuiVoiceOAuthEffects {
+    fn open(&mut self, url: &str, cx: &mut App) {
+        cx.open_url(url);
+    }
+}
 
 pub(super) const READ_ALOUD_SPEEDS: [f64; 4] = [0.75, 1., 1.25, 1.5];
 
@@ -59,11 +74,13 @@ pub(super) struct VoiceKeyDialog {
     pub provider: CloudSpeechProvider,
     pub environment: String,
     pub secret: Entity<SecretField>,
+    pub oauth: voice::OpenRouterOAuth,
+    pub oauth_code: Entity<InputState>,
     pub saved: Option<bool>,
     pub busy: bool,
     pub remove: bool,
     pub error: Option<String>,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 pub(super) struct VoicePreview {
@@ -536,7 +553,7 @@ impl ScopedPanel {
                 field.load(existing, window, cx);
             }
         });
-        let subscription = cx.subscribe_in(
+        let secret_subscription = cx.subscribe_in(
             &secret,
             window,
             |this, _, event: &SecretEvent, window, cx| match event {
@@ -545,16 +562,35 @@ impl ScopedPanel {
                 _ => {}
             },
         );
+        let oauth_code = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Code from OpenRouter")
+                .masked(true)
+        });
+        let oauth_code_subscription =
+            cx.subscribe_in(&oauth_code, window, |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.finish_openrouter_code(cx);
+                }
+            });
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.poll_openrouter_sign_in(cx);
+            }
+        });
+        self.discard_openrouter_requests(&environment);
         self.voice_key_dialog = Some(VoiceKeyDialog {
             purpose,
             provider,
             environment: environment.clone(),
             secret,
+            oauth: voice::OpenRouterOAuth::new(environment.clone()),
+            oauth_code,
             saved,
             busy: false,
             remove: false,
             error: None,
-            _subscription: subscription,
+            _subscriptions: vec![secret_subscription, oauth_code_subscription, activation],
         });
         self.voice_cloud_error = None;
         self.send_voice(
@@ -573,15 +609,172 @@ impl ScopedPanel {
     }
 
     fn close_voice_key_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(environment) = self
+            .voice_key_dialog
+            .as_ref()
+            .map(|dialog| dialog.environment.clone())
+        {
+            self.discard_openrouter_requests(&environment);
+        }
         self.voice_key_dialog = None;
         cx.notify();
+    }
+
+    fn discard_openrouter_requests(&mut self, environment: &str) {
+        self.voice_pending.retain(|_, pending| {
+            pending.environment != environment || !pending.kind.is_openrouter()
+        });
+    }
+
+    pub(super) fn discard_all_openrouter_requests(&mut self) {
+        self.voice_pending
+            .retain(|_, pending| !pending.kind.is_openrouter());
+    }
+
+    fn cancel_openrouter_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.voice_key_dialog.as_ref() else {
+            return;
+        };
+        let environment = dialog.environment.clone();
+        let code = dialog.oauth_code.clone();
+        self.discard_openrouter_requests(&environment);
+        if let Some(dialog) = self.voice_key_dialog.as_mut() {
+            dialog.oauth.cancel();
+        }
+        code.update(cx, |code, cx| code.set_value(String::new(), window, cx));
+        cx.notify();
+    }
+
+    fn openrouter_can_write(&self, environment: &str, cx: &App) -> bool {
+        self.voice_connected(environment, cx)
+            && self
+                .scope
+                .read(cx)
+                .data()
+                .environments
+                .iter()
+                .any(|entry| entry.id == environment && entry.writable)
+            && self.voice_grants(environment, ScopeRequirement::OrchestrationOperate, cx)
+            && self.voice_grants(environment, ScopeRequirement::SettingsWrite, cx)
+    }
+
+    fn start_openrouter_sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.voice_key_dialog.as_ref() else {
+            return;
+        };
+        if dialog.provider != CloudSpeechProvider::OpenRouter || dialog.busy {
+            return;
+        }
+        let environment = dialog.environment.clone();
+        if !self.openrouter_can_write(&environment, cx) {
+            return;
+        }
+        let Some(dialog) = self.voice_key_dialog.as_mut() else {
+            return;
+        };
+        if !dialog.oauth.begin() {
+            return;
+        }
+        self.discard_openrouter_requests(&environment);
+        if !self.send_openrouter(
+            &environment,
+            PendingKind::OpenRouterStart,
+            OpenRouterSignInRequest::Start,
+        ) && let Some(dialog) = self.voice_key_dialog.as_mut()
+        {
+            dialog
+                .oauth
+                .failed("The environment's connection is unavailable.");
+        }
+        cx.notify();
+    }
+
+    fn poll_openrouter_sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.voice_key_dialog.as_ref() else {
+            return;
+        };
+        if dialog.provider != CloudSpeechProvider::OpenRouter {
+            return;
+        }
+        let environment = dialog.environment.clone();
+        if !self.openrouter_can_write(&environment, cx) {
+            return;
+        }
+        let Some(state) = self
+            .voice_key_dialog
+            .as_mut()
+            .and_then(|dialog| dialog.oauth.begin_status())
+        else {
+            return;
+        };
+        if !self.send_openrouter(
+            &environment,
+            PendingKind::OpenRouterStatus,
+            OpenRouterSignInRequest::Status { state },
+        ) && let Some(dialog) = self.voice_key_dialog.as_mut()
+        {
+            dialog
+                .oauth
+                .status_failed("The environment's connection is unavailable.");
+        }
+        cx.notify();
+    }
+
+    fn finish_openrouter_code(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.voice_key_dialog.as_ref() else {
+            return;
+        };
+        if dialog.provider != CloudSpeechProvider::OpenRouter || dialog.busy || dialog.remove {
+            return;
+        }
+        let environment = dialog.environment.clone();
+        let code = dialog.oauth_code.read(cx).value().trim().to_owned();
+        if code.is_empty() || !self.openrouter_can_write(&environment, cx) {
+            return;
+        }
+        let Some(state) = self
+            .voice_key_dialog
+            .as_mut()
+            .and_then(|dialog| dialog.oauth.begin_finish())
+        else {
+            return;
+        };
+        if !self.send_openrouter(
+            &environment,
+            PendingKind::OpenRouterFinish,
+            OpenRouterSignInRequest::Finish { state, code },
+        ) && let Some(dialog) = self.voice_key_dialog.as_mut()
+        {
+            dialog
+                .oauth
+                .finish_failed("The environment's connection is unavailable.");
+        }
+        cx.notify();
+    }
+
+    fn open_openrouter_authorization_url(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = self
+            .voice_key_dialog
+            .as_ref()
+            .filter(|dialog| self.openrouter_can_write(&dialog.environment, cx))
+            .and_then(|dialog| dialog.oauth.authorization_url())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        self.voice_oauth_effects.open(&url, cx);
     }
 
     fn save_voice_key(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.voice_key_dialog.as_ref() else {
             return;
         };
-        if dialog.busy {
+        if dialog.busy
+            || !matches!(
+                dialog.oauth.phase(),
+                voice::OpenRouterPhase::Idle | voice::OpenRouterPhase::SignedIn
+            )
+        {
             return;
         }
         if matches!(dialog.purpose, KeyPurpose::Transcription { .. })
@@ -663,9 +856,192 @@ impl ScopedPanel {
         cx.notify();
     }
 
+    fn openrouter_sign_in_section(
+        &self,
+        dialog: &VoiceKeyDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = Tokens::of(cx);
+        let view = cx.entity();
+        let mut body = Vec::new();
+        match dialog.oauth.phase() {
+            voice::OpenRouterPhase::Idle => {
+                let start = view.clone();
+                body.push(
+                    button(
+                        "settings-openrouter-sign-in",
+                        Variant::Outline,
+                        !dialog.busy && !dialog.remove,
+                        cx,
+                    )
+                    .debug_selector(|| "settings-openrouter-sign-in".to_owned())
+                    .child(if dialog.saved == Some(true) {
+                        "Sign in again"
+                    } else {
+                        "Sign in with OpenRouter"
+                    })
+                    .on_click(move |_, _, cx| {
+                        start.update(cx, |this, cx| this.start_openrouter_sign_in(cx))
+                    })
+                    .into_any_element(),
+                );
+            }
+            voice::OpenRouterPhase::Starting => {
+                body.push(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(spinner(14., theme.muted_foreground))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child("Starting the sign-in…"),
+                        )
+                        .into_any_element(),
+                );
+            }
+            voice::OpenRouterPhase::Waiting => {
+                body.push(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("Finish signing in on OpenRouter, then come back here. Close the browser tab if you want to stop.")
+                        .into_any_element(),
+                );
+                let open = view.clone();
+                let check = view.clone();
+                body.push(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            button(
+                                "settings-openrouter-open",
+                                Variant::Outline,
+                                !dialog.oauth.is_busy(),
+                                cx,
+                            )
+                            .debug_selector(|| "settings-openrouter-open".to_owned())
+                            .child("Open sign-in page")
+                            .on_click(move |_, _, cx| {
+                                open.update(cx, |this, cx| {
+                                    this.open_openrouter_authorization_url(cx)
+                                })
+                            }),
+                        )
+                        .child(
+                            button(
+                                "settings-openrouter-check",
+                                Variant::Ghost,
+                                !dialog.oauth.is_busy(),
+                                cx,
+                            )
+                            .debug_selector(|| "settings-openrouter-check".to_owned())
+                            .child("Check again")
+                            .on_click(move |_, _, cx| {
+                                check.update(cx, |this, cx| this.poll_openrouter_sign_in(cx))
+                            }),
+                        )
+                        .into_any_element(),
+                );
+                if dialog.oauth.checking() {
+                    body.push(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Checking the sign-in…")
+                            .into_any_element(),
+                    );
+                }
+            }
+            voice::OpenRouterPhase::Code => {
+                body.push(
+                    labeled(
+                        "Code from OpenRouter",
+                        field(&dialog.oauth_code, dialog.oauth.is_busy(), window, cx),
+                    )
+                    .into_any_element(),
+                );
+                let finish = view.clone();
+                body.push(
+                    button(
+                        "settings-openrouter-finish",
+                        Variant::Primary,
+                        !dialog.oauth.is_busy()
+                            && !dialog.oauth_code.read(cx).value().trim().is_empty(),
+                        cx,
+                    )
+                    .debug_selector(|| "settings-openrouter-finish".to_owned())
+                    .child("Finish sign-in")
+                    .on_click(move |_, _, cx| {
+                        finish.update(cx, |this, cx| this.finish_openrouter_code(cx))
+                    })
+                    .into_any_element(),
+                );
+            }
+            voice::OpenRouterPhase::Finishing => {
+                body.push(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(spinner(14., theme.muted_foreground))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child("Finishing the sign-in…"),
+                        )
+                        .into_any_element(),
+                );
+            }
+            voice::OpenRouterPhase::SignedIn => {}
+        }
+        if let Some(error) = dialog.oauth.error() {
+            body.push(
+                div()
+                    .text_sm()
+                    .text_color(theme.destructive)
+                    .child(error.to_owned())
+                    .into_any_element(),
+            );
+        }
+        if !matches!(
+            dialog.oauth.phase(),
+            voice::OpenRouterPhase::Idle | voice::OpenRouterPhase::SignedIn
+        ) {
+            let cancel = view.clone();
+            body.push(
+                button("settings-openrouter-cancel", Variant::Ghost, true, cx)
+                    .debug_selector(|| "settings-openrouter-cancel".to_owned())
+                    .child("Back to API key")
+                    .on_click(move |_, window, cx| {
+                        cancel.update(cx, |this, cx| this.cancel_openrouter_sign_in(window, cx))
+                    })
+                    .into_any_element(),
+            );
+        }
+        body.push(
+            h_flex()
+                .items_center()
+                .gap_3()
+                .child(div().h(px(1.)).flex_1().bg(theme.border))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("or paste an API key"),
+                )
+                .child(div().h(px(1.)).flex_1().bg(theme.border))
+                .into_any_element(),
+        );
+        body
+    }
+
     pub(in crate::ui::settings) fn voice_overlay(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let dialog = self.voice_key_dialog.as_ref()?;
@@ -728,6 +1104,11 @@ impl ScopedPanel {
                     .into_any_element(),
             );
         } else if can_manage {
+            if dialog.provider == CloudSpeechProvider::OpenRouter
+                && self.openrouter_can_write(&dialog.environment, cx)
+            {
+                body.extend(self.openrouter_sign_in_section(dialog, window, cx));
+            }
             body.push(dialog.secret.clone().into_any_element());
             if dialog.saved == Some(true) {
                 body.push(
@@ -758,7 +1139,12 @@ impl ScopedPanel {
             );
         }
         let typed = dialog.secret.read(cx).submission(cx).is_some();
-        let enabled = !dialog.busy && (dialog.remove || typed || dialog.saved == Some(true));
+        let oauth_active = !matches!(
+            dialog.oauth.phase(),
+            voice::OpenRouterPhase::Idle | voice::OpenRouterPhase::SignedIn
+        );
+        let enabled =
+            !dialog.busy && !oauth_active && (dialog.remove || typed || dialog.saved == Some(true));
         let label = if dialog.remove {
             "Remove key"
         } else if typed {
@@ -778,13 +1164,13 @@ impl ScopedPanel {
                 })
                 .into_any_element(),
         ];
-        if dialog.saved == Some(true) && !dialog.remove {
+        if dialog.saved == Some(true) && !dialog.remove && !oauth_active {
             let remove = view.clone();
             footer.push(
                 button(
                     "settings-voice-key-remove",
                     Variant::GhostDestructive,
-                    !dialog.busy,
+                    !dialog.busy && !oauth_active,
                     cx,
                 )
                 .debug_selector(|| "settings-voice-key-remove".to_owned())
@@ -2967,6 +3353,7 @@ impl ScopedPanel {
             self.voice_mic_error = None;
             self.voice_mic_level = 0.;
             self.voice_recording = None;
+            self.discard_all_openrouter_requests();
             self.voice_key_dialog = None;
             self.stop_voice_preview();
             self.voice_preview_error = None;
@@ -3170,6 +3557,35 @@ impl ScopedPanel {
             voice::Pending {
                 environment: environment.to_owned(),
                 kind,
+                sender: sender.clone(),
+            },
+        );
+        true
+    }
+
+    fn send_openrouter(
+        &mut self,
+        environment: &str,
+        kind: PendingKind,
+        request: OpenRouterSignInRequest,
+    ) -> bool {
+        let Some(sender) = self.voice_sender(environment) else {
+            return false;
+        };
+        let token = self.next_token;
+        self.next_token += 1;
+        if sender
+            .try_send(Action::OpenRouterSignIn { token, request })
+            .is_err()
+        {
+            return false;
+        }
+        self.voice_pending.insert(
+            token,
+            voice::Pending {
+                environment: environment.to_owned(),
+                kind,
+                sender: sender.clone(),
             },
         );
         true
@@ -3300,6 +3716,11 @@ impl ScopedPanel {
         let Some(pending) = self.voice_pending.remove(&token) else {
             return false;
         };
+        if pending.kind.is_openrouter() {
+            self.settle_openrouter(pending, event, cx);
+            cx.notify();
+            return true;
+        }
         let model_kind = matches!(
             pending.kind,
             PendingKind::Status
@@ -3344,6 +3765,139 @@ impl ScopedPanel {
         }
         cx.notify();
         true
+    }
+
+    fn settle_openrouter(
+        &mut self,
+        pending: voice::Pending,
+        event: &crate::status::CallEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dialog) = self.voice_key_dialog.as_ref() else {
+            return;
+        };
+        if dialog.environment != pending.environment
+            || dialog.provider != CloudSpeechProvider::OpenRouter
+        {
+            return;
+        }
+        let environment = pending.environment.clone();
+        if !self
+            .voice_sender(&environment)
+            .is_some_and(|sender| sender.same_channel(&pending.sender))
+        {
+            if let Some(dialog) = self.voice_key_dialog.as_mut() {
+                dialog
+                    .oauth
+                    .failed("The environment's connection changed. Sign in again.");
+            }
+            return;
+        }
+        if !self.openrouter_can_write(&environment, cx) {
+            self.discard_openrouter_requests(&environment);
+            if let Some(dialog) = self.voice_key_dialog.as_mut() {
+                dialog
+                    .oauth
+                    .failed("OpenRouter sign-in is no longer authorized on this environment.");
+            }
+            return;
+        }
+        match pending.kind {
+            PendingKind::OpenRouterStart => match event {
+                crate::status::CallEvent::Done(value) => {
+                    match voice::decode_openrouter_start(value) {
+                        Some(start) => {
+                            let url = start.authorization_url.clone();
+                            if let Some(dialog) = self.voice_key_dialog.as_mut() {
+                                dialog.oauth.started(start);
+                            }
+                            self.voice_oauth_effects.open(&url, cx);
+                        }
+                        None => {
+                            if let Some(dialog) = self.voice_key_dialog.as_mut() {
+                                dialog.oauth.failed(
+                                    "The environment returned an invalid sign-in response.",
+                                );
+                            }
+                        }
+                    }
+                }
+                crate::status::CallEvent::Failed(message) => {
+                    if let Some(dialog) = self.voice_key_dialog.as_mut() {
+                        dialog.oauth.failed(message.clone());
+                    }
+                }
+                crate::status::CallEvent::Progress(_) => {}
+            },
+            PendingKind::OpenRouterStatus => match event {
+                crate::status::CallEvent::Done(value) => {
+                    let Some(status) = voice::decode_openrouter_status(value) else {
+                        if let Some(dialog) = self.voice_key_dialog.as_mut() {
+                            dialog
+                                .oauth
+                                .status_failed("The environment's answer could not be read.");
+                        }
+                        return;
+                    };
+                    let signed_in = self
+                        .voice_key_dialog
+                        .as_mut()
+                        .is_some_and(|dialog| dialog.oauth.checked(status));
+                    if signed_in {
+                        self.complete_openrouter_sign_in(cx);
+                    }
+                }
+                crate::status::CallEvent::Failed(message) => {
+                    if let Some(dialog) = self.voice_key_dialog.as_mut() {
+                        dialog.oauth.status_failed(message.clone());
+                    }
+                }
+                crate::status::CallEvent::Progress(_) => {}
+            },
+            PendingKind::OpenRouterFinish => match event {
+                crate::status::CallEvent::Done(_) => {
+                    if let Some(dialog) = self.voice_key_dialog.as_mut() {
+                        dialog.oauth.finish_succeeded();
+                    }
+                    self.complete_openrouter_sign_in(cx);
+                }
+                crate::status::CallEvent::Failed(message) => {
+                    if let Some(dialog) = self.voice_key_dialog.as_mut() {
+                        dialog.oauth.finish_failed(message.clone());
+                    }
+                }
+                crate::status::CallEvent::Progress(_) => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn complete_openrouter_sign_in(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.voice_key_dialog.as_ref() else {
+            return;
+        };
+        if dialog.provider != CloudSpeechProvider::OpenRouter {
+            return;
+        }
+        let environment = dialog.environment.clone();
+        let read_aloud = matches!(dialog.purpose, KeyPurpose::ReadAloud { .. });
+        self.discard_openrouter_requests(&environment);
+        let mut keys = self
+            .voice_cloud_keys
+            .take()
+            .filter(|(keys_environment, _)| *keys_environment == environment)
+            .map(|(_, keys)| keys)
+            .unwrap_or_default();
+        keys.openrouter = true;
+        self.voice_cloud_keys = Some((environment.clone(), keys));
+        if read_aloud {
+            let _ = self.send_voice(
+                &environment,
+                PendingKind::CloudKeys,
+                json!({"kind": "cloud-keys"}),
+            );
+        }
+        self.activate_voice_key_choice(cx);
     }
 
     fn voice_failed(&mut self, pending: &voice::Pending, message: &str, cx: &mut Context<Self>) {
@@ -3551,6 +4105,9 @@ impl ScopedPanel {
                     }
                 }
             }
+            PendingKind::OpenRouterStart
+            | PendingKind::OpenRouterStatus
+            | PendingKind::OpenRouterFinish => {}
         }
     }
 
@@ -4558,7 +5115,7 @@ fn microphone_error(message: &str) -> String {
 mod tests {
     use super::super::super::model_chips::{ChipHost, Slot};
     use super::super::{Action, Call, Page, Pick, ScopeBar, ScopedPanel};
-    use super::{KeyPurpose, MicTest, voice};
+    use super::{KeyPurpose, MicTest, VoiceOAuthEffects, voice};
     use crate::permissions::{PermissionState, SessionGrants};
     use crate::projects::MachineKind;
     use crate::providers::{Mark, PickerInstance, PickerModel};
@@ -4573,7 +5130,7 @@ mod tests {
     };
     use async_channel::Receiver;
     use gpui::EntityInputHandler;
-    use gpui::{AppContext, Entity};
+    use gpui::{AppContext, Entity, IntoElement, ParentElement, Render, Styled, Window, div};
     use serde_json::{Value, json};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -4770,13 +5327,16 @@ mod tests {
     fn effects(calls: &Receiver<Action>) -> Vec<(u64, Value)> {
         let mut out = Vec::new();
         while let Ok(action) = calls.try_recv() {
-            if let Action::Call {
-                token,
-                call: Call::VoiceEffect,
-                payload,
-            } = action
-            {
-                out.push((token, payload));
+            match action {
+                Action::Call {
+                    token,
+                    call: Call::VoiceEffect,
+                    payload,
+                } => out.push((token, payload)),
+                Action::OpenRouterSignIn { token, request } => {
+                    out.push((token, request.payload()));
+                }
+                _ => {}
             }
         }
         out
@@ -4846,6 +5406,96 @@ mod tests {
             actions,
             &["orchestration:operate", "settings:write"],
         )
+    }
+
+    struct VoiceOverlayHarness {
+        panel: Entity<ScopedPanel>,
+    }
+
+    impl Render for VoiceOverlayHarness {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let overlay = self
+                .panel
+                .update(cx, |panel, cx| panel.voice_overlay(window, cx));
+            div()
+                .size_full()
+                .child(self.panel.clone())
+                .children(overlay)
+        }
+    }
+
+    fn open_voice_overlay<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        environment_id: &str,
+        actions: crate::connection::ActionSender,
+    ) -> (Entity<ScopedPanel>, &'a mut gpui::VisualTestContext) {
+        open_voice_overlay_with(
+            cx,
+            environment_id,
+            actions,
+            &["orchestration:operate", "settings:write"],
+        )
+    }
+
+    fn open_voice_overlay_with<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        environment_id: &str,
+        actions: crate::connection::ActionSender,
+        permissions: &[&str],
+    ) -> (Entity<ScopedPanel>, &'a mut gpui::VisualTestContext) {
+        let granted = environment_with(environment_id, permissions);
+        cx.update(gpui_component::init);
+        let (harness, cx) = cx.add_window_view(|window, cx| {
+            let scope = cx.new(|cx| {
+                let mut bar = ScopeBar::new(window, cx);
+                bar.set_data(
+                    ScopeData {
+                        ready: true,
+                        environments: vec![granted.clone()],
+                        projects: Vec::new(),
+                    },
+                    cx,
+                );
+                bar
+            });
+            let panel = cx.new(|cx| {
+                ScopedPanel::new(
+                    Page::Voice,
+                    voice::TOKEN_BASE,
+                    actions.clone(),
+                    scope,
+                    window,
+                    cx,
+                )
+            });
+            VoiceOverlayHarness { panel }
+        });
+        let panel = cx.read(|cx| harness.read(cx).panel.clone());
+        cx.update(|window, _| {
+            window.resize(gpui::size(gpui::px(1400.), gpui::px(3600.)));
+        });
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.config = SourceControlConfig::from_config(&json!({
+                    "environment": {"capabilities": {"cloudVoiceTranscription": true}},
+                }));
+                panel.set_voice_cloud_capability(environment_id, true, cx);
+                panel.grants.destination = Some(Destination::Environment {
+                    id: environment_id.to_owned(),
+                });
+                panel.set_voice_active(true);
+                cx.notify();
+            });
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        (panel, cx)
     }
 
     fn open_voice_with<'a>(
@@ -5802,6 +6452,82 @@ mod tests {
         });
     }
 
+    #[derive(Clone, Default)]
+    struct OAuthOpenRecorder {
+        urls: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl VoiceOAuthEffects for OAuthOpenRecorder {
+        fn open(&mut self, url: &str, _: &mut gpui::App) {
+            self.urls.borrow_mut().push(url.to_owned());
+        }
+    }
+
+    fn record_oauth_opens(
+        panel: &Entity<ScopedPanel>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Rc<RefCell<Vec<String>>> {
+        let recorder = OAuthOpenRecorder::default();
+        let urls = recorder.urls.clone();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.voice_oauth_effects = Box::new(recorder)
+            });
+        });
+        urls
+    }
+
+    fn open_openrouter_dialog(
+        panel: &Entity<ScopedPanel>,
+        cx: &mut gpui::VisualTestContext,
+        calls: &Receiver<Action>,
+        purpose: KeyPurpose,
+    ) {
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.open_voice_key_dialog(purpose, window, cx)
+            });
+        });
+        let pending = effects(calls);
+        if let Some((token, _)) = pending
+            .iter()
+            .find(|(_, payload)| payload["kind"] == "cloud-models")
+        {
+            reply(panel, cx, *token, json!({"models": []}));
+        }
+        reply(panel, cx, kind(&pending, "cloud-keys").0, cloud_keys(false));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| {
+            panel
+                .read(cx)
+                .voice_key_dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.saved == Some(false))
+        }));
+    }
+
+    fn start_openrouter(
+        panel: &Entity<ScopedPanel>,
+        cx: &mut gpui::VisualTestContext,
+        calls: &Receiver<Action>,
+        paste_code: bool,
+    ) {
+        click(cx, "settings-openrouter-sign-in");
+        let sent = effects(calls);
+        let start = kind(&sent, "openrouter-sign-in-start");
+        reply(
+            panel,
+            cx,
+            start.0,
+            json!({
+                "authorizationUrl": "https://openrouter.ai/auth?state=synthetic-state",
+                "state": "synthetic-state",
+                "pasteCode": paste_code,
+            }),
+        );
+        cx.run_until_parked();
+    }
+
     fn save_key_dialog(panel: &Entity<ScopedPanel>, cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| {
             panel.update(cx, |panel, cx| panel.save_voice_key(window, cx));
@@ -5973,6 +6699,240 @@ mod tests {
         assert_eq!(remove.1["key"], Value::Null);
         reply(&panel, cx, remove.0, cloud_keys(false));
         assert!(cx.read(|cx| panel.read(cx).voice_key_dialog.is_none()));
+    }
+
+    #[gpui::test]
+    fn openrouter_oauth_callback_polls_and_activates_dictation(cx: &mut gpui::TestAppContext) {
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice_overlay(cx, "primary", actions);
+        answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
+        let opened = record_oauth_opens(&panel, cx);
+        open_openrouter_dialog(
+            &panel,
+            cx,
+            &calls,
+            KeyPurpose::Transcription {
+                destination: Destination::Cloud {
+                    environment: "primary".to_owned(),
+                    provider: CloudSpeechProvider::OpenRouter,
+                    model: Some(voice::DEFAULT_OPENROUTER_MODEL.to_owned()),
+                },
+            },
+        );
+        assert!(painted(cx, "settings-openrouter-sign-in"));
+        start_openrouter(&panel, cx, &calls, false);
+        assert_eq!(opened.borrow().len(), 1);
+        assert_eq!(
+            cx.read(|cx| panel
+                .read(cx)
+                .voice_key_dialog
+                .as_ref()
+                .unwrap()
+                .oauth
+                .phase()),
+            voice::OpenRouterPhase::Waiting
+        );
+
+        click(cx, "settings-openrouter-check");
+        let sent = effects(&calls);
+        let pending = kind(&sent, "openrouter-sign-in-status");
+        assert!(pending.1.get("state").and_then(Value::as_str).is_some());
+        reply(&panel, cx, pending.0, json!({"status": "pending"}));
+        assert_eq!(
+            cx.read(|cx| panel
+                .read(cx)
+                .voice_key_dialog
+                .as_ref()
+                .unwrap()
+                .oauth
+                .phase()),
+            voice::OpenRouterPhase::Waiting
+        );
+
+        click(cx, "settings-openrouter-check");
+        let sent = effects(&calls);
+        let signed_in = kind(&sent, "openrouter-sign-in-status");
+        reply(&panel, cx, signed_in.0, json!({"status": "signed-in"}));
+        assert!(cx.read(|cx| panel.read(cx).voice_key_dialog.is_none()));
+        assert!(matches!(
+            cx.read(|cx| panel.read(cx).grants.destination.clone()),
+            Some(Destination::Cloud {
+                provider: CloudSpeechProvider::OpenRouter,
+                ..
+            })
+        ));
+    }
+
+    #[gpui::test]
+    fn openrouter_oauth_pasted_code_uses_the_shared_read_aloud_key(cx: &mut gpui::TestAppContext) {
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice_overlay(cx, "primary", actions);
+        answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
+        let _opened = record_oauth_opens(&panel, cx);
+        open_openrouter_dialog(
+            &panel,
+            cx,
+            &calls,
+            KeyPurpose::ReadAloud {
+                environment: "primary".to_owned(),
+                provider: SpeechSynthesisProvider::OpenRouter,
+            },
+        );
+        start_openrouter(&panel, cx, &calls, true);
+        assert_eq!(
+            cx.read(|cx| panel
+                .read(cx)
+                .voice_key_dialog
+                .as_ref()
+                .unwrap()
+                .oauth
+                .phase()),
+            voice::OpenRouterPhase::Code
+        );
+        let code = cx.read(|cx| {
+            panel
+                .read(cx)
+                .voice_key_dialog
+                .as_ref()
+                .unwrap()
+                .oauth_code
+                .clone()
+        });
+        set_text(cx, &code, "synthetic-code");
+        click(cx, "settings-openrouter-finish");
+        let sent = effects(&calls);
+        let finish = kind(&sent, "openrouter-sign-in-finish");
+        assert!(finish.1.get("state").and_then(Value::as_str).is_some());
+        assert!(finish.1.get("code").and_then(Value::as_str).is_some());
+        reply(&panel, cx, finish.0, Value::Null);
+        assert!(cx.read(|cx| panel.read(cx).voice_key_dialog.is_none()));
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice.read_aloud.provider.clone()),
+            "openrouter"
+        );
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).voice.read_aloud.environment.clone()),
+            Some("primary".to_owned())
+        );
+        let sent = effects(&calls);
+        assert!(
+            sent.iter()
+                .any(|(_, payload)| payload["kind"] == "cloud-keys")
+        );
+        assert!(
+            sent.iter()
+                .any(|(_, payload)| payload["kind"] == "synthesis-catalog")
+        );
+    }
+
+    #[gpui::test]
+    fn openrouter_oauth_cancel_discards_late_status_replies(cx: &mut gpui::TestAppContext) {
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice_overlay(cx, "primary", actions);
+        answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
+        let _opened = record_oauth_opens(&panel, cx);
+        open_openrouter_dialog(
+            &panel,
+            cx,
+            &calls,
+            KeyPurpose::Transcription {
+                destination: Destination::Cloud {
+                    environment: "primary".to_owned(),
+                    provider: CloudSpeechProvider::OpenRouter,
+                    model: Some(voice::DEFAULT_OPENROUTER_MODEL.to_owned()),
+                },
+            },
+        );
+        start_openrouter(&panel, cx, &calls, false);
+        click(cx, "settings-openrouter-check");
+        let sent = effects(&calls);
+        let pending = kind(&sent, "openrouter-sign-in-status");
+        click(cx, "settings-openrouter-cancel");
+        assert_eq!(
+            cx.read(|cx| panel
+                .read(cx)
+                .voice_key_dialog
+                .as_ref()
+                .unwrap()
+                .oauth
+                .phase()),
+            voice::OpenRouterPhase::Idle
+        );
+        reply(&panel, cx, pending.0, json!({"status": "signed-in"}));
+        assert!(cx.read(|cx| panel.read(cx).voice_key_dialog.is_some()));
+        assert!(matches!(
+            cx.read(|cx| panel.read(cx).grants.destination.clone()),
+            Some(Destination::Environment { .. })
+        ));
+        assert!(effects(&calls).is_empty());
+    }
+
+    #[gpui::test]
+    fn openrouter_oauth_requires_write_access_and_rechecks_it_before_opening(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (actions, calls) = async_channel::unbounded();
+        let (panel, cx) =
+            open_voice_overlay_with(cx, "primary", actions, &["orchestration:operate"]);
+        answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
+        let opened = record_oauth_opens(&panel, cx);
+        open_openrouter_dialog(
+            &panel,
+            cx,
+            &calls,
+            KeyPurpose::Transcription {
+                destination: Destination::Cloud {
+                    environment: "primary".to_owned(),
+                    provider: CloudSpeechProvider::OpenRouter,
+                    model: Some(voice::DEFAULT_OPENROUTER_MODEL.to_owned()),
+                },
+            },
+        );
+        assert!(!painted(cx, "settings-openrouter-sign-in"));
+        assert!(opened.borrow().is_empty());
+
+        replace_permissions(
+            &panel,
+            cx,
+            "primary",
+            &["orchestration:operate", "settings:write"],
+        );
+        assert!(painted(cx, "settings-openrouter-sign-in"));
+        click(cx, "settings-openrouter-sign-in");
+        let sent = effects(&calls);
+        let start = kind(&sent, "openrouter-sign-in-start");
+        replace_permissions(&panel, cx, "primary", &["orchestration:operate"]);
+        reply(
+            &panel,
+            cx,
+            start.0,
+            json!({
+                "authorizationUrl": "https://openrouter.ai/auth?state=synthetic-state",
+                "state": "synthetic-state",
+                "pasteCode": false,
+            }),
+        );
+        assert!(opened.borrow().is_empty());
+        assert_eq!(
+            cx.read(|cx| panel
+                .read(cx)
+                .voice_key_dialog
+                .as_ref()
+                .unwrap()
+                .oauth
+                .phase()),
+            voice::OpenRouterPhase::Idle
+        );
+        assert!(cx.read(|cx| {
+            panel
+                .read(cx)
+                .voice_key_dialog
+                .as_ref()
+                .unwrap()
+                .oauth
+                .error()
+                .is_some()
+        }));
     }
 
     #[gpui::test]

@@ -3,6 +3,7 @@
 //! entries. The server keys (`speechProjectCustomWords`, `speechPostProcessingModelSelection`)
 //! live in `settings_source_control::Field`. The panel only draws this.
 
+use crate::connection::ActionSender;
 use crate::settings::{SearchItem, Section, fields};
 use serde_json::{Map, Value, json};
 use std::fmt;
@@ -1041,6 +1042,243 @@ impl CloudKeys {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenRouterPhase {
+    Idle,
+    Starting,
+    Waiting,
+    Code,
+    Finishing,
+    SignedIn,
+}
+
+/// One environment's OpenRouter sign-in. The one-time state and authorization URL stay out of
+/// debug output because either can be replayed while the sign-in is open.
+#[derive(Clone)]
+pub struct OpenRouterOAuth {
+    environment: String,
+    phase: OpenRouterPhase,
+    authorization_url: Option<String>,
+    state: Option<String>,
+    paste_code: bool,
+    checking: bool,
+    error: Option<String>,
+}
+
+impl fmt::Debug for OpenRouterOAuth {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OpenRouterOAuth")
+            .field("environment", &self.environment)
+            .field("phase", &self.phase)
+            .field("has_authorization_url", &self.authorization_url.is_some())
+            .field("has_state", &self.state.is_some())
+            .field("paste_code", &self.paste_code)
+            .field("checking", &self.checking)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+impl OpenRouterOAuth {
+    pub fn new(environment: impl Into<String>) -> Self {
+        Self {
+            environment: environment.into(),
+            phase: OpenRouterPhase::Idle,
+            authorization_url: None,
+            state: None,
+            paste_code: false,
+            checking: false,
+            error: None,
+        }
+    }
+
+    pub fn phase(&self) -> OpenRouterPhase {
+        self.phase
+    }
+
+    pub fn authorization_url(&self) -> Option<&str> {
+        self.authorization_url.as_deref()
+    }
+
+    pub fn checking(&self) -> bool {
+        self.checking
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.checking
+            || matches!(
+                self.phase,
+                OpenRouterPhase::Starting | OpenRouterPhase::Finishing
+            )
+    }
+
+    pub fn begin(&mut self) -> bool {
+        if self.is_busy() {
+            return false;
+        }
+        self.phase = OpenRouterPhase::Starting;
+        self.authorization_url = None;
+        self.state = None;
+        self.paste_code = false;
+        self.error = None;
+        true
+    }
+
+    pub fn started(&mut self, start: OpenRouterStart) {
+        self.phase = if start.paste_code {
+            OpenRouterPhase::Code
+        } else {
+            OpenRouterPhase::Waiting
+        };
+        self.authorization_url = Some(start.authorization_url);
+        self.state = Some(start.state);
+        self.paste_code = start.paste_code;
+        self.error = None;
+    }
+
+    pub fn failed(&mut self, message: impl Into<String>) {
+        self.phase = OpenRouterPhase::Idle;
+        self.authorization_url = None;
+        self.state = None;
+        self.checking = false;
+        self.error = Some(message.into());
+    }
+
+    pub fn begin_status(&mut self) -> Option<String> {
+        if self.phase != OpenRouterPhase::Waiting || self.checking {
+            return None;
+        }
+        self.checking = true;
+        self.error = None;
+        self.state.clone()
+    }
+
+    /// Returns whether the callback or pasted code completed the sign-in.
+    pub fn checked(&mut self, status: &str) -> bool {
+        self.checking = false;
+        match status {
+            "pending" => false,
+            "signed-in" => {
+                self.phase = OpenRouterPhase::SignedIn;
+                self.error = None;
+                true
+            }
+            "rejected" => {
+                self.failed("OpenRouter didn’t accept this sign-in. Sign in again.");
+                false
+            }
+            "unavailable" => {
+                self.failed("Couldn’t reach OpenRouter. Try again.");
+                false
+            }
+            "expired" => {
+                self.failed("This OpenRouter sign-in expired. Sign in again.");
+                false
+            }
+            _ => {
+                self.failed("The environment's answer could not be read.");
+                false
+            }
+        }
+    }
+
+    pub fn status_failed(&mut self, message: impl Into<String>) {
+        self.checking = false;
+        self.error = Some(message.into());
+    }
+
+    pub fn begin_finish(&mut self) -> Option<String> {
+        if self.phase != OpenRouterPhase::Code || self.checking {
+            return None;
+        }
+        self.phase = OpenRouterPhase::Finishing;
+        self.error = None;
+        self.state.clone()
+    }
+
+    pub fn finish_failed(&mut self, message: impl Into<String>) {
+        self.phase = OpenRouterPhase::Code;
+        self.error = Some(message.into());
+    }
+
+    pub fn finish_succeeded(&mut self) {
+        self.phase = OpenRouterPhase::SignedIn;
+        self.error = None;
+    }
+
+    pub fn cancel(&mut self) {
+        self.phase = OpenRouterPhase::Idle;
+        self.authorization_url = None;
+        self.state = None;
+        self.paste_code = false;
+        self.checking = false;
+        self.error = None;
+    }
+}
+
+pub struct OpenRouterStart {
+    pub authorization_url: String,
+    pub state: String,
+    pub paste_code: bool,
+}
+
+impl fmt::Debug for OpenRouterStart {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OpenRouterStart")
+            .field("has_authorization_url", &!self.authorization_url.is_empty())
+            .field("has_state", &!self.state.is_empty())
+            .field("paste_code", &self.paste_code)
+            .finish()
+    }
+}
+
+pub fn decode_openrouter_start(value: &Value) -> Option<OpenRouterStart> {
+    let authorization_url = value.get("authorizationUrl")?.as_str()?;
+    if authorization_url.is_empty()
+        || authorization_url.encode_utf16().count() > 16_384
+        || authorization_url.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let parsed = url::Url::parse(authorization_url).ok()?;
+    if parsed.scheme() != "https"
+        || parsed.host_str() != Some("openrouter.ai")
+        || parsed.port().is_some()
+        || parsed.path() != "/auth"
+        || parsed.fragment().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    let state = value.get("state")?.as_str()?;
+    if state.is_empty() || state.encode_utf16().count() > 128 || state.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(OpenRouterStart {
+        authorization_url: authorization_url.to_owned(),
+        state: state.to_owned(),
+        paste_code: value
+            .get("pasteCode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+pub fn decode_openrouter_status(value: &Value) -> Option<&str> {
+    match value.get("status")?.as_str()? {
+        status @ ("pending" | "signed-in" | "rejected" | "unavailable" | "expired") => Some(status),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CloudModel {
     pub id: String,
@@ -1199,14 +1437,27 @@ pub enum PendingKind {
     CloudKeys,
     CloudModels,
     SetCloudKey,
+    OpenRouterStart,
+    OpenRouterStatus,
+    OpenRouterFinish,
     SynthesisCatalog,
     SynthesisStart,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl PendingKind {
+    pub fn is_openrouter(self) -> bool {
+        matches!(
+            self,
+            Self::OpenRouterStart | Self::OpenRouterStatus | Self::OpenRouterFinish
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Pending {
     pub environment: String,
     pub kind: PendingKind,
+    pub sender: ActionSender,
 }
 
 /// The environment HTTP call for one `Call::VoiceEffect` payload.
@@ -1302,6 +1553,24 @@ pub fn voice_http(payload: &Value) -> Result<VoiceHttp, String> {
                 30,
             )
         }
+        "openrouter-sign-in-start" => post(
+            "/api/voice/cloud/openrouter/sign-in",
+            Some(json!({ "callbackUrl": Value::Null })),
+            30,
+        ),
+        "openrouter-sign-in-status" => post(
+            "/api/voice/cloud/openrouter/sign-in/status",
+            Some(json!({ "state": openrouter_state(payload)? })),
+            30,
+        ),
+        "openrouter-sign-in-finish" => post(
+            "/api/voice/cloud/openrouter/sign-in/code",
+            Some(json!({
+                "state": openrouter_state(payload)?,
+                "code": openrouter_code(payload)?,
+            })),
+            30,
+        ),
         "synthesis-catalog" => {
             let provider = synthesis_provider(payload)?;
             get(synthesis_models_path(provider))
@@ -1336,6 +1605,24 @@ fn synthesis_provider(payload: &Value) -> Result<SpeechSynthesisProvider, String
             .unwrap_or(""),
     )
     .ok_or_else(refused)
+}
+
+fn openrouter_state(payload: &Value) -> Result<String, String> {
+    let state = payload.get("state").and_then(Value::as_str).unwrap_or("");
+    (!state.is_empty() && state.encode_utf16().count() <= 128)
+        .then(|| state.to_owned())
+        .ok_or_else(refused)
+}
+
+fn openrouter_code(payload: &Value) -> Result<String, String> {
+    let code = payload
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    (!code.is_empty() && code.encode_utf16().count() <= 4096)
+        .then(|| code.to_owned())
+        .ok_or_else(refused)
 }
 
 fn cloud_key_path(provider: CloudSpeechProvider) -> &'static str {
@@ -2695,5 +2982,126 @@ mod tests {
         assert!(show_link_field(true, true));
         assert!(!show_link_field(false, true));
         assert!(!show_link_field(true, false));
+    }
+
+    #[test]
+    fn openrouter_sign_in_uses_the_environment_routes_and_redacts_secrets() {
+        let start = voice_http(&json!({"kind": "openrouter-sign-in-start"})).unwrap();
+        assert_eq!(start.method, "POST");
+        assert_eq!(start.path, "/api/voice/cloud/openrouter/sign-in");
+        assert_eq!(start.body.unwrap(), json!({"callbackUrl": null}));
+
+        let status = voice_http(&json!({
+            "kind": "openrouter-sign-in-status",
+            "state": "synthetic-state"
+        }))
+        .unwrap();
+        assert_eq!(status.path, "/api/voice/cloud/openrouter/sign-in/status");
+        assert_eq!(status.body.unwrap(), json!({"state": "synthetic-state"}));
+
+        let finish = voice_http(&json!({
+            "kind": "openrouter-sign-in-finish",
+            "state": "synthetic-state",
+            "code": "synthetic-code"
+        }))
+        .unwrap();
+        assert_eq!(finish.path, "/api/voice/cloud/openrouter/sign-in/code");
+        let body = finish.body.clone().unwrap();
+        assert_eq!(body["state"], "synthetic-state");
+        assert_eq!(body["code"], "synthetic-code");
+        let debug = format!("{finish:?}");
+        assert!(!debug.contains("synthetic-state"));
+        assert!(!debug.contains("synthetic-code"));
+
+        assert!(
+            voice_http(&json!({
+                "kind": "openrouter-sign-in-finish",
+                "state": "",
+                "code": "synthetic-code"
+            }))
+            .is_err()
+        );
+        assert!(
+            voice_http(&json!({
+                "kind": "openrouter-sign-in-finish",
+                "state": "synthetic-state",
+                "code": "   "
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn openrouter_oauth_tracks_callback_and_pasted_code_without_exposing_state() {
+        let start = decode_openrouter_start(&json!({
+            "authorizationUrl": "https://openrouter.ai/auth?state=synthetic-state",
+            "state": "synthetic-state",
+            "pasteCode": false
+        }))
+        .unwrap();
+        let mut flow = OpenRouterOAuth::new("environment");
+        assert!(flow.begin());
+        flow.started(start);
+        assert_eq!(flow.phase(), OpenRouterPhase::Waiting);
+        assert!(flow.begin_status().is_some());
+        assert!(!flow.checked("pending"));
+        assert_eq!(flow.phase(), OpenRouterPhase::Waiting);
+        assert!(flow.begin_status().is_some());
+        assert!(flow.checked("signed-in"));
+        assert_eq!(flow.phase(), OpenRouterPhase::SignedIn);
+        let debug = format!("{flow:?}");
+        assert!(!debug.contains("synthetic-state"));
+        assert!(!debug.contains("openrouter.example"));
+
+        let mut code_flow = OpenRouterOAuth::new("environment");
+        assert!(code_flow.begin());
+        code_flow.started(
+            decode_openrouter_start(&json!({
+                "authorizationUrl": "https://openrouter.ai/auth",
+                "state": "synthetic-code-state",
+                "pasteCode": true
+            }))
+            .unwrap(),
+        );
+        assert_eq!(code_flow.phase(), OpenRouterPhase::Code);
+        assert!(code_flow.begin_finish().is_some());
+        assert_eq!(code_flow.phase(), OpenRouterPhase::Finishing);
+        code_flow.finish_failed("Try another code");
+        assert_eq!(code_flow.phase(), OpenRouterPhase::Code);
+        assert_eq!(code_flow.error(), Some("Try another code"));
+        code_flow.cancel();
+        assert_eq!(code_flow.phase(), OpenRouterPhase::Idle);
+        assert!(code_flow.error().is_none());
+    }
+
+    #[test]
+    fn openrouter_start_and_status_decoders_refuse_malformed_replies() {
+        assert!(
+            decode_openrouter_start(&json!({
+                "authorizationUrl": "https://example.com/auth",
+                "state": "synthetic-state"
+            }))
+            .is_none()
+        );
+        assert!(
+            decode_openrouter_start(&json!({
+                "authorizationUrl": "file:///tmp/openrouter",
+                "state": "synthetic-state"
+            }))
+            .is_none()
+        );
+        assert!(
+            decode_openrouter_start(&json!({
+                "authorizationUrl": "https://openrouter.ai/auth",
+                "state": ""
+            }))
+            .is_none()
+        );
+        assert_eq!(
+            decode_openrouter_status(&json!({"status": "pending"})),
+            Some("pending")
+        );
+        assert!(decode_openrouter_status(&json!({"status": "unknown"})).is_none());
+        assert!(decode_openrouter_status(&json!({})).is_none());
     }
 }
