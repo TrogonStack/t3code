@@ -10,6 +10,7 @@ use crate::details::{self, ChangedFile, Density, Inputs, Repository, Show, VcsSt
 use crate::git_actions::{
     self, Action as GitAction, MenuId, Outcome, Progress, QuickKind, Terminology,
 };
+use crate::localization::{format as localized, format_count, format_select, key, text as tr};
 use crate::ref_picker::RefMenu;
 use crate::refs::Page;
 use crate::settings::DeviceSettings;
@@ -320,7 +321,7 @@ pub struct DetailsCard {
 
 impl DetailsCard {
     pub fn new(actions: ActionSender, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search refs..."));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search refs...")));
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.query_changed(cx);
@@ -733,7 +734,7 @@ impl DetailsCard {
         }
         self.start_run(cx);
         if let Some(run) = &mut self.run {
-            run.progress.phase = Some("Pulling latest changes...".to_owned());
+            run.progress.phase = Some(tr("Pulling latest changes..."));
         }
         self.call(Call::Pull, json!({"cwd": cwd}), Pending::Pull);
     }
@@ -1093,7 +1094,7 @@ impl DetailsCard {
                             .flex_wrap()
                             .child(
                                 Button::new("default-ref-abort")
-                                    .label("Abort")
+                                    .label(tr("Abort"))
                                     .outline()
                                     .on_click(|_, window, cx| window.close_dialog(cx)),
                             )
@@ -1105,7 +1106,7 @@ impl DetailsCard {
                             )
                             .child(
                                 Button::new("default-ref-feature")
-                                    .label("Check out feature branch & continue")
+                                    .label(tr("Check out feature branch & continue"))
                                     .primary()
                                     .disabled(unavailable.is_some())
                                     .on_click(run(true)),
@@ -1122,7 +1123,7 @@ impl DetailsCard {
         let card = cx.weak_entity();
         let message = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Leave empty to auto-generate")
+                .placeholder(tr("Leave empty to auto-generate"))
                 .auto_grow(3, 8)
         });
         let state = cx.new(|_| CommitDialog {
@@ -1136,7 +1137,7 @@ impl DetailsCard {
         });
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title("Commit changes")
+                .title(tr("Commit changes"))
                 .w(px(480.))
                 .child(state.clone())
         });
@@ -1248,7 +1249,12 @@ impl RenderOnce for Trigger {
 }
 
 /// The chevron segment of a split button.
-fn chevron(id: &'static str, label: &'static str, open: bool, cx: &App) -> AnyElement {
+fn chevron(
+    id: &'static str,
+    label: impl Into<gpui::SharedString> + 'static,
+    open: bool,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let (muted, foreground, fill) = (
         theme.muted_foreground,
@@ -1396,9 +1402,14 @@ impl DetailsCard {
     ) -> impl IntoElement {
         let preferred = self.preferred();
         let view = cx.entity();
-        let label = preferred.map_or("Open in".to_owned(), |id| {
-            format!("Open in {}", details::editor_label(id))
-        });
+        let label = preferred.map_or_else(
+            || "Open in".to_owned(),
+            |id| {
+                let editor = details::editor_label(id);
+                localized("e24e37b097fc521a", &[("editor", editor)])
+                    .unwrap_or_else(|| format!("Open in {editor}"))
+            },
+        );
         let icon = match preferred {
             Some(id) => editor_mark(id, cx),
             None => row_icon(Icons::SquareArrowOutUpRight, cx).into_any_element(),
@@ -1421,7 +1432,7 @@ impl DetailsCard {
                 }
             })
             .trigger(Trigger::new(move |open, cx| {
-                chevron("editor-menu-trigger", "Choose editor", open, cx)
+                chevron("editor-menu-trigger", tr("Choose editor"), open, cx)
             }))
             .content(move |_, _, cx| {
                 let theme = cx.theme();
@@ -1474,7 +1485,7 @@ impl DetailsCard {
             .local
             .ref_name
             .clone()
-            .unwrap_or_else(|| "Select ref".to_owned());
+            .unwrap_or_else(|| tr("Select ref"));
         let snapshot = RefMenu {
             query: self.refs_query.clone(),
             page: self.refs.clone(),
@@ -1664,7 +1675,7 @@ impl DetailsCard {
                 }
             })
             .trigger(Trigger::new(move |open, cx| {
-                chevron("git-menu-trigger", "Git actions", open, cx)
+                chevron("git-menu-trigger", tr("Git actions"), open, cx)
             }))
             .content(move |_, _, cx| {
                 let theme = cx.theme();
@@ -1699,7 +1710,9 @@ impl DetailsCard {
                             .child(div().flex_1().truncate().child(item.label.clone()))
                     }))
                     .children(warning.clone().map(|text| {
+                        let selector = format!("details-git-warning-{text}");
                         div()
+                            .debug_selector(move || selector.clone())
                             .px_2()
                             .py_1()
                             .text_xs()
@@ -1727,7 +1740,7 @@ impl DetailsCard {
         panel_row("changes-row", cx)
             .when(opens_diff, |row| row.cursor_pointer().on_click(open_diff))
             .child(row_icon(Icons::FileDiff, cx))
-            .child(div().flex_1().min_w_0().truncate().child("Changes"))
+            .child(div().flex_1().min_w_0().truncate().child(tr("Changes")))
             .child(
                 h_flex()
                     .flex_shrink_0()
@@ -1760,8 +1773,8 @@ impl DetailsCard {
                     row(0)
                         .text_color(muted)
                         .tooltip(tip(notice))
-                        .child(div().flex_1().child("Limits"))
-                        .child("Unavailable"),
+                        .child(div().flex_1().child(tr("Limits")))
+                        .child(tr("Unavailable")),
                 )
                 .into_any_element();
         }
@@ -1831,9 +1844,9 @@ impl DetailsCard {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let workspace = if props.cwd == props.project_cwd {
-            "Local workspace"
+            "Local workspace".to_owned()
         } else {
-            "Worktree"
+            tr("Worktree")
         };
         let branch = status
             .and_then(|status| status.local.ref_name.clone())
@@ -1922,7 +1935,7 @@ impl DetailsCard {
                 )
         });
         v_flex()
-            .child(Self::heading("Project scripts", cx))
+            .child(Self::heading(&tr("Project scripts"), cx))
             .children(rows)
             .child(div().h_0().text_color(muted))
             .into_any_element()
@@ -1950,9 +1963,9 @@ impl DetailsCard {
             let expanded = self.expanded_repositories.contains(&repository.path);
             let branch = repository.branch.clone().unwrap_or_else(|| {
                 if repository.is_repo {
-                    "Detached HEAD".to_owned()
+                    tr("Detached HEAD")
                 } else {
-                    "Not a Git repository".to_owned()
+                    tr("Not a Git repository")
                 }
             });
             let toggle = repository.path.clone();
@@ -2044,10 +2057,12 @@ impl DetailsCard {
         }
         if total > 4 {
             let label = if hidden > 0 {
-                format!("Show {hidden} more")
+                format_count("9d9449dceadb1b2c", "count", hidden as u64, &[])
+                    .unwrap_or_else(|| format!("Show {hidden} more"))
             } else {
-                "Show less".to_owned()
+                tr("Show less")
             };
+            let selector = format!("details-repositories-more-{label}");
             rows.push(
                 div()
                     .id("details-repositories-more")
@@ -2061,7 +2076,7 @@ impl DetailsCard {
                     .text_xs()
                     .text_color(muted)
                     .hover(|style| style.bg(hover_fill(is_dark)))
-                    .child(label)
+                    .child(div().debug_selector(move || selector.clone()).child(label))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_all_repositories = !this.show_all_repositories;
                         cx.notify();
@@ -2070,7 +2085,7 @@ impl DetailsCard {
             );
         }
         v_flex()
-            .child(Self::heading("Repositories", cx))
+            .child(Self::heading(&tr("Repositories"), cx))
             .children(rows)
             .into_any_element()
     }
@@ -2099,11 +2114,8 @@ impl DetailsCard {
                     .map(|server| {
                         let label = format!("localhost:{}", server.port);
                         let detail = [
-                            server
-                                .terminal_thread
-                                .as_ref()
-                                .map(|_| "Terminal".to_owned()),
-                            server.agent_thread.as_ref().map(|_| "Agent".to_owned()),
+                            server.terminal_thread.as_ref().map(|_| tr("Terminal")),
+                            server.agent_thread.as_ref().map(|_| tr("Agent")),
                             server.process_name.clone(),
                         ]
                         .into_iter()
@@ -2155,7 +2167,7 @@ impl DetailsCard {
                             row = row.child(
                                 Button::new(format!("details-server-stop-{}", server.port))
                                     .debug_selector(move || stop_selector.clone())
-                                    .label("Stop")
+                                    .label(tr("Stop"))
                                     .ghost()
                                     .xsmall()
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2169,10 +2181,12 @@ impl DetailsCard {
                 if total > 4 {
                     let hidden = total.saturating_sub(self.server_visible_count);
                     let label = if hidden > 0 {
-                        format!("Show {} more", hidden.min(4))
+                        format_count("9d9449dceadb1b2c", "count", hidden.min(4) as u64, &[])
+                            .unwrap_or_else(|| format!("Show {} more", hidden.min(4)))
                     } else {
-                        "Show less".to_owned()
+                        tr("Show less")
                     };
+                    let selector = format!("details-servers-more-{label}");
                     rows.push(
                         div()
                             .id("details-servers-more")
@@ -2186,7 +2200,7 @@ impl DetailsCard {
                             .text_xs()
                             .text_color(muted)
                             .hover(|style| style.bg(hover_fill(theme.is_dark())))
-                            .child(label)
+                            .child(div().debug_selector(move || selector.clone()).child(label))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.server_visible_count < total {
                                     this.server_visible_count =
@@ -2208,7 +2222,7 @@ impl DetailsCard {
             return div().into_any_element();
         }
         v_flex()
-            .child(Self::heading("Servers", cx))
+            .child(Self::heading(&tr("Servers"), cx))
             .child(body)
             .into_any_element()
     }
@@ -2266,7 +2280,11 @@ impl DetailsCard {
                         .child(
                             Button::new(format!("details-automation-toggle-{}", task.id))
                                 .debug_selector(move || toggle_selector.clone())
-                                .label(if task.enabled { "Pause" } else { "Resume" })
+                                .label(if task.enabled {
+                                    "Pause".to_owned()
+                                } else {
+                                    tr("Resume")
+                                })
                                 .ghost()
                                 .xsmall()
                                 .disabled(!props.can_operate)
@@ -2296,7 +2314,7 @@ impl DetailsCard {
             return div().into_any_element();
         }
         v_flex()
-            .child(Self::heading("Automations", cx))
+            .child(Self::heading(&tr("Automations"), cx))
             .child(body)
             .into_any_element()
     }
@@ -2321,11 +2339,11 @@ impl DetailsCard {
                     RelationshipKind::SideChat => Icons::MessagesSquare,
                 };
                 let status = if related.failed {
-                    "Failed"
+                    tr("Failed")
                 } else if related.active {
-                    "Running"
+                    key("d3287679a6193a80")
                 } else {
-                    "Idle"
+                    key("552052a11ae4c14c")
                 };
                 h_flex()
                     .id(format!("details-related-{}", related.id))
@@ -2364,7 +2382,11 @@ impl DetailsCard {
         }
         v_flex()
             .child(Self::heading(
-                if side_chats { "Side chats" } else { "Lineage" },
+                &if side_chats {
+                    tr("Side chats")
+                } else {
+                    tr("Lineage")
+                },
                 cx,
             ))
             .children(rows)
@@ -2425,7 +2447,13 @@ impl DetailsCard {
             .h_6()
             .px(px(10.))
             .gap_2()
-            .child(div().flex_1().text_xs().text_color(muted).child("Tasks"))
+            .child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(tr("Tasks")),
+            )
             .child(div().text_xs().text_color(muted).child(count))
             .child(
                 Icon::new(if expanded {
@@ -2463,7 +2491,7 @@ impl DetailsCard {
                     .pb_1()
                     .text_xs()
                     .text_color(muted)
-                    .child("All done"),
+                    .child(tr("All done")),
             );
         }
         section.into_any_element()
@@ -2496,20 +2524,19 @@ impl DetailsCard {
                 theme.foreground.opacity(0.8)
             }
         });
-        meter_row(
-            "Context",
-            used,
-            value,
-            tone,
-            format!(
-                "Context: {}",
-                used.map_or_else(
-                    || format!("{} tokens used", usage.used_tokens),
-                    |used| format!("{used:.0}% used")
-                )
-            ),
-            cx,
-        )
+        let detail = used.map_or_else(
+            || {
+                let tokens = usage.used_tokens.to_string();
+                localized("c881c77ced4aa81e", &[("usedTokens", &tokens)])
+                    .unwrap_or_else(|| format!("{tokens} tokens used"))
+            },
+            |used| {
+                let used = format!("{used:.0}");
+                localized("a082cfba804653ff", &[("used", &used)])
+                    .unwrap_or_else(|| format!("{used}% used"))
+            },
+        );
+        meter_row("Context", used, value, tone, detail, cx)
     }
 
     fn machine_load_section(&self, cx: &App) -> AnyElement {
@@ -2517,16 +2544,21 @@ impl DetailsCard {
             return div().into_any_element();
         };
         let theme = cx.theme();
+        let cpus = format_count("9086c514bf648d6b", "count", resources.cpu_count, &[])
+            .unwrap_or_else(|| format!("{} CPUs", resources.cpu_count));
+        let available = format_bytes(resources.available_memory_bytes);
+        let memory_tooltip = localized("1c528b5b00db717f", &[("available", &available)])
+            .unwrap_or_else(|| format!("{available} available"));
         let mut rows = vec![
             meter_row(
                 "CPU",
                 resources.cpu_utilization.map(|value| (value * 100.) as f32),
                 resources.cpu_utilization.map_or_else(
-                    || "Unavailable".to_owned(),
+                    || tr("Unavailable"),
                     |value| format!("{:.0}%", value * 100.),
                 ),
                 theme.foreground.opacity(0.8),
-                format!("{} CPUs", resources.cpu_count),
+                cpus,
                 cx,
             ),
             meter_row(
@@ -2548,10 +2580,7 @@ impl DetailsCard {
                     format_bytes(resources.total_memory_bytes)
                 ),
                 theme.foreground.opacity(0.8),
-                format!(
-                    "{} available",
-                    format_bytes(resources.available_memory_bytes)
-                ),
+                memory_tooltip,
                 cx,
             ),
         ];
@@ -2620,7 +2649,7 @@ fn meter_row(
     let muted = theme.muted_foreground;
     h_flex()
         .id(label)
-        .debug_selector(|| label.to_owned())
+        .debug_selector(move || label.to_owned())
         .h_6()
         .px(px(10.))
         .gap_2()
@@ -2633,7 +2662,7 @@ fn meter_row(
                 .w(px(72.))
                 .flex_shrink_0()
                 .text_color(muted)
-                .child(label),
+                .child(tr(label)),
         )
         .child(
             div()
@@ -2665,12 +2694,19 @@ fn meter_row(
 fn menu_warning(status: &VcsStatus) -> Option<String> {
     let terminology = Terminology::of(Some(status));
     if status.local.ref_name.is_none() {
-        return Some(format!(
-            "Detached HEAD: create and check out a branch to enable push and {} actions.",
-            terminology.singular
-        ));
+        let term = if status.local.provider_kind.as_deref() == Some("gitlab") {
+            "mr"
+        } else {
+            "other"
+        };
+        return format_select("e6283a02e2eee449", "term", term, &[]).or_else(|| {
+            Some(format!(
+                "Detached HEAD: create and check out a branch to enable push and {} actions.",
+                terminology.singular
+            ))
+        });
     }
-    (status.remote.behind > 0).then(|| "Behind upstream. Pull/rebase first.".to_owned())
+    (status.remote.behind > 0).then(|| tr("Behind upstream. Pull/rebase first."))
 }
 
 impl Render for DetailsCard {
@@ -2965,9 +3001,9 @@ impl Render for CommitDialog {
         let toggle = entity.clone();
         v_flex()
             .gap_3()
-            .child(div().text_sm().text_color(muted).child(
+            .child(div().text_sm().text_color(muted).child(tr(
                 "Review and confirm your commit. Leave the message blank to auto-generate one.",
-            ))
+            )))
             .child(
                 v_flex()
                     .gap_2()
@@ -2979,7 +3015,7 @@ impl Render for CommitDialog {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().text_color(muted).child("Branch"))
+                            .child(div().text_color(muted).child(tr("Branch")))
                             .child(
                                 div().font_weight(FontWeight::MEDIUM).child(
                                     self.branch
@@ -2989,19 +3025,22 @@ impl Render for CommitDialog {
                             )
                             .when(self.is_default, |row| {
                                 row.child(
-                                    div().text_xs().text_color(warning).child("Default branch"),
+                                    div()
+                                        .text_xs()
+                                        .text_color(warning)
+                                        .child(tr("Default branch")),
                                 )
                             }),
                     )
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().text_color(muted).child("Files"))
+                            .child(div().text_color(muted).child(tr("Files")))
                             .child(div().flex_1().text_xs().text_color(muted).child(total))
                             .when(self.files.len() > 1, |row| {
                                 row.child(
                                     Button::new("commit-edit")
-                                        .label(if editing { "Done" } else { "Edit" })
+                                        .label(if editing { tr("Done") } else { tr("Edit") })
                                         .ghost()
                                         .xsmall()
                                         .on_click(move |_, _, cx| {
@@ -3028,7 +3067,7 @@ impl Render for CommitDialog {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Commit message (optional)"),
+                            .child(tr("Commit message (optional)")),
                     )
                     .child(Textarea::new(&self.message)),
             )
@@ -3038,13 +3077,13 @@ impl Render for CommitDialog {
                     .justify_end()
                     .child(
                         Button::new("commit-cancel")
-                            .label("Cancel")
+                            .label(tr("Cancel"))
                             .outline()
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         Button::new("commit-new-branch")
-                            .label("Commit on new branch")
+                            .label(tr("Commit on new branch"))
                             .outline()
                             .disabled(none_selected)
                             .on_click(
@@ -3053,7 +3092,7 @@ impl Render for CommitDialog {
                     )
                     .child(
                         Button::new("commit-confirm")
-                            .label("Commit")
+                            .label(key("e97081b544864b59"))
                             .primary()
                             .disabled(none_selected)
                             .on_click(
@@ -3146,6 +3185,27 @@ mod tests {
             terminal_thread: Some("thread-1".to_owned()),
             agent_thread: None,
         }
+    }
+
+    fn detached_gitlab_status() -> VcsStatus {
+        VcsStatus::apply(
+            None,
+            &serde_json::json!({"_tag": "snapshot", "local": {
+                "isRepo": true,
+                "hasPrimaryRemote": true,
+                "isDefaultRef": false,
+                "refName": null,
+                "hasWorkingTreeChanges": false,
+                "workingTree": {"files": [], "insertions": 0, "deletions": 0},
+                "sourceControlProvider": {"kind": "gitlab"},
+            }, "remote": {
+                "hasUpstream": true,
+                "aheadCount": 0,
+                "behindCount": 0,
+                "pr": null,
+            }}),
+        )
+        .expect("status")
     }
 
     fn props(actions: ActionSender, enabled: &[&str]) -> Props {
@@ -3539,6 +3599,42 @@ mod tests {
         click(cx, "details-servers-more");
         assert!(cx.debug_bounds("details-repository-/work/repo-5").is_some());
         assert!(cx.debug_bounds("details-server-3005").is_some());
+    }
+
+    #[gpui::test]
+    fn details_copy_follows_the_runtime_language(cx: &mut TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let (actions, _) = async_channel::unbounded();
+        let mut props = props(actions, &["repositories", "gitActions"]);
+        props.repositories = (0..6).map(repository).collect();
+        props.status = Some(detached_gitlab_status());
+        let (card, cx) = mount(cx, props);
+        cx.update(|_, cx| card.update(cx, |card, _| card.git_open = true));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("details-repositories-more-Show 2 more")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds(
+                "details-git-warning-Detached HEAD: create and check out a branch to enable push and merge request actions."
+            )
+            .is_some()
+        );
+
+        let _german = crate::localization::test_locale("de");
+        cx.update(|_, cx| card.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("details-repositories-more-2 weitere anzeigen")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds(
+                "details-git-warning-Detached HEAD: Erstelle einen Branch und checke ihn aus, um Push- und Merge-Request-Aktionen zu aktivieren."
+            )
+            .is_some()
+        );
     }
 
     #[test]
