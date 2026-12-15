@@ -21,6 +21,41 @@ fn senders() -> &'static Mutex<HashMap<String, ActionSender>> {
     SENDERS.get_or_init(Mutex::default)
 }
 
+/// `mergeLearnedRoutes` for the endpoints a server advertises: direct addresses only, never
+/// loopback, in the server's order. They are learned through the relay session.
+fn learned_routes_from_endpoints(
+    environment_id: &str,
+    endpoints: &[crate::settings_access::ServerDirectEndpoint],
+) -> Vec<environment_prefs::LearnedRoute> {
+    let mut routes = Vec::new();
+    for endpoint in endpoints {
+        let Ok(url) = url::Url::parse(&endpoint.http_base_url) else {
+            continue;
+        };
+        if !matches!(url.scheme(), "http" | "https")
+            || crate::environment_presentation::is_loopback_url(&endpoint.http_base_url)
+        {
+            continue;
+        }
+        let origin = url.origin().ascii_serialization();
+        let id = format!("learned:{environment_id}:{origin}");
+        if routes
+            .iter()
+            .any(|route: &environment_prefs::LearnedRoute| route.id == id)
+        {
+            continue;
+        }
+        routes.push(environment_prefs::LearnedRoute {
+            id,
+            url: format!("{origin}/"),
+            network: (endpoint.kind == crate::settings_access::DirectEndpointKind::Tailnet)
+                .then(|| "tailscale".to_owned()),
+            relay_learned: true,
+        });
+    }
+    routes
+}
+
 fn connect_discovery() -> &'static tokio::sync::watch::Sender<Arc<Vec<RelayEnvironment>>> {
     static DISCOVERY: OnceLock<tokio::sync::watch::Sender<Arc<Vec<RelayEnvironment>>>> =
         OnceLock::new();
@@ -175,11 +210,15 @@ pub fn attach(credential: StoredCredential) {
     {
         return;
     }
+    let relay = connect_discovery_snapshot()
+        .iter()
+        .find(|listed| listed.environment_id == credential.environment_id)
+        .cloned();
     let target = Target {
         id: credential.environment_id.clone(),
         label: credential.label.clone(),
         saved: Some(credential),
-        relay: None,
+        relay,
     };
     context.runtime.spawn(follow(
         context.store.clone(),
@@ -331,11 +370,55 @@ struct Ready {
     environment: connection::Environment,
 }
 
+async fn direct_credential(
+    client: &reqwest::Client,
+    store: &Arc<dyn CredentialStore>,
+    saved: &mut StoredCredential,
+) -> Credential {
+    let Some(dpop) = &saved.dpop else {
+        return Credential::Bearer(saved.token.clone());
+    };
+    let now = auth::now_ms();
+    if !dpop
+        .expires_at_ms
+        .is_some_and(|expires| expires <= now + 60_000)
+    {
+        return saved.connection_credential();
+    }
+    let key = cloud::device_key();
+    let Ok(token) =
+        crate::auth_dpop::renew_dpop_token(client, &saved.http_base, &key, &dpop.access_token)
+            .await
+    else {
+        return saved.connection_credential();
+    };
+    let expires_at_ms = token.expires_in_secs.map(|secs| now + secs * 1000);
+    let mut renewed = saved.clone();
+    renewed.expires_at_ms = expires_at_ms;
+    renewed.dpop = Some(crate::credentials::StoredDpop {
+        access_token: token.access_token,
+        expires_at_ms,
+        ws_base: dpop.ws_base.clone(),
+        connection_method: dpop.connection_method.clone(),
+    });
+    let store = store.clone();
+    let replacement = renewed.clone();
+    if !matches!(
+        tokio::task::spawn_blocking(move || store.save(&replacement)).await,
+        Ok(Ok(()))
+    ) {
+        eprintln!("[environments] could not save a renewed direct session");
+    }
+    *saved = renewed;
+    saved.connection_credential()
+}
+
 async fn open(
     route: Route,
-    target: &Target,
+    target: &mut Target,
     client: &reqwest::Client,
     relay: &RelayClient,
+    store: &Arc<dyn CredentialStore>,
 ) -> Result<(Ready, MachineKind), Failure> {
     let via = match route {
         Route::Direct => Via::Direct,
@@ -354,7 +437,7 @@ async fn open(
     };
     let (http_base, credential) = match route {
         Route::Direct => {
-            let saved = target.saved.as_ref().ok_or_else(|| {
+            let saved = target.saved.as_mut().ok_or_else(|| {
                 fail(
                     Hop::Device,
                     Reason::Configuration,
@@ -363,7 +446,7 @@ async fn open(
             })?;
             (
                 saved.http_base.clone(),
-                Credential::Bearer(saved.token.clone()),
+                direct_credential(client, store, saved).await,
             )
         }
         Route::Relay => {
@@ -630,6 +713,15 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         state.environment_name |= catalog.environment_name_supported();
                         state.environment_icon |= catalog.environment_icon_supported();
                     });
+                    if environment_state::get(&id)
+                        .is_some_and(|state| state.via == Some(Via::Relay))
+                    {
+                        let learned =
+                            learned_routes_from_endpoints(&id, catalog.direct_endpoints());
+                        if environment_prefs::load().learned_routes(&id) != learned {
+                            environment_prefs::set_learned_routes(&id, learned);
+                        }
+                    }
                     if let Some(resolved) = environment_state::get(&id).map(|state| state.machine)
                         && let Ok(mut machine) = machine.lock()
                     {
@@ -939,6 +1031,22 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 backoff.reset();
                 continue;
             }
+            if crate::credentials::take_credential_changed(&id) {
+                let store = store.clone();
+                let load_id = id.clone();
+                if let Ok(Ok(saved)) =
+                    tokio::task::spawn_blocking(move || store.load(&load_id)).await
+                {
+                    target.saved = saved;
+                    environment_state::update(&id, |state| {
+                        state.saved = target.saved.is_some();
+                        state.direct_url =
+                            target.saved.as_ref().map(|saved| saved.http_base.clone());
+                    });
+                } else {
+                    crate::credentials::mark_credential_changed(&id);
+                }
+            }
             let signed_in = cloud::service().subscribe().borrow().signed_in;
             let prefs = environment_prefs::load();
             let hidden: std::collections::BTreeSet<String> = ["direct", "relay"]
@@ -960,7 +1068,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 environment_state::update(&id, |state| {
                     state.phase = environment_state::pending_phase(state.attempt, &state.failure);
                 });
-                match open(route, &target, &client, &relay).await {
+                match open(route, &mut target, &client, &relay, &store).await {
                     Ok((ready, described)) => {
                         backoff.reset();
                         last_error = None;
@@ -980,6 +1088,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                             state.detected_machine = ready.environment.detected_machine;
                             state.environment_name = ready.environment.environment_name;
                             state.environment_icon = ready.environment.environment_icon;
+                            state.direct_pairing = ready.environment.supports_direct_pairing();
                             state.url.clone_from(&ready.http_base);
                             if route == Route::Direct && state.direct_url.is_none() {
                                 state.direct_url = Some(ready.http_base.clone());

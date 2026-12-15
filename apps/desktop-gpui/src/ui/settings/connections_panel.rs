@@ -18,6 +18,7 @@ use super::sandboxes_panel::SandboxesPanel;
 use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::tokens::Tokens;
 use super::*;
+use crate::client_storage::{self, StorageMode, StorageSettings};
 use crate::cloud::{self, CloudState};
 use crate::connection_diagnosis::{self as diagnosis, Diagnosis, HopResult, Input, Via};
 use crate::environment_prefs::{self, Prefs, Sharing};
@@ -95,6 +96,7 @@ enum Menu {
 #[derive(Clone, PartialEq, Eq)]
 enum Confirm {
     Local,
+    Storage,
     Remove(String),
     ForgetLink {
         source: String,
@@ -108,6 +110,12 @@ enum Confirm {
         label: String,
         address: String,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestartTarget {
+    Local,
+    Storage,
 }
 
 pub struct ConnectionsPanel {
@@ -124,6 +132,11 @@ pub struct ConnectionsPanel {
     removing: Option<String>,
     local_busy: bool,
     local_error: Option<String>,
+    storage: StorageSettings,
+    storage_busy: bool,
+    storage_error: Option<String>,
+    /// Tests point the two preferences at a temp home instead of the developer's.
+    client_home: Option<std::path::PathBuf>,
     balancing_open: bool,
     sharing_open: bool,
     add: Option<add::AddDialog>,
@@ -138,6 +151,9 @@ pub struct ConnectionsPanel {
     primary_direct_endpoints: Vec<String>,
     pending: HashMap<u64, Pending>,
     route_drag: Option<RouteDragState>,
+    pairing_route: Option<String>,
+    map_view: bool,
+    map_selection: Option<String>,
     _sandboxes_subscription: Subscription,
 }
 
@@ -152,6 +168,7 @@ pub(super) enum ConnectionsEvent {
 #[derive(Clone)]
 pub(super) enum Pending {
     Rename,
+    PairDirect,
     Icon {
         environment: String,
         previous: MachineKind,
@@ -280,6 +297,10 @@ impl ConnectionsPanel {
             removing: None,
             local_busy: false,
             local_error: None,
+            storage: client_storage::storage_settings(),
+            storage_busy: false,
+            storage_error: None,
+            client_home: None,
             balancing_open: false,
             sharing_open: false,
             add: None,
@@ -294,6 +315,9 @@ impl ConnectionsPanel {
             primary_direct_endpoints: Vec::new(),
             pending: HashMap::new(),
             route_drag: None,
+            pairing_route: None,
+            map_view: false,
+            map_selection: None,
             sandboxes,
             _sandboxes_subscription: sandboxes_subscription,
         }
@@ -340,7 +364,41 @@ impl ConnectionsPanel {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.envs = environment_state::snapshot();
         self.prefs = environment_prefs::load();
+        self.storage = self.current_storage();
         cx.notify();
+    }
+
+    fn current_storage(&self) -> StorageSettings {
+        self.client_home
+            .as_deref()
+            .map(client_storage::storage_settings_in)
+            .unwrap_or_else(client_storage::storage_settings)
+    }
+
+    fn local_enabled(&self) -> bool {
+        self.client_home
+            .as_deref()
+            .map(client_storage::local_environment_enabled_in)
+            .unwrap_or_else(client_storage::local_environment_enabled)
+    }
+
+    fn write_local_enabled(&self, enabled: bool) -> Result<(), String> {
+        match self.client_home.as_deref() {
+            Some(home) => client_storage::write_local_environment_to(
+                &home.join("client-settings.json"),
+                enabled,
+            ),
+            None => client_storage::set_local_environment_enabled(enabled),
+        }
+    }
+
+    fn write_storage_mode(&self, mode: StorageMode) -> Result<(), String> {
+        match self.client_home.as_deref() {
+            Some(home) => {
+                client_storage::write_storage_mode_to(&home.join("client-storage.json"), mode)
+            }
+            None => client_storage::set_storage_mode(mode),
+        }
     }
 
     fn notice(
@@ -574,6 +632,7 @@ impl ConnectionsPanel {
         if self.confirm.is_some() && !self.local_busy && self.removing.is_none() {
             self.confirm = None;
             self.local_error = None;
+            self.storage_error = None;
             cx.notify();
             return true;
         }
@@ -721,6 +780,47 @@ impl ConnectionsPanel {
         self.refresh(cx);
     }
 
+    /// `pairRouteDirectly`: the live T3 Connect session mints a code for this learned address,
+    /// then the address is paired as this environment and saved as a direct route.
+    fn pair_route_direct(
+        &mut self,
+        env: &EnvState,
+        route: &presentation::RouteRow,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pairing_route.is_some() {
+            return;
+        }
+        let Some(sender) = crate::environments::sender(&env.id) else {
+            self.notice(
+                "Could not pair directly",
+                Some("Connect to this environment through T3 Connect first.".into()),
+                true,
+                cx,
+            );
+            return;
+        };
+        let token = next_token();
+        self.pairing_route = Some(route.id.clone());
+        self.pending.insert(token, Pending::PairDirect);
+        let action = crate::connection::Action::PairRouteDirect {
+            token,
+            route_id: route.id.clone(),
+            url: route.address.clone(),
+        };
+        if sender.try_send(action).is_err() {
+            self.pending.remove(&token);
+            self.pairing_route = None;
+            self.notice(
+                "Could not pair directly",
+                Some("The environment's connection is unavailable.".into()),
+                true,
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
     pub fn on_call(&mut self, token: u64, event: crate::status::CallEvent, cx: &mut Context<Self>) {
         if matches!(event, crate::status::CallEvent::Progress(_)) {
             return;
@@ -750,6 +850,14 @@ impl ConnectionsPanel {
                 self.notice("Could not change the icon", Some(message), true, cx);
             }
             (Pending::Icon { .. }, crate::status::CallEvent::Done(_)) => {}
+            (Pending::PairDirect, crate::status::CallEvent::Done(_)) => {
+                self.pairing_route = None;
+                self.refresh(cx);
+            }
+            (Pending::PairDirect, crate::status::CallEvent::Failed(message)) => {
+                self.pairing_route = None;
+                self.notice("Could not pair directly", Some(message.clone()), true, cx);
+            }
             (_, crate::status::CallEvent::Progress(_)) => {}
             _ => {}
         }
@@ -789,11 +897,56 @@ impl ConnectionsPanel {
     }
 
     fn confirm_local(&mut self, cx: &mut Context<Self>) {
-        // This app bundles no server, so there is nothing to restart.
-        self.local_busy = false;
-        self.local_error =
-            Some("Turning the local environment on or off needs the desktop shell.".into());
-        cx.notify();
+        let enabled = self.local_enabled();
+        match self.write_local_enabled(!enabled) {
+            Ok(()) => {
+                self.local_busy = true;
+                cx.notify();
+                self.restart_after_change(RestartTarget::Local, cx);
+            }
+            Err(message) => {
+                self.local_busy = false;
+                self.local_error = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    fn confirm_storage(&mut self, cx: &mut Context<Self>) {
+        let target = if self.storage.mode.memory_only() {
+            StorageMode::Persistent
+        } else {
+            StorageMode::Memory
+        };
+        match self.write_storage_mode(target) {
+            Ok(()) => {
+                self.storage_busy = true;
+                cx.notify();
+                self.restart_after_change(RestartTarget::Storage, cx);
+            }
+            Err(message) => {
+                self.storage_busy = false;
+                self.storage_error = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Both settings apply on the next launch. Tests observe the request through a hook so they
+    /// never spawn another copy of the test binary.
+    fn restart_after_change(&mut self, target: RestartTarget, cx: &mut Context<Self>) {
+        if client_storage::restart_for_test() || cfg!(test) {
+            match target {
+                RestartTarget::Local => self.local_busy = false,
+                RestartTarget::Storage => self.storage_busy = false,
+            }
+            self.storage = self.current_storage();
+            self.confirm = None;
+            cx.notify();
+            return;
+        }
+        client_storage::request_relaunch();
+        cx.quit();
     }
 
     fn copy(&mut self, text: String, cx: &mut Context<Self>) {
@@ -858,14 +1011,47 @@ fn route_usable(env: &EnvState, route: &presentation::RouteRow, signed_in: bool)
 /// A machine this app can ask to pair with: a direct address and no saved session.
 /// A T3 Connect listing is the relay, not an address to pair, and a saved environment adds a route.
 fn machine_prefill(env: &EnvState) -> Option<crate::add_environment::MachinePrefill> {
-    if env.saved || env.url.is_empty() || env.relay_url.as_deref() == Some(env.url.as_str()) {
+    if env.saved {
         return None;
     }
-    Some(crate::add_environment::MachinePrefill {
-        environment_id: env.id.clone(),
-        label: env.label.clone(),
-        host: Some(env.url.clone()),
-    })
+    if let Some(address) = env.url.strip_prefix("ssh://")
+        && let Ok(target) = crate::add_environment::parse_ssh_target(address, "", "")
+    {
+        return Some(crate::add_environment::MachinePrefill {
+            environment_id: env.id.clone(),
+            label: env.label.clone(),
+            host: None,
+            source: crate::add_environment::PrefillSource::Ssh(target),
+        });
+    }
+    let direct = env
+        .direct_url
+        .clone()
+        .or_else(|| (!env.url.is_empty()).then(|| env.url.clone()));
+    let relay = env.relay_url.clone().filter(|url| !url.is_empty());
+    match (direct, relay) {
+        (Some(url), Some(relay_url)) if url != relay_url => {
+            Some(crate::add_environment::MachinePrefill {
+                environment_id: env.id.clone(),
+                label: env.label.clone(),
+                host: Some(url),
+                source: crate::add_environment::PrefillSource::Direct,
+            })
+        }
+        (_, Some(relay_url)) => Some(crate::add_environment::MachinePrefill {
+            environment_id: env.id.clone(),
+            label: env.label.clone(),
+            host: Some(relay_url),
+            source: crate::add_environment::PrefillSource::Relay,
+        }),
+        (Some(url), None) => Some(crate::add_environment::MachinePrefill {
+            environment_id: env.id.clone(),
+            label: env.label.clone(),
+            host: Some(url),
+            source: crate::add_environment::PrefillSource::Direct,
+        }),
+        (None, None) => None,
+    }
 }
 
 fn icon_block(env: &EnvState) -> Option<&'static str> {
@@ -928,9 +1114,10 @@ impl Render for ConnectionsPanel {
         let cloud = self.cloud.clone();
         let wide = self.wide;
 
-        let local_enabled = true;
+        let local_enabled = self.local_enabled();
         let local = self.local_row(local_enabled, &view, window, cx);
-        let this_app = section("This app", group(vec![local], cx));
+        let storage = self.storage_row(&view, window, cx);
+        let this_app = section("This app", group(vec![storage, local], cx));
 
         let mut rows: Vec<AnyElement> = Vec::new();
         let any_pinned = envs.iter().any(|env| self.prefs.pinned(&env.id));
@@ -965,12 +1152,35 @@ impl Render for ConnectionsPanel {
                 .into_any_element()
         };
         let update_all = self.update_all_button(&view, cx);
+        let map_toggle = {
+            let view = view.clone();
+            let (selector, label, next) = if self.map_view {
+                ("environments-view-list", "List", false)
+            } else {
+                ("environments-view-map", "Map", true)
+            };
+            xs_button(selector, Variant::GhostMuted, true, cx)
+                .debug_selector(move || selector.to_owned())
+                .child(label)
+                .on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.map_view = next;
+                        cx.notify();
+                    })
+                })
+                .into_any_element()
+        };
         let actions = h_flex()
             .gap_1()
+            .child(map_toggle)
             .children(update_all)
             .child(add_button)
             .into_any_element();
-        let environments = section_with_action("Environments", Some(actions), group(rows, cx));
+        let environments = if self.map_view {
+            self.map_section(&view, actions, cx)
+        } else {
+            section_with_action("Environments", Some(actions), group(rows, cx))
+        };
 
         let linked = self.linked_sections(&view, window, cx);
         let balancing = self.balancing_card(&envs, &view, window, cx);
@@ -988,6 +1198,59 @@ impl Render for ConnectionsPanel {
 }
 
 impl ConnectionsPanel {
+    /// `ClientStorageSetting`: desktop only, with the web's managed and memory-only wording.
+    fn storage_row(
+        &self,
+        view: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let memory = self.storage.mode.memory_only();
+        let description = if self.storage.managed {
+            "Client storage is managed by this app's configuration."
+        } else {
+            "Keep chat caches and connection credentials in memory. Drafts save on your connected server. Requires restart and reconnecting."
+        };
+        let disabled = self.storage.managed || self.storage_busy;
+        let toggle = {
+            let view = view.clone();
+            let control = switch(
+                "client-storage",
+                memory,
+                Rc::new(move |_, cx| {
+                    if !disabled {
+                        view.update(cx, |this, cx| {
+                            this.storage_error = None;
+                            this.confirm = Some(Confirm::Storage);
+                            cx.notify();
+                        });
+                    }
+                }),
+                window,
+                cx,
+            );
+            if disabled {
+                div().opacity(0.5).child(control).into_any_element()
+            } else {
+                control
+            }
+        };
+        h_flex()
+            .debug_selector(|| "client-storage-row".to_owned())
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .px_4()
+            .py(px(12.))
+            .child(note(description, cx).flex_1().min_w_0())
+            .child(
+                div()
+                    .debug_selector(|| "client-storage-switch".to_owned())
+                    .child(toggle),
+            )
+            .into_any_element()
+    }
+
     /// `LocalEnvironmentSetting`: a description and the switch.
     fn local_row(
         &self,
@@ -996,39 +1259,334 @@ impl ConnectionsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let description = if enabled {
+        let memory_only = self.storage.mode.memory_only();
+        let description = if memory_only {
+            "Memory-only client storage uses remote environments. Change client storage to enable a local server."
+        } else if enabled {
             "Run agents on this computer. Turn off to use T3 Code only with remote environments."
         } else {
             "Turned off. Agents only run in remote environments."
         };
+        let disabled = self.local_busy || memory_only;
         let toggle = {
             let view = view.clone();
-            switch(
+            let control = switch(
                 "local-environment",
                 enabled,
                 Rc::new(move |_, cx| {
-                    view.update(cx, |this, cx| {
-                        this.local_error = None;
-                        this.confirm = Some(Confirm::Local);
-                        cx.notify();
-                    })
+                    if !disabled {
+                        view.update(cx, |this, cx| {
+                            this.local_error = None;
+                            this.confirm = Some(Confirm::Local);
+                            cx.notify();
+                        });
+                    }
                 }),
                 window,
                 cx,
-            )
+            );
+            if disabled {
+                div().opacity(0.5).child(control).into_any_element()
+            } else {
+                control
+            }
         };
         let row = h_flex()
+            .debug_selector(|| "local-environment-row".to_owned())
             .items_center()
             .justify_between()
             .gap_4()
             .px_4()
             .py(px(12.))
             .child(note(description, cx).flex_1().min_w_0())
-            .child(toggle);
+            .child(
+                div()
+                    .debug_selector(|| "local-environment-switch".to_owned())
+                    .child(toggle),
+            );
         let summary = self.sandbox_summary("primary", cx);
         v_flex()
             .child(row)
             .children(summary.map(|summary| div().px_4().pb_3().child(summary)))
+            .into_any_element()
+    }
+
+    fn map_linked(&self) -> Vec<crate::environment_map::LinkedMachine> {
+        let mut linked = Vec::new();
+        for (scope, list) in &self.links {
+            let Some(links) = list.links() else {
+                continue;
+            };
+            let from_label = self
+                .envs
+                .iter()
+                .find(|env| env.id == *scope)
+                .map(|env| env.label.clone())
+                .unwrap_or_else(|| "This app".to_owned());
+            for link in links {
+                linked.push(crate::environment_map::LinkedMachine {
+                    environment_id: link.environment_id.clone(),
+                    label: link.label.clone(),
+                    urls: link.urls.clone(),
+                    from_label: from_label.clone(),
+                });
+            }
+        }
+        linked
+    }
+
+    fn primary_environment(&self) -> Option<EnvState> {
+        let id = self.primary_environment_id.clone()?;
+        if self.envs.iter().any(|env| env.id == id) {
+            return None;
+        }
+        let label = server_maintenance::get(&id)
+            .map(|machine| machine.label)
+            .unwrap_or_else(|| "This device".to_owned());
+        let mut env = EnvState::new(id, label);
+        env.saved = true;
+        env.phase = Phase::Connected;
+        env.via = Some(Via::Direct);
+        env.direct_url = self.primary_direct_endpoints.first().cloned();
+        env.direct_endpoints = self.primary_direct_endpoints.clone();
+        env.url = env.direct_url.clone().unwrap_or_default();
+        env.machine = MachineKind::Desktop;
+        Some(env)
+    }
+
+    fn map_environment(&self, id: &str) -> Option<EnvState> {
+        if let Some(env) = self.envs.iter().find(|env| env.id == id) {
+            return Some(env.clone());
+        }
+        self.primary_environment().filter(|env| env.id == id)
+    }
+
+    /// `EnvironmentsMap`: a client node, every known machine, and the selected machine's details.
+    fn map_section(
+        &self,
+        view: &Entity<Self>,
+        actions: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let connect = crate::environments::connect_discovery_snapshot();
+        let linked = self.map_linked();
+        let mut map_envs = self.envs.clone();
+        if let Some(primary) = self.primary_environment() {
+            map_envs.push(primary);
+        }
+        let nodes = crate::environment_map::build(&map_envs, &self.prefs, &connect, &linked);
+        let selected =
+            crate::environment_map::selection(&nodes, self.map_selection.as_deref()).cloned();
+        let mut list = v_flex().gap_2();
+        for node in &nodes {
+            let is_selected = selected
+                .as_ref()
+                .is_some_and(|selected| selected.id == node.id);
+            list = list.child(self.map_node_card(node, is_selected, view, cx));
+        }
+        let body = v_flex()
+            .gap_3()
+            .p_3()
+            .child(self.map_client(&nodes, cx))
+            .child(
+                v_flex()
+                    .ml(px(12.))
+                    .pl(px(16.))
+                    .gap_2()
+                    .border_l_1()
+                    .border_color(Tokens::of(cx).border)
+                    .child(list),
+            )
+            .children(
+                selected
+                    .as_ref()
+                    .map(|node| self.map_details(node, view, cx)),
+            );
+        section_with_action("Environments", Some(actions), body)
+    }
+
+    fn map_client(&self, nodes: &[crate::environment_map::MapNode], cx: &App) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let connected = nodes
+            .iter()
+            .filter(|node| {
+                node.kind == crate::environment_map::NodeKind::Environment
+                    && node.status == "Connected"
+            })
+            .count();
+        h_flex()
+            .items_center()
+            .gap_2()
+            .p_3()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.muted.opacity(0.25))
+            .child(Icon::new(Icons::Monitor).size(px(16.)))
+            .child(
+                v_flex()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("This device"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{connected} of {} environments connected",
+                                nodes
+                                    .iter()
+                                    .filter(|node| {
+                                        node.kind == crate::environment_map::NodeKind::Environment
+                                    })
+                                    .count()
+                            )),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn map_node_card(
+        &self,
+        node: &crate::environment_map::MapNode,
+        selected: bool,
+        view: &Entity<Self>,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let icon = match node.kind {
+            crate::environment_map::NodeKind::Environment => machine_icon(node.machine),
+            crate::environment_map::NodeKind::Connect => Icons::Cloud,
+            crate::environment_map::NodeKind::Linked => Icons::ChevronsLeftRightEllipsis,
+        };
+        let (view, id) = (view.clone(), node.id.clone());
+        h_flex()
+            .id(eid("map-node", &node.id))
+            .debug_selector({
+                let id = format!("map-node-{}", node.id);
+                move || id.clone()
+            })
+            .items_center()
+            .gap_2()
+            .p_3()
+            .rounded(px(8.))
+            .border_1()
+            .cursor_pointer()
+            .border_color(if selected {
+                theme.primary
+            } else {
+                theme.border
+            })
+            .bg(if selected {
+                theme.primary.opacity(0.06)
+            } else {
+                theme.muted.opacity(0.15)
+            })
+            .child(Icon::new(icon).size(px(16.)))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(node.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if node.tone == Tone::Error {
+                                theme.destructive
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .truncate()
+                            .child(node.status.clone()),
+                    ),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                match node.routes.len() {
+                    0 => "No routes".to_owned(),
+                    1 => "1 route".to_owned(),
+                    count => format!("{count} routes"),
+                },
+            ))
+            .on_click(move |_, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.map_selection = Some(id.clone());
+                    cx.notify();
+                })
+            })
+            .into_any_element()
+    }
+
+    fn map_details(
+        &self,
+        node: &crate::environment_map::MapNode,
+        view: &Entity<Self>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Tokens::of(cx);
+        let mut body = v_flex().gap_2();
+        if !node.linked_from.is_empty() {
+            body = body.child(note(
+                format!("Linked from {}", node.linked_from.join(", ")),
+                cx,
+            ));
+        }
+        match node.kind {
+            crate::environment_map::NodeKind::Environment => {
+                if let Some(env) = self.map_environment(&node.id) {
+                    body = body.child(self.routes_list(&env, &node.routes, view, cx));
+                }
+            }
+            crate::environment_map::NodeKind::Connect
+            | crate::environment_map::NodeKind::Linked => {
+                if let Some(address) = &node.address {
+                    body = body.child(note(address.clone(), cx));
+                }
+                let source = if node.kind == crate::environment_map::NodeKind::Connect {
+                    crate::add_environment::PrefillSource::Relay
+                } else {
+                    crate::add_environment::PrefillSource::Direct
+                };
+                let prefill = crate::add_environment::MachinePrefill {
+                    environment_id: node.id.clone(),
+                    label: node.label.clone(),
+                    host: node.address.clone(),
+                    source,
+                };
+                let (view, prefill) = (view.clone(), prefill.clone());
+                body = body.child(
+                    xs_button("map-add-environment", Variant::Outline, true, cx)
+                        .debug_selector(|| "map-add-environment".to_owned())
+                        .child("Add environment")
+                        .on_click(move |_, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.open_connect(prefill.clone(), window, cx)
+                            })
+                        }),
+                );
+            }
+        }
+        div()
+            .debug_selector(|| "map-details".to_owned())
+            .p_3()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(node.label.clone()),
+            )
+            .child(body)
             .into_any_element()
     }
 
@@ -1528,9 +2086,9 @@ impl ConnectionsPanel {
                 );
             }
             let signed_in = cloud::service().subscribe().borrow().signed_in;
-            let removable = can_remove_route(env, routes, route.id, signed_in);
+            let removable = can_remove_route(env, routes, &route.id, signed_in);
             let remove = removable.then(|| {
-                let (view, environment, route_id) = (view.clone(), env.id.clone(), route.id);
+                let (view, environment, route_id) = (view.clone(), env.id.clone(), route.id.clone());
                 let (label, address) = (route.label.clone(), route.address.clone());
                 icon_button(
                     eid("route-remove", &format!("{}-{route_id}", env.id)),
@@ -1590,7 +2148,7 @@ impl ConnectionsPanel {
                 })
             };
             let grip = {
-                let (view, environment, route_id) = (view.clone(), env.id.clone(), route.id);
+                let (view, environment, route_id) = (view.clone(), env.id.clone(), route.id.clone());
                 let drag = RouteDrag {
                     route: route_id.to_owned(),
                 };
@@ -1632,6 +2190,32 @@ impl ConnectionsPanel {
                     .text_color(theme.muted_foreground.opacity(0.4))
                     .child(Icon::new(Icons::GripVertical).size(px(14.)))
             };
+            let pair_direct = route.relay_learned.then(|| {
+                let busy = self.pairing_route.as_deref() == Some(route.id.as_str());
+                let enabled = env.phase == Phase::Connected
+                    && env.via == Some(Via::Relay)
+                    && env.direct_pairing
+                    && self.pairing_route.is_none();
+                let (view, environment, route) = (view.clone(), env.clone(), route.clone());
+                xs_button(
+                    eid("route-pair-direct", &format!("{}-{}", env.id, route.id)),
+                    Variant::GhostMuted,
+                    enabled,
+                    cx,
+                )
+                .debug_selector({
+                    let id = format!("route-pair-direct-{}-{}", env.id, route.id);
+                    move || id.clone()
+                })
+                .child(if busy { "Pairing\u{2026}" } else { "Pair directly" })
+                .when(enabled, |button| {
+                    button.on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.pair_route_direct(&environment, &route, cx)
+                        })
+                    })
+                })
+            });
             h_flex()
                 .h(px(ROUTE_ROW_HEIGHT))
                 .items_center()
@@ -1663,7 +2247,12 @@ impl ConnectionsPanel {
                                 .line_height(px(14.))
                                 .text_color(theme.muted_foreground)
                                 .truncate()
-                                .child(route.address.clone()),
+                                .child(match route.provenance_label() {
+                                    Some(provenance) => {
+                                        format!("{} \u{b7} {provenance}", route.address)
+                                    }
+                                    None => route.address.clone(),
+                                }),
                         )
                         .children((route.refused && !route.address.is_empty()).then(|| {
                             div()
@@ -1679,6 +2268,7 @@ impl ConnectionsPanel {
                                 )
                         })),
                 )
+                .children(pair_direct)
                 .child(move_button(true, index > 0))
                 .child(move_button(false, index + 1 < routes.len()))
                 .child(grip)
@@ -2479,6 +3069,7 @@ impl ConnectionsPanel {
         if let Some(confirm) = self.confirm.clone() {
             return Some(match confirm {
                 Confirm::Local => self.local_confirm(&view, window, cx),
+                Confirm::Storage => self.storage_confirm(&view, window, cx),
                 Confirm::UpdateAll(updates) => {
                     let count = updates.len();
                     let mut rows = v_flex().gap_1();
@@ -2646,7 +3237,7 @@ impl ConnectionsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let enabled = true;
+        let enabled = self.local_enabled();
         let busy = self.local_busy;
         let (title, body, label) = if enabled {
             (
@@ -2697,6 +3288,62 @@ impl ConnectionsPanel {
                 dismiss.update(cx, |this, cx| {
                     this.confirm = None;
                     this.local_error = None;
+                    cx.notify();
+                })
+            },
+            window,
+            cx,
+        )
+    }
+
+    fn storage_confirm(
+        &mut self,
+        view: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let memory = self.storage.mode.memory_only();
+        let busy = self.storage_busy;
+        let (title, body) = if memory {
+            (
+                "Store client data on this computer?",
+                "T3 Code will restart and save client data in this user account. Your previous local environment setting will apply again.",
+            )
+        } else {
+            (
+                "Use memory-only client storage?",
+                "T3 Code will restart in client-only mode. Reconnect to your trusted server after restart. New chat caches and connection credentials stay in memory, and drafts save on the server. Existing local data is kept.",
+            )
+        };
+        let error = self.storage_error.clone().map(|message| {
+            div()
+                .px_6()
+                .pb_4()
+                .text_sm()
+                .text_color(Tokens::of(cx).destructive)
+                .child(if message.is_empty() {
+                    "Could not change client storage. Your current mode remains active.".to_owned()
+                } else {
+                    message
+                })
+                .into_any_element()
+        });
+        let label = if busy {
+            "Restarting\u{2026}"
+        } else {
+            "Restart and apply"
+        };
+        let (accept, dismiss) = (view.clone(), view.clone());
+        confirm_dialog(
+            ConfirmSpec::titled("client-storage-confirm", title, body)
+                .confirm_label(label)
+                .busy(busy)
+                .extra(error.into_iter().collect()),
+            move |_, cx| accept.update(cx, |this, cx| this.confirm_storage(cx)),
+            move |_, cx| {
+                dismiss.update(cx, |this, cx| {
+                    this.confirm = None;
+                    this.storage_error = None;
                     cx.notify();
                 })
             },
@@ -2779,20 +3426,26 @@ mod tests {
     fn only_a_route_that_leaves_another_usable_route_can_be_removed() {
         let env = remote("can-remove", "Can Remove");
         let direct = presentation::RouteRow {
-            id: "direct",
+            id: "direct".into(),
             label: "LAN".into(),
             address: env.url.clone(),
             in_use: true,
             relay: false,
             refused: false,
+            learned: false,
+            relay_learned: false,
+            paired_direct: false,
         };
         let relay = presentation::RouteRow {
-            id: "relay",
+            id: "relay".into(),
             label: "T3 Connect".into(),
             address: "https://relay.example/env".into(),
             in_use: false,
             relay: true,
             refused: false,
+            learned: false,
+            relay_learned: false,
+            paired_direct: false,
         };
         let routes = vec![direct, relay];
         assert!(!can_remove_route(&env, &routes, "direct", false));
@@ -3041,6 +3694,228 @@ mod tests {
     }
 
     #[gpui::test]
+    fn local_environment_and_client_storage_confirm_restart_and_restore(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let home = std::env::temp_dir().join(format!(
+            "t3-gpui-connections-storage-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("temp home");
+        let (restarts_tx, restarts_rx) = std::sync::mpsc::channel();
+        client_storage::set_restart_hook_for_test(Some(Box::new(move || {
+            let _ = restarts_tx.send(());
+        })));
+        let (panel, cx) = open(cx, Vec::new());
+        panel.update(cx, |panel, _| panel.client_home = Some(home.clone()));
+        draw(cx);
+
+        assert!(cx.debug_bounds("client-storage-row").is_some());
+        assert!(cx.debug_bounds("local-environment-row").is_some());
+        click(cx, "local-environment-switch");
+        assert!(
+            cx.debug_bounds("local-environment-confirm-confirm")
+                .is_some()
+        );
+        click(cx, "local-environment-confirm-confirm");
+        assert_eq!(restarts_rx.try_recv(), Ok(()));
+        assert!(!client_storage::read_local_environment_from(
+            &home.join("client-settings.json")
+        ));
+        draw(cx);
+
+        click(cx, "local-environment-switch");
+        click(cx, "local-environment-confirm-confirm");
+        assert_eq!(restarts_rx.try_recv(), Ok(()));
+        assert!(client_storage::read_local_environment_from(
+            &home.join("client-settings.json")
+        ));
+
+        click(cx, "client-storage-switch");
+        assert!(cx.debug_bounds("client-storage-confirm-confirm").is_some());
+        click(cx, "client-storage-confirm-confirm");
+        assert_eq!(restarts_rx.try_recv(), Ok(()));
+        assert_eq!(
+            client_storage::read_storage_mode_from(&home.join("client-storage.json")),
+            StorageMode::Memory
+        );
+        draw(cx);
+        // Memory-only has no local server, so the local switch cannot open its confirmation.
+        click(cx, "local-environment-switch");
+        assert!(
+            cx.debug_bounds("local-environment-confirm-confirm")
+                .is_none()
+        );
+
+        click(cx, "client-storage-switch");
+        click(cx, "client-storage-confirm-confirm");
+        assert_eq!(restarts_rx.try_recv(), Ok(()));
+        assert_eq!(
+            client_storage::read_storage_mode_from(&home.join("client-storage.json")),
+            StorageMode::Persistent
+        );
+        draw(cx);
+        click(cx, "local-environment-switch");
+        assert!(
+            cx.debug_bounds("local-environment-confirm-confirm")
+                .is_some()
+        );
+        click(cx, "local-environment-confirm-cancel");
+
+        client_storage::set_restart_hook_for_test(None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[gpui::test]
+    fn map_shows_routes_and_prefills_t3_connect_machines(cx: &mut gpui::TestAppContext) {
+        let mut env = remote("map-env", "Map Env");
+        env.relay_listed = true;
+        env.relay_url = Some("https://relay.example/map-env".into());
+        let (panel, cx) = open(cx, vec![env]);
+        crate::environments::set_connect_environment_for_test(crate::relay::RelayEnvironment {
+            environment_id: "map-cloud".into(),
+            label: "Cloud".into(),
+            endpoint: crate::relay::ManagedEndpoint {
+                http_base_url: "https://cloud.relay.example".into(),
+                ws_base_url: "wss://cloud.relay.example".into(),
+            },
+        });
+
+        click(cx, "environments-view-map");
+        assert!(cx.debug_bounds("map-node-map-env").is_some());
+        assert!(cx.debug_bounds("map-node-map-cloud").is_some());
+        assert!(cx.debug_bounds("map-details").is_some());
+        click(cx, "map-node-map-env");
+        assert!(cx.debug_bounds("route-address-map-env-direct").is_some());
+
+        click(cx, "map-node-map-cloud");
+        click(cx, "map-add-environment");
+        assert!(cx.debug_bounds("dialog-title:Connect to Cloud").is_some());
+        let host = panel.update(cx, |panel, cx| {
+            panel.add.as_ref().expect("connect").host(cx)
+        });
+        assert_eq!(host, "https://cloud.relay.example");
+
+        crate::environments::remove_connect_environment_for_test("map-cloud");
+        environment_state::remove("map-env");
+    }
+
+    #[gpui::test]
+    fn an_ssh_prefill_opens_the_ssh_fields_for_that_machine(cx: &mut gpui::TestAppContext) {
+        let (panel, cx) = open(cx, Vec::new());
+        let prefill = crate::add_environment::MachinePrefill {
+            environment_id: "ssh-vm".into(),
+            label: "vm".into(),
+            host: None,
+            source: crate::add_environment::PrefillSource::Ssh(crate::add_environment::SshTarget {
+                alias: "devbox".into(),
+                hostname: "10.0.0.5".into(),
+                username: Some("root".into()),
+                port: Some(2222),
+            }),
+        };
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.open_connect(prefill, window, cx))
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("dialog-title:Connect to vm").is_some());
+        let (host, ssh_mode) = panel.update(cx, |panel, cx| {
+            let add = panel.add.as_ref().expect("ssh prefill");
+            (add.ssh_host(cx), add.ssh_mode())
+        });
+        assert_eq!(host, "devbox");
+        assert!(ssh_mode);
+    }
+
+    #[gpui::test]
+    fn a_relay_learned_route_can_be_paired_directly(cx: &mut gpui::TestAppContext) {
+        let id = "route-pair-direct";
+        let learned_id = "learned:route-pair-direct:https://box.example";
+        environment_prefs::forget(id);
+        let mut env = remote(id, "Pair Direct");
+        env.relay_listed = true;
+        env.relay_url = Some("https://relay.example/pair-direct".into());
+        env.url = env.relay_url.clone().expect("relay");
+        env.via = Some(Via::Relay);
+        env.direct_pairing = true;
+        environment_prefs::set_learned_routes(
+            id,
+            vec![environment_prefs::LearnedRoute {
+                id: learned_id.into(),
+                url: "https://box.example/".into(),
+                network: None,
+                relay_learned: true,
+            }],
+        );
+        environment_prefs::set_route_hidden(id, "direct", true);
+        let (sender, actions) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(id, Some(sender));
+        let (panel, cx) = open(cx, vec![env]);
+        click(cx, "routes-route-pair-direct");
+        let selector =
+            "route-pair-direct-route-pair-direct-learned:route-pair-direct:https://box.example";
+        assert!(cx.debug_bounds(selector).is_some());
+        click(cx, selector);
+        let action = actions.try_recv().expect("pair action");
+        let token = match action {
+            crate::connection::Action::PairRouteDirect {
+                token,
+                route_id,
+                url,
+            } => {
+                assert_eq!(route_id, learned_id);
+                assert_eq!(url, "https://box.example/");
+                token
+            }
+            other => panic!("unexpected action: {other:?}"),
+        };
+        environment_prefs::record_direct_pairing(id, learned_id);
+        panel.update(cx, |panel, cx| {
+            panel.on_call(
+                token,
+                crate::status::CallEvent::Done(serde_json::json!({})),
+                cx,
+            )
+        });
+        draw(cx);
+        let prefs = environment_prefs::load();
+        assert!(prefs.paired_direct(id, "direct"));
+        assert!(prefs.route_visible(id, "direct"));
+        assert!(prefs.learned_routes(id).is_empty());
+        assert!(
+            cx.debug_bounds("route-pair-direct-route-pair-direct-direct")
+                .is_none()
+        );
+
+        crate::environments::set_sender_for_test(id, None);
+        environment_prefs::forget(id);
+        environment_state::remove(id);
+    }
+
+    #[gpui::test]
+    fn route_mode_adds_t3_connect_as_the_fallback_route(cx: &mut gpui::TestAppContext) {
+        let id = "route-connect-fallback";
+        environment_prefs::forget(id);
+        let mut env = remote(id, "Fallback");
+        env.relay_listed = true;
+        env.relay_url = Some("https://relay.example/fallback".into());
+        environment_prefs::set_route_hidden(id, "relay", true);
+        let (_panel, cx) = open(cx, vec![env]);
+        click(cx, "routes-route-connect-fallback");
+        click(cx, "add-route-route-connect-fallback");
+        assert!(cx.debug_bounds("add-route-connect").is_some());
+        click(cx, "add-route-connect");
+        let prefs = environment_prefs::load();
+        assert!(prefs.route_visible(id, "relay"));
+        assert!(prefs.route_order(id).is_empty());
+        assert!(cx.debug_bounds("add-route-connect").is_none());
+
+        environment_prefs::forget(id);
+        environment_state::remove(id);
+    }
+
+    #[gpui::test]
     fn dragging_a_route_updates_its_saved_order(cx: &mut gpui::TestAppContext) {
         let mut env = remote("route-drag", "Route Drag");
         env.relay_listed = true;
@@ -3208,14 +4083,16 @@ mod tests {
     }
 
     #[test]
-    fn prefill_is_a_direct_address_without_a_saved_session() {
+    fn prefill_names_direct_and_t3_connect_machines_without_a_saved_session() {
         let saved = remote("prefill-rule-saved", "Saved");
         assert!(machine_prefill(&saved).is_none());
         let mut relay = EnvState::new("prefill-rule-relay".into(), "Relay".into());
         relay.url = "https://relay.example/env".into();
         relay.relay_url = Some(relay.url.clone());
         relay.saved = false;
-        assert!(machine_prefill(&relay).is_none());
+        let connect = machine_prefill(&relay).expect("connect prefill");
+        assert_eq!(connect.host.as_deref(), Some("https://relay.example/env"));
+        assert_eq!(connect.source, crate::add_environment::PrefillSource::Relay);
         let mut vm = EnvState::new("prefill-rule-vm".into(), "vm".into());
         vm.url = "https://vm.example.ts.net".into();
         vm.saved = false;
@@ -3223,7 +4100,25 @@ mod tests {
         assert_eq!(prefill.environment_id, "prefill-rule-vm");
         assert_eq!(prefill.label, "vm");
         assert_eq!(prefill.host.as_deref(), Some("https://vm.example.ts.net"));
+        assert_eq!(
+            prefill.source,
+            crate::add_environment::PrefillSource::Direct
+        );
         assert!(!format!("{prefill:?}").contains("token"));
+
+        let mut ssh = EnvState::new("prefill-rule-ssh".into(), "devbox".into());
+        ssh.url = "ssh://devbox".into();
+        let prefill = machine_prefill(&ssh).expect("ssh prefill");
+        assert_eq!(prefill.host, None);
+        assert_eq!(
+            prefill.source,
+            crate::add_environment::PrefillSource::Ssh(crate::add_environment::SshTarget {
+                alias: "devbox".into(),
+                hostname: "devbox".into(),
+                username: None,
+                port: None,
+            })
+        );
     }
 
     const SESSION_SECRET: &str = "existing-session-secret";
@@ -3253,6 +4148,7 @@ mod tests {
                 token: SESSION_SECRET.to_owned(),
                 saved_at_ms: 1,
                 expires_at_ms: None,
+                dpop: None,
             })
             .expect("seed");
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
@@ -3285,7 +4181,7 @@ mod tests {
             .expect("mismatch");
         add::set_pair_hook(Some((attempts_tx.clone(), Err(mismatch.clone()))));
 
-        assert!(cx.debug_bounds("connect-prefill-relay").is_none());
+        assert!(cx.debug_bounds("connect-prefill-relay").is_some());
         assert!(cx.debug_bounds("connect-prefill-saved").is_none());
         click(cx, "add-environment");
         assert!(cx.debug_bounds("dialog-title:Add Environment").is_some());
@@ -3370,6 +4266,7 @@ mod tests {
                 token: "fresh-session".into(),
                 saved_at_ms: 2,
                 expires_at_ms: None,
+                dpop: None,
             }),
         )));
         click(cx, "add-submit:Add environment");

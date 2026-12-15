@@ -9,6 +9,19 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use tokio::sync::watch;
 
+/// A direct address the environment advertised while this app was connected through T3 Connect.
+/// Kept so the route row and its provenance survive a restart.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LearnedRoute {
+    pub id: String,
+    pub url: String,
+    #[serde(default)]
+    pub network: Option<String>,
+    /// Learned through the T3 Connect session, so a code can be minted for direct pairing.
+    #[serde(default)]
+    pub relay_learned: bool,
+}
+
 /// `PullRequestRoutingPermission` ("off" is the absence of an entry).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sharing {
@@ -50,6 +63,10 @@ pub struct Prefs {
     pub route_order: BTreeMap<String, Vec<String>>,
     /// Routes the user removed while another route kept the environment usable.
     pub hidden_routes: BTreeMap<String, BTreeSet<String>>,
+    /// Addresses learned through a live route, in the server's advertised order.
+    pub learned_routes: BTreeMap<String, Vec<LearnedRoute>>,
+    /// Routes paired with a code minted over T3 Connect.
+    pub paired_direct: BTreeMap<String, BTreeSet<String>>,
     /// The preferred advertised endpoint in Sharing & access, per environment.
     pub default_advertised_endpoints: BTreeMap<String, String>,
     pub dismissed_database_notices: BTreeSet<String>,
@@ -77,6 +94,16 @@ impl Prefs {
             .hidden_routes
             .get(id)
             .is_some_and(|hidden| hidden.contains(route))
+    }
+
+    pub fn learned_routes(&self, id: &str) -> Vec<LearnedRoute> {
+        self.learned_routes.get(id).cloned().unwrap_or_default()
+    }
+
+    pub fn paired_direct(&self, id: &str, route: &str) -> bool {
+        self.paired_direct
+            .get(id)
+            .is_some_and(|routes| routes.contains(route))
     }
 
     pub fn default_advertised_endpoint(&self, id: &str) -> Option<&str> {
@@ -130,6 +157,41 @@ impl Prefs {
                     .collect()
             })
             .unwrap_or_default();
+        let learned_routes = map
+            .get("learnedRoutes")
+            .and_then(Value::as_object)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|(id, value)| {
+                        let routes: Vec<LearnedRoute> = value
+                            .as_array()?
+                            .iter()
+                            .filter_map(|route| serde_json::from_value(route.clone()).ok())
+                            .collect();
+                        (!routes.is_empty()).then(|| (id.clone(), routes))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let paired_direct = map
+            .get("pairedDirect")
+            .and_then(Value::as_object)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|(id, value)| {
+                        let routes: BTreeSet<String> = value
+                            .as_array()?
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect();
+                        (!routes.is_empty()).then(|| (id.clone(), routes))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let default_advertised_endpoints = string_map(&map, "defaultAdvertisedEndpoints");
         Self {
             disabled: read_ids("disabled"),
@@ -137,6 +199,8 @@ impl Prefs {
             sharing,
             route_order,
             hidden_routes,
+            learned_routes,
+            paired_direct,
             default_advertised_endpoints,
             dismissed_database_notices: read_ids("dismissedDatabaseNotices"),
         }
@@ -158,12 +222,24 @@ impl Prefs {
             .iter()
             .map(|(id, routes)| (id.clone(), json!(routes)))
             .collect();
+        let learned: Map<String, Value> = self
+            .learned_routes
+            .iter()
+            .map(|(id, routes)| (id.clone(), json!(routes)))
+            .collect();
+        let paired: Map<String, Value> = self
+            .paired_direct
+            .iter()
+            .map(|(id, routes)| (id.clone(), json!(routes)))
+            .collect();
         json!({
             "disabled": self.disabled,
             "pinned": self.pinned,
             "pullRequestRouting": routing,
             "routeOrder": order,
             "hiddenRoutes": hidden,
+            "learnedRoutes": learned,
+            "pairedDirect": paired,
             "defaultAdvertisedEndpoints": self.default_advertised_endpoints,
             "dismissedDatabaseNotices": self.dismissed_database_notices,
         })
@@ -207,6 +283,9 @@ fn string_map(map: &Map<String, Value>, key: &str) -> BTreeMap<String, String> {
 }
 
 fn path() -> Option<PathBuf> {
+    if crate::client_storage::memory_only() {
+        return None;
+    }
     crate::settings::DeviceSettings::path()?
         .parent()
         .map(|dir| dir.join("environment-prefs.json"))
@@ -297,6 +376,32 @@ pub fn set_route_hidden(id: &str, route: &str, hidden: bool) {
     });
 }
 
+pub fn set_learned_routes(id: &str, routes: Vec<LearnedRoute>) {
+    update(|prefs| {
+        if routes.is_empty() {
+            prefs.learned_routes.remove(id);
+        } else {
+            prefs.learned_routes.insert(id.to_owned(), routes);
+        }
+    });
+}
+
+pub fn record_direct_pairing(id: &str, learned_id: &str) {
+    update(|prefs| {
+        prefs
+            .paired_direct
+            .entry(id.to_owned())
+            .or_default()
+            .insert("direct".to_owned());
+        if let Some(hidden) = prefs.hidden_routes.get_mut(id) {
+            hidden.remove("direct");
+        }
+        if let Some(learned) = prefs.learned_routes.get_mut(id) {
+            learned.retain(|route| route.id != learned_id);
+        }
+    });
+}
+
 pub fn set_sharing(id: &str, sharing: Sharing) {
     update(|prefs| {
         if sharing == Sharing::Off {
@@ -327,6 +432,8 @@ pub fn forget(id: &str) {
         prefs.sharing.remove(id);
         prefs.route_order.remove(id);
         prefs.hidden_routes.remove(id);
+        prefs.learned_routes.remove(id);
+        prefs.paired_direct.remove(id);
         prefs.default_advertised_endpoints.remove(id);
         prefs.dismissed_database_notices.remove(id);
     });
@@ -381,6 +488,28 @@ mod tests {
         assert!(!back.route_visible("a", "direct"));
         assert!(back.route_visible("a", "relay"));
         assert_eq!(back.route_order("a"), ["relay", "direct"]);
+    }
+
+    #[test]
+    fn learned_and_paired_routes_round_trip() {
+        let mut prefs = Prefs::default();
+        prefs.learned_routes.insert(
+            "a".into(),
+            vec![LearnedRoute {
+                id: "learned:a:https://box.example".into(),
+                url: "https://box.example/".into(),
+                network: Some("tailscale".into()),
+                relay_learned: true,
+            }],
+        );
+        prefs
+            .paired_direct
+            .insert("a".into(), BTreeSet::from(["direct".to_owned()]));
+        let back = Prefs::parse(&prefs.to_json());
+        assert_eq!(back, prefs);
+        assert_eq!(back.learned_routes("a").len(), 1);
+        assert!(back.paired_direct("a", "direct"));
+        assert!(!back.paired_direct("a", "relay"));
     }
 
     #[test]

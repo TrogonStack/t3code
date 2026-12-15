@@ -130,12 +130,39 @@ pub fn display_url(url: &str) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RouteRow {
     /// Stable id in the saved route order.
-    pub id: &'static str,
+    pub id: String,
     pub label: String,
     pub address: String,
     pub in_use: bool,
     pub relay: bool,
     pub refused: bool,
+    /// Found from the environment's advertised endpoints rather than typed in.
+    pub learned: bool,
+    /// Learned through T3 Connect, so the live session can mint a direct pairing code.
+    pub relay_learned: bool,
+    /// Paired with a code minted over T3 Connect; removed on sign-out like the relay route.
+    pub paired_direct: bool,
+}
+
+impl RouteRow {
+    /// The suffix the web shows after the address.
+    pub fn provenance_label(&self) -> Option<&'static str> {
+        if self.paired_direct {
+            Some("paired directly")
+        } else if self.learned {
+            Some("found automatically")
+        } else {
+            None
+        }
+    }
+}
+
+/// A loopback address names whichever device opens it, never the server.
+pub fn is_loopback_url(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(is_loopback))
+        .unwrap_or(false)
 }
 
 /// The routes this app can reach an environment by: its saved pairing first, then T3 Connect.
@@ -157,33 +184,72 @@ pub fn routes_with_prefs(state: &EnvState, prefs: &Prefs) -> Vec<RouteRow> {
     });
     if let Some(url) = direct.filter(|url| !url.is_empty())
         && prefs.route_visible(&state.id, "direct")
+        && !(prefs.route_visible(&state.id, "relay")
+            && state
+                .relay_url
+                .as_deref()
+                .map(|relay| relay.trim_end_matches('/'))
+                == Some(url.trim_end_matches('/')))
     {
         let kind = host_of(&url).map_or(RouteKind::Public, |host| classify_host(&host));
         rows.push(RouteRow {
-            id: "direct",
+            id: "direct".into(),
             label: route_label(kind, &url),
             address: url,
             in_use: connected && state.via == Some(Via::Direct),
             relay: false,
             refused: state.refused_route_ids.contains("direct"),
+            learned: false,
+            relay_learned: false,
+            paired_direct: prefs.paired_direct(&state.id, "direct"),
         });
     }
     if let Some(url) = &state.relay_url
         && prefs.route_visible(&state.id, "relay")
     {
+        let direct_is_relay = state.via == Some(Via::Direct)
+            && state
+                .direct_url
+                .as_deref()
+                .is_some_and(|direct| direct.trim_end_matches('/') == url.trim_end_matches('/'));
         rows.push(RouteRow {
-            id: "relay",
+            id: "relay".into(),
             label: "T3 Connect".into(),
             address: url.clone(),
-            in_use: connected && state.via == Some(Via::Relay),
+            in_use: connected && (state.via == Some(Via::Relay) || direct_is_relay),
             relay: true,
             refused: state.refused_route_ids.contains("relay"),
+            learned: false,
+            relay_learned: false,
+            paired_direct: false,
+        });
+    }
+    for learned in prefs.learned_routes(&state.id) {
+        let address = learned.url.trim_end_matches('/').to_owned();
+        if !prefs.route_visible(&state.id, &learned.id)
+            || rows
+                .iter()
+                .any(|row| row.address.trim_end_matches('/') == address.as_str())
+        {
+            continue;
+        }
+        let kind = host_of(&learned.url).map_or(RouteKind::Public, |host| classify_host(&host));
+        rows.push(RouteRow {
+            id: learned.id.clone(),
+            label: route_label(kind, &learned.url),
+            address: learned.url.clone(),
+            in_use: false,
+            relay: false,
+            refused: state.refused_route_ids.contains(&learned.id),
+            learned: true,
+            relay_learned: learned.relay_learned,
+            paired_direct: prefs.paired_direct(&state.id, &learned.id),
         });
     }
     let order = prefs.route_order(&state.id);
     let mut ordered: Vec<RouteRow> = order
         .iter()
-        .filter_map(|id| rows.iter().find(|row| row.id == id).cloned())
+        .filter_map(|id| rows.iter().find(|row| row.id == *id).cloned())
         .collect();
     for row in rows {
         if !ordered.iter().any(|existing| existing.id == row.id) {
@@ -399,6 +465,36 @@ mod tests {
     }
 
     #[test]
+    fn learned_routes_keep_their_address_and_provenance() {
+        let mut s = state("http://192.168.1.20:13774");
+        s.direct_url = Some("http://192.168.1.20:13774".into());
+        s.relay_listed = true;
+        s.relay_url = Some("https://relay.example/env".into());
+        let mut prefs = crate::environment_prefs::Prefs::default();
+        prefs.learned_routes.insert(
+            "e".into(),
+            vec![crate::environment_prefs::LearnedRoute {
+                id: "learned:e:https://box.example".into(),
+                url: "https://box.example/".into(),
+                network: Some("tailscale".into()),
+                relay_learned: true,
+            }],
+        );
+        let rows = routes_with_prefs(&s, &prefs);
+        let learned = rows.iter().find(|row| row.learned).expect("learned");
+        assert_eq!(learned.address, "https://box.example/");
+        assert_eq!(learned.provenance_label(), Some("found automatically"));
+        assert!(learned.relay_learned);
+
+        prefs
+            .paired_direct
+            .insert("e".into(), ["direct".to_owned()].into());
+        let rows = routes_with_prefs(&s, &prefs);
+        let direct = rows.iter().find(|row| row.id == "direct").expect("direct");
+        assert_eq!(direct.provenance_label(), Some("paired directly"));
+    }
+
+    #[test]
     fn a_rejected_direct_route_remains_visible_without_its_credential() {
         let mut s = state("http://192.168.1.20:13774");
         s.direct_url = Some("http://192.168.1.20:13774".into());
@@ -470,6 +566,20 @@ mod tests {
         s.relay_url = Some("https://relay.example/env?x=1#y".into());
         assert_eq!(transport_label(&s), "T3 Connect");
         assert_eq!(mcp_url(&s).as_deref(), Some("https://relay.example/mcp"));
+    }
+
+    #[test]
+    fn a_relay_listing_is_in_use_when_its_direct_credential_uses_the_relay_url() {
+        let mut s = state("https://relay.example/env");
+        s.direct_url = Some("https://relay.example/env".into());
+        s.relay_listed = true;
+        s.relay_url = Some("https://relay.example/env".into());
+        s.via = Some(Via::Direct);
+        s.phase = Phase::Connected;
+        let rows = routes_with_prefs(&s, &crate::environment_prefs::Prefs::default());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "relay");
+        assert!(rows[0].in_use);
     }
 
     #[test]

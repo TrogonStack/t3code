@@ -186,6 +186,10 @@ struct Capabilities {
     environment_icon: bool,
     #[serde(rename = "peerLinkPairingCodes", default)]
     peer_link_pairing_codes: bool,
+    #[serde(rename = "sessionKeyPairing", default)]
+    session_key_pairing: bool,
+    #[serde(rename = "accessTokenRenewal", default)]
+    access_token_renewal: bool,
 }
 
 /// One attempt at the environment descriptor.
@@ -220,6 +224,8 @@ pub async fn fetch_environment(
         environment_icon: descriptor.capabilities.environment_icon,
         project_organization: descriptor.capabilities.project_organization,
         peer_link_pairing_codes: descriptor.capabilities.peer_link_pairing_codes,
+        session_key_pairing: descriptor.capabilities.session_key_pairing,
+        access_token_renewal: descriptor.capabilities.access_token_renewal,
     })
 }
 
