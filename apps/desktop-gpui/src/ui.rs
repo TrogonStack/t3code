@@ -399,6 +399,8 @@ pub struct MainView {
     session_permission_generations: HashMap<String, u64>,
     primary_environment_id: Option<String>,
     providers: Option<Catalog>,
+    /// Provider catalogs published by linked environments, for usage and capability rows.
+    linked_providers: HashMap<String, Catalog>,
     keybindings: crate::keybindings::Keybindings,
     /// The branch per workspace root; `None` for a root that is not a repository.
     branches: HashMap<String, Option<Branch>>,
@@ -410,6 +412,12 @@ pub struct MainView {
     vcs: HashMap<String, Option<VcsStatus>>,
     /// The directory the connection was last asked to watch.
     vcs_watching: Option<String>,
+    /// Linked-environment VCS state, keyed by environment and directory.
+    linked_vcs: HashMap<(String, String), Option<VcsStatus>>,
+    linked_vcs_watching: Option<(String, String)>,
+    linked_branches: HashMap<(String, String), Option<Branch>>,
+    linked_branches_requested: HashSet<(String, String)>,
+    linked_thread_details: HashMap<(String, String), crate::thread::ThreadDetails>,
     /// Threads whose right panel is open, in memory like the web's `rightPanelStore` state.
     right_panel_open: HashSet<crate::preview::Thread>,
     previews: crate::preview::State,
@@ -910,12 +918,18 @@ impl MainView {
             session_permission_generations: HashMap::new(),
             primary_environment_id: None,
             providers: None,
+            linked_providers: HashMap::new(),
             keybindings: Default::default(),
             branches: HashMap::new(),
             branches_requested: HashSet::new(),
             details_closed: HashSet::new(),
             vcs: HashMap::new(),
             vcs_watching: None,
+            linked_vcs: HashMap::new(),
+            linked_vcs_watching: None,
+            linked_branches: HashMap::new(),
+            linked_branches_requested: HashSet::new(),
+            linked_thread_details: HashMap::new(),
             right_panel_open: HashSet::new(),
             previews: crate::preview::State::default(),
             browser_views: floating_preview::BrowserViews::default(),
@@ -2335,6 +2349,7 @@ impl MainView {
         self.linked_transcript_list.reset(0);
         self.linked_transcript_list
             .set_follow_mode(FollowMode::Tail);
+        self.sync_vcs();
         cx.notify();
         true
     }
@@ -2420,6 +2435,7 @@ impl MainView {
     fn close_linked_thread(&mut self, cx: &mut Context<Self>) {
         if let Some(linked) = self.linked_thread.take() {
             self.clear_html_source();
+            self.sync_vcs();
             let scope = TerminalScope {
                 owner: TerminalOwner::Linked(linked.environment.clone()),
                 id: linked.thread_id.clone(),
@@ -2634,6 +2650,8 @@ impl MainView {
             catalog,
         } = status
         {
+            self.linked_providers
+                .insert(environment.clone(), (*catalog).clone());
             self.issue_capabilities
                 .insert(environment.clone(), catalog.issues_supported());
             self.welcome.update(cx, |welcome, cx| {
@@ -2681,6 +2699,15 @@ impl MainView {
                 self.session_permissions.remove(&environment_id);
                 self.session_permission_generations.remove(&environment_id);
                 self.linked_project_settings.remove(&environment_id);
+                self.linked_providers.remove(&environment_id);
+                self.linked_thread_details
+                    .retain(|(environment, _), _| environment != &environment_id);
+                self.linked_vcs
+                    .retain(|(environment, _), _| environment != &environment_id);
+                self.linked_branches
+                    .retain(|(environment, _), _| environment != &environment_id);
+                self.linked_branches_requested
+                    .retain(|(environment, _)| environment != &environment_id);
                 if self
                     .linked_thread
                     .as_ref()
@@ -2728,6 +2755,7 @@ impl MainView {
             self.refresh_welcome_access(cx);
             self.refresh_project_sources(cx);
             self.sync_labs(cx);
+            self.sync_vcs();
             return cx.notify();
         }
         if let Status::Keybindings(keybindings) = status {
@@ -2804,13 +2832,61 @@ impl MainView {
             self.set_linked_transcript(&environment, &thread_id, transcript);
             return cx.notify();
         }
+        if let Status::EnvironmentThreadDetails {
+            environment,
+            thread_id,
+            details,
+        } = status
+        {
+            let current = self.linked_thread.as_ref().is_some_and(|linked| {
+                linked.environment == environment && linked.thread_id == thread_id
+            });
+            self.linked_thread_details
+                .insert((environment, thread_id), details);
+            if current {
+                return cx.notify();
+            }
+            return;
+        }
         if let Status::Branch { root, branch } = status {
             self.branches.insert(root, branch);
             return cx.notify();
         }
+        if let Status::EnvironmentBranch {
+            environment,
+            root,
+            branch,
+        } = status
+        {
+            let current = self
+                .linked_thread
+                .as_ref()
+                .is_some_and(|linked| linked.environment == environment);
+            self.linked_branches.insert((environment, root), branch);
+            if current {
+                return cx.notify();
+            }
+            return;
+        }
         if let Status::Vcs { cwd, status } = status {
             self.vcs.insert(cwd, status);
             return cx.notify();
+        }
+        if let Status::EnvironmentVcs {
+            environment,
+            cwd,
+            status,
+        } = status
+        {
+            let current = self
+                .linked_thread
+                .as_ref()
+                .is_some_and(|linked| linked.environment == environment);
+            self.linked_vcs.insert((environment, cwd), status);
+            if current {
+                return cx.notify();
+            }
+            return;
         }
         if let Status::Terminal {
             thread_id,
@@ -4189,8 +4265,11 @@ impl MainView {
 
     /// Where the details card's state is kept: the open thread, or the project of a draft.
     fn details_key(&self) -> Option<String> {
-        if self.linked_thread.is_some() {
-            return None;
+        if let Some(linked) = &self.linked_thread {
+            return Some(format!(
+                "linked:{}:{}",
+                linked.environment, linked.thread_id
+            ));
         }
         if let Some(id) = &self.selected_thread {
             return Some(id.clone());
@@ -4207,6 +4286,22 @@ impl MainView {
 
     /// The directory the card works on: the thread's worktree, else its project's root.
     fn details_cwd(&self) -> Option<String> {
+        if let Some(linked) = &self.linked_thread {
+            let environment = self
+                .environments
+                .iter()
+                .find(|environment| environment.id == linked.environment)?;
+            let scope = environment.thread_scopes.get(&linked.thread_id)?;
+            if let Some(worktree) = scope.worktree_path.as_ref().filter(|path| !path.is_empty()) {
+                return Some(worktree.clone());
+            }
+            let entry = environment
+                .projects
+                .iter()
+                .find(|entry| entry.contains(&scope.project_id))?;
+            let root = entry.root_for(&scope.project_id)?;
+            return (!entry.scratch && !root.is_empty()).then(|| root.to_owned());
+        }
         let shell = self.shell()?;
         let row = self
             .selected_thread
@@ -4244,6 +4339,36 @@ impl MainView {
 
     /// Watches the status of the card's directory while the card is open, and only then.
     fn sync_vcs(&mut self) {
+        if let Some(linked) = self.linked_thread.clone() {
+            if self.vcs_watching.take().is_some() {
+                let _ = self.actions.try_send(Action::WatchVcs(None));
+            }
+            let wanted = self
+                .details_open()
+                .then(|| self.details_cwd())
+                .flatten()
+                .map(|cwd| (linked.environment.clone(), cwd));
+            if self.linked_vcs_watching != wanted {
+                if let Some((environment, _)) = self.linked_vcs_watching.take()
+                    && let Some(sender) = crate::environments::sender(&environment)
+                {
+                    let _ = sender.try_send(Action::WatchVcs(None));
+                }
+                if let Some((environment, cwd)) = &wanted
+                    && let Some(sender) = crate::environments::sender(environment)
+                {
+                    let _ = sender.try_send(Action::WatchVcs(Some(cwd.clone())));
+                }
+                self.linked_vcs_watching = wanted;
+            }
+            self.request_linked_branches(&linked.environment);
+            return;
+        }
+        if let Some((environment, _)) = self.linked_vcs_watching.take()
+            && let Some(sender) = crate::environments::sender(&environment)
+        {
+            let _ = sender.try_send(Action::WatchVcs(None));
+        }
         let wanted = self.details_open().then(|| self.details_cwd()).flatten();
         if wanted == self.vcs_watching {
             return;
@@ -4251,6 +4376,45 @@ impl MainView {
         self.vcs_watching = wanted.clone();
         if self.actions.try_send(Action::WatchVcs(wanted)).is_err() {
             eprintln!("[ui] could not ask for the version control status");
+        }
+    }
+
+    /// The branch of each repository a linked details card can list, read through that
+    /// environment's own connection so identical paths on two machines never mix.
+    fn request_linked_branches(&mut self, environment: &str) {
+        let Some(entry) = self
+            .environments
+            .iter()
+            .find(|entry| entry.id == environment)
+        else {
+            return;
+        };
+        let mut roots = Vec::new();
+        for project in &entry.projects {
+            if !project.root.is_empty() {
+                roots.push(project.root.clone());
+            }
+            for member in &project.members {
+                if !member.root.is_empty() {
+                    roots.push(member.root.clone());
+                }
+                for folder in &member.tracked_folders {
+                    if !folder.path.is_empty() {
+                        roots.push(folder.path.clone());
+                    }
+                }
+            }
+        }
+        roots.sort();
+        roots.dedup();
+        let Some(sender) = crate::environments::sender(environment) else {
+            return;
+        };
+        for root in roots {
+            let key = (environment.to_owned(), root.clone());
+            if self.linked_branches_requested.insert(key) {
+                let _ = sender.try_send(Action::LoadBranch { root });
+            }
         }
     }
 
@@ -5206,9 +5370,11 @@ impl MainView {
                     .when(has_context, |row| {
                         row.child(self.breadcrumb(active, &title, cx))
                             .child(div().flex_1())
-                            .when(linked.is_none() && self.details_cwd().is_some(), |row| {
+                            .when(self.details_cwd().is_some(), |row| {
                                 row.child(self.details_toggle(cx))
-                                    .child(self.terminal_toggle(cx))
+                                    .when(linked.is_none(), |row| {
+                                        row.child(self.terminal_toggle(cx))
+                                    })
                             })
                             .when_some(self.project_action_control(cx), |row, control| {
                                 row.child(control)
@@ -5256,6 +5422,7 @@ impl MainView {
 
     fn details_repositories(
         &self,
+        environment: Option<&str>,
         project: Option<&ProjectEntry>,
         project_id: Option<&str>,
         cwd: &str,
@@ -5266,13 +5433,21 @@ impl MainView {
             if path == cwd {
                 status.and_then(|status| status.local.ref_name.clone())
             } else {
-                self.branches
-                    .get(path)
-                    .and_then(Option::as_ref)
-                    .and_then(|branch| branch.name.clone())
+                match environment {
+                    Some(environment) => self
+                        .linked_branches
+                        .get(&(environment.to_owned(), path.to_owned()))
+                        .and_then(Option::as_ref)
+                        .and_then(|branch| branch.name.clone()),
+                    None => self
+                        .branches
+                        .get(path)
+                        .and_then(Option::as_ref)
+                        .and_then(|branch| branch.name.clone()),
+                }
             }
         };
-        let mut push = |name: String, path: String| {
+        let mut push = |name: String, path: String, is_repo: bool| {
             if path.is_empty() || repositories.iter().any(|repo| repo.path == path) {
                 return;
             }
@@ -5281,10 +5456,17 @@ impl MainView {
             } else {
                 name
             };
+            let branch = branch_at(&path);
+            let status = (path == cwd).then_some(status).flatten();
+            let changes = status.map(VcsStatus::changes_totals);
             repositories.push(crate::details::Repository {
                 name,
-                branch: branch_at(&path),
+                branch,
                 path,
+                is_repo: is_repo || status.is_some_and(|status| status.local.is_repo),
+                changed_files: status.map_or(0, |status| status.local.files.len()),
+                insertions: changes.map_or(0, |lines| lines.insertions),
+                deletions: changes.map_or(0, |lines| lines.deletions),
             });
         };
         if let Some(project) = project {
@@ -5297,16 +5479,16 @@ impl MainView {
                 let root_is_repository = project.repository.is_some()
                     || status.is_some_and(|status| status.local.is_repo);
                 if root_is_repository {
-                    push(member.title.clone(), member.root.clone());
+                    push(member.title.clone(), member.root.clone(), true);
                 }
                 for folder in &member.tracked_folders {
-                    push(folder.name.clone(), folder.path.clone());
+                    push(folder.name.clone(), folder.path.clone(), true);
                 }
             } else if project_id == project.id
                 && (project.repository.is_some()
                     || status.is_some_and(|status| status.local.is_repo))
             {
-                push(project.title.clone(), project.root.clone());
+                push(project.title.clone(), project.root.clone(), true);
             }
         }
         repositories
@@ -5326,6 +5508,21 @@ impl MainView {
             self.card.update(cx, |card, _| card.suspend());
             return None;
         };
+        if self.linked_thread.is_some() {
+            let Some(props) = self.linked_details_props(max_height) else {
+                self.card.update(cx, |card, _| card.suspend());
+                return None;
+            };
+            self.card.update(cx, |card, cx| card.sync(props, cx));
+            return Some(
+                div()
+                    .absolute()
+                    .top(px(details::CARD_GAP))
+                    .right(px(details::CARD_GAP))
+                    .child(self.card.clone())
+                    .into_any_element(),
+            );
+        }
         let shell = self.shell();
         let row = self
             .selected_thread
@@ -5399,6 +5596,7 @@ impl MainView {
             project_name: project.map(|entry| entry.title.clone()),
             scripts,
             repositories: self.details_repositories(
+                None,
                 project,
                 project_id.as_deref(),
                 &cwd,
@@ -5433,6 +5631,92 @@ impl MainView {
                 .child(self.card.clone())
                 .into_any_element(),
         )
+    }
+
+    /// The same card for a linked thread, with every value read from the environment that owns
+    /// it. No attached project, provider or permission is borrowed.
+    fn linked_details_props(&self, max_height: f32) -> Option<Props> {
+        let linked = self.linked_thread.as_ref()?;
+        let environment = self
+            .environments
+            .iter()
+            .find(|environment| environment.id == linked.environment && environment.connected)?;
+        let scope = environment.thread_scopes.get(&linked.thread_id)?;
+        let cwd = self.details_cwd()?;
+        let sender = crate::environments::sender(&linked.environment)?;
+        let catalog = self.linked_providers.get(&linked.environment);
+        let permission = self.session_permissions.get(&linked.environment);
+        let project = environment
+            .projects
+            .iter()
+            .find(|entry| entry.contains(&scope.project_id));
+        let project_id = scope.project_id.clone();
+        let status = self
+            .linked_vcs
+            .get(&(linked.environment.clone(), cwd.clone()))
+            .and_then(Option::as_ref)
+            .cloned();
+        let project_scripts = environment
+            .project_scripts
+            .get(&project_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let scripts =
+            self.resolved_linked_project_scripts(&linked.environment, &project_id, project_scripts);
+        let can_terminal = self.environment_can_operate_terminal(&linked.environment);
+        Some(Props {
+            project_cwd: project
+                .and_then(|entry| entry.root_for(&project_id))
+                .unwrap_or(&cwd)
+                .to_owned(),
+            status: status.clone(),
+            editors: catalog.map_or_else(Vec::new, |catalog| {
+                details::installed_editors(catalog.available_editors())
+            }),
+            limits: catalog.and_then(|catalog| catalog.usage_limits(&scope.provider_instance)),
+            thread_id: Some(linked.thread_id.clone()),
+            project_id: Some(project_id.clone()),
+            has_run: scope.has_run,
+            can_publish: permission.is_some_and(|state| state.grants_named("source-control:write")),
+            max_height,
+            appearance: settings_appearance::runtime(),
+            sender,
+            environment_id: linked.environment.clone(),
+            environment_label: environment.label.clone(),
+            environment_is_local: false,
+            live_generation: permission
+                .filter(|state| state.grants(ScopeRequirement::OrchestrationRead))
+                .and_then(|_| {
+                    self.session_permission_generations
+                        .get(&linked.environment)
+                        .copied()
+                }),
+            project_name: project.map(|entry| entry.title.clone()),
+            scripts,
+            repositories: self.details_repositories(
+                Some(&linked.environment),
+                project,
+                Some(&project_id),
+                &cwd,
+                status.as_ref(),
+            ),
+            relationships: environment
+                .relationships
+                .get(&linked.thread_id)
+                .cloned()
+                .unwrap_or_default(),
+            thread_details: self
+                .linked_thread_details
+                .get(&(linked.environment.clone(), linked.thread_id.clone()))
+                .cloned()
+                .unwrap_or_default(),
+            can_operate: permission
+                .is_some_and(|state| state.grants(ScopeRequirement::OrchestrationOperate)),
+            can_run_scripts: can_terminal,
+            can_open_servers: permission.is_some_and(|state| state.grants_named("preview:operate")),
+            can_stop_servers: catalog.is_some_and(Catalog::local_server_stop) && can_terminal,
+            cwd,
+        })
     }
 
     /// The web's `SidebarChrome`: toggle, then the brand and history while the sidebar is shown.
@@ -10727,6 +11011,7 @@ fn sandbox_thread_url(base: &str, environment: &str, thread: &str) -> Option<url
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::status::{RelatedThread, RelationshipKind};
 
     fn draw(cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| {
@@ -11327,6 +11612,7 @@ mod tests {
                         project_scripts,
                         thread_scopes,
                         notification_activities: Vec::new(),
+                        relationships: Default::default(),
                     }),
                     cx,
                 );
@@ -11391,6 +11677,7 @@ mod tests {
             notification_activities: activities,
             project_scripts: Default::default(),
             thread_scopes: Default::default(),
+            relationships: Default::default(),
         })
     }
 
@@ -11420,6 +11707,8 @@ mod tests {
                 crate::projects::ThreadScope {
                     project_id,
                     worktree_path: None,
+                    provider_instance: String::new(),
+                    has_run: false,
                 },
             )]),
             permission,
@@ -12007,6 +12296,145 @@ mod tests {
                 .to_string()
         });
         assert_eq!(answer, "child answer");
+    }
+
+    #[gpui::test]
+    fn linked_details_read_every_row_from_the_owning_environment(cx: &mut gpui::TestAppContext) {
+        let environment = "linked-details";
+        let mut project = entry("linked-project", false);
+        project.root = "/work/linked".to_owned();
+        let (view, _primary, cx) = view(cx, connected(ShellView::default()));
+        let (linked_sender, _linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(environment, Some(linked_sender.clone()));
+        synthetic_linked_project(
+            &view,
+            cx,
+            environment,
+            "thread-linked",
+            project,
+            Vec::new(),
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        let catalog = Catalog::decode(serde_json::json!({
+            "providers": [{
+                "instanceId": "codex_work",
+                "driver": "codex",
+                "status": "ready",
+                "usageLimits": {
+                    "windows": [{
+                        "id": "session",
+                        "kind": "session",
+                        "label": "Session",
+                        "usedPercent": 12
+                    }]
+                }
+            }]
+        }))
+        .expect("linked catalog");
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                let environment_entry = this
+                    .environments
+                    .iter_mut()
+                    .find(|entry| entry.id == environment)
+                    .expect("linked environment");
+                let scope = environment_entry
+                    .thread_scopes
+                    .get_mut("thread-linked")
+                    .expect("thread scope");
+                scope.provider_instance = "codex_work".to_owned();
+                scope.has_run = true;
+                environment_entry.relationships.insert(
+                    "thread-linked".to_owned(),
+                    vec![RelatedThread {
+                        id: "linked-side".to_owned(),
+                        project_id: "linked-project".to_owned(),
+                        title: "Linked side chat".to_owned(),
+                        kind: RelationshipKind::SideChat,
+                        active: false,
+                        failed: false,
+                    }],
+                );
+                this.linked_thread = Some(LinkedThread {
+                    environment: environment.to_owned(),
+                    thread_id: "thread-linked".to_owned(),
+                    transcript: None,
+                });
+                this.set_status(
+                    Status::EnvironmentProviders {
+                        environment: environment.to_owned(),
+                        catalog: Box::new(catalog),
+                    },
+                    cx,
+                );
+                this.set_status(
+                    Status::EnvironmentVcs {
+                        environment: environment.to_owned(),
+                        cwd: "/work/linked".to_owned(),
+                        status: Some(VcsStatus {
+                            local: details::Local {
+                                is_repo: true,
+                                ref_name: Some("main".to_owned()),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                    },
+                    cx,
+                );
+                this.set_status(
+                    Status::EnvironmentThreadDetails {
+                        environment: environment.to_owned(),
+                        thread_id: "thread-linked".to_owned(),
+                        details: crate::thread::ThreadDetails {
+                            tasks: None,
+                            context: Some(crate::thread::ContextUsage {
+                                used_tokens: 42_000,
+                                max_tokens: Some(128_000),
+                                used_percentage: Some(32.8125),
+                                auto_compact_threshold: None,
+                                updated_at: "2026-12-15T00:00:00Z".to_owned(),
+                            }),
+                        },
+                    },
+                    cx,
+                );
+            });
+        });
+
+        let props = cx.update(|_, cx| {
+            let view = view.read(cx);
+            view.linked_details_props(900.).expect("linked details")
+        });
+        assert!(props.sender.same_channel(&linked_sender));
+        assert_eq!(props.environment_id, environment);
+        assert_eq!(props.environment_label, "Linked");
+        assert!(!props.environment_is_local);
+        assert_eq!(props.thread_id.as_deref(), Some("thread-linked"));
+        assert_eq!(props.project_id.as_deref(), Some("linked-project"));
+        assert!(props.has_run);
+        assert!(props.limits.is_some());
+        assert_eq!(props.repositories[0].path, "/work/linked");
+        assert_eq!(props.repositories[0].branch.as_deref(), Some("main"));
+        assert_eq!(props.relationships[0].id, "linked-side");
+        assert_eq!(
+            props
+                .thread_details
+                .context
+                .as_ref()
+                .map(|context| context.used_tokens),
+            Some(42_000)
+        );
+        assert_eq!(
+            cx.update(|_, cx| view.read(cx).details_key()),
+            Some(format!("linked:{environment}:thread-linked"))
+        );
+        cx.update(|window, _| window.resize(gpui::size(px(1670.), px(920.))));
+        draw(cx);
+        assert!(cx.debug_bounds("thread-details-card").is_some());
+        assert!(cx.debug_bounds("details-environment").is_some());
+        assert!(cx.debug_bounds("details-repository-/work/linked").is_some());
+        crate::environments::set_sender_for_test(environment, None);
     }
 
     #[gpui::test]
@@ -12625,6 +13053,7 @@ mod tests {
                     notification_activities: Vec::new(),
                     project_scripts: Default::default(),
                     thread_scopes: Default::default(),
+                    relationships: Default::default(),
                 });
             })
         });

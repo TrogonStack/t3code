@@ -107,6 +107,10 @@ pub struct Repository {
     pub name: String,
     pub path: String,
     pub branch: Option<String>,
+    pub is_repo: bool,
+    pub changed_files: usize,
+    pub insertions: u64,
+    pub deletions: u64,
 }
 
 /// The rows each section renders, as `ThreadDetailsPanel` flags them.
