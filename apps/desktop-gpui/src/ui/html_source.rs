@@ -14,6 +14,63 @@ struct Target {
 mod tests {
     use super::*;
 
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn width(cx: &mut gpui::VisualTestContext, id: &'static str) -> f32 {
+        f32::from(
+            cx.debug_bounds(id)
+                .unwrap_or_else(|| panic!("{id} is painted"))
+                .size
+                .width,
+        )
+    }
+
+    #[gpui::test]
+    fn timeline_html_preview_width_follows_the_saved_mode(cx: &mut gpui::TestAppContext) {
+        let (view, _calls, cx) =
+            super::super::tests::view(cx, super::super::tests::connected(ShellView::default()));
+        let entry = Entry {
+            id: "html-width-row".to_owned(),
+            kind: Kind::HtmlRender("width-html".into()),
+            text: "Report".into(),
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |this, _cx| {
+                this.selected_thread = Some("thread".to_owned());
+                this.set_transcript("thread".to_owned(), Ok(vec![entry]));
+            });
+        });
+        cx.update(|window, _| {
+            window.resize(gpui::size(px(1600.), px(900.)));
+        });
+        let lane = "timeline-html-preview-html-width-row";
+        for mode in settings_appearance::HtmlPreviewWidth::ALL {
+            cx.update(|_, cx| {
+                view.update(cx, |this, cx| {
+                    this.set_html_preview_width(*mode, cx);
+                });
+            });
+            draw(cx);
+            let expected = match mode {
+                settings_appearance::HtmlPreviewWidth::Chat => CHAT_CONTENT_WIDTH,
+                settings_appearance::HtmlPreviewWidth::Wide => 1152.,
+                settings_appearance::HtmlPreviewWidth::Full => {
+                    let full = width(cx, lane);
+                    assert!(full > 1152., "Full uses the wider lane ({full})");
+                    full
+                }
+            };
+            assert_eq!(width(cx, lane), expected);
+        }
+    }
+
     #[gpui::test]
     fn html_source_stays_on_its_owning_environment_and_cancels_on_replacement(
         cx: &mut gpui::TestAppContext,
@@ -260,6 +317,28 @@ impl MainView {
         {
             self.clear_html_source();
         }
+    }
+
+    pub(super) fn set_html_preview_width(
+        &mut self,
+        width: settings_appearance::HtmlPreviewWidth,
+        cx: &mut Context<Self>,
+    ) {
+        if self.html_preview_width == width {
+            return;
+        }
+        self.html_preview_width = width;
+        for list in [
+            &self.transcript_list,
+            &self.linked_transcript_list,
+            &self.panel_linked_transcript_list,
+        ] {
+            let count = list.item_count();
+            if count > 0 {
+                list.remeasure_items(0..count);
+            }
+        }
+        cx.notify();
     }
 
     fn can_view_html_source(&self, environment: &str) -> bool {

@@ -363,6 +363,7 @@ pub struct MainView {
     thread_details: Option<(String, crate::thread::ThreadDetails)>,
     transcript_list: ListState,
     html_source: Option<html_source::Preview>,
+    html_preview_width: settings_appearance::HtmlPreviewWidth,
     /// A linked environment's thread, open in this window without changing the attached
     /// environment's selection or route.
     linked_thread: Option<LinkedThread>,
@@ -695,6 +696,12 @@ impl MainView {
                 settings::SettingsEvent::NotificationPermissionChanged => {
                     this.invalidate_notification_delivery();
                 }
+                settings::SettingsEvent::AppearanceChanged => {
+                    this.set_html_preview_width(
+                        settings_appearance::runtime().html_preview_width,
+                        cx,
+                    );
+                }
                 settings::SettingsEvent::NavigationEntriesChanged(entries) => {
                     this.set_navigation_entries(*entries, cx)
                 }
@@ -855,6 +862,7 @@ impl MainView {
             transcript: None,
             thread_details: None,
             html_source: None,
+            html_preview_width: settings_appearance::runtime().html_preview_width,
             // Overdraw keeps a screenful of rows measured beyond each edge.
             transcript_list: ListState::new(0, ListAlignment::Top, px(600.)),
             linked_thread: None,
@@ -1006,6 +1014,12 @@ impl MainView {
                 }
                 settings::SettingsEvent::NotificationPermissionChanged => {
                     this.invalidate_notification_delivery();
+                }
+                settings::SettingsEvent::AppearanceChanged => {
+                    this.set_html_preview_width(
+                        settings_appearance::runtime().html_preview_width,
+                        cx,
+                    );
                 }
                 settings::SettingsEvent::NavigationEntriesChanged(entries) => {
                     this.set_navigation_entries(*entries, cx)
@@ -7193,7 +7207,19 @@ impl MainView {
                         0.
                     }))
             })
-            .child(div().w_full().max_w(px(CHAT_CONTENT_WIDTH)).child(body))
+            .child({
+                let lane = div().w_full().child(body);
+                if matches!(&entry.kind, Kind::HtmlRender(_)) {
+                    let selector = format!("timeline-html-preview-{}", entry.id);
+                    let lane = lane.debug_selector(move || selector.clone());
+                    match self.html_preview_width {
+                        settings_appearance::HtmlPreviewWidth::Full => lane,
+                        width => lane.max_w(px(width.resolve(CHAT_CONTENT_WIDTH, f32::INFINITY))),
+                    }
+                } else {
+                    lane.max_w(px(CHAT_CONTENT_WIDTH))
+                }
+            })
             .into_any_element()
     }
 

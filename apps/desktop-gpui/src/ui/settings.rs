@@ -327,6 +327,7 @@ pub struct SettingsDialog {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SettingsEvent {
+    AppearanceChanged,
     NavigationEntriesChanged(model::NavigationEntries),
     NotificationsChanged {
         mode: NotificationMode,
@@ -624,7 +625,7 @@ impl SettingsDialog {
                 _ => {}
             },
         );
-        Self {
+        let dialog = Self {
             focus: cx.focus_handle(),
             previous_focus: None,
             open: false,
@@ -679,7 +680,12 @@ impl SettingsDialog {
             _tools_events: tools_events,
             _scheduled_tasks_events: scheduled_tasks_events,
             _projects_events: projects_events,
-        }
+        };
+        cx.observe(&dialog.appearance, |_, _, cx| {
+            cx.emit(SettingsEvent::AppearanceChanged);
+        })
+        .detach();
+        dialog
     }
 
     pub fn is_open(&self) -> bool {
