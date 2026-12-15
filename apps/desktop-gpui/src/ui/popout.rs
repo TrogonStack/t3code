@@ -50,13 +50,59 @@ impl MainView {
     }
 
     pub(super) fn thread_popout_menu_available_for(&self, environment: &str) -> bool {
-        self.thread_popout_windows_enabled() && self.connected_environment_id() == Some(environment)
+        if !self.thread_popout_windows_enabled() {
+            return false;
+        }
+        if self.connected_environment_id() == Some(environment) {
+            return true;
+        }
+        self.environments
+            .iter()
+            .any(|candidate| candidate.id == environment && candidate.connected)
+            && self
+                .session_permissions
+                .get(environment)
+                .is_some_and(|permission| permission.grants(ScopeRequirement::OrchestrationRead))
     }
 
-    pub(super) fn is_thread_popped_out(&self, thread_id: &str) -> bool {
+    /// The attached environment uses the main action channel; a linked environment uses the
+    /// connection this app already follows for it. The environment id is the authority, even
+    /// while the primary socket is down.
+    pub(super) fn popout_environment_is_primary(&self, environment: &str) -> bool {
+        self.connected_environment_id() == Some(environment)
+            || self.primary_environment_id.as_deref() == Some(environment)
+    }
+
+    fn popout_action_sender(&self, environment: &str) -> Option<ActionSender> {
+        if self.popout_environment_is_primary(environment) {
+            Some(self.actions.clone())
+        } else {
+            crate::environments::sender(environment)
+        }
+    }
+
+    fn popout_title(&self, environment: &str, thread_id: &str) -> Option<String> {
+        let title = if self.popout_environment_is_primary(environment) {
+            self.shell().and_then(|shell| {
+                shell
+                    .rows
+                    .iter()
+                    .find(|row| row.id == thread_id)
+                    .map(|row| row.title.clone())
+            })
+        } else {
+            self.environments
+                .iter()
+                .find(|candidate| candidate.id == environment)
+                .and_then(|candidate| candidate.thread_titles.get(thread_id).cloned())
+        };
+        title.filter(|title| !title.is_empty())
+    }
+
+    pub(super) fn is_thread_popped_out(&self, environment: &str, thread_id: &str) -> bool {
         self.popouts
             .iter()
-            .any(|popout| popout.thread_id == thread_id)
+            .any(|popout| popout.environment == environment && popout.thread_id == thread_id)
     }
 
     pub(super) fn popout_index_for_window(&self, window: &Window) -> Option<usize> {
@@ -76,8 +122,9 @@ impl MainView {
         if !self.thread_popout_menu_available_for(environment) {
             return menu;
         }
-        let popped = self.is_thread_popped_out(thread_id);
+        let popped = self.is_thread_popped_out(environment, thread_id);
         let thread = thread_id.to_owned();
+        let environment = environment.to_owned();
         menu.item(
             PopupMenuItem::new(if popped {
                 "Return to main window"
@@ -87,11 +134,12 @@ impl MainView {
             .icon(Icon::new(Icons::ExternalLink))
             .on_click(move |_, window, cx| {
                 let thread = thread.clone();
+                let environment = environment.clone();
                 view.update(cx, |this, cx| {
                     if popped {
-                        this.return_popout_to_main(&thread, cx);
+                        this.return_popout_to_main(&environment, &thread, cx);
                     } else {
-                        this.open_thread_popout(thread, window, cx);
+                        this.open_thread_popout(environment, thread, window, cx);
                     }
                 });
             }),
@@ -101,21 +149,18 @@ impl MainView {
     /// Opens the thread's window, or raises the one it already has.
     pub(super) fn open_thread_popout(
         &mut self,
+        environment: String,
         thread_id: String,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(environment) = self.connected_environment_id() else {
-            return;
-        };
-        if !self.thread_popout_windows_enabled() {
+        if !self.thread_popout_menu_available_for(&environment) {
             return;
         }
-        let environment = environment.to_owned();
         if let Some(popout) = self
             .popouts
             .iter()
-            .find(|popout| popout.thread_id == thread_id)
+            .find(|popout| popout.environment == environment && popout.thread_id == thread_id)
         {
             let _ = popout
                 .window
@@ -123,15 +168,7 @@ impl MainView {
             return;
         }
         let title = self
-            .shell()
-            .and_then(|shell| {
-                shell
-                    .rows
-                    .iter()
-                    .find(|row| row.id == thread_id)
-                    .map(|row| row.title.clone())
-            })
-            .filter(|title| !title.is_empty())
+            .popout_title(&environment, &thread_id)
             .unwrap_or_else(|| "Thread".to_owned());
         let view = cx.entity();
         let key = next_subscription();
@@ -141,10 +178,13 @@ impl MainView {
         cx.defer(move |cx| {
             let main = view.read(cx);
             if !main.thread_popout_menu_available_for(&environment)
-                || main.is_thread_popped_out(&thread_id)
+                || main.is_thread_popped_out(&environment, &thread_id)
             {
                 return;
             }
+            let Some(sender) = main.popout_action_sender(&environment) else {
+                return;
+            };
             let Ok(composer) = main_window.update(cx, |_, window, cx| {
                 cx.new(|cx| TextareaState::new(window, cx))
             }) else {
@@ -175,10 +215,16 @@ impl MainView {
             };
             let popout_window: AnyWindowHandle = handle.into();
             let _ = view.update(cx, |this, cx| {
-                let _ = this.actions.try_send(Action::SubscribeThread {
-                    key,
-                    thread_id: Some(thread_id.clone()),
-                });
+                if sender
+                    .try_send(Action::SubscribeThread {
+                        key,
+                        thread_id: Some(thread_id.clone()),
+                    })
+                    .is_err()
+                {
+                    let _ = popout_window.update(cx, |_, window, _| window.remove_window());
+                    return;
+                }
                 this.popouts.push(Popout {
                     key,
                     environment,
@@ -198,57 +244,104 @@ impl MainView {
     }
 
     /// Closes the thread's window, which returns the thread to the main window.
-    pub(super) fn close_thread_popout(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+    pub(super) fn close_thread_popout(
+        &mut self,
+        environment: &str,
+        thread_id: &str,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self
             .popouts
             .iter()
-            .position(|popout| popout.thread_id == thread_id)
+            .position(|popout| popout.environment == environment && popout.thread_id == thread_id)
         else {
             return;
         };
         let popout = self.popouts.remove(index);
-        let _ = self.actions.try_send(Action::SubscribeThread {
-            key: popout.key,
-            thread_id: None,
-        });
+        self.teardown_popout(popout, cx);
+        cx.notify();
+    }
+
+    fn teardown_popout(&self, popout: Popout, cx: &mut Context<Self>) {
+        self.unsubscribe_popout(&popout);
         let window = popout.window;
         cx.defer(move |cx| {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         });
+    }
+
+    fn unsubscribe_popout(&self, popout: &Popout) {
+        if let Some(sender) = self.popout_action_sender(&popout.environment) {
+            let _ = sender.try_send(Action::SubscribeThread {
+                key: popout.key,
+                thread_id: None,
+            });
+        }
+    }
+
+    pub(super) fn close_thread_popouts_for_environment(
+        &mut self,
+        environment: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let (closing, remaining): (Vec<_>, Vec<_>) = self
+            .popouts
+            .drain(..)
+            .partition(|popout| popout.environment == environment);
+        self.popouts = remaining;
+        if closing.is_empty() {
+            return;
+        }
+        for popout in closing {
+            self.teardown_popout(popout, cx);
+        }
         cx.notify();
     }
 
-    fn return_popout_to_main(&mut self, thread_id: &str, cx: &mut Context<Self>) {
-        self.close_thread_popout(thread_id, cx);
-        self.open_thread(Some(thread_id.to_owned()), cx);
-        let _ = self
-            .notification_window
-            .update(cx, |_, window, _| window.activate_window());
-        cx.notify();
+    fn return_popout_to_main(
+        &mut self,
+        environment: &str,
+        thread_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let primary = self.popout_environment_is_primary(environment);
+        self.close_thread_popout(environment, thread_id, cx);
+        let main = self.notification_window;
+        let view = cx.weak_entity();
+        let environment = environment.to_owned();
+        let thread_id = thread_id.to_owned();
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    if primary && this.popout_environment_is_primary(&environment) {
+                        this.open_thread(Some(thread_id), cx);
+                    } else if !primary {
+                        this.open_thread_target_with_intent(
+                            &environment,
+                            &thread_id,
+                            crate::settings::SideThreadOpenIntent::Main,
+                            window,
+                            cx,
+                        );
+                    }
+                });
+                window.activate_window();
+            });
+        });
     }
 
     pub(super) fn route_popout_transcript(
         &mut self,
+        environment: &str,
         key: u64,
         id: String,
         transcript: Result<Vec<Entry>, String>,
         cx: &mut Context<Self>,
     ) {
-        let title = self
-            .shell()
-            .and_then(|shell| {
-                shell
-                    .rows
-                    .iter()
-                    .find(|row| row.id == id)
-                    .map(|row| row.title.clone())
-            })
-            .filter(|title| !title.is_empty());
-        let Some(popout) = self
-            .popouts
-            .iter_mut()
-            .find(|popout| popout.key == key && popout.thread_id == id)
-        else {
+        let title = self.popout_title(environment, &id);
+        let Some(popout) = self.popouts.iter_mut().find(|popout| {
+            popout.environment == environment && popout.key == key && popout.thread_id == id
+        }) else {
             return;
         };
         let previous = popout.transcript.replace(transcript.clone());
@@ -290,10 +383,11 @@ impl MainView {
         cx.notify();
     }
 
-    pub(super) fn popout_send(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(popout) = self.popouts.get(index) else {
+    pub(super) fn popout_send(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.popouts.iter().position(|popout| popout.key == key) else {
             return;
         };
+        let popout = &self.popouts[index];
         if popout.sending || !self.popout_can_send(popout) {
             return;
         }
@@ -308,11 +402,9 @@ impl MainView {
                 return;
             }
         };
+        let environment = popout.environment.clone();
         let thread_id = popout.thread_id.clone();
-        let running = self
-            .shell()
-            .and_then(|shell| shell.rows.iter().find(|row| row.id == thread_id))
-            .is_some_and(|row| row.top == Some(TopStatus::Working));
+        let running = self.popout_thread_running(popout);
         let token = next_token();
         let payload = send::dispatch_payload(
             &crate::connection::command_id(),
@@ -327,15 +419,17 @@ impl MainView {
             popout.send_token = Some(token);
             popout.error = None;
         }
-        if self
-            .actions
-            .try_send(Action::Call {
-                token,
-                call: Call::DispatchCommand,
-                payload,
-            })
-            .is_err()
-        {
+        let sent = match self.popout_action_sender(&environment) {
+            Some(sender) => sender
+                .try_send(Action::Call {
+                    token,
+                    call: Call::DispatchCommand,
+                    payload,
+                })
+                .is_ok(),
+            None => false,
+        };
+        if !sent {
             if let Some(popout) = self.popouts.get_mut(index) {
                 popout.sending = false;
                 popout.send_token = None;
@@ -358,30 +452,73 @@ impl MainView {
             return;
         };
         let popout = self.popouts.remove(index);
-        let _ = self.actions.try_send(Action::SubscribeThread {
-            key: popout.key,
-            thread_id: None,
-        });
+        self.unsubscribe_popout(&popout);
         cx.notify();
     }
 
     pub(super) fn close_all_thread_popouts(&mut self, cx: &mut Context<Self>) {
-        for popout in self.popouts.drain(..) {
-            let _ = self.actions.try_send(Action::SubscribeThread {
-                key: popout.key,
-                thread_id: None,
-            });
-            cx.defer(move |cx| {
-                let _ = popout
-                    .window
-                    .update(cx, |_, window, _| window.remove_window());
-            });
+        let popouts: Vec<_> = self.popouts.drain(..).collect();
+        for popout in popouts {
+            self.teardown_popout(popout, cx);
         }
     }
 
+    fn popout_environment_connected(&self, environment: &str) -> bool {
+        if self.popout_environment_is_primary(environment) {
+            return self.connected_environment_id() == Some(environment);
+        }
+        self.environments
+            .iter()
+            .any(|candidate| candidate.id == environment && candidate.connected)
+            && crate::environments::sender(environment).is_some()
+    }
+
+    fn popout_thread_accepts_messages(&self, popout: &Popout) -> bool {
+        if self.popout_environment_is_primary(&popout.environment) {
+            return self.attached_thread_accepts_messages(&popout.thread_id);
+        }
+        self.environments
+            .iter()
+            .find(|candidate| candidate.id == popout.environment)
+            .is_some_and(|environment| {
+                environment
+                    .side_threads
+                    .get(&popout.thread_id)
+                    .is_none_or(|kind| kind.accepts_messages())
+            })
+    }
+
+    fn popout_side_thread_kind(&self, popout: &Popout) -> Option<crate::side_thread::Kind> {
+        if self.popout_environment_is_primary(&popout.environment) {
+            return self.attached_side_thread_kind(&popout.thread_id);
+        }
+        self.environments
+            .iter()
+            .find(|candidate| candidate.id == popout.environment)
+            .and_then(|environment| environment.side_threads.get(&popout.thread_id).copied())
+    }
+
+    fn popout_thread_running(&self, popout: &Popout) -> bool {
+        let row = if self.popout_environment_is_primary(&popout.environment) {
+            self.shell()
+                .and_then(|shell| shell.rows.iter().find(|row| row.id == popout.thread_id))
+        } else {
+            self.environments
+                .iter()
+                .find(|candidate| candidate.id == popout.environment)
+                .and_then(|environment| {
+                    environment
+                        .rows
+                        .iter()
+                        .find(|row| row.id == popout.thread_id)
+                })
+        };
+        row.is_some_and(|row| row.top == Some(TopStatus::Working))
+    }
+
     fn popout_can_send(&self, popout: &Popout) -> bool {
-        self.connected_environment_id() == Some(popout.environment.as_str())
-            && self.attached_thread_accepts_messages(&popout.thread_id)
+        self.popout_environment_connected(&popout.environment)
+            && self.popout_thread_accepts_messages(popout)
             && self
                 .session_permissions
                 .get(&popout.environment)
@@ -390,11 +527,14 @@ impl MainView {
 
     pub(super) fn popped_out_placeholder(
         &self,
+        environment: &str,
         thread_id: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let close_environment = environment.to_owned();
         let thread = thread_id.to_owned();
+        let show_environment = environment.to_owned();
         let show = thread_id.to_owned();
         v_flex()
             .id("popout-placeholder")
@@ -419,7 +559,7 @@ impl MainView {
                             .primary()
                             .label("Bring back here")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.close_thread_popout(&thread, cx)
+                                this.close_thread_popout(&close_environment, &thread, cx)
                             })),
                     )
                     .child(
@@ -428,9 +568,10 @@ impl MainView {
                             .outline()
                             .label("Show window")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(popout) =
-                                    this.popouts.iter().find(|popout| popout.thread_id == show)
-                                {
+                                if let Some(popout) = this.popouts.iter().find(|popout| {
+                                    popout.environment == show_environment
+                                        && popout.thread_id == show
+                                }) {
                                     let _ = popout
                                         .window
                                         .update(cx, |_, window, _| window.activate_window());
@@ -497,7 +638,7 @@ impl MainView {
         let sending = popout.sending;
         let can_send = self.popout_can_send(popout);
         let provider_subagent = self
-            .attached_side_thread_kind(&popout.thread_id)
+            .popout_side_thread_kind(popout)
             .is_some_and(|kind| !kind.accepts_messages());
         let error = popout.error.clone();
         let key = popout.key;
@@ -547,6 +688,7 @@ impl MainView {
                 )
                 .into_any_element(),
         };
+        let return_environment = popout.environment.clone();
         let return_thread = thread_id.clone();
         v_flex()
             .size_full()
@@ -575,8 +717,9 @@ impl MainView {
                             .small()
                             .outline()
                             .label("Return to main window")
+                            .debug_selector(|| "popout-return".to_owned())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.return_popout_to_main(&return_thread, cx)
+                                this.return_popout_to_main(&return_environment, &return_thread, cx)
                             })),
                     ),
             )
@@ -618,9 +761,11 @@ impl MainView {
                                     .primary()
                                     .label(if sending { "Sending..." } else { "Send" })
                                     .disabled(sending || !can_send)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.popout_send(index, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.popout_send(key, cx)
+                                        }),
+                                    ),
                             ),
                         ),
                 )
