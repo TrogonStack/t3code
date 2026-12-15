@@ -5626,6 +5626,7 @@ mod tests {
                 notification_activities: Vec::new(),
                 project_scripts: Default::default(),
                 thread_scopes: Default::default(),
+                relationships: Default::default(),
             }],
             &HashMap::from([
                 ("env-1".to_owned(), operate()),

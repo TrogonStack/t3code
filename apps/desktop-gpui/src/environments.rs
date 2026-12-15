@@ -597,6 +597,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 notification_activities,
                 project_scripts,
                 thread_scopes,
+                relationships,
                 connected,
             ) = match update {
                 Status::Providers(catalog) => {
@@ -726,16 +727,20 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                                 crate::projects::ThreadScope {
                                     project_id: row.project_id.clone(),
                                     worktree_path: row.worktree_path.clone(),
+                                    provider_instance: row.provider_instance.clone(),
+                                    has_run: row.has_run,
                                 },
                             )
                         })
                         .collect();
+                    let relationships = shell.relationships.clone();
                     (
                         projects,
                         shell.thread_titles,
                         notification_activities,
                         shell.project_scripts,
                         thread_scopes,
+                        relationships,
                         true,
                     )
                 }
@@ -766,6 +771,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         Vec::new(),
                         Default::default(),
                         Default::default(),
+                        Default::default(),
                         false,
                     )
                 }
@@ -779,6 +785,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         Vec::new(),
                         Default::default(),
                         Vec::new(),
+                        Default::default(),
                         Default::default(),
                         Default::default(),
                         false,
@@ -796,6 +803,42 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                             environment: id.clone(),
                             thread_id,
                             transcript,
+                        },
+                    );
+                    continue;
+                }
+                Status::ThreadDetails {
+                    id: thread_id,
+                    details,
+                } => {
+                    publish(
+                        &status,
+                        Status::EnvironmentThreadDetails {
+                            environment: id.clone(),
+                            thread_id,
+                            details,
+                        },
+                    );
+                    continue;
+                }
+                Status::Branch { root, branch } => {
+                    publish(
+                        &status,
+                        Status::EnvironmentBranch {
+                            environment: id.clone(),
+                            root,
+                            branch,
+                        },
+                    );
+                    continue;
+                }
+                Status::Vcs { cwd, status: vcs } => {
+                    publish(
+                        &status,
+                        Status::EnvironmentVcs {
+                            environment: id.clone(),
+                            cwd,
+                            status: vcs,
                         },
                     );
                     continue;
@@ -832,6 +875,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 notification_activities,
                 project_scripts,
                 thread_scopes,
+                relationships,
             };
             if last.as_ref() != Some(&next) {
                 publish(&status, Status::Environment(next.clone()));
@@ -873,6 +917,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                         notification_activities: Vec::new(),
                         project_scripts: Default::default(),
                         thread_scopes: Default::default(),
+                        relationships: Default::default(),
                     }),
                 );
                 if !resumed(&id).await {

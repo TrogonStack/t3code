@@ -92,14 +92,32 @@ pub enum Status {
         thread_id: String,
         transcript: Result<Vec<Entry>, String>,
     },
+    /// A linked environment's thread details, from the same owning subscription.
+    EnvironmentThreadDetails {
+        environment: String,
+        thread_id: String,
+        details: ThreadDetails,
+    },
     /// The branch checked out in a workspace root; `None` when it is not a repository.
     Branch {
+        root: String,
+        branch: Option<Branch>,
+    },
+    /// A linked environment's branch for a workspace root.
+    EnvironmentBranch {
+        environment: String,
         root: String,
         branch: Option<Branch>,
     },
     /// The version control status of a directory the details card watches; `None` when the
     /// subscription failed or ended.
     Vcs {
+        cwd: String,
+        status: Option<VcsStatus>,
+    },
+    /// A linked environment's version control status for a directory it owns.
+    EnvironmentVcs {
+        environment: String,
         cwd: String,
         status: Option<VcsStatus>,
     },
@@ -414,8 +432,23 @@ impl fmt::Display for Status {
                 thread_id,
                 ..
             } => write!(f, "Thread {thread_id} on {environment}"),
+            Self::EnvironmentThreadDetails {
+                environment,
+                thread_id,
+                ..
+            } => write!(f, "Details of thread {thread_id} on {environment}"),
             Self::Branch { root, .. } => write!(f, "Branch of {root}"),
+            Self::EnvironmentBranch {
+                environment, root, ..
+            } => {
+                write!(f, "Branch of {root} on {environment}")
+            }
             Self::Vcs { cwd, .. } => write!(f, "Status of {cwd}"),
+            Self::EnvironmentVcs {
+                environment, cwd, ..
+            } => {
+                write!(f, "Status of {cwd} on {environment}")
+            }
             Self::Terminal {
                 thread_id,
                 terminal_id,

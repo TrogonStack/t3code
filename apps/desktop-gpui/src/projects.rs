@@ -92,6 +92,9 @@ pub type ThreadTitles = Arc<HashMap<String, String>>;
 pub struct ThreadScope {
     pub project_id: String,
     pub worktree_path: Option<String>,
+    /// The provider instance that owns the thread, for usage and model-scoped rows.
+    pub provider_instance: String,
+    pub has_run: bool,
 }
 
 /// A saved environment other than the one this window attaches to, with its projects.
@@ -114,6 +117,8 @@ pub struct EnvironmentProjects {
     pub project_scripts: HashMap<String, Vec<Script>>,
     /// The project and worktree of each listed thread on this environment.
     pub thread_scopes: HashMap<String, ThreadScope>,
+    /// Parent, child and side-chat threads from this environment's shell snapshot.
+    pub relationships: HashMap<String, Vec<crate::status::RelatedThread>>,
 }
 
 /// One picker row: a `ProjectGroup` of the web, seen from the attached environment.
@@ -1307,6 +1312,7 @@ mod tests {
             notification_activities: Vec::new(),
             project_scripts: Default::default(),
             thread_scopes: Default::default(),
+            relationships: Default::default(),
         };
         let others = [
             other("devbox1", MachineKind::Linux, "host/o/atlas"),

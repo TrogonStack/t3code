@@ -282,6 +282,9 @@ pub struct DetailsCard {
     host_request: Option<u64>,
     host_poll: Option<gpui::Task<()>>,
     tasks_expanded: bool,
+    expanded_repositories: HashSet<String>,
+    show_all_repositories: bool,
+    server_visible_count: usize,
     /// The editor last picked or launched, in place of the web's `t3code:last-editor`.
     pick: Option<String>,
     editor_open: bool,
@@ -321,6 +324,9 @@ impl DetailsCard {
             host_request: None,
             host_poll: None,
             tasks_expanded: false,
+            expanded_repositories: HashSet::new(),
+            show_all_repositories: false,
+            server_visible_count: 4,
             pick: DeviceSettings::last_editor(),
             editor_open: false,
             ref_open: false,
@@ -341,15 +347,18 @@ impl DetailsCard {
 
     /// Takes the thread's current state; a new directory drops what was loaded for the last one.
     pub fn sync(&mut self, props: Props, cx: &mut Context<Self>) {
-        if self
-            .props
-            .as_ref()
-            .is_none_or(|old| old.cwd != props.cwd || old.thread_id != props.thread_id)
-        {
+        if self.props.as_ref().is_none_or(|old| {
+            old.cwd != props.cwd
+                || old.thread_id != props.thread_id
+                || old.environment_id != props.environment_id
+        }) {
             self.refs = Page::default();
             self.refs_query.clear();
             self.refs_error = None;
             self.notice = None;
+            self.expanded_repositories.clear();
+            self.show_all_repositories = false;
+            self.server_visible_count = 4;
             self.close_popovers();
         }
         let visible = |key: &str| {
@@ -368,6 +377,7 @@ impl DetailsCard {
         };
         if self.live_key.as_ref() != Some(&key) {
             self.stop_live();
+            self.pending.clear();
             self.live_key = Some(key.clone());
             self.host_request = None;
             self.automations = if key.automations && key.thread_id.is_some() {
@@ -1654,6 +1664,7 @@ impl DetailsCard {
         let row = |id: usize| {
             h_flex()
                 .id(("usage", id))
+                .debug_selector(move || format!("details-usage-{id}"))
                 .h_6()
                 .px(px(10.))
                 .gap_2()
@@ -1835,25 +1846,59 @@ impl DetailsCard {
             .into_any_element()
     }
 
-    fn repositories_section(&self, cx: &App) -> AnyElement {
+    fn repositories_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(props) = self.props.as_ref() else {
             return div().into_any_element();
         };
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let rows = props.repositories.iter().map(|repository| {
+        let is_dark = cx.theme().is_dark();
+        let muted = cx.theme().muted_foreground;
+        let foreground = cx.theme().foreground;
+        let mono = cx.theme().mono_font_family.clone();
+        let total = props.repositories.len();
+        let shown = if self.show_all_repositories {
+            total
+        } else {
+            total.min(4)
+        };
+        let hidden = total.saturating_sub(shown);
+        let mut rows = Vec::new();
+        for repository in props.repositories.iter().take(shown) {
             let path = repository.path.clone();
-            let branch = repository.branch.clone();
             let selector = format!("details-repository-{}", repository.path);
-            h_flex()
+            let expanded = self.expanded_repositories.contains(&repository.path);
+            let branch = repository.branch.clone().unwrap_or_else(|| {
+                if repository.is_repo {
+                    "Detached HEAD".to_owned()
+                } else {
+                    "Not a Git repository".to_owned()
+                }
+            });
+            let toggle = repository.path.clone();
+            let mut row = h_flex()
                 .id(format!("details-repository-{}", repository.path))
                 .debug_selector(move || selector.clone())
                 .h_8()
                 .px(px(10.))
-                .gap(px(10.))
+                .gap(px(8.))
                 .rounded(px(8.))
-                .hover(|style| style.bg(hover_fill(theme.is_dark())))
+                .cursor_pointer()
+                .hover(|style| style.bg(hover_fill(is_dark)))
                 .tooltip(tip(path.clone()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.expanded_repositories.remove(&toggle) {
+                        this.expanded_repositories.insert(toggle.clone());
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(if expanded {
+                        Icons::ChevronDown
+                    } else {
+                        Icons::ChevronRight
+                    })
+                    .size(px(12.))
+                    .text_color(muted),
+                )
                 .child(row_icon(Icons::FolderGit, cx))
                 .child(
                     div()
@@ -1862,18 +1907,86 @@ impl DetailsCard {
                         .truncate()
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.foreground.opacity(0.8))
+                        .text_color(foreground.opacity(0.8))
                         .child(repository.name.clone()),
                 )
                 .child(
                     div()
-                        .max_w(px(100.))
+                        .max_w(px(96.))
                         .truncate()
                         .text_xs()
                         .text_color(muted)
-                        .child(branch.unwrap_or(path)),
-                )
-        });
+                        .child(branch),
+                );
+            if repository.changed_files > 0 {
+                row = row.child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap_1()
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .child(
+                            div()
+                                .text_color(gpui::rgb(0x22c55e))
+                                .child(format!("+{}", repository.insertions)),
+                        )
+                        .child(
+                            div()
+                                .text_color(gpui::rgb(0xef4444))
+                                .child(format!("-{}", repository.deletions)),
+                        ),
+                );
+            }
+            rows.push(row.into_any_element());
+            if expanded {
+                let detail = if repository.path == props.cwd {
+                    props.status.as_ref().map(|status| {
+                        v_flex()
+                            .pl(px(28.))
+                            .child(self.git_row(status, cx))
+                            .into_any_element()
+                    })
+                } else {
+                    None
+                };
+                rows.push(detail.unwrap_or_else(|| {
+                    div()
+                        .px(px(28.))
+                        .py_1()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(repository.path.clone())
+                        .into_any_element()
+                }));
+            }
+        }
+        if total > 4 {
+            let label = if hidden > 0 {
+                format!("Show {hidden} more")
+            } else {
+                "Show less".to_owned()
+            };
+            rows.push(
+                div()
+                    .id("details-repositories-more")
+                    .debug_selector(|| "details-repositories-more".to_owned())
+                    .h_8()
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(muted)
+                    .hover(|style| style.bg(hover_fill(is_dark)))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_all_repositories = !this.show_all_repositories;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
         v_flex()
             .child(Self::heading("Repositories", cx))
             .children(rows)
@@ -1896,73 +2009,112 @@ impl DetailsCard {
                 .child(message.clone())
                 .into_any_element(),
             Load::Loaded(servers) if servers.is_empty() => div().into_any_element(),
-            Load::Loaded(servers) => v_flex()
-                .children(servers.iter().map(|server| {
-                    let label = format!("localhost:{}", server.port);
-                    let detail = [
-                        server
-                            .terminal_thread
-                            .as_ref()
-                            .map(|_| "Terminal".to_owned()),
-                        server.agent_thread.as_ref().map(|_| "Agent".to_owned()),
-                        server.process_name.clone(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                    let stoppable = server.pid.is_some() && props.can_stop_servers;
-                    let openable = server.browser_url(props).is_some();
-                    let stop = server.clone();
-                    let open = server.clone();
-                    let selector = format!("details-server-{}", server.port);
-                    let mut row = h_flex()
-                        .id(format!("details-server-{}", server.port))
-                        .debug_selector(move || selector.clone())
-                        .h_8()
-                        .px(px(10.))
-                        .gap(px(10.))
-                        .rounded(px(8.))
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.foreground.opacity(0.8))
-                        .hover(|style| style.bg(hover_fill(theme.is_dark())))
-                        .child(row_icon(Icons::Globe, cx))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().truncate().child(label))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_xs()
-                                        .font_weight(FontWeight::NORMAL)
-                                        .text_color(muted)
-                                        .child(detail),
-                                ),
-                        );
-                    if openable {
-                        row = row.cursor_pointer().on_click(
-                            cx.listener(move |this, _, _, cx| this.open_server(&open, cx)),
-                        );
-                    }
-                    if stoppable {
-                        let stop_selector = format!("details-server-stop-{}", server.port);
-                        row = row.child(
-                            Button::new(format!("details-server-stop-{}", server.port))
-                                .debug_selector(move || stop_selector.clone())
-                                .label("Stop")
-                                .ghost()
-                                .xsmall()
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.stop_server(&stop, cx)),
-                                ),
-                        );
-                    }
-                    row
-                }))
-                .into_any_element(),
+            Load::Loaded(servers) => {
+                let total = servers.len();
+                let mut rows: Vec<AnyElement> = servers
+                    .iter()
+                    .take(self.server_visible_count)
+                    .map(|server| {
+                        let label = format!("localhost:{}", server.port);
+                        let detail = [
+                            server
+                                .terminal_thread
+                                .as_ref()
+                                .map(|_| "Terminal".to_owned()),
+                            server.agent_thread.as_ref().map(|_| "Agent".to_owned()),
+                            server.process_name.clone(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                        let stoppable = server.pid.is_some() && props.can_stop_servers;
+                        let openable = server.browser_url(props).is_some();
+                        let stop = server.clone();
+                        let open = server.clone();
+                        let selector = format!("details-server-{}", server.port);
+                        let mut row = h_flex()
+                            .id(format!("details-server-{}", server.port))
+                            .debug_selector(move || selector.clone())
+                            .h_8()
+                            .px(px(10.))
+                            .gap(px(10.))
+                            .rounded(px(8.))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.foreground.opacity(0.8))
+                            .hover(|style| style.bg(hover_fill(theme.is_dark())))
+                            .child(row_icon(Icons::Globe, cx))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().truncate().child(label))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_xs()
+                                            .font_weight(FontWeight::NORMAL)
+                                            .text_color(muted)
+                                            .child(detail),
+                                    ),
+                            );
+                        if openable {
+                            row = row.cursor_pointer().on_click(
+                                cx.listener(move |this, _, _, cx| this.open_server(&open, cx)),
+                            );
+                        }
+                        if stoppable {
+                            let stop_selector = format!("details-server-stop-{}", server.port);
+                            row = row.child(
+                                Button::new(format!("details-server-stop-{}", server.port))
+                                    .debug_selector(move || stop_selector.clone())
+                                    .label("Stop")
+                                    .ghost()
+                                    .xsmall()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.stop_server(&stop, cx)
+                                    })),
+                            );
+                        }
+                        row.into_any_element()
+                    })
+                    .collect();
+                if total > 4 {
+                    let hidden = total.saturating_sub(self.server_visible_count);
+                    let label = if hidden > 0 {
+                        format!("Show {} more", hidden.min(4))
+                    } else {
+                        "Show less".to_owned()
+                    };
+                    rows.push(
+                        div()
+                            .id("details-servers-more")
+                            .debug_selector(|| "details-servers-more".to_owned())
+                            .h_8()
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(8.))
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(muted)
+                            .hover(|style| style.bg(hover_fill(theme.is_dark())))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.server_visible_count < total {
+                                    this.server_visible_count =
+                                        (this.server_visible_count + 4).min(total);
+                                } else {
+                                    this.server_visible_count = 4;
+                                }
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                v_flex().children(rows).into_any_element()
+            }
         };
         if matches!(self.servers, Load::Loaded(ref servers) if servers.is_empty())
             || matches!(self.servers, Load::Idle)
@@ -2612,6 +2764,7 @@ impl Render for DetailsCard {
         });
         div()
             .id("thread-details-card")
+            .debug_selector(|| "thread-details-card".to_owned())
             .w(px(details::CARD_WIDTH))
             .max_h(px(props.max_height))
             .overflow_y_scroll()
@@ -2831,6 +2984,7 @@ mod tests {
     use crate::settings_appearance::{EnvironmentIdentification, THREAD_ITEMS};
     use crate::sidebar_row_layout::Layout;
     use crate::thread::{ContextUsage, TaskPlan, TaskStep, TaskStepStatus};
+    use crate::usage::{Kind, Limits, Window};
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -2865,6 +3019,48 @@ mod tests {
         }
     }
 
+    fn limits() -> Limits {
+        Limits {
+            windows: vec![Window {
+                id: "session".to_owned(),
+                kind: Kind::Session,
+                label: "Session".to_owned(),
+                used_percent: 25.,
+                resets_at: None,
+                duration_mins: None,
+            }],
+            unavailable: None,
+            checked_at: None,
+            fingerprint: None,
+            reset_credits: None,
+            external: None,
+        }
+    }
+
+    fn repository(index: usize) -> Repository {
+        Repository {
+            name: format!("repo-{index}"),
+            path: format!("/work/repo-{index}"),
+            branch: Some("main".to_owned()),
+            is_repo: true,
+            changed_files: 0,
+            insertions: 0,
+            deletions: 0,
+        }
+    }
+
+    fn server(index: u64) -> LocalServer {
+        LocalServer {
+            host: "127.0.0.1".to_owned(),
+            port: 3000 + index,
+            url: format!("http://127.0.0.1:{}", 3000 + index),
+            process_name: Some("vite".to_owned()),
+            pid: Some(1000 + index),
+            terminal_thread: Some("thread-1".to_owned()),
+            agent_thread: None,
+        }
+    }
+
     fn props(actions: ActionSender, enabled: &[&str]) -> Props {
         Props {
             cwd: "/work/app".to_owned(),
@@ -2889,6 +3085,10 @@ mod tests {
                 name: "app".to_owned(),
                 path: "/work/app".to_owned(),
                 branch: Some("main".to_owned()),
+                is_repo: true,
+                changed_files: 2,
+                insertions: 10,
+                deletions: 3,
             }],
             relationships: vec![
                 RelatedThread {
@@ -3136,6 +3336,7 @@ mod tests {
         feed_live(&card, cx, &receiver);
         let scripts = Rc::new(RefCell::new(Vec::new()));
         let opened = Rc::new(RefCell::new(Vec::new()));
+        let related = Rc::new(RefCell::new(Vec::new()));
         cx.update(|_, cx| {
             cx.subscribe(&card, {
                 let scripts = scripts.clone();
@@ -3148,6 +3349,17 @@ mod tests {
                     opened
                         .borrow_mut()
                         .push((event.environment.clone(), event.thread_id.clone()))
+                }
+            })
+            .detach();
+            cx.subscribe(&card, {
+                let related = related.clone();
+                move |_, event: &OpenRelated, _| {
+                    related.borrow_mut().push((
+                        event.environment.clone(),
+                        event.thread_id.clone(),
+                        event.title.clone(),
+                    ))
                 }
             })
             .detach();
@@ -3181,6 +3393,99 @@ mod tests {
             opened.borrow().as_slice(),
             [("environment-1".to_owned(), "parent-1".to_owned())]
         );
+
+        let opened_before_side = opened.borrow().clone();
+        click(cx, "details-related-side-1");
+        assert_eq!(*opened.borrow(), opened_before_side);
+        assert_eq!(
+            related.borrow().as_slice(),
+            [(
+                "environment-1".to_owned(),
+                "side-1".to_owned(),
+                "Side chat".to_owned()
+            )]
+        );
+    }
+
+    #[gpui::test]
+    fn usage_rows_follow_the_thread_details_visibility(cx: &mut TestAppContext) {
+        let (actions, _) = async_channel::unbounded();
+        let mut visible = props(actions, &["usage"]);
+        visible.limits = Some(limits());
+        let (card, cx) = mount(cx, visible);
+        draw(cx);
+        assert!(cx.debug_bounds("details-usage-0").is_some());
+
+        let (actions, _) = async_channel::unbounded();
+        let mut hidden = props(actions, &[]);
+        hidden.limits = Some(limits());
+        cx.update(|_, cx| card.update(cx, |card, cx| card.sync(hidden, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("details-usage-0").is_none());
+
+        let (actions, _) = async_channel::unbounded();
+        let mut empty = props(actions, &["usage"]);
+        empty.limits = None;
+        cx.update(|_, cx| card.update(cx, |card, cx| card.sync(empty, cx)));
+        draw(cx);
+        assert!(cx.debug_bounds("details-usage-0").is_none());
+    }
+
+    #[gpui::test]
+    fn repository_and_server_rows_page_like_the_web(cx: &mut TestAppContext) {
+        let (actions, _) = async_channel::unbounded();
+        let mut props = props(actions, &["repositories", "servers"]);
+        props.repositories = (0..6).map(repository).collect();
+        let (card, cx) = mount(cx, props);
+        cx.update(|_, cx| {
+            card.update(cx, |card, _| {
+                card.servers = Load::Loaded((0..6).map(server).collect());
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("details-repository-/work/repo-3").is_some());
+        assert!(cx.debug_bounds("details-repository-/work/repo-4").is_none());
+        assert!(cx.debug_bounds("details-server-3003").is_some());
+        assert!(cx.debug_bounds("details-server-3004").is_none());
+
+        click(cx, "details-repositories-more");
+        click(cx, "details-servers-more");
+        assert!(cx.debug_bounds("details-repository-/work/repo-5").is_some());
+        assert!(cx.debug_bounds("details-server-3005").is_some());
+    }
+
+    #[gpui::test]
+    fn switching_environment_drops_stale_live_results(cx: &mut TestAppContext) {
+        let (first_actions, first_calls) = async_channel::unbounded();
+        let mut first = props(first_actions, &["servers"]);
+        first.environment_id = "environment-1".to_owned();
+        first.live_generation = Some(1);
+        let (card, cx) = mount(cx, first);
+        let token = token_for(
+            &take_calls(&first_calls),
+            Call::SubscribeDiscoveredLocalServers,
+        );
+
+        let (second_actions, _) = async_channel::unbounded();
+        let mut second = props(second_actions, &["servers"]);
+        second.environment_id = "environment-2".to_owned();
+        second.live_generation = Some(1);
+        cx.update(|_, cx| card.update(cx, |card, cx| card.sync(second, cx)));
+        cx.update(|_, cx| {
+            card.update(cx, |card, cx| {
+                card.on_call(
+                    token,
+                    CallEvent::Progress(json!({"servers": [{
+                        "host": "127.0.0.1", "port": 3000, "url": "http://127.0.0.1:3000"
+                    }]})),
+                    cx,
+                )
+            });
+        });
+
+        assert!(cx.update(|_, cx| {
+            !matches!(card.read(cx).servers, Load::Loaded(ref servers) if !servers.is_empty())
+        }));
     }
 
     #[gpui::test]
