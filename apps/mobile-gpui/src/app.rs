@@ -1,11 +1,11 @@
-use crate::input::{Submit, TextInput};
+use crate::input::{Edited, Submit, TextInput};
 use crate::net::{Command, Target, Update};
-use crate::shell_model::{ThreadRow, relative_time};
+use crate::shell_model::{ThreadRow, matching_threads, relative_time};
 use crate::thread::{Entry, Kind};
 use async_channel::Sender;
 use gpui::{
-    BackGesturePhase, ClickEvent, Context, Entity, FontWeight, Render, ScrollHandle, SharedString,
-    Window, div, prelude::*, px, rgb,
+    BackGesturePhase, ClickEvent, Context, Entity, Focusable, FontWeight, Render, ScrollHandle,
+    SharedString, Window, div, prelude::*, px, rgb,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -38,6 +38,8 @@ pub struct App {
     url: Entity<TextInput>,
     token: Entity<TextInput>,
     rows: Vec<ThreadRow>,
+    search: Option<Entity<TextInput>>,
+    list_scroll: ScrollHandle,
     transcript: Option<Vec<Entry>>,
     thread_error: Option<String>,
     scroll: ScrollHandle,
@@ -56,7 +58,11 @@ fn environment_initials(url: &str) -> String {
     if host.is_empty() || host == "localhost" || host.starts_with("127.") || host == "::1" {
         return "LO".to_owned();
     }
-    host.chars().filter(|c| c.is_alphabetic()).take(2).collect::<String>().to_uppercase()
+    host.chars()
+        .filter(|c| c.is_alphabetic())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase()
 }
 
 fn now_ms() -> i64 {
@@ -68,20 +74,33 @@ fn now_ms() -> i64 {
 
 impl App {
     pub fn new(commands: Sender<Command>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let url = std::env::var("T3CODE_GPUI_SERVER_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:16030".into());
-        let token = std::env::var("T3CODE_GPUI_PAIRING_TOKEN").unwrap_or_default();
+        let launch_value = |name: &str| {
+            if cfg!(test) {
+                None
+            } else {
+                std::env::var(name).ok()
+            }
+        };
+        let url = launch_value("T3CODE_GPUI_SERVER_URL")
+            .unwrap_or_else(|| "http://127.0.0.1:16030".into());
+        let token = launch_value("T3CODE_GPUI_PAIRING_TOKEN").unwrap_or_default();
         let url = cx.new(|cx| TextInput::new("Server URL", &url, cx));
         let token = cx.new(|cx| TextInput::new("Pairing token", &token, cx));
-        cx.subscribe_in(&url, window, |this, _, _: &Submit, _, cx| this.connect(cx)).detach();
-        cx.subscribe_in(&token, window, |this, _, _: &Submit, _, cx| this.connect(cx)).detach();
-        let auto = std::env::var("T3CODE_GPUI_AUTOCONNECT").is_ok();
+        cx.subscribe_in(&url, window, |this, _, _: &Submit, _, cx| this.connect(cx))
+            .detach();
+        cx.subscribe_in(&token, window, |this, _, _: &Submit, _, cx| {
+            this.connect(cx)
+        })
+        .detach();
+        let auto = launch_value("T3CODE_GPUI_AUTOCONNECT").is_some();
         let mut app = Self {
             screen: Screen::Connect,
             status: Status::Idle,
             url,
             token,
             rows: Vec::new(),
+            search: None,
+            list_scroll: ScrollHandle::new(),
             transcript: None,
             thread_error: None,
             scroll: ScrollHandle::new(),
@@ -123,7 +142,13 @@ impl App {
     }
 
     fn connect(&mut self, cx: &mut Context<Self>) {
-        let base = self.url.read(cx).text().trim().trim_end_matches('/').to_owned();
+        let base = self
+            .url
+            .read(cx)
+            .text()
+            .trim()
+            .trim_end_matches('/')
+            .to_owned();
         let token = self.token.read(cx).text().trim().to_owned();
         if base.is_empty() {
             self.status = Status::Failed("Enter a server URL".into());
@@ -132,12 +157,17 @@ impl App {
         }
         self.status = Status::Connecting;
         let token = (!token.is_empty()).then_some(token);
-        let _ = self.commands.try_send(Command::Connect(Target { base, token }));
+        let _ = self
+            .commands
+            .try_send(Command::Connect(Target { base, token }));
         cx.notify();
     }
 
     fn open(&mut self, row: &ThreadRow, cx: &mut Context<Self>) {
-        self.screen = Screen::Thread { id: row.id.clone(), title: row.title.clone() };
+        self.screen = Screen::Thread {
+            id: row.id.clone(),
+            title: row.title.clone(),
+        };
         self.transcript = None;
         self.thread_error = None;
         self.stick = true;
@@ -168,8 +198,17 @@ impl App {
             .gap_3()
             .px_4()
             .pt_8()
-            .child(div().text_size(px(28.)).font_weight(FontWeight::BOLD).child("T3 Code"))
-            .child(div().text_color(rgb(MUTED)).child("Pair with a T3 Code server"))
+            .child(
+                div()
+                    .text_size(px(28.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("T3 Code"),
+            )
+            .child(
+                div()
+                    .text_color(rgb(MUTED))
+                    .child("Pair with a T3 Code server"),
+            )
             .child(label("Server URL"))
             .child(self.url.clone())
             .child(label("Pairing token"))
@@ -190,13 +229,41 @@ impl App {
             .child(div().text_color(rgb(color)).child(text))
     }
 
+    fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| TextInput::new("Thread or project", "", cx));
+        cx.subscribe(&input, |this, _, _: &Edited, cx| {
+            this.list_scroll.set_offset(Default::default());
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&input, window, |_, _, _: &Submit, window, cx| {
+            window.dismiss_virtual_keyboard();
+            window.blur(cx);
+        })
+        .detach();
+        window.focus(&input.focus_handle(cx), cx);
+        window.request_virtual_keyboard();
+        self.search = Some(input);
+        cx.notify();
+    }
+
+    fn cancel_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.dismiss_virtual_keyboard();
+        window.blur(cx);
+        self.search = None;
+        self.list_scroll.set_offset(Default::default());
+        cx.notify();
+    }
+
     fn list_screen(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
         let env = environment_initials(&self.url.read(cx).text());
-        let last = self.rows.len().saturating_sub(1);
-        let rows: Vec<_> = self
-            .rows
-            .iter()
+        let query = self
+            .search
+            .as_ref()
+            .map(|input| input.read(cx).text())
+            .unwrap_or_default();
+        let rows: Vec<_> = matching_threads(&self.rows, &query)
             .enumerate()
             .map(|(index, row)| {
                 let target = row.clone();
@@ -206,15 +273,24 @@ impl App {
                     Some("Failed") => (0x4a1f24, ERROR),
                     _ => (0x16382a, 0x5fd08e),
                 };
-                let provider = row.provider.chars().next().map(|c| c.to_uppercase().to_string());
+                let provider = row
+                    .provider
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string());
                 div()
-                    .id(("thread", index))
+                    .id(format!("thread-{}", row.id))
+                    .debug_selector(|| format!("thread-{}", row.id))
                     .mx_4()
                     .py_3()
                     .flex()
                     .gap_3()
-                    .when(index != last, |d| d.border_b_1().border_color(rgb(LINE)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open(&target, cx)))
+                    .when(index > 0, |d| d.border_t_1().border_color(rgb(LINE)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        window.dismiss_virtual_keyboard();
+                        window.blur(cx);
+                        this.open(&target, cx);
+                    }))
                     .child(
                         div()
                             .mt_0p5()
@@ -280,7 +356,11 @@ impl App {
                                     }))
                                     .child(div().flex_1())
                                     .children(row.pinned.then(|| {
-                                        div().flex_none().text_size(px(12.)).text_color(rgb(ACCENT)).child("Pin")
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(ACCENT))
+                                            .child("Pin")
                                     }))
                                     .children(provider.map(|letter| {
                                         div()
@@ -304,6 +384,12 @@ impl App {
             Status::Failed(message) => Some(message.clone()),
             _ => None,
         };
+        let empty = if self.rows.is_empty() {
+            "No threads yet"
+        } else {
+            "No matching threads"
+        };
+        let no_results = rows.is_empty();
         let pill = |label: &'static str| {
             div()
                 .flex()
@@ -333,62 +419,119 @@ impl App {
             .relative()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .px_4()
-                    .pt_3()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().text_size(px(30.)).font_weight(FontWeight::BOLD).child("T3 Code"))
-                            .child(
+            .when_some(self.search.clone(), |d, input| {
+                d.on_back_gesture(cx.listener(
+                    |this, event: &gpui::BackGestureEvent, window, cx| {
+                        if event.phase == BackGesturePhase::Committed {
+                            this.cancel_search(window, cx);
+                        }
+                    },
+                ))
+                .child(
+                    div()
+                        .p_4()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(input.clone()))
+                        .when(!query.is_empty(), |d| {
+                            d.child(
                                 div()
-                                    .px_2()
-                                    .rounded_md()
-                                    .bg(rgb(PANEL))
-                                    .text_size(px(10.))
-                                    .font_weight(FontWeight::BOLD)
+                                    .id("clear-search")
+                                    .debug_selector(|| "clear-search".into())
+                                    .py_3()
+                                    .px_1()
                                     .text_color(rgb(MUTED))
-                                    .child("BETA"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .size(px(38.))
-                            .rounded_full()
-                            .bg(rgb(PANEL))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(12.))
-                            .text_color(rgb(MUTED))
-                            .child("Find"),
-                    ),
-            )
-            .child(
-                div()
-                    .px_4()
-                    .py_3()
-                    .flex()
-                    .gap_2()
-                    .child(pill("All environments"))
-                    .child(pill("All projects")),
-            )
+                                    .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                                        input.update(cx, |field, cx| field.clear(window, cx));
+                                        window.focus(&input.focus_handle(cx), cx);
+                                        window.request_virtual_keyboard();
+                                    }))
+                                    .child("Clear"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("cancel-search")
+                                .debug_selector(|| "cancel-search".into())
+                                .py_3()
+                                .px_1()
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.cancel_search(window, cx);
+                                }))
+                                .child("Cancel"),
+                        ),
+                )
+            })
+            .when(self.search.is_none(), |d| {
+                d.child(
+                    div()
+                        .px_4()
+                        .pt_3()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(30.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child("T3 Code"),
+                                )
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .rounded_md()
+                                        .bg(rgb(PANEL))
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(MUTED))
+                                        .child("BETA"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("find")
+                                .debug_selector(|| "find".into())
+                                .size(px(44.))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.start_search(window, cx);
+                                }))
+                                .rounded_full()
+                                .bg(rgb(PANEL))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.))
+                                .text_color(rgb(MUTED))
+                                .child("Find"),
+                        ),
+                )
+                .child(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .flex()
+                        .gap_2()
+                        .child(pill("All environments"))
+                        .child(pill("All projects")),
+                )
+            })
             .children(status.map(|text| div().px_4().py_2().text_color(rgb(ERROR)).child(text)))
             .child(
                 div()
                     .id("threads")
+                    .track_scroll(&self.list_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .children(rows)
-                    .when(self.rows.is_empty(), |d| {
-                        d.child(div().p_4().text_color(rgb(MUTED)).child("No threads yet"))
+                    .when(no_results, |d| {
+                        d.child(div().p_4().text_color(rgb(MUTED)).child(empty))
                     })
                     .child(div().h(px(TAB_BAR_HEIGHT + 24.))),
             )
@@ -439,7 +582,15 @@ impl App {
             self.stick = false;
         }
         let entries = self.transcript.clone().unwrap_or_default();
-        let body = entries.iter().map(|entry| match entry.kind {
+        let body = entries.iter().map(|entry| match &entry.kind {
+            Kind::HtmlRender(reference) => div()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(rgb(PANEL))
+                .child(div().truncate().child(reference.title.clone()))
+                .child(label("HTML preview unavailable on iOS"))
+                .into_any_element(),
             Kind::User => div()
                 .flex()
                 .justify_end()
@@ -493,6 +644,7 @@ impl App {
                     .child(
                         div()
                             .id("back")
+                            .debug_selector(|| "back".into())
                             .px_3()
                             .py_1()
                             .rounded_lg()
@@ -500,7 +652,13 @@ impl App {
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.back(cx)))
                             .child("Back"),
                     )
-                    .child(div().flex_1().truncate().font_weight(FontWeight::SEMIBOLD).child(title)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    ),
             )
             .child(
                 div()
@@ -516,7 +674,9 @@ impl App {
                             .gap_3()
                             .p_4()
                             .children(body)
-                            .children(note.map(|(text, color)| div().text_color(rgb(color)).child(text))),
+                            .children(
+                                note.map(|(text, color)| div().text_color(rgb(color)).child(text)),
+                            ),
                     ),
             )
     }
@@ -548,5 +708,65 @@ impl Render for App {
             .pt(insets.safe_area.top)
             .pb(bottom)
             .child(screen)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell_model::Shell;
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn tap(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn find_opens_the_matching_thread_and_survives_back_until_cleared(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (commands, calls) = async_channel::unbounded();
+        let mut shell = Shell::default();
+        shell.apply(&serde_json::json!({"kind":"snapshot","snapshot":{
+            "threads":[{"id":"a","title":"First"},{"id":"b","title":"Second"}]
+        }}));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            window.resize(gpui::size(px(390.), px(844.)));
+            let mut app = App::new(commands, window, cx);
+            app.apply(Update::Connected, cx);
+            app.apply(Update::Threads(shell.rows()), cx);
+            app
+        });
+        draw(cx);
+        tap(cx, "find");
+        cx.simulate_input("sec");
+        draw(cx);
+        assert!(cx.debug_bounds("thread-a").is_none());
+        tap(cx, "thread-b");
+        assert!(matches!(calls.try_recv(), Ok(Command::Open(id)) if id == "b"));
+        tap(cx, "back");
+        assert!(matches!(calls.try_recv(), Ok(Command::Close)));
+        assert!(cx.debug_bounds("thread-a").is_none());
+        tap(cx, "clear-search");
+        assert!(cx.debug_bounds("thread-a").is_some());
+        cx.simulate_input("missing");
+        draw(cx);
+        assert!(cx.debug_bounds("thread-b").is_none());
+        tap(cx, "cancel-search");
+        assert!(cx.debug_bounds("thread-b").is_some());
+        assert!(cx.debug_bounds("find").is_some());
+        assert!(calls.is_empty());
     }
 }

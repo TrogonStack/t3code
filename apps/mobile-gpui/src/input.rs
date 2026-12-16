@@ -10,6 +10,7 @@ use gpui::{
 use std::ops::Range;
 
 pub struct Submit;
+pub struct Edited;
 
 pub struct TextInput {
     focus_handle: FocusHandle,
@@ -22,6 +23,7 @@ pub struct TextInput {
 }
 
 impl EventEmitter<Submit> for TextInput {}
+impl EventEmitter<Edited> for TextInput {}
 
 impl TextInput {
     pub fn new(placeholder: &str, initial: &str, cx: &mut Context<Self>) -> Self {
@@ -38,6 +40,10 @@ impl TextInput {
 
     pub fn text(&self) -> String {
         self.content.to_string()
+    }
+
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text_in_range(Some(0..self.content.encode_utf16().count()), "", window, cx);
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -152,6 +158,7 @@ impl EntityInputHandler for TextInput {
         self.marked_range = None;
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
+        cx.emit(Edited);
         if submit {
             cx.emit(Submit);
         }
@@ -183,6 +190,7 @@ impl EntityInputHandler for TextInput {
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
+        cx.emit(Edited);
     }
 
     fn bounds_for_range(

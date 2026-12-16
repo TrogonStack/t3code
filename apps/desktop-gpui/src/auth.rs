@@ -12,7 +12,10 @@ const TOKEN_WINDOW_MS: u64 = 12 * 60 * 60 * 1000;
 const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
 const BOOTSTRAP_TOKEN_TYPE: &str = "urn:t3:params:oauth:token-type:environment-bootstrap";
+#[cfg(not(target_os = "ios"))]
 const CLIENT_LABEL: &str = "T3 Code Desktop (GPUI)";
+#[cfg(target_os = "ios")]
+const CLIENT_LABEL: &str = "T3 Code iOS (GPUI)";
 
 pub fn now_ms() -> u64 {
     SystemTime::now()
