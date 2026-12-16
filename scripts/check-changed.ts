@@ -723,6 +723,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     build: outputs.build,
     rust: outputs.rust,
     "GPUI desktop": outputs.desktop_gpui,
+    "GPUI iOS": outputs.mobile_gpui,
     "mobile native lint": outputs.mobile_native,
     "release smoke": outputs.release_smoke,
   }).flatMap(([job, runs]) => (runs ? [job] : []));
