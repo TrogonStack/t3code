@@ -2681,14 +2681,19 @@ fn meter_row(
 ) -> AnyElement {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
+    #[cfg(test)]
     let tooltip_selector = format!("{label}-tooltip-{tooltip}");
-    let label = catalog_key.map_or_else(|| tr(label), |key| key_or_text(key, label));
+    let display_label = catalog_key.map_or_else(|| tr(label), |key| key_or_text(key, label));
+    let value = div()
+        .min_w(px(80.))
+        .text_right()
+        .text_color(theme.foreground.opacity(0.8))
+        .child(value);
+    #[cfg(test)]
+    let value = value.debug_selector(move || tooltip_selector.clone());
     h_flex()
-        .id(label.clone())
-        .debug_selector({
-            let selector = label.clone();
-            move || selector.clone()
-        })
+        .id(label)
+        .debug_selector(move || label.to_owned())
         .h_6()
         .px(px(10.))
         .gap_2()
@@ -2701,7 +2706,7 @@ fn meter_row(
                 .w(px(72.))
                 .flex_shrink_0()
                 .text_color(muted)
-                .child(label),
+                .child(display_label),
         )
         .child(
             div()
@@ -2719,19 +2724,7 @@ fn meter_row(
                         .w(relative(fill.unwrap_or(0.).clamp(0., 100.) / 100.)),
                 ),
         )
-        .child(
-            div()
-                .min_w(px(80.))
-                .text_right()
-                .text_color(theme.foreground.opacity(0.8))
-                .child(value),
-        )
-        .child(
-            div()
-                .w_0()
-                .h_0()
-                .debug_selector(move || tooltip_selector.clone()),
-        )
+        .child(value)
         .into_any_element()
 }
 

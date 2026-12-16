@@ -1411,7 +1411,7 @@ mod tests {
             title: "App".to_owned(),
             root: "/work/App".to_owned(),
             repository: RepositoryInfo {
-                remote_url: "git@localhost:team/App.git".to_owned(),
+                remote_url: "https://example.com/team/App.git".to_owned(),
                 display_name: Some("App".to_owned()),
                 root_path: Some("/work/App".to_owned()),
             },
