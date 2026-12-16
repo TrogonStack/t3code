@@ -3856,6 +3856,27 @@ mod tests {
         for (selector, rendered) in selectors.iter().zip(rendered) {
             assert!(rendered, "{selector} should be rendered");
         }
+        let _japanese = crate::localization::test_locale("ja");
+        cx.update(|_, cx| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                cx.notify();
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("settings-advanced-label-詳細設定")
+                .is_some()
+        );
+        assert_eq!(
+            crate::settings_voice::Mic::Default.name(),
+            "システムのデフォルト"
+        );
+        let device = crate::settings_voice::Mic::Device {
+            id: "studio".into(),
+            label: "System default".into(),
+        };
+        assert_eq!(device.name(), "System default");
     }
 
     #[gpui::test]
