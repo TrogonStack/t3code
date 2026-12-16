@@ -1125,38 +1125,144 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn control_messages_update_the_viewer_without_replacing_frames() {
-        let (client, server) = tokio::io::duplex(16_384);
-        let mut client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
-        let mut server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
-        let (feed, _receiver) = Feed::channel();
-        let mut input = feed.take_input_receiver().unwrap();
-        feed.publish(synthetic_frame());
-        let mut received_frame = false;
-        let (end, ()) = tokio::join!(
-            receive_frames(&mut client, &feed, &mut input, &mut received_frame),
-            async {
-                server
-                    .send(Message::text(
-                        r#"{"type":"control","canOperate":true,"controller":"agent","generation":3}"#,
-                    ))
-                    .await
-                    .unwrap();
-                server
-                    .close(Some(CloseFrame {
-                        code: CloseCode::from(4404),
-                        reason: "done".into(),
-                    }))
-                    .await
-                    .unwrap();
-            }
+    async fn loopback_viewer_obeys_control_changes_without_replacing_frames() {
+        use crate::connection::tests::{read_http_request, write_http_response};
+        use serde_json::json;
+        use tokio_tungstenite::tungstenite::handshake::server::Request;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (feed, mut receiver) = Feed::channel();
+        feed.set_permission(true);
+        let viewer = view(
+            format!("http://{}", listener.local_addr().unwrap()),
+            ConnectionAuth::Bearer("synthetic-viewer".into()),
+            "thread / 1".into(),
+            "tab & 2".into(),
+            true,
+            feed.clone(),
         );
-        assert_eq!(end, End::Closed);
-        let control = feed.control().expect("control state");
-        assert!(control.can_operate);
-        assert_eq!(control.controller, "agent");
-        assert_eq!(control.generation, 3);
-        assert!(matches!(feed.frames.borrow().clone(), View::Frame(_)));
+        let exercise = async {
+            let (mut http, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut http).await;
+            assert!(request.starts_with("POST /api/auth/websocket-ticket/media HTTP/1.1"));
+            assert!(
+                request.lines().any(|line| line.eq_ignore_ascii_case("authorization: Bearer synthetic-viewer"))
+            );
+            write_http_response(&mut http, 200, r#"{"ticket":"fixture"}"#).await;
+            drop(http);
+
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut server =
+                tokio_tungstenite::accept_hdr_async(socket, |request: &Request, response| {
+                    assert_eq!(request.uri().path(), "/api/preview-stream/ws");
+                    let query: std::collections::HashMap<_, _> =
+                        url::form_urlencoded::parse(request.uri().query().unwrap().as_bytes())
+                            .collect();
+                    assert_eq!(query["threadId"], "thread / 1");
+                    assert_eq!(query["tabId"], "tab & 2");
+                    assert_eq!(query["interactive"], "true");
+                    assert_eq!(query["wsTicket"], "fixture");
+                    assert!(!request.headers().contains_key("authorization"));
+                    Ok(response)
+                })
+                .await
+                .unwrap();
+            let viewport = r#"{"type":"viewport","width":1280,"height":720}"#;
+            server.send(Message::text(viewport)).await.unwrap();
+            for bytes in [Vec::new(), synthetic_jpeg()] {
+                server.send(Message::binary(bytes)).await.unwrap();
+                assert_eq!(
+                    server.next().await.unwrap().unwrap(),
+                    Message::text(r#"{"type":"ack"}"#)
+                );
+            }
+            let View::Frame(frame) = receiver
+                .wait_for(|view| matches!(view, View::Frame(_)))
+                .await
+                .unwrap()
+                .clone()
+            else {
+                unreachable!()
+            };
+            assert_eq!(
+                feed.input_handle().viewport(),
+                Some(PreviewViewport {
+                    width: 1280,
+                    height: 720
+                })
+            );
+            let [blue, green, red, alpha, ..] = *frame.as_bytes(0).unwrap() else {
+                panic!("expected a BGRA pixel");
+            };
+            assert!(red > green && green > blue && alpha == 255);
+            let wheel = Input::Wheel {
+                x: 320.,
+                y: 180.,
+                delta_x: 0.,
+                delta_y: 40.,
+                modifiers: 0,
+            };
+            for (generation, controller, allowed) in [
+                (3, "agent", true),
+                (4, "you", true),
+                (5, "another-viewer", false),
+            ] {
+                let control = json!({
+                    "type": "control",
+                    "controller": controller,
+                    "canOperate": allowed,
+                    "generation": generation,
+                    "dialog": null,
+                });
+                server
+                    .send(Message::text(control.to_string()))
+                    .await
+                    .unwrap();
+                receiver.changed().await.unwrap();
+                assert!(
+                    matches!(&*receiver.borrow(), View::Frame(current) if Arc::ptr_eq(current, &frame))
+                );
+                let state = feed.control().unwrap();
+                assert_eq!(state.generation, generation);
+                assert_eq!(state.controller, controller);
+                assert_eq!(state.can_operate, allowed);
+                let expected = match controller {
+                    "agent" => {
+                        assert!(feed.enqueue_input(wheel.clone()).is_none());
+                        feed.enqueue_input(Input::TakeControl).unwrap();
+                        json!({"type": "takeControl"})
+                    }
+                    "you" => {
+                        feed.enqueue_input(wheel.clone()).unwrap();
+                        json!({"type": "wheel", "x": 320., "y": 180., "deltaX": 0., "deltaY": 40., "modifiers": 0})
+                    }
+                    _ => {
+                        assert!(feed.enqueue_input(wheel.clone()).is_none());
+                        assert!(feed.enqueue_input(Input::TakeControl).is_none());
+                        continue;
+                    }
+                };
+                let message = server.next().await.unwrap().unwrap();
+                let actual: serde_json::Value =
+                    serde_json::from_str(message.to_text().unwrap()).unwrap();
+                assert_eq!(actual, expected);
+            }
+            server
+                .close(Some(CloseFrame {
+                    code: CloseCode::from(4404),
+                    reason: "done".into(),
+                }))
+                .await
+                .unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(viewer, exercise)
+        })
+        .await
+        .expect("loopback preview completed");
+        assert!(matches!(&*receiver.borrow(), View::Ended(label) if *label == End::Closed.label()));
+        assert!(feed.control().is_none());
+        assert!(feed.enqueue_input(Input::TakeControl).is_none());
     }
 
     #[test]
