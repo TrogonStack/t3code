@@ -6,6 +6,7 @@
 use super::*;
 use crate::connection::command_id;
 use crate::favicon::MAX_IMAGE_BYTES;
+use crate::localization::{format_slots, key_or_text, text as tr};
 
 const SEARCH_LIMIT: u64 = 200;
 const METADATA_PATH_MAX: usize = 4096;
@@ -118,7 +119,13 @@ impl ProjectsPanel {
         if !environment.connected {
             return (
                 false,
-                Some(format!("Connect {} and try again.", source.label)),
+                Some(
+                    crate::localization::format(
+                        "12c17fc60b42a941",
+                        &[("environment", &source.label)],
+                    )
+                    .unwrap_or_else(|| format!("Connect {} and try again.", source.label)),
+                ),
             );
         }
         if !environment.permission.grants_named("filesystem:read") {
@@ -189,7 +196,7 @@ impl ProjectsPanel {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Choose project icon".into()),
+            prompt: Some(tr("Choose project icon").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = picked.await;
@@ -522,20 +529,20 @@ impl ProjectsPanel {
                     .text_sm()
                     .text_color(theme.destructive)
                     .debug_selector(|| "project-file-picker-status".to_owned())
-                    .child(status.clone()),
+                    .child(tr(status)),
             );
         }
         if files.is_empty() && picker.status.is_none() {
             let message = if picker.search.is_some() {
                 if normalize_query(&picker.query).is_empty() {
-                    "Indexing project files…"
+                    tr("Indexing project files…")
                 } else {
-                    "Searching project files…"
+                    tr("Searching project files…")
                 }
             } else if normalize_query(&picker.query).is_empty() {
-                "No image files found."
+                tr("No image files found.")
             } else {
-                "No matching image files."
+                tr("No matching image files.")
             };
             browser = browser.child(
                 div()
@@ -595,10 +602,15 @@ impl ProjectsPanel {
                     .py(px(6.))
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "{} more. Keep typing to narrow the list.",
-                        files.len() - shown
-                    )),
+                    .child({
+                        let remaining = (files.len() - shown).to_string();
+                        format_slots("a4203e75586b0b84", &[&remaining]).unwrap_or_else(|| {
+                            format!(
+                                "{} more. Keep typing to narrow the list.",
+                                files.len() - shown
+                            )
+                        })
+                    }),
             );
         }
 
@@ -628,7 +640,7 @@ impl ProjectsPanel {
                 cx,
             )
             .debug_selector(|| "project-file-close".to_owned())
-            .child("Close")
+            .child(key_or_text("f7aa6eae5fea91c5", "Close"))
             .on_click(move |_, _, cx| {
                 cancel.update(cx, |this, cx| {
                     if this
@@ -646,7 +658,13 @@ impl ProjectsPanel {
             {
                 let select = button("project-file-select", Variant::Primary, can_select, cx)
                     .debug_selector(|| "project-file-select".to_owned())
-                    .child("Select icon");
+                    .child(
+                        div()
+                            .debug_selector(|| {
+                                format!("project-file-select-label-{}", tr("Select icon"))
+                            })
+                            .child(tr("Select icon")),
+                    );
                 if can_select {
                     select
                         .on_click(cx.listener(|this, _, _, cx| this.select_highlighted_file(cx)))
@@ -680,7 +698,7 @@ impl ProjectsPanel {
         Some(dialog_of(
             "project-file-picker-dialog",
             DIALOG_WIDTH,
-            "Choose project icon",
+            tr("Choose project icon"),
             title,
             body,
             footer,
@@ -1073,6 +1091,85 @@ mod tests {
             )
             .unwrap_err(),
             "Choose a file from this checkout."
+        );
+    }
+
+    fn grant_project_writes(panel: &Entity<ProjectsPanel>, cx: &mut gpui::VisualTestContext) {
+        let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
+        cx.update(|_, cx| {
+            scope.update(cx, |scope, cx| {
+                let mut data = scope.data().clone();
+                for environment in &mut data.environments {
+                    environment.permission = crate::permissions::PermissionState::Known(
+                        crate::permissions::SessionGrants::from_permissions(vec![
+                            crate::permissions::ScopeRequirement::OrchestrationOperate
+                                .as_str()
+                                .to_owned(),
+                            crate::permissions::ScopeRequirement::SettingsWrite
+                                .as_str()
+                                .to_owned(),
+                        ]),
+                    );
+                }
+                scope.set_data(data, cx);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn file_picker_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let (panel, _calls, cx) = super::super::tests::panel(cx);
+        grant_project_writes(&panel, cx);
+        super::super::tests::draw(cx);
+        assert!(
+            cx.debug_bounds("project-repositories-title-Repositories")
+                .is_some()
+        );
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.inject_file_panel(vec!["/work/target/icon.png".to_owned()], window, cx);
+            });
+        });
+        super::super::tests::draw(cx);
+        assert!(
+            cx.debug_bounds("project-file-select-label-Select icon")
+                .is_some()
+        );
+
+        let _german = crate::localization::test_locale("de");
+        cx.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+        super::super::tests::draw(cx);
+        assert!(
+            cx.debug_bounds("project-repositories-title-Repositorys")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("project-file-select-label-Symbol auswählen")
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn icon_picker_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let (panel, _calls, cx) = super::super::tests::panel(cx);
+        grant_project_writes(&panel, cx);
+        cx.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.open_icon_picker(window, cx));
+        });
+        super::super::tests::draw(cx);
+        assert!(
+            cx.debug_bounds("project-icon-save-label-Save icon")
+                .is_some()
+        );
+
+        let _german = crate::localization::test_locale("de");
+        cx.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+        super::super::tests::draw(cx);
+        assert!(
+            cx.debug_bounds("project-icon-save-label-Symbol speichern")
+                .is_some()
         );
     }
 }

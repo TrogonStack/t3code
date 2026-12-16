@@ -2954,7 +2954,7 @@ mod tests {
         });
     }
 
-    fn panel<'a>(
+    pub(super) fn panel<'a>(
         cx: &'a mut gpui::TestAppContext,
     ) -> (
         Entity<ProjectsPanel>,
@@ -3023,7 +3023,7 @@ mod tests {
         (panel, calls, cx)
     }
 
-    fn draw(cx: &mut gpui::VisualTestContext) {
+    pub(super) fn draw(cx: &mut gpui::VisualTestContext) {
         test_support::draw(cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();

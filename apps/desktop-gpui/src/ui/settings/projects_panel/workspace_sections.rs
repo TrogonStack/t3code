@@ -4,6 +4,7 @@
 use super::super::components::row_with_preview;
 use super::*;
 use crate::clone_flow::is_windows_absolute_path;
+use crate::localization::{format, format_slots, key_or_text, text as tr};
 use crate::projects::TrackedFolder;
 use std::collections::HashSet;
 
@@ -184,6 +185,12 @@ fn badge(text: &str, tone: BadgeTone, cx: &App) -> gpui::Div {
             (color, color.opacity(0.4))
         }
     };
+    let text = match text {
+        "Off" => key_or_text("8e73b883d41d4102", text),
+        "Approved" => key_or_text("f6a91589456cca50", text),
+        "Needs approval" => key_or_text("c92657bb7f2293ff", text),
+        _ => tr(text),
+    };
     div()
         .px_1()
         .rounded(px(4.))
@@ -191,7 +198,7 @@ fn badge(text: &str, tone: BadgeTone, cx: &App) -> gpui::Div {
         .border_color(border)
         .text_xs()
         .text_color(foreground)
-        .child(text.to_owned())
+        .child(text)
 }
 
 fn mono(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
@@ -1269,7 +1276,7 @@ impl ProjectsPanel {
             )
             .debug_selector(|| format!("project-repositories-add-{checkout_index}"))
             .child(Icon::new(Icons::Plus).size(px(12.)))
-            .child("Add folder");
+            .child(tr("Add folder"));
             let add = if add_disabled {
                 add
             } else {
@@ -1293,7 +1300,7 @@ impl ProjectsPanel {
             if folders.is_empty() {
                 rows.push(
                     note_row(
-                        "Repositories inside this folder are part of the project as soon as they are there. Add a folder to bring in one from somewhere else.",
+                        tr("Repositories inside this folder are part of the project as soon as they are there. Add a folder to bring in one from somewhere else."),
                         false,
                         cx,
                     )
@@ -1338,7 +1345,7 @@ impl ProjectsPanel {
                         .debug_selector(|| {
                             format!("project-repositories-remove-{checkout_index}-{folder_index}")
                         })
-                        .child("Remove");
+                        .child(tr("Remove"));
                         if disabled {
                             remove.into_any_element()
                         } else {
@@ -1396,7 +1403,7 @@ impl ProjectsPanel {
                         "project-repositories-suggested-add-{checkout_index}-{suggestion_index}"
                     )
                 })
-                .child("Add");
+                .child(tr("Add"));
                 let add = if disabled {
                     add.into_any_element()
                 } else {
@@ -1431,14 +1438,18 @@ impl ProjectsPanel {
                         .py_2()
                         .text_xs()
                         .text_color(warning(&theme))
-                        .child(error)
+                        .child(tr(&error))
                         .into_any_element(),
                 );
             }
         }
         Some(
-            section("Repositories", group(rows, cx))
-                .debug_selector(|| "project-repositories-section".to_owned())
+            div()
+                .debug_selector(|| format!("project-repositories-title-{}", tr("Repositories")))
+                .child(
+                    section(tr("Repositories"), group(rows, cx))
+                        .debug_selector(|| "project-repositories-section".to_owned()),
+                )
                 .into_any_element(),
         )
     }
@@ -1477,7 +1488,7 @@ impl ProjectsPanel {
                     cx,
                 )
                 .debug_selector(|| format!("project-worktree-retry-{checkout_index}"))
-                .child("Retry");
+                .child(tr("Retry"));
                 let key = key.clone();
                 let retry = retry.on_click(cx.listener(move |this, _, _, cx| {
                     this.refresh_worktree_layout(key.clone(), cx);
@@ -1486,12 +1497,12 @@ impl ProjectsPanel {
                 let error = state.error.clone().unwrap_or_default();
                 sections.push(
                     section(
-                        "Worktree layout",
+                        tr("Worktree layout"),
                         group(
                             vec![
                                 row(
-                                    "Could not load the worktree layout commands",
-                                    error,
+                                    tr("Could not load the worktree layout commands"),
+                                    tr(&error),
                                     None,
                                     retry.into_any_element(),
                                     self.wide,
@@ -1521,7 +1532,11 @@ impl ProjectsPanel {
                 div()
                     .text_xs()
                     .text_color(Tokens::of(cx).muted_foreground)
-                    .child(policy_denial.unwrap_or("This project's t3.json sets up worktree threads with its own commands. They run on this environment's machine with your permissions, and only as approved here: a command whose text changes needs approval again.").to_owned()),
+                    .child(policy_denial.map(str::to_owned).unwrap_or_else(|| {
+                        format("f206891e124c77b0", &[]).unwrap_or_else(|| {
+                            "This project's t3.json sets up worktree threads with its own commands. They run on this environment's machine with your permissions, and only as approved here: a command whose text changes needs approval again.".to_owned()
+                        })
+                    })),
             );
             if show_checkout {
                 intro = intro.child(
@@ -1554,7 +1569,7 @@ impl ProjectsPanel {
                             .truncate()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(kind.title()),
+                            .child(tr(kind.title())),
                     )
                     .child(badge(status, tone, cx));
                 let enabled = can_approve
@@ -1574,7 +1589,7 @@ impl ProjectsPanel {
                     .debug_selector(|| {
                         format!("project-worktree-revoke-{checkout_index}-{}", kind.wire())
                     })
-                    .child("Revoke");
+                    .child(key_or_text("c3634a39f8c033a6", "Revoke"));
                     if enabled {
                         revoke
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1596,7 +1611,7 @@ impl ProjectsPanel {
                     .debug_selector(|| {
                         format!("project-worktree-approve-{checkout_index}-{}", kind.wire())
                     })
-                    .child("Approve");
+                    .child(key_or_text("f1e5c1be1ac92361", "Approve"));
                     if enabled {
                         approve
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1623,7 +1638,7 @@ impl ProjectsPanel {
                 rows.push(
                     row_with_preview(
                         title,
-                        kind.description(),
+                        tr(kind.description()),
                         None,
                         control,
                         preview.into_any_element(),
@@ -1643,7 +1658,7 @@ impl ProjectsPanel {
                         .py_2()
                         .text_xs()
                         .text_color(Tokens::of(cx).muted_foreground)
-                        .child("This connection cannot approve commands. Use a client that can use the terminal.")
+                        .child(tr("This connection cannot approve commands. Use a client that can use the terminal."))
                         .debug_selector(|| "project-worktree-permission-note".to_owned())
                         .into_any_element(),
                 );
@@ -1656,12 +1671,12 @@ impl ProjectsPanel {
                         .py_2()
                         .text_xs()
                         .text_color(warning(&theme))
-                        .child(error.clone())
+                        .child(tr(error))
                         .into_any_element(),
                 );
             }
             sections.push(
-                section("Worktree layout", group(rows, cx))
+                section(tr("Worktree layout"), group(rows, cx))
                     .debug_selector(|| "project-worktree-layout-section".to_owned())
                     .into_any_element(),
             );
@@ -1741,7 +1756,7 @@ impl ProjectsPanel {
                     .py(px(6.))
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(error.clone()),
+                    .child(tr(error)),
             );
         } else if dialog.browse_pending.is_some() && dialog.entries.is_empty() {
             browser = browser.child(
@@ -1750,7 +1765,7 @@ impl ProjectsPanel {
                     .py(px(6.))
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Loading folders..."),
+                    .child(tr("Loading folders...")),
             );
         } else if hidden > 0 {
             browser = browser.child(
@@ -1759,7 +1774,12 @@ impl ProjectsPanel {
                     .py(px(6.))
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{hidden} more. Keep typing to narrow the list.")),
+                    .child({
+                        let hidden = hidden.to_string();
+                        format_slots("a4203e75586b0b84", &[&hidden]).unwrap_or_else(|| {
+                            format!("{hidden} more. Keep typing to narrow the list.")
+                        })
+                    }),
             );
         } else if !dialog.can_browse {
             browser = browser.child(
@@ -1768,7 +1788,9 @@ impl ProjectsPanel {
                     .py(px(6.))
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("This connection cannot browse folders. Enter an absolute path."),
+                    .child(tr(
+                        "This connection cannot browse folders. Enter an absolute path.",
+                    )),
             );
         }
 
@@ -1780,7 +1802,7 @@ impl ProjectsPanel {
                     div()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .child("Folder path"),
+                        .child(tr("Folder path")),
                 )
                 .child(input)
                 .into_any_element(),
@@ -1794,7 +1816,7 @@ impl ProjectsPanel {
         let footer = vec![
             button("project-folder-cancel", Variant::Outline, !dialog.busy, cx)
                 .debug_selector(|| "project-folder-cancel".to_owned())
-                .child("Cancel")
+                .child(key_or_text("c4a614427d045f96", "Cancel"))
                 .on_click(move |_, _, cx| {
                     cancel.update(cx, |this, cx| {
                         this.folder_dialog = None;
@@ -1805,7 +1827,7 @@ impl ProjectsPanel {
             {
                 let add = button("project-folder-add", Variant::Primary, can_add, cx)
                     .debug_selector(|| "project-folder-add".to_owned())
-                    .child("Add folder");
+                    .child(tr("Add folder"));
                 if can_add {
                     let key = dialog.key.clone();
                     let folder = folder.expect("folder");
@@ -1822,8 +1844,8 @@ impl ProjectsPanel {
         Some(dialog_of(
             "project-folder-dialog",
             DIALOG_WIDTH,
-            "Add folder",
-            "Track a repository or folder anywhere on this project's machine.",
+            tr("Add folder"),
+            tr("Track a repository or folder anywhere on this project's machine."),
             body,
             footer,
             move |_, cx| {
@@ -1841,7 +1863,7 @@ fn problem_text(text: &str, cx: &App) -> AnyElement {
     div()
         .text_xs()
         .text_color(Tokens::of(cx).destructive)
-        .child(text.to_owned())
+        .child(tr(text))
         .into_any_element()
 }
 
