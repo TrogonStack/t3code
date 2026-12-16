@@ -12,6 +12,8 @@ use std::{
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_tungstenite::tungstenite::{Error, Message, protocol::WebSocketConfig};
 
+#[cfg(unix)]
+pub(crate) mod chromium;
 #[cfg(target_os = "macos")]
 mod h264;
 #[cfg(target_os = "macos")]
