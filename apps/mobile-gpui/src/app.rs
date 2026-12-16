@@ -734,6 +734,34 @@ mod tests {
     }
 
     #[gpui::test]
+    fn project_navigation_scopes_duplicate_titles_and_settings_returns_to_the_list(cx: &mut gpui::TestAppContext) {
+        let (commands, _calls) = async_channel::unbounded();
+        let mut shell = Shell::default();
+        shell.apply(&serde_json::json!({"kind":"snapshot","snapshot":{
+            "projects":[{"id":"p","title":"Shared"},{"id":"q","title":"Shared"}],
+            "threads":[{"id":"a","projectId":"p","title":"First"},{"id":"b","projectId":"q","title":"Second"}]
+        }}));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            window.resize(gpui::size(px(390.), px(844.)));
+            let mut app = App::new(commands, window, cx);
+            app.apply(Update::Connected, cx);
+            app.apply(Update::Threads(shell.rows()), cx);
+            app
+        });
+        draw(cx);
+        tap(cx, "projects");
+        tap(cx, "project-1-q");
+        assert!(cx.debug_bounds("thread-a").is_none());
+        assert!(cx.debug_bounds("thread-b").is_some());
+        tap(cx, "settings");
+        tap(cx, "threads-tab");
+        assert!(cx.debug_bounds("thread-a").is_none());
+        tap(cx, "filter-project");
+        tap(cx, "all-projects");
+        assert!(cx.debug_bounds("thread-a").is_some());
+    }
+
+    #[gpui::test]
     fn find_opens_the_matching_thread_and_survives_back_until_cleared(
         cx: &mut gpui::TestAppContext,
     ) {
