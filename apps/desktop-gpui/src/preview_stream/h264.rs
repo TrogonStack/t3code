@@ -216,6 +216,10 @@ pub(super) async fn avcc(hub: Hub<'_>, feed: &Feed) -> Result<(), End> {
     if matches!(response.status().as_u16(), 401 | 403) {
         return Err(End::Unauthorized);
     }
+    if response.status() == reqwest::StatusCode::CONFLICT {
+        drop(response);
+        return webrtc::play(hub, feed, true).await;
+    }
     if !response.status().is_success() {
         return Err(End::Unavailable);
     }
