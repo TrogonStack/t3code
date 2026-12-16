@@ -2,6 +2,7 @@
 //! checkout on that checkout's own connection. Choosing a file stays with its own control.
 
 use super::*;
+use crate::localization::{key_or_text, text as tr};
 use crate::projects::{IconKind, ProjectIcon, palette_hex};
 use crate::ui::project_icon::project_icon;
 
@@ -148,22 +149,26 @@ impl ProjectsPanel {
         let view = cx.entity();
         let cancel = button("project-icon-cancel", Variant::Outline, true, cx)
             .debug_selector(|| "project-icon-cancel".to_owned())
-            .child("Cancel")
+            .child(key_or_text("c4a614427d045f96", "Cancel"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.icon_picker = None;
                 cx.notify();
             }));
         let save = button("project-icon-save", Variant::Primary, can_save, cx)
             .debug_selector(|| "project-icon-save".to_owned())
-            .child("Save icon")
+            .child(
+                div()
+                    .debug_selector(|| format!("project-icon-save-label-{}", tr("Save icon")))
+                    .child(tr("Save icon")),
+            )
             .when(can_save, |button| {
                 button.on_click(cx.listener(|this, _, _, cx| this.commit_picked_icon(cx)))
             });
         Some(dialog_of(
             "project-icon-dialog",
             512.,
-            "Choose project icon",
-            "Choose an icon, emoji, or monogram.",
+            tr("Choose project icon"),
+            tr("Choose an icon, emoji, or monogram."),
             body,
             vec![cancel.into_any_element(), save.into_any_element()],
             move |_, cx| {
@@ -198,9 +203,9 @@ impl ProjectsPanel {
             .children(modes.into_iter().enumerate().map(|(index, mode)| {
                 let selected = draft.mode == mode;
                 let (id, label) = match mode {
-                    model::IconMode::Lucide => ("project-icon-mode-lucide", "Icons"),
-                    model::IconMode::Emoji => ("project-icon-mode-emoji", "Emoji"),
-                    model::IconMode::Monogram => ("project-icon-mode-monogram", "Monogram"),
+                    model::IconMode::Lucide => ("project-icon-mode-lucide", tr("Icons")),
+                    model::IconMode::Emoji => ("project-icon-mode-emoji", tr("Emoji")),
+                    model::IconMode::Monogram => ("project-icon-mode-monogram", tr("Monogram")),
                 };
                 div()
                     .id(id)
@@ -248,7 +253,7 @@ impl ProjectsPanel {
                 .justify_center()
                 .text_size(px(14.))
                 .text_color(muted)
-                .child("No icons found.")
+                .child(tr("No icons found."))
                 .into_any_element()
         } else {
             h_flex()
@@ -351,7 +356,7 @@ impl ProjectsPanel {
                                         .when(picked, |cell| cell.bg(accent))
                                         .hover(move |style| style.bg(accent))
                                         .child(emoji.clone())
-                                        .tooltip(tooltip(label.to_string()))
+                                        .tooltip(tooltip(tr(label)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(draft) = this.icon_picker.as_mut() {
                                                 draft.emoji = emoji.clone();
@@ -370,7 +375,7 @@ impl ProjectsPanel {
                         div()
                             .text_xs()
                             .text_color(muted)
-                            .child("Or paste any emoji"),
+                            .child(tr("Or paste any emoji")),
                     )
                     .child(sm_field(
                         &self.icon_custom_emoji,
@@ -417,7 +422,7 @@ impl ProjectsPanel {
                 v_flex()
                     .flex_1()
                     .gap_1()
-                    .child(div().text_sm().child("Letters"))
+                    .child(div().text_sm().child(tr("Letters")))
                     .child(sm_field(
                         &self.icon_letters,
                         false,
@@ -430,7 +435,7 @@ impl ProjectsPanel {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("One or two letters or numbers."),
+                            .child(tr("One or two letters or numbers.")),
                     ),
             )
             .into_any_element()
@@ -457,7 +462,7 @@ fn color_row(draft: &model::IconDraft, cx: &mut Context<ProjectsPanel>) -> AnyEl
     let selected = draft.color;
     v_flex()
         .gap(px(8.))
-        .child(div().text_xs().text_color(muted).child("Color"))
+        .child(div().text_xs().text_color(muted).child(tr("Color")))
         .child(
             h_flex().flex_wrap().gap(px(6.)).children(
                 crate::projects::COLORS
