@@ -7,7 +7,7 @@ use super::super::components::{KeyHandler, SelectTrigger, popup_shell, row, swit
 use super::super::scope_inheritance::PopTrigger;
 use super::super::secret_field::{Check, SecretEvent, SecretField, sm_field};
 use super::*;
-use crate::localization::{format, format_slots, key_or_text, text as tr};
+use crate::localization::{format, format_slots, key_or_text, settings_text as tr};
 use crate::secret_source as secret;
 use crate::settings_source_control::HostAccountGroup;
 use gpui::{Anchor, ElementId};

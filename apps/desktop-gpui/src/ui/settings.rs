@@ -47,7 +47,7 @@ mod wizard;
 use super::add_to_machine::Notice;
 use super::*;
 use crate::assets::SNAP_SHOT;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings::{
     self as model, DeviceSettings, FollowUp, GroupingMode, Language, NAV_GROUPS, NavigationEntry,
     NotificationMode, QuitMode, SearchItem, Section, SendShortcut, SortOrder, TimeFormat,
@@ -2685,14 +2685,14 @@ impl SettingsDialog {
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(foreground)
-                                    .child(tr(item.title)),
+                                    .child(item.localized_title()),
                             )
                             .child(
                                 div()
                                     .truncate()
                                     .text_size(px(11.))
                                     .text_color(muted.opacity(0.75))
-                                    .child(item.section.label()),
+                                    .child(tr(item.section.label())),
                             ),
                     )
             }))

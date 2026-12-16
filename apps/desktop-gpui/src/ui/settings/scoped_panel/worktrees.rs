@@ -4,7 +4,7 @@
 
 use super::super::components::{disclosure, note_row};
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_labs::ScopeData;
 use crate::settings_worktrees as worktrees;
 use gpui::{ElementId, SharedString};

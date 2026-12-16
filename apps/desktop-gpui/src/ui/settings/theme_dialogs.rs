@@ -5,7 +5,7 @@
 use super::devices_panel::widgets::{Variant, button, dialog_of, field, labeled, note, problem};
 use super::tokens::Tokens;
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::open_vsx_themes::{self, Extension, Sort};
 use crate::settings_themes::{
     self, MAX_THEME_FILE_BYTES, THEME_COLOR_ROLES, ThemeAppearance, ThemeDefinition,

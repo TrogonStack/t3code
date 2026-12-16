@@ -11,7 +11,7 @@ use super::devices_panel::widgets::{Variant, button, dialog_of, icon_button, xs_
 use super::scope_pickers::ScopeBar;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::permissions::ScopeRequirement;
 use crate::settings_labs::{Scope, ScopeData};
 use crate::settings_maintenance::{

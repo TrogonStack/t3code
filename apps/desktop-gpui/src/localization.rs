@@ -525,6 +525,71 @@ pub fn profile_name_copy() -> ProfileNameCopy {
     }
 }
 
+/// The same words can have different meanings in chat, git and Settings.
+pub fn settings_text(source: &str) -> String {
+    let key = match source {
+        "About" => "b9048fe222bb7936",
+        "Actions" => "b61178c878fa19de",
+        "Add action" => "3b893da0373ab50e",
+        "Added" => "21e94917129d1ec8",
+        "Advanced" => "caba0d2991f8a230",
+        "Allowed" => "1c683ad0ce1116f0",
+        "Archive" => "3da73251e71a30f9",
+        "Auto" => "575aecafdb7dbe30",
+        "Automatic" => "7649181bd2173f19",
+        "Back" => "dacf5e91681c0bf1",
+        "Cancel" => "744985ab3a0d1e4e",
+        "Close" => "10da7d087cc8511f",
+        "Connect" => "90f46dbf8782cfde",
+        "Copy" => "ffd3cdd328e21c9d",
+        "Copy code" => "be77eeb30301c795",
+        "Custom" => "d292627e33bc2cc2",
+        "Default" => "45c58c290029a7fc",
+        "Delete" => "c6ab5df45811c818",
+        "Dismiss" => "a9c009ddc444e832",
+        "Done" => "3289313a9cc92802",
+        "From" => "e9f4c03a60bb16e0",
+        "Host" => "e147ee6a5a38e6cd",
+        "In use" => "d6d44db75e57322b",
+        "Link" => "a8407ad2baaf4575",
+        "Link several…" => "8e3378b526d615f4",
+        "Loading environments…" => "a59b0377be57a5a6",
+        "Mixed" => "bb45f1f3e73b1a88",
+        "Name" => "1381f649a54865d2",
+        "Next" => "41f80cd5e5ee9ff2",
+        "Off" => "dae732e30148d98c",
+        "Open" => "6d55f7af5d5b5d2c",
+        "Preview" => "40c823d072934fae",
+        "Reset all" => "fffe0c4762768026",
+        "Reset to default" => "1ae0f59f32d82ff4",
+        "Review" => "941b1f45b9de79b4",
+        "Revoke" => "c3634a39f8c033a6",
+        "Rotate" => "6402ef271989506f",
+        "Setup" => "35ec87449559ba42",
+        "Sharing & access" => "e3c934558953f8ae",
+        "Sign in" => "9a31e29d56f5ffe8",
+        "Skipped" => "942cf8575f9f220f",
+        "Snooze" => "487cb8e319034ca3",
+        "Standard" => "d8b7199edb364a4e",
+        "Start from remote" => "1e665270ce85b8a5",
+        "Status" => "2ae162803828606a",
+        "System" => "80015361e96c9fa9",
+        "Test" => "f7c3ae7a79ede728",
+        "Test model" => "5d7351a5d05c8872",
+        "Tools" => "6d094f19f872ffda",
+        "URL" => "6e7f53f8debf9323",
+        "Unassigned" => "7189314b73d9fe61",
+        "Unavailable" => "15166c1be00d83be",
+        "Unsupported" => "3b7f35692d960ae2",
+        "Update" => "b54d5742ca89d371",
+        "Voice" => "c9fdb65e43b1029c",
+        "Workflows" => "b43641ed4dc3539a",
+        "default" => "6a328224de0502b9",
+        _ => return text(source),
+    };
+    key_or_text(key, source)
+}
+
 /// Resolves a native English literal in the active catalog. Missing translations stay English.
 pub fn text(source: &str) -> String {
     text_in(&selected_locale(), source)

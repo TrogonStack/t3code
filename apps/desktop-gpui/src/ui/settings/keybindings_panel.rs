@@ -17,7 +17,7 @@ use crate::keybinding_rules::{
     filter_rows, group_rows, is_mac, pill_parts, record_input, target_payload, upsert_payload,
 };
 use crate::keybindings::{Keybindings, When};
-use crate::localization::{format, key_or_text, text as tr};
+use crate::localization::{format, key_or_text, settings_text as tr};
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::status::CallEvent;
 use gpui::{

@@ -13,7 +13,7 @@ use super::super::scope_pickers::{self, Picker, PickerStyle};
 use super::super::secret_field::{SecretEvent, SecretField, sm_field};
 use super::*;
 use crate::connection::{Action, Call, OpenRouterSignInRequest};
-use crate::localization::{format, format_slots, key_or_text, text as tr};
+use crate::localization::{format, format_slots, key_or_text, settings_text as tr};
 use crate::permissions::ScopeRequirement;
 use crate::settings_labs::{Choice, ChoiceIcon};
 use crate::settings_voice::{
@@ -239,7 +239,7 @@ impl ScopedPanel {
                 .map(|model| model.name.clone())
                 .collect(),
             _ if pick.is_browser() => Self::browser_labels(pick),
-            _ => pick.labels().into_iter().map(str::to_owned).collect(),
+            _ => pick.labels().into_iter().map(tr).collect(),
         }
     }
 
@@ -302,7 +302,7 @@ impl ScopedPanel {
                             denials[index]
                                 .clone()
                                 .map(SharedString::from)
-                                .unwrap_or_else(|| mode.description.into()),
+                                .unwrap_or_else(|| tr(mode.description).into()),
                         )
                     })
                     .collect()
@@ -329,10 +329,7 @@ impl ScopedPanel {
                     tr(&label)
                 }
             }
-            _ => labels
-                .get(selected)
-                .cloned()
-                .unwrap_or_else(|| unset.to_owned()),
+            _ => labels.get(selected).cloned().unwrap_or_else(|| tr(unset)),
         }
     }
 

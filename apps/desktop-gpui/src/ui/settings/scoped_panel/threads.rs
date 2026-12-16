@@ -4,7 +4,7 @@
 use super::super::components::disclosure;
 use super::super::model_chips::{ChipHost, Slot};
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_threads as threads;
 
 pub(super) const RESET: &str = "Reset to default";

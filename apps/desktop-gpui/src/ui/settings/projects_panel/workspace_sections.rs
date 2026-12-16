@@ -4,7 +4,7 @@
 use super::super::components::row_with_preview;
 use super::*;
 use crate::clone_flow::is_windows_absolute_path;
-use crate::localization::{format, format_slots, key_or_text, text as tr};
+use crate::localization::{format, format_slots, key_or_text, settings_text as tr};
 use crate::projects::TrackedFolder;
 use std::collections::HashSet;
 

@@ -2,7 +2,7 @@
 
 use super::{Menu, *};
 use crate::add_environment::{self, SshHost};
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::ui::settings::devices_panel::widgets::{dialog_of, field};
 use gpui::Subscription;
 use gpui_component::input::{InputEvent, InputState};

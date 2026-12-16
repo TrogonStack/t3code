@@ -6,7 +6,7 @@ use super::super::components::{popup_shell, tab_stop};
 use super::super::devices_panel::widgets::xs_button;
 use super::super::secret_field::sm_field;
 use super::*;
-use crate::localization::{format, format_count, text as tr};
+use crate::localization::{format, format_count, settings_text as tr};
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::wire::generated::{
     AccountBindings, IssueTrackersConnectSuccess, IssueTrackersListSuccess,

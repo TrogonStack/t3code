@@ -3,7 +3,7 @@
 
 use super::super::components::{Menu, SelectTrigger, flat_group, section_with_action, tab_stop};
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_provider_sessions::{
     self as model, ConfigurableProvider, NativeSession, ProviderDraft,
 };

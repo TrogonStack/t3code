@@ -2397,7 +2397,7 @@ impl ProjectsPanel {
                 .child(if archived {
                     tr("Unarchive")
                 } else {
-                    tr("Archive")
+                    crate::localization::key_or_text("1e8868890c6605c5", "Archive")
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let next = !archived;

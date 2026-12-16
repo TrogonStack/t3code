@@ -10,7 +10,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_labs::{Scope, resolve};
 use crate::settings_secrets::{self as secrets, Account, Auth, Draft, Kind, Provider, Target};
 use crate::status::CallEvent;

@@ -5,7 +5,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call, command_id};
-use crate::localization::{format, format_slots, key_or_text, text as tr};
+use crate::localization::{format, format_slots, key_or_text, settings_text as tr};
 use crate::projects::ProjectIcon;
 use crate::settings_archive::{self as archive, Entry, EnvironmentVisibility, Snapshot, Target};
 use crate::settings_labs::{Scope, resolve};

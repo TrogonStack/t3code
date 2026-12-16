@@ -19,7 +19,7 @@ use crate::connection::{Action, ActionSender, Call};
 use crate::desktop_settings::{DesktopSettings, ExposureState, ServerExposureMode};
 use crate::environment_prefs;
 use crate::environment_state;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::projects::MachineKind;
 use crate::relay::TunnelUsage;
 use crate::server_maintenance::{self, UpdateRequest, UpdateState};

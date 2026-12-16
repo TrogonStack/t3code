@@ -2,7 +2,7 @@
 //! same layout resolver as the real sidebar, so visibility, folding, forms, and height all follow
 //! the user's draft before they leave the dialog.
 
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::sidebar_row_layout::{
     self, Form as RowForm, ItemId as RowItem, Layout as RowLayout, Line as RowLine,
     Token as RowToken,

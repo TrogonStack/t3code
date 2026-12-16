@@ -116,7 +116,7 @@ impl SecretField {
     ) -> Self {
         let value = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(crate::localization::text("Not set"))
+                .placeholder(crate::localization::settings_text("Not set"))
                 .masked(true)
         });
         let reference = cx.new(|cx| InputState::new(window, cx));

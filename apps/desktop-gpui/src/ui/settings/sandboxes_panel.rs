@@ -11,7 +11,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings_broker_sandboxes::EnvironmentSummary as BrokerEnvironmentSummary;
 use crate::settings_labs::Environment;

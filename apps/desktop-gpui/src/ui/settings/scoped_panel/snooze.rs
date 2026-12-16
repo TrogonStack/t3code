@@ -5,7 +5,7 @@ use super::super::components::{Menu, SelectTrigger, select_menu};
 use super::super::devices_panel::widgets::{Variant, button, icon_button};
 use super::threads::RESET;
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_threads as threads;
 use gpui::{Anchor, TextAlign};
 use gpui_component::input::Input;

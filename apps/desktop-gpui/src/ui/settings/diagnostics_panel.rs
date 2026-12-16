@@ -16,7 +16,7 @@ use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
 use crate::details;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings_diagnostics::{
     self, ProcessDiagnostics, ProcessEntry, ProcessResourceHistory, ProcessSignal,
