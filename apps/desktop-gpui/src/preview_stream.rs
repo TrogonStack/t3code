@@ -12,6 +12,9 @@ use std::{
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_tungstenite::tungstenite::{Error, Message, protocol::WebSocketConfig};
 
+#[cfg(target_os = "macos")]
+mod h264;
+
 const TICKET_PATH: &str = "/api/auth/websocket-ticket/media";
 const STREAM_PATH: &str = "/api/preview-stream/ws";
 const SOCKET_LIMIT: usize = 8 * 1024 * 1024;
@@ -550,20 +553,26 @@ async fn connect(
 {
     let ticket = media_ticket(base, auth).await?;
     let url = stream_url(base, auth, thread, tab, interactive, &ticket)?;
+    open_socket(url.to_string()).await
+}
+
+async fn open_socket(
+    request: impl tokio_tungstenite::tungstenite::client::IntoClientRequest + Unpin,
+) -> Result<impl Stream<Item = Result<Message, Error>> + Sink<Message, Error = Error> + Unpin, End>
+{
     let config = WebSocketConfig::default()
         .max_frame_size(Some(SOCKET_LIMIT))
         .max_message_size(Some(SOCKET_LIMIT));
-    let (socket, _) =
-        tokio_tungstenite::connect_async_with_config(url.as_str(), Some(config), false)
-            .await
-            .map_err(|error| match error {
-                Error::Http(response) => match response.status().as_u16() {
-                    401 | 403 => End::Unauthorized,
-                    500..=599 => End::Disconnected,
-                    _ => End::Unavailable,
-                },
-                _ => End::Disconnected,
-            })?;
+    let (socket, _) = tokio_tungstenite::connect_async_with_config(request, Some(config), false)
+        .await
+        .map_err(|error| match error {
+            Error::Http(response) => match response.status().as_u16() {
+                401 | 403 => End::Unauthorized,
+                500..=599 => End::Disconnected,
+                _ => End::Unavailable,
+            },
+            _ => End::Disconnected,
+        })?;
     Ok(socket)
 }
 
@@ -595,7 +604,6 @@ async fn media_ticket(base: &str, auth: &ConnectionAuth) -> Result<String, End> 
 
 fn media_url(
     base: &str,
-    auth: &ConnectionAuth,
     path: &[&str],
     query: &[(&str, &str)],
     ticket: &str,
@@ -615,17 +623,50 @@ fn media_url(
     }
     url.query_pairs_mut().extend_pairs(query.iter().copied());
     url.query_pairs_mut().append_pair("wsTicket", ticket);
-    if let ConnectionAuth::Dpop(session) = auth {
-        let proof = crate::auth_dpop::upgrade_proof(&session.key, &url, ticket)
-            .map_err(|_| End::Unavailable)?;
-        url.query_pairs_mut().append_pair("dpop", &proof);
-    }
     Ok(url)
 }
 
-/// Device video is read through the environment's authenticated device hub. iOS serves a
-/// multipart JPEG stream; platforms whose hub only exposes screenshots use the same frame
-/// surface at a conservative polling rate.
+#[derive(Clone, Copy)]
+struct Hub<'a> {
+    base: &'a str,
+    auth: &'a ConnectionAuth,
+    host: &'a str,
+    device: &'a str,
+    vendor: &'static str,
+}
+
+impl Hub<'_> {
+    async fn request(
+        &self,
+        method: reqwest::Method,
+        suffix: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<reqwest::RequestBuilder, End> {
+        let ticket = media_ticket(self.base, self.auth).await?;
+        self.signed_request(method, suffix, query, &ticket)
+    }
+
+    fn signed_request(
+        &self,
+        method: reqwest::Method,
+        suffix: &[&str],
+        query: &[(&str, &str)],
+        ticket: &str,
+    ) -> Result<reqwest::RequestBuilder, End> {
+        let path = [&["api", "device-hub", "vendor", self.vendor][..], suffix].concat();
+        let query = [query, &[("hostId", self.host)]].concat();
+        let url = media_url(self.base, &path, &query, ticket)?;
+        let mut request = HTTP.request(method.clone(), url.clone());
+        if let ConnectionAuth::Dpop(session) = self.auth {
+            let proof =
+                crate::auth_dpop::proof(&session.key, method.as_str(), url.as_str(), Some(ticket))
+                    .map_err(|_| End::Unavailable)?;
+            request = request.header("dpop", proof);
+        }
+        Ok(request)
+    }
+}
+
 pub async fn device(
     base: String,
     auth: ConnectionAuth,
@@ -635,10 +676,30 @@ pub async fn device(
     feed: Feed,
 ) {
     let stream = async {
-        if platform == "ios" {
-            device_mjpeg(base, auth, host_id, device_id, &feed).await;
+        let ios = platform == "ios";
+        let hub = Hub {
+            base: &base,
+            auth: &auth,
+            host: &host_id,
+            device: &device_id,
+            vendor: if ios { "serve-sim" } else { "serve-emu" },
+        };
+        #[cfg(target_os = "macos")]
+        if ios || feed.input.permission.load(Ordering::Acquire) {
+            let result = if ios {
+                h264::avcc(hub, &feed).await
+            } else {
+                h264::semu(hub, &feed).await
+            };
+            if let Err(end @ (End::Unauthorized | End::Closed)) = result {
+                feed.publish(View::Ended(device_end_label(end)));
+                return;
+            }
+        }
+        if ios {
+            device_mjpeg(hub, &feed).await;
         } else {
-            device_screenshots(&base, &auth, &host_id, &device_id, "serve-emu", &feed).await;
+            device_screenshots(hub, &feed).await;
         }
     };
     tokio::select! {
@@ -647,62 +708,31 @@ pub async fn device(
     }
 }
 
-async fn device_mjpeg(
-    base: String,
-    auth: ConnectionAuth,
-    host_id: String,
-    device_id: String,
-    feed: &Feed,
-) {
-    let path = [
-        "api",
-        "device-hub",
-        "vendor",
-        "serve-sim",
-        "helper",
-        device_id.as_str(),
-        "stream.mjpeg",
-    ];
+async fn device_mjpeg(hub: Hub<'_>, feed: &Feed) {
+    let path = ["helper", hub.device, "stream.mjpeg"];
     let mut delay = Duration::from_millis(500);
     loop {
         let mut received_frame = false;
-        let ended = match media_ticket(&base, &auth).await {
-            Ok(ticket) => match media_url(
-                &base,
-                &auth,
-                &path,
-                &[("hostId", host_id.as_str())],
-                &ticket,
-            ) {
-                Ok(url) => match HTTP.get(url).send().await {
-                    Ok(response) => {
-                        let status = response.status();
-                        if matches!(status.as_u16(), 401 | 403) {
-                            End::Unauthorized
-                        } else if status == reqwest::StatusCode::CONFLICT {
-                            // WebRTC-only hosts refuse MJPEG but still expose the hub screenshot route.
-                            drop(response);
-                            return device_screenshots(
-                                &base,
-                                &auth,
-                                &host_id,
-                                &device_id,
-                                "serve-sim",
-                                feed,
-                            )
-                            .await;
-                        } else if status.is_success() {
-                            feed.publish(View::Waiting);
-                            receive_mjpeg(response, feed, &mut received_frame).await
-                        } else if status.is_server_error() {
-                            End::Disconnected
-                        } else {
-                            End::Unavailable
-                        }
+        let ended = match hub.request(reqwest::Method::GET, &path, &[]).await {
+            Ok(request) => match request.send().await {
+                Ok(response) => {
+                    let status = response.status();
+                    if matches!(status.as_u16(), 401 | 403) {
+                        End::Unauthorized
+                    } else if status == reqwest::StatusCode::CONFLICT {
+                        // WebRTC-only hosts refuse MJPEG but still expose the hub screenshot route.
+                        drop(response);
+                        return device_screenshots(hub, feed).await;
+                    } else if status.is_success() {
+                        feed.publish(View::Waiting);
+                        receive_mjpeg(response, feed, &mut received_frame).await
+                    } else if status.is_server_error() {
+                        End::Disconnected
+                    } else {
+                        End::Unavailable
                     }
-                    Err(_) => End::Disconnected,
-                },
-                Err(end) => end,
+                }
+                Err(_) => End::Disconnected,
             },
             Err(end) => end,
         };
@@ -761,28 +791,17 @@ fn take_jpeg(buffer: &mut Vec<u8>) -> Option<Vec<u8>> {
     Some(buffer.drain(..end).collect())
 }
 
-async fn device_screenshots(
-    base: &str,
-    auth: &ConnectionAuth,
-    host_id: &str,
-    device_id: &str,
-    vendor: &str,
-    feed: &Feed,
-) {
-    let path = ["api", "device-hub", "vendor", vendor, "api", "screenshot"];
+async fn device_screenshots(hub: Hub<'_>, feed: &Feed) {
     let mut first = true;
     loop {
         let result = async {
-            let ticket = media_ticket(base, auth).await?;
-            let url = media_url(
-                base,
-                auth,
-                &path,
-                &[("device", device_id), ("hostId", host_id)],
-                &ticket,
-            )?;
-            let mut response = HTTP
-                .post(url)
+            let mut response = hub
+                .request(
+                    reqwest::Method::POST,
+                    &["api", "screenshot"],
+                    &[("device", hub.device)],
+                )
+                .await?
                 .timeout(Duration::from_secs(20))
                 .send()
                 .await
@@ -1088,14 +1107,40 @@ mod tests {
             URL_SAFE_NO_PAD.encode(<sha2::Sha256 as sha2::Digest>::digest(b"sample-ticket"))
         );
         assert!(!url.as_str().contains("synthetic-access"));
+        let hub = Hub {
+            base: "https://owner.invalid:8443",
+            auth: &auth,
+            host: "attached",
+            device: "sim",
+            vendor: "serve-sim",
+        };
+        for method in [reqwest::Method::GET, reqwest::Method::POST] {
+            let request = hub
+                .signed_request(method.clone(), &["api", "screenshot"], &[], "sample-ticket")
+                .unwrap()
+                .build()
+                .unwrap();
+            assert!(!request.url().query_pairs().any(|(name, _)| name == "dpop"));
+            let proof = request.headers()["dpop"].to_str().unwrap();
+            let payload: serde_json::Value = serde_json::from_slice(
+                &URL_SAFE_NO_PAD
+                    .decode(proof.split('.').nth(1).unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(payload["htm"], method.as_str());
+            assert_eq!(
+                payload["htu"],
+                "https://owner.invalid:8443/api/device-hub/vendor/serve-sim/api/screenshot"
+            );
+            assert_eq!(payload["ath"], claims["ath"]);
+        }
     }
 
     #[test]
     fn device_media_urls_encode_each_path_segment() {
-        let auth = ConnectionAuth::Bearer("synthetic-token".into());
         let url = media_url(
             "https://owner.invalid:8443",
-            &auth,
             &["api", "device-hub", "helper", "device / ?", "stream.mjpeg"],
             &[("device", "device / ?")],
             "ticket",
@@ -1176,7 +1221,8 @@ mod tests {
             "419a2015af0a4500011698a00022d31400045a6280008b4c500011698a00022d314000",
             "45a6280008b4c500011698a00022d31400045a6280008b4c500011698a00022d314000",
             "45a6280008b4c70001b5e8e00033af89f13e27cfe7f3f9fcfe7f3f9fcfe7f3f9fc"
-        )).unwrap();
+        ))
+        .unwrap();
         for platform in ["ios", "android"] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let (feed, mut receiver) = Feed::channel();
@@ -1326,6 +1372,12 @@ mod tests {
                     (socket, request)
                 };
                 if let Some(status) = refusal {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let (mut socket, request) = next().await;
+                        assert!(request.contains("/serve-sim/helper/device%201/stream.avcc?"));
+                        write_http_response(&mut socket, 404, "").await;
+                    }
                     let (mut socket, request) = next().await;
                     assert!(request.contains("/serve-sim/helper/device%201/stream.mjpeg?"));
                     write_http_response(&mut socket, status, "").await;
