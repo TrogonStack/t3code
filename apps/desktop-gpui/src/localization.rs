@@ -202,6 +202,9 @@ fn parse_part(value: &Value) -> Option<Part> {
         if let Some(literal) = object.get("c").and_then(Value::as_str) {
             return Some(Part::Literal(literal.to_owned()));
         }
+        if let Some(content) = object.get("c") {
+            return parse_part(content);
+        }
         if let (Some(index), Some(_)) = (
             object.get("i").and_then(Value::as_u64),
             object.get("v").and_then(Value::as_str),
@@ -632,6 +635,48 @@ mod tests {
         assert_eq!(
             format_in("de", "497204e7b2dfae2d", &[("path", "/tmp/t3")], &[]).as_deref(),
             Some("Installiert unter /tmp/t3. Öffne ein neues Terminal, um es zu verwenden.")
+        );
+    }
+
+    #[test]
+    fn rich_messages_keep_nested_slots_and_dynamic_values() {
+        assert_eq!(
+            format_slots("d714166664a03cf0", &["OpenAI", "", "my environment"]).as_deref(),
+            Some(
+                "Everyone using OpenAI for dictation or read aloud on my environment will lose access."
+            )
+        );
+        assert_eq!(
+            format_slots(
+                "915b8067988c0cf0",
+                &[
+                    "",
+                    "GH_TOKEN",
+                    "",
+                    "gh",
+                    "GitHub",
+                    "GitHub CLI",
+                    "read and write access to pull requests and contents",
+                ],
+            )
+            .as_deref(),
+            Some(
+                "A token saved here is used before GH_TOKEN and the gh login, so GitHub works without the GitHub CLI. Give it read and write access to pull requests and contents."
+            )
+        );
+        assert_eq!(
+            format_slots("b3951900097e0820", &["", "gh auth login"]).as_deref(),
+            Some(
+                "Sign in with gh auth login on the server host, then rescan to choose accounts here."
+            )
+        );
+        assert_eq!(
+            format_slots("420e82a6bb74e4f0", &["", "gh", "GitHub"]).as_deref(),
+            Some("Choose which gh login each GitHub host uses, or turn a host off.")
+        );
+        assert_eq!(
+            format_count("38eeb45ad3f80152", "count", 2, &[("account", "Ada")]).as_deref(),
+            Some("Connected as Ada · 2 projects linked")
         );
     }
 

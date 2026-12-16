@@ -312,7 +312,7 @@ const TIP_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
 
 /// `TooltipPopup` (tooltip.tsx:120-157): above the trigger, `sideOffset` 4, centered, a
 /// `rounded-md border bg-popover shadow-md/5 text-xs` box with `px-2 py-1` and `leading-snug`.
-fn tip_popup(text: &'static str, cx: &App) -> gpui::Div {
+fn tip_popup(text: String, cx: &App) -> gpui::Div {
     let theme = Tokens::of(cx);
     div()
         .absolute()
@@ -464,6 +464,7 @@ pub(super) fn reset_button_labeled(
     let theme = Tokens::of(cx);
     let (muted, hover, foreground) = (theme.muted_foreground, theme.accent, theme.foreground);
     let ring = focus_ring(4., cx);
+    let label = crate::localization::text(label);
     let popup = shown.then(|| gpui::deferred(tip_popup(label, cx)));
     let (hovered_tip, clicked_tip) = (tip.clone(), tip.clone());
     div()
@@ -1046,7 +1047,7 @@ pub(super) fn disclosure(
             }
         })
         .child(div().flex_shrink_0().child(chevron))
-        .child("Advanced")
+        .child(localized_advanced_label())
         .when(visible, |trigger| {
             trigger.child(
                 div()
@@ -1068,6 +1069,12 @@ pub(super) fn disclosure(
         .child(trigger)
         .when(open, |disclosure| disclosure.child(panel))
         .into_any_element()
+}
+
+fn localized_advanced_label() -> gpui::Div {
+    let label = crate::localization::text("Advanced");
+    let selector = format!("settings-advanced-label-{label}");
+    div().debug_selector(move || selector.clone()).child(label)
 }
 
 /// `Button variant="outline" size="xs"` at the desktop size: `h-6 gap-1 px-[7px] text-xs`, the

@@ -3783,9 +3783,17 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("chat-row-Rich text composer").is_some());
         super::test_support::click(cx, "settings-advanced");
+        assert!(
+            cx.debug_bounds("settings-advanced-label-Advanced")
+                .is_some()
+        );
 
         let _german = crate::localization::test_locale("de");
         cx.update(|_, cx| dialog.update(cx, |_, cx| cx.notify()));
+        assert!(
+            cx.debug_bounds("settings-advanced-label-Erweitert")
+                .is_some()
+        );
         let selectors = [
             "chat-row-Skills im Slash-Menü anzeigen",
             "chat-row-Rich-Text-Eingabefeld",

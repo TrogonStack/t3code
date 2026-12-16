@@ -1097,9 +1097,9 @@ impl ScopedPanel {
             ids!("agent-browser-access"),
             "Agent browser access",
             if ctx.in_project {
-                "Allow agents in this project to use the shared browser. Applies when the agent session next starts."
+                tr("Allow agents in this project to use the shared browser. Applies when the agent session next starts.")
             } else {
-                "Allow agents to use the shared browser. Projects can override it."
+                tr("Allow agents to use the shared browser. Projects can override it.")
             },
             field,
             self.reset(
@@ -1124,7 +1124,7 @@ impl ScopedPanel {
             window,
             cx,
         );
-        section("Agent access", group(vec![setting], cx)).into_any_element()
+        section(tr("Agent access"), group(vec![setting], cx)).into_any_element()
     }
 
     /// A device-setting reset button, shown while the value differs from its default.
@@ -1316,7 +1316,7 @@ impl ScopedPanel {
         vec![
             row(
                 "Default browser viewport",
-                "Tab size for you and agents. Fill fits the panel; other sizes show the device toolbar.",
+                tr("Tab size for you and agents. Fill fits the panel; other sizes show the device toolbar."),
                 self.device_reset(
                     "settings-browser-viewport-reset",
                     settings.viewport != web::Viewport::Fill,
