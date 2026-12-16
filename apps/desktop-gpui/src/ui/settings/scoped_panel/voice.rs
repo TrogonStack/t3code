@@ -4272,7 +4272,7 @@ impl ScopedPanel {
             if !status.supported {
                 row(
                     tr("Models"),
-                    format("49948e775e24a2e0", &[("reason", &status.reason)]).unwrap_or_else(
+                    format("49948e775d2c43a0", &[("reason", &status.reason)]).unwrap_or_else(
                         || {
                             format!(
                                 "This environment can’t transcribe audio: {}.",
