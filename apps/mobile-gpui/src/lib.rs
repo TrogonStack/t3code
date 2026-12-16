@@ -24,8 +24,10 @@ mod thread;
 mod wire;
 
 mod app;
+mod compose;
 mod input;
 mod net;
+mod search;
 mod shell_model;
 
 use gpui::{WindowOptions, prelude::*};
@@ -53,8 +55,11 @@ pub fn run() {
             .unwrap();
         let view = window.entity(cx).unwrap().downgrade();
         cx.spawn(async move |cx| {
-            while let Ok(update) = update_rx.recv().await {
-                if view.update(cx, |app, cx| app.apply(update, cx)).is_err() {
+            while let Ok((owner, update)) = update_rx.recv().await {
+                if view
+                    .update(cx, |app, cx| app.apply(owner, update, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
