@@ -62,11 +62,10 @@ if [ -n "${T3CODE_GPUI_UPDATE_SIGNING_KEY_FILE:-}" ]; then
     --private-key "$T3CODE_GPUI_UPDATE_SIGNING_KEY_FILE")"
   config="$work/gpui-update.json"
   PUBLIC_KEY="$public_key" FEED_URL="$feed_url" \
-    NIGHTLY_FEED_URL="${T3CODE_GPUI_NIGHTLY_FEED_URL:-}" \
+    NIGHTLY_FEED_URL="${T3CODE_GPUI_NIGHTLY_FEED_URL:-https://github.com/$REPOSITORY/releases/download/update-feed/gpui-nightly.json}" \
     node -e '
       const fs = require("fs");
-      const feeds = { stable: process.env.FEED_URL };
-      if (process.env.NIGHTLY_FEED_URL) feeds.nightly = process.env.NIGHTLY_FEED_URL;
+      const feeds = { stable: process.env.FEED_URL, nightly: process.env.NIGHTLY_FEED_URL };
       fs.writeFileSync(process.argv[1], JSON.stringify({
         schema: 1,
         product: "t3-code-gpui",
