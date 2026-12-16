@@ -14,6 +14,8 @@ use tokio_tungstenite::tungstenite::{Error, Message, protocol::WebSocketConfig};
 
 #[cfg(target_os = "macos")]
 mod h264;
+#[cfg(target_os = "macos")]
+mod webrtc;
 
 const TICKET_PATH: &str = "/api/auth/websocket-ticket/media";
 const STREAM_PATH: &str = "/api/preview-stream/ws";
@@ -685,11 +687,18 @@ pub async fn device(
             vendor: if ios { "serve-sim" } else { "serve-emu" },
         };
         #[cfg(target_os = "macos")]
-        if ios || feed.input.permission.load(Ordering::Acquire) {
+        {
             let result = if ios {
                 h264::avcc(hub, &feed).await
             } else {
-                h264::semu(hub, &feed).await
+                match webrtc::play(hub, &feed, false).await {
+                    Err(End::Unavailable | End::Disconnected)
+                        if feed.input.permission.load(Ordering::Acquire) =>
+                    {
+                        h264::semu(hub, &feed).await
+                    }
+                    result => result,
+                }
             };
             if let Err(end @ (End::Unauthorized | End::Closed)) = result {
                 feed.publish(View::Ended(device_end_label(end)));
@@ -1236,6 +1245,24 @@ mod tests {
                 feed,
             );
             let serve = async {
+                if platform == "android" {
+                    let (mut ticket, _) = listener.accept().await.unwrap();
+                    assert!(
+                        read_http_request(&mut ticket)
+                            .await
+                            .starts_with("POST /api/auth/websocket-ticket/media ")
+                    );
+                    write_http_response(&mut ticket, 200, r#"{"ticket":"fixture"}"#).await;
+                    drop(ticket);
+                    let (mut probe, _) = listener.accept().await.unwrap();
+                    assert!(
+                        read_http_request(&mut probe)
+                            .await
+                            .contains("/serve-emu/api?device=device+1&")
+                    );
+                    write_http_response(&mut probe, 200, r#"{"stream":{"transport":"semu"}}"#)
+                        .await;
+                }
                 let (mut ticket, _) = listener.accept().await.unwrap();
                 assert!(
                     read_http_request(&mut ticket)
@@ -1461,6 +1488,12 @@ mod tests {
                     assert!(request.contains("hostId=remote"));
                     (socket, request)
                 };
+                #[cfg(target_os = "macos")]
+                if platform == "android" {
+                    let (mut socket, request) = next().await;
+                    assert!(request.contains("/serve-emu/api?device=device+1&"));
+                    write_http_response(&mut socket, 404, "").await;
+                }
                 if let Some(status) = refusal {
                     #[cfg(target_os = "macos")]
                     {
