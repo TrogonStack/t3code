@@ -34,18 +34,39 @@ pub enum Source {
 #[serde(tag = "_tag")]
 pub enum Navigation {
     Idle,
-    Loading { title: String },
-    Success { title: String },
-    LoadFailed { title: String },
+    Loading { title: String, url: Option<PageUrl> },
+    Success { title: String, url: Option<PageUrl> },
+    LoadFailed { title: String, url: Option<PageUrl> },
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+pub struct PageUrl(String);
+
+impl std::fmt::Debug for PageUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PageUrl(..)")
+    }
+}
+
+pub fn page_url(raw: &str) -> Option<url::Url> {
+    if raw.trim() != raw || raw.chars().any(char::is_control) {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none())
+    .then_some(url)
 }
 
 impl Navigation {
     fn title(&self) -> Option<&str> {
         match self {
             Self::Idle => None,
-            Self::Loading { title } | Self::Success { title } | Self::LoadFailed { title } => {
-                (!title.is_empty()).then_some(title)
-            }
+            Self::Loading { title, .. }
+            | Self::Success { title, .. }
+            | Self::LoadFailed { title, .. } => (!title.is_empty()).then_some(title),
         }
     }
 
@@ -79,7 +100,8 @@ pub struct Browser {
 
 impl Browser {
     fn runtime(&self) -> &str {
-        self.runtime.as_deref().unwrap_or("server")
+        // Only explicit server sessions have a stream. Legacy sessions run on the desktop.
+        self.runtime.as_deref().unwrap_or("desktop")
     }
 
     fn native_preview_supported(&self) -> bool {
@@ -245,6 +267,21 @@ impl ThreadPreviews {
             return None;
         };
         Some(browser.runtime())
+    }
+
+    pub fn desktop_page(&self, source: &Source) -> Option<url::Url> {
+        let Preview::Browser(browser) = &self.tab(source)?.preview else {
+            return None;
+        };
+        if browser.runtime() != "desktop" {
+            return None;
+        }
+        match &browser.nav_status {
+            Navigation::Idle => None,
+            Navigation::Loading { url, .. }
+            | Navigation::Success { url, .. }
+            | Navigation::LoadFailed { url, .. } => page_url(&url.as_ref()?.0),
+        }
     }
 
     pub fn device_platform(&self, source: &Source) -> Option<&str> {
@@ -421,7 +458,7 @@ impl State {
                         if let Some(tab) = previews.tabs.iter_mut().find(|tab| tab.source == source)
                             && let Preview::Browser(browser) = &mut tab.preview
                         {
-                            browser.nav_status = Navigation::LoadFailed { title };
+                            browser.nav_status = Navigation::LoadFailed { title, url: None };
                         }
                     }
                     BrowserChange::Closed => {

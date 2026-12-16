@@ -2933,6 +2933,7 @@ impl MainView {
         {
             self.linked_providers
                 .insert(environment.clone(), (*catalog).clone());
+            cx.notify();
             self.issue_capabilities
                 .insert(environment.clone(), catalog.issues_supported());
             self.welcome.update(cx, |welcome, cx| {
@@ -3254,6 +3255,10 @@ impl MainView {
             return;
         }
         if let Status::Call { token, event } = status {
+            if floating_preview::owns(token) {
+                self.desktop_preview_reply(token, event, cx);
+                return;
+            }
             if crate::ui::thread_pane::owns(token) {
                 for pane in self.panel_panes.values() {
                     pane.update(cx, |pane, cx| pane.on_call(token, event.clone(), cx));
@@ -12570,13 +12575,25 @@ mod tests {
             &view,
             cx,
             "primary-real",
-            crate::preview::Update::BrowserEvent(serde_json::from_value(event).unwrap()),
+            crate::preview::Update::BrowserEvent(serde_json::from_value(event.clone()).unwrap()),
         );
         assert!(cx.debug_bounds("floating-desktop-open").is_some());
         click(cx, "floating-desktop-open");
-        assert!(cx.debug_bounds("floating-desktop-webview").is_some());
+        assert!(
+            cx.debug_bounds("floating-desktop-webview")
+                .unwrap()
+                .size
+                .height
+                > px(0.)
+        );
         click(cx, "dock-floating-preview");
-        assert!(cx.debug_bounds("docked-desktop-webview").is_some());
+        assert!(
+            cx.debug_bounds("docked-desktop-webview")
+                .unwrap()
+                .size
+                .height
+                > px(0.)
+        );
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
                 this.session_permissions.remove("primary-real");
@@ -12587,6 +12604,27 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("docked-desktop-webview").is_none());
         assert!(cx.debug_bounds("docked-desktop-open").is_none());
+        grant_preview_operate(&view, cx, "primary-real");
+        for (index, url) in [
+            "file:///tmp/page",
+            "https://user@example.invalid/",
+            "javascript:void(0)",
+            "https://example.invalid/\n",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut invalid = event.clone();
+            invalid["revision"] = (index + 2).into();
+            invalid["snapshot"]["navStatus"]["url"] = (*url).into();
+            preview_status(
+                &view,
+                cx,
+                "primary-real",
+                crate::preview::Update::BrowserEvent(serde_json::from_value(invalid).unwrap()),
+            );
+            assert!(cx.debug_bounds("docked-desktop-open").is_none());
+        }
         assert!(
             !std::iter::from_fn(|| calls.try_recv().ok()).any(|action| matches!(
                 action,
@@ -12654,7 +12692,7 @@ mod tests {
         };
         assert_eq!(
             payload,
-            serde_json::json!({"threadId":"first","url":"http://localhost:4132/start","runtime":"server","reveal":true})
+            serde_json::json!({"threadId":"first","url":"http://localhost:4132/start","runtime":"server"})
         );
         assert!(cx.debug_bounds("floating-desktop-webview").is_none());
         assert!(cx.debug_bounds("floating-desktop-open").is_none());
