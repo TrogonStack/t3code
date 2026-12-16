@@ -87,6 +87,7 @@ cp "$T3CODE_GPUI_CLI_RUNTIME_DIR/t3" target/release/t3-desktop-gpui
 `,
     );
     NodeFS.chmodSync(compiler, 0o755);
+    NodeFS.symlinkSync(process.execPath, NodePath.join(root, "node"));
     const output = NodePath.join(root, "out");
     const env = {
       VERSION: version,
@@ -96,11 +97,11 @@ cp "$T3CODE_GPUI_CLI_RUNTIME_DIR/t3" target/release/t3-desktop-gpui
       REPOSITORY: "TrogonStack/t3code",
       RELEASE_TAG: `trogonai-code-desktop@v${version}`,
       T3CODE_GPUI_UPDATE_SIGNING_KEY_FILE: key,
-      PATH: `${root}:${process.env.PATH}`,
+      PATH: `${root}:/usr/bin:/bin:/usr/sbin:/sbin`,
       T3CODE_GPUI_MAC_SIGN_IDENTITY: "-",
       T3CODE_GPUI_NIGHTLY_FEED_URL: "https://updates.example.test/gpui-nightly.json",
     };
-    const result = run("bash", [NodePath.join(scripts, "package-release.sh")], env);
+    const result = run("/bin/bash", [NodePath.join(scripts, "package-release.sh")], env);
     assert.equal(result.status, 0, result.stderr);
 
     const archive = NodePath.join(output, `TrogonAi-Code-GPUI-${version}-arm64.zip`);
