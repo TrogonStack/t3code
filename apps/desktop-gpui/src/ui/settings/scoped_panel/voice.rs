@@ -4262,7 +4262,7 @@ impl ScopedPanel {
         } else if self.voice_catalog.environment.is_none() {
             row(
                 tr("Models"),
-                "Loading transcription models.",
+                tr("Loading transcription models…"),
                 None,
                 div().into_any_element(),
                 self.wide,
@@ -4272,9 +4272,13 @@ impl ScopedPanel {
             if !status.supported {
                 row(
                     tr("Models"),
-                    format!(
-                        "This environment can't transcribe audio: {}.",
-                        status.reason
+                    format("49948e775e24a2e0", &[("reason", &status.reason)]).unwrap_or_else(
+                        || {
+                            format!(
+                                "This environment can’t transcribe audio: {}.",
+                                status.reason
+                            )
+                        },
                     ),
                     None,
                     div().into_any_element(),
@@ -4287,7 +4291,7 @@ impl ScopedPanel {
         } else {
             row(
                 tr("Models"),
-                "Loading transcription models.",
+                tr("Loading transcription models…"),
                 None,
                 div().into_any_element(),
                 self.wide,
@@ -5052,9 +5056,11 @@ impl ScopedPanel {
             .child(control)
             .into_any_element();
         let description = if allowed {
-            "Transcribe while recording. Turn off to transcribe after stopping, which may help when live transcription falls behind."
+            tr(
+                "Transcribe while recording. Turn off to transcribe after stopping, which may help when live transcription falls behind.",
+            )
         } else {
-            "This model doesn't support native streaming."
+            tr("This model doesn’t support native streaming.")
         };
         let streaming_row = row(
             tr("Streaming transcription"),

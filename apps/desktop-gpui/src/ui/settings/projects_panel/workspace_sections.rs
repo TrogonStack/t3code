@@ -983,7 +983,7 @@ impl ProjectsPanel {
                         }
                     }
                     CallEvent::Failed(message) => {
-                        let text = format!("{}: {message}", save.failure);
+                        let text = format!("{}: {message}", tr(save.failure));
                         if save.from_dialog {
                             dialog_problem = Some((key.clone(), text));
                         } else {

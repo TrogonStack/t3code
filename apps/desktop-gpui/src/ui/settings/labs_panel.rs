@@ -1310,7 +1310,7 @@ impl Render for LabsPanel {
             ),
             row(
                 key_or_text("b43641ed4dc3539a", "Workflows"),
-                "Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the command palette. While off, nothing in that folder runs and runs wait until it is on again.",
+                tr("Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the command palette. While off, nothing in that folder runs; runs wait until it is on again."),
                 None,
                 self.server_switch("settings-workflows", ServerKey::Workflows, window, cx),
                 wide,
@@ -1375,7 +1375,7 @@ impl Render for LabsPanel {
         if self.show_fast_worktree_checkout(cx) {
             items.push(row(
                 tr("Fast worktree checkout"),
-                "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git's normal checkout when it can't. Turning it off deletes the cache.",
+                tr("On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git’s normal checkout when it can’t. Turning it off deletes the cache."),
                 None,
                 self.server_switch("settings-fast-worktree", ServerKey::FastWorktreeCheckout, window, cx),
                 wide,
