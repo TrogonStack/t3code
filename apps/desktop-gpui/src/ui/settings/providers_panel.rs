@@ -264,7 +264,8 @@ impl ProvidersPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let display_name = cx.new(|cx| InputState::new(window, cx).placeholder("Instance label"));
+        let display_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Instance label")));
         let accent_view = cx.entity();
         let accent = cx.new(|cx| {
             accent::AccentPicker::new(
@@ -278,7 +279,7 @@ impl ProvidersPanel {
             )
         });
         let add_label = cx.new(|cx| InputState::new(window, cx).placeholder("Provider label"));
-        let add_id = cx.new(|cx| InputState::new(window, cx).placeholder("Instance ID"));
+        let add_id = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Instance ID")));
         let extras = extras::Extras::new(window, cx);
         let models = models::Models::new(window, cx);
         let subscriptions = vec![
@@ -2585,7 +2586,7 @@ impl ProvidersPanel {
         let add_id = instance.id.clone();
         let view = cx.entity();
         let add = xs_button("provider-arg-add", Variant::Outline, !disabled, cx)
-            .tooltip(tooltip("Add argument".to_owned()))
+            .tooltip(tooltip(tr("Add argument")))
             .child(Icon::new(Icons::Plus).size(px(12.)))
             .debug_selector(|| "provider-arg-add".to_owned())
             .on_click(move |_, window, cx| {
@@ -3087,7 +3088,7 @@ impl ProvidersPanel {
                     cx,
                 )
                 .size(px(20.))
-                .tooltip(tooltip("Reset to the device setting".to_owned()))
+                .tooltip(tooltip(tr("Reset to the device setting")))
                 .debug_selector({
                     let id = id.clone();
                     move || format!("provider-override-reset-{id}")
@@ -4292,7 +4293,7 @@ impl ProvidersPanel {
                     &format!("Permanently delete native ACP session \"{title}\"?"),
                 )
                 .destructive()
-                .confirm_label("Delete"),
+                .confirm_label(tr("Delete")),
                 confirm.action.clone(),
             ),
             ConfirmAction::DisableAcpProvider { provider_id, .. } => (
@@ -4301,7 +4302,7 @@ impl ProvidersPanel {
                     &format!("Disable ACP provider \"{provider_id}\"?"),
                 )
                 .destructive()
-                .confirm_label("Disable"),
+                .confirm_label(tr("Disable")),
                 confirm.action.clone(),
             ),
         };
@@ -4477,7 +4478,7 @@ impl Render for ProvidersPanel {
             div()
                 .debug_selector(|| "provider-missing-target".to_owned())
                 .child(note(
-                    "This provider instance is no longer available on this device.",
+                    tr("This provider instance is no longer available on this device."),
                     cx,
                 ))
                 .into_any_element()
@@ -4487,7 +4488,7 @@ impl Render for ProvidersPanel {
                 Some(note_element) => div().px_4().child(note_element).into_any_element(),
                 None => div()
                     .px_4()
-                    .child(note("No providers configured.", cx))
+                    .child(note(tr("No providers configured."), cx))
                     .into_any_element(),
             };
             let sections = self.sections(
@@ -4619,7 +4620,7 @@ impl Render for ProvidersPanel {
         let plus = icon_button("provider-add-icon", Variant::GhostMuted, can_add, cx)
             .size(px(24.))
             .debug_selector(|| "provider-add-icon".to_owned())
-            .tooltip(tooltip("Add provider".to_owned()))
+            .tooltip(tooltip(tr("Add provider")))
             .child(Icon::new(Icons::Plus).size(px(16.)))
             .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx)));
         let busy = if linked {
@@ -4686,7 +4687,7 @@ impl Render for ProvidersPanel {
             .gap(px(6.))
             .text_size(px(12.))
             .line_height(px(16.))
-            .tooltip(tooltip("Refresh provider status".to_owned()))
+            .tooltip(tooltip(tr("Refresh provider status")))
             .debug_selector(|| "provider-refresh".to_owned())
             .child(Icon::new(Icons::RefreshCw).size(px(14.)))
             .child(refresh_label)

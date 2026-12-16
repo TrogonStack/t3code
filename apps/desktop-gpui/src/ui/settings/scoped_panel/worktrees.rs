@@ -477,7 +477,7 @@ impl ScopedPanel {
             rows.push(self.setting(
                 ids!("storage-worktrees-location"),
                 "Worktree location",
-                "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder.",
+                tr("Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder."),
                 field,
                 self.reset("settings-worktrees-location-reset", RESET, &[field], ctx, window, cx),
                 self.line(field, 288., self.gate(field, cx).is_some(), window, cx),
@@ -605,7 +605,7 @@ impl ScopedPanel {
                 rows.push(self.setting(
                     ids!("worktree-branch-prefix"),
                     "Branch prefix",
-                    "For example, t3 or t3/ produces t3/add-search. Leave empty for no prefix.",
+                    tr("For example, t3 or t3/ produces t3/add-search. Leave empty for no prefix."),
                     field,
                     self.reset(
                         "settings-worktree-branch-prefix-reset",
@@ -634,7 +634,7 @@ impl ScopedPanel {
                 rows.push(self.setting(
                     ids!("worktree-branch-instructions"),
                     "Branch naming instructions",
-                    "Appended to the naming prompt. The model returns the complete branch name; no prefix or suffix is added.",
+                    tr("Appended to the naming prompt. The model returns the complete branch name; no prefix or suffix is added."),
                     field,
                     self.reset(
                         "settings-worktree-branch-instructions-reset",
@@ -988,7 +988,7 @@ impl ScopedPanel {
             rows.push(self.setting_with_status(
                 ids!("worktree-cleanup-on-delete"),
                 "Delete worktrees with deleted threads",
-                "Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept.",
+                tr("Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept."),
                 self.rule_status("worktreeOnDelete", ctx, cx),
                 field,
                 None,
@@ -1007,7 +1007,7 @@ impl ScopedPanel {
             rows.push(self.setting_with_status(
                 ids!("worktree-cleanup-on-merge"),
                 "Delete merged worktrees",
-                "Remove worktrees whose pull request is merged and whose commits are included in the default branch.",
+                tr("Remove worktrees whose pull request is merged and whose commits are included in the default branch."),
                 self.rule_status("worktreeOnMerge", ctx, cx),
                 field,
                 None,
@@ -1027,7 +1027,7 @@ impl ScopedPanel {
             rows.push(self.setting_with_status(
                 ids!("worktree-cleanup-after-days"),
                 "Delete inactive worktrees",
-                "Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept.",
+                tr("Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept."),
                 self.rule_status("worktreeAfterDays", ctx, cx),
                 field,
                 None,
@@ -1053,7 +1053,7 @@ impl ScopedPanel {
                 advanced.push(self.setting_with_status(
                     ids!("worktree-cleanup-settled-days"),
                     "Delete settled worktrees",
-                    "Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept.",
+                    tr("Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept."),
                     status,
                     field,
                     None,
@@ -1067,7 +1067,7 @@ impl ScopedPanel {
             advanced.push(self.setting_with_status(
                 ids!("worktree-cleanup-unchanged"),
                 "Delete unchanged worktrees",
-                "Remove worktrees with no commits beyond the default branch.",
+                tr("Remove worktrees with no commits beyond the default branch."),
                 self.rule_status("worktreeUnchanged", ctx, cx),
                 field,
                 None,

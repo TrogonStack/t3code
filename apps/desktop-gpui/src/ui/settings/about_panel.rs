@@ -410,7 +410,7 @@ impl AboutPanel {
             .bg(Tokens::of(cx).foreground.opacity(0.07))
             .text_color(Tokens::of(cx).foreground)
             .cursor_pointer()
-            .tooltip(tooltip("Copy version"))
+            .tooltip(tooltip(tr("Copy version")))
             .on_click(move |_, _, cx| view.update(cx, |this, cx| this.copy_version(cx)))
             .on_key_down(move |event: &KeyDownEvent, _, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {

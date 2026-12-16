@@ -103,7 +103,7 @@ impl Inputs {
             prefix: input("None", window, cx),
             secret: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder("Shared secret")
+                    .placeholder(tr("Shared secret"))
                     .masked(true)
             }),
             age: input("Run every request", window, cx),
@@ -113,7 +113,7 @@ impl Inputs {
             model: input("instanceId:model", window, cx),
             prompt: cx.new(|cx| {
                 TextareaState::new(window, cx)
-                    .placeholder("What should the agent do each time this runs?")
+                    .placeholder(tr("What should the agent do each time this runs?"))
                     .auto_grow(4, 12)
             }),
             filters: HashMap::new(),
@@ -731,7 +731,9 @@ impl ScheduledTasksPanel {
             );
         }
         if !readiness.connected {
-            out.push(problem("Reconnect this environment before saving.", cx).into_any_element());
+            out.push(
+                problem(tr("Reconnect this environment before saving."), cx).into_any_element(),
+            );
         }
 
         let options: Vec<Opt> = environments
@@ -786,7 +788,7 @@ impl ScheduledTasksPanel {
             );
         }
         if readiness.missing {
-            out.push(problem("This scheduled task no longer exists.", cx).into_any_element());
+            out.push(problem(tr("This scheduled task no longer exists."), cx).into_any_element());
         }
 
         out.push(
@@ -1184,7 +1186,7 @@ impl ScheduledTasksPanel {
                         .gap_2()
                         .items_center()
                         .child(note(
-                            "Rotate this webhook URL? The current URL stops working.",
+                            tr("Rotate this webhook URL? The current URL stops working."),
                             cx,
                         ))
                         .child(
@@ -1433,7 +1435,7 @@ impl ScheduledTasksPanel {
                 cx,
             ))
             .child(note(
-                "Requests with the same key run only once within 7 days.",
+                tr("Requests with the same key run only once within 7 days."),
                 cx,
             ))
             .child(field_of(
@@ -1449,7 +1451,7 @@ impl ScheduledTasksPanel {
                 cx,
             ))
             .child(note(
-                "Coalescing runs the latest payload once when the window from the first delivery closes. Empty keys run normally.",
+                tr("Coalescing runs the latest payload once when the window from the first delivery closes. Empty keys run normally."),
                 cx,
             ));
 

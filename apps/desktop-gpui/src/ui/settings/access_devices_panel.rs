@@ -1130,9 +1130,13 @@ impl Render for AccessDevicesPanel {
         }
         if self.loaded && self.requests.is_empty() && self.devices.is_empty() {
             rows.push(
-                note_row("No device has connected through T3 Connect yet.", true, cx)
-                    .debug_selector(|| "settings-access-connect-empty".to_owned())
-                    .into_any_element(),
+                note_row(
+                    tr("No device has connected through T3 Connect yet."),
+                    true,
+                    cx,
+                )
+                .debug_selector(|| "settings-access-connect-empty".to_owned())
+                .into_any_element(),
             );
         } else {
             rows.extend(

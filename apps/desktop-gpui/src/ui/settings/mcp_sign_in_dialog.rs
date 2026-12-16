@@ -577,7 +577,7 @@ impl<Effects: McpSignInEffects> McpSignInDialog<Effects> {
                 );
                 body.push(
                     labeled(
-                        "Address of the page your browser opened",
+                        tr("Address of the page your browser opened"),
                         field(&self.callback, busy, window, cx),
                     )
                     .into_any_element(),

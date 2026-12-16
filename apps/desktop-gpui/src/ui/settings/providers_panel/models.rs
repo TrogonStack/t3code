@@ -238,7 +238,7 @@ fn xs(
 
 impl Models {
     pub(super) fn new(window: &mut Window, cx: &mut Context<ProvidersPanel>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter models"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter models")));
         let subscription = cx.subscribe_in(&filter, window, |_, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -1640,7 +1640,7 @@ impl ProvidersPanel {
                     cx,
                 )
                 .size(px(20.))
-                .tooltip(tooltip("Edit name and options"))
+                .tooltip(tooltip(tr("Edit name and options")))
                 .child(Icon::new(Icons::Pencil).size(px(12.)))
                 .on_click(move |_, window, cx| {
                     if editable {
@@ -1663,7 +1663,7 @@ impl ProvidersPanel {
                     cx,
                 )
                 .size(px(20.))
-                .tooltip(tooltip("Remove custom model"))
+                .tooltip(tooltip(tr("Remove custom model")))
                 .child(Icon::new(Icons::X).size(px(12.)))
                 .on_click(move |_, _, cx| {
                     if editable {
@@ -2095,7 +2095,7 @@ impl ProvidersPanel {
                 cx,
             )
             .size(px(18.))
-            .tooltip(tooltip("Remove choice"))
+            .tooltip(tooltip(tr("Remove choice")))
             .child(Icon::new(Icons::X).size(px(10.)))
             .on_click(move |_, _, cx| {
                 view.update(cx, |this, cx| this.remove_choice(descriptor, index, cx))

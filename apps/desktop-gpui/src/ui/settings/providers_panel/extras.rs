@@ -1348,7 +1348,7 @@ impl ProvidersPanel {
                 ),
             }),
             None if ext::task_follows(&self.settings, key) => {
-                Some(note("Follows the text generation model", cx))
+                Some(note(tr("Follows the text generation model"), cx))
             }
             None => None,
         };
@@ -1845,7 +1845,7 @@ impl ProvidersPanel {
                     self.extras.hub_key.clone(),
                 ))
                 .child(labeled(
-                    "Label (optional)",
+                    tr("Label (optional)"),
                     field(&self.extras.hub_label, false, window, cx),
                 ))
                 .into_any_element(),
@@ -2154,7 +2154,7 @@ impl ProvidersPanel {
             }
             if shows_url {
                 form = form.child(labeled(
-                    "Base URL",
+                    tr("Base URL"),
                     field(&self.extras.wiz_url, checking, window, cx),
                 ));
             }
@@ -2168,7 +2168,7 @@ impl ProvidersPanel {
                     self.extras.wiz_key.clone(),
                 ))
                 .child(labeled(
-                    "Name (optional)",
+                    tr("Name (optional)"),
                     field(&self.extras.wiz_name, checking, window, cx),
                 ))
                 .children(error.map(|error| problem(error, cx).text_size(px(14.))));

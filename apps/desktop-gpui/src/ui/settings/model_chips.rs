@@ -75,7 +75,7 @@ impl Chips {
         window: &mut Window,
         cx: &mut Context<T>,
     ) -> (Self, Entity<InputState>) {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models..."));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search models...")));
         (
             Self {
                 catalog: None,

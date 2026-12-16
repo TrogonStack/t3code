@@ -155,12 +155,16 @@ pub(super) fn field_of(
                 .items_baseline()
                 .justify_between()
                 .gap_2()
-                .child(div().text_size(px(14.)).child(title))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .child(crate::localization::settings_text(title)),
+                )
                 .children(hint.map(|hint| {
                     div()
                         .text_size(px(10.))
                         .text_color(theme.muted_foreground.opacity(0.8))
-                        .child(hint)
+                        .child(crate::localization::settings_text(hint))
                 })),
         )
         .child(body)
@@ -185,12 +189,16 @@ pub(super) fn switch_row_of(
             v_flex()
                 .min_w_0()
                 .gap_1()
-                .child(div().text_size(px(14.)).child(title))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .child(crate::localization::settings_text(title)),
+                )
                 .child(
                     div()
                         .text_size(px(14.))
                         .text_color(theme.muted_foreground)
-                        .child(description),
+                        .child(crate::localization::settings_text(description)),
                 ),
         )
         .child(switch(id, checked, toggle, window, cx))

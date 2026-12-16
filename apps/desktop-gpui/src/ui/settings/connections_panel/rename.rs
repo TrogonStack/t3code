@@ -33,7 +33,7 @@ impl ConnectionsPanel {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(environment.label.clone())
-                .placeholder("Machine name")
+                .placeholder(tr("Machine name"))
         });
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(&input, window, {

@@ -1508,7 +1508,7 @@ impl ProjectsPanel {
             );
         }
         let intro = note_row(
-            "Grouping rule decides how each checkout joins project groups in the sidebar. Changing it can move a checkout to a different project.",
+            crate::localization::settings_text("Grouping rule decides how each checkout joins project groups in the sidebar. Changing it can move a checkout to a different project."),
             true,
             cx,
         )
@@ -2203,7 +2203,7 @@ impl ProjectsPanel {
                 "This action cannot be undone.",
             )
             .destructive()
-            .confirm_label("Delete action"),
+            .confirm_label(crate::localization::settings_text("Delete action")),
             move |_, cx| go.update(cx, |this, cx| this.delete_confirmed(cx)),
             move |_, cx| {
                 dismiss.update(cx, |this, cx| {

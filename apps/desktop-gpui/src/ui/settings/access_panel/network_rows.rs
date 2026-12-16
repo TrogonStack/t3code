@@ -158,7 +158,7 @@ impl AccessPanel {
                 .debug_selector(|| "settings-access-network-access-readonly-switch".to_owned())
                 .opacity(0.55)
                 .tooltip(tooltip(
-                    "Network exposure changes restart the backend and must be controlled where the server process is launched.",
+                    tr("Network exposure changes restart the backend and must be controlled where the server process is launched."),
                 ))
                 .child(switch(
                     "settings-access-network-access-readonly-toggle",
@@ -474,14 +474,14 @@ impl AccessPanel {
             );
         let body = vec![
             labeled(
-                "HTTPS port",
+                tr("HTTPS port"),
                 field(&dialog.port, self.exposure.updating, window, cx),
             )
             .into_any_element(),
             if valid {
                 div().into_any_element()
             } else {
-                problem("Enter a port from 1 to 65535.", cx).into_any_element()
+                problem(tr("Enter a port from 1 to 65535."), cx).into_any_element()
             },
             endpoint_preview.into_any_element(),
         ];

@@ -352,7 +352,8 @@ impl AccessPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search environments"));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search environments")));
         let devices = cx.new(|_| AccessDevicesPanel::new(actions.clone()));
         let managed_config = if cfg!(test) || crate::config::Attach::from_env().is_some() {
             None
@@ -4058,7 +4059,7 @@ impl AccessPanel {
         } else if !can_read {
             rows.push(
                 note_row(
-                    "This connection can create access links but cannot view authorized clients.",
+                    tr("This connection can create access links but cannot view authorized clients."),
                     true,
                     cx,
                 )
@@ -4075,11 +4076,12 @@ impl AccessPanel {
         } else if let Some(snapshot) = &self.snapshot {
             if snapshot.is_empty() && pairing_links.is_empty() {
                 rows.push(
-                    note_row("No pairing links or client sessions.", true, cx).into_any_element(),
+                    note_row(tr("No pairing links or client sessions."), true, cx)
+                        .into_any_element(),
                 );
             }
         } else {
-            rows.push(note_row("Loading…", true, cx).into_any_element());
+            rows.push(note_row(tr("Loading…"), true, cx).into_any_element());
         }
         if !pairing_links.is_empty() || self.snapshot.is_some() {
             rows.extend(

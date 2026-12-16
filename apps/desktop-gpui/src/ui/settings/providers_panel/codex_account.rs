@@ -1694,7 +1694,7 @@ impl ProvidersPanel {
             return;
         }
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Paste the URL from the sign-in tab")
+            InputState::new(window, cx).placeholder(tr("Paste the URL from the sign-in tab"))
         });
         input.update(cx, |input, cx| input.set_masked(true, window, cx));
         let env = environment.to_owned();

@@ -837,7 +837,7 @@ impl SecretsPanel {
         );
         body.push(
             labeled(
-                "Name",
+                tr("Name"),
                 with_error(field(&self.inputs.name, false, window, cx), &issues.name),
             )
             .into_any_element(),
@@ -846,13 +846,13 @@ impl SecretsPanel {
             Kind::OnePassword => {
                 body.push(
                     labeled(
-                        "Account",
+                        tr("Account"),
                         v_flex()
                             .gap(px(6.))
                             .child(self.account_row(view, dialog.menu == Some(Menu::Accounts), window, cx))
                             .children(issues.account.clone().map(|message| problem(message, cx)))
                             .child(note(
-                                "Accounts the op CLI is signed into are suggested. Type any other shorthand, sign-in address without https://, or ID.",
+                                tr("Accounts the op CLI is signed into are suggested. Type any other shorthand, sign-in address without https://, or ID."),
                                 cx,
                             )),
                     )
@@ -862,7 +862,7 @@ impl SecretsPanel {
             Kind::OpenBao => {
                 body.push(
                     labeled(
-                        "Address",
+                        tr("Address"),
                         with_error(
                             field(&self.inputs.address, false, window, cx),
                             &issues.address,
@@ -872,14 +872,14 @@ impl SecretsPanel {
                 );
                 body.push(
                     labeled(
-                        "Mount",
+                        tr("Mount"),
                         with_error(field(&self.inputs.mount, false, window, cx), &issues.mount),
                     )
                     .into_any_element(),
                 );
                 body.push(
                     labeled(
-                        "Namespace (optional)",
+                        tr("Namespace (optional)"),
                         with_error(
                             field(&self.inputs.namespace, false, window, cx),
                             &issues.namespace,
@@ -897,7 +897,7 @@ impl SecretsPanel {
                     .unwrap_or(0);
                 body.push(
                     labeled(
-                        "Authentication",
+                        tr("Authentication"),
                         v_flex()
                             .gap(px(6.))
                             .child(Self::select(
@@ -919,7 +919,7 @@ impl SecretsPanel {
                 if dialog.auth == Auth::Token {
                     body.push(
                         labeled(
-                            "Token",
+                            tr("Token"),
                             with_error(field(&self.inputs.token, false, window, cx), &issues.token),
                         )
                         .into_any_element(),
@@ -929,7 +929,7 @@ impl SecretsPanel {
             Kind::Aws => {
                 body.push(
                     labeled(
-                        "Region",
+                        tr("Region"),
                         with_error(
                             field(&self.inputs.region, false, window, cx),
                             &issues.region,
@@ -939,13 +939,13 @@ impl SecretsPanel {
                 );
                 body.push(
                     labeled(
-                        "Profile (optional)",
+                        tr("Profile (optional)"),
                         v_flex()
                             .gap(px(6.))
                             .child(field(&self.inputs.profile, false, window, cx))
                             .children(issues.profile.clone().map(|message| problem(message, cx)))
                             .child(note(
-                                "Credentials come from the aws CLI configuration on the server: this profile, or its default chain when empty.",
+                                tr("Credentials come from the aws CLI configuration on the server: this profile, or its default chain when empty."),
                                 cx,
                             )),
                     )
@@ -1036,7 +1036,7 @@ impl SecretsPanel {
                 description,
             )
             .destructive()
-            .confirm_label("Remove provider")
+            .confirm_label(tr("Remove provider"))
             .extra(body),
             move |_, cx| {
                 let id = id.clone();
@@ -1101,7 +1101,7 @@ impl Render for SecretsPanel {
                     .px_4()
                     .pt_3()
                     .child(note(
-                        "Environment-wide setting. Select an environment to change it.",
+                        tr("Environment-wide setting. Select an environment to change it."),
                         cx,
                     ))
                     .into_any_element(),

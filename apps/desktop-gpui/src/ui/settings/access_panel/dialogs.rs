@@ -85,7 +85,7 @@ impl AccessPanel {
                 "Other paired clients will need a new pairing link before reconnecting.",
             )
             .destructive()
-            .confirm_label("Revoke others")
+            .confirm_label(tr("Revoke others"))
             .busy(self.mutation_pending(MutationTarget::Others)),
             AccessConfirm::RevokeClient { label, .. } => ConfirmSpec::titled(
                 "access-revoke-client",
@@ -93,7 +93,7 @@ impl AccessPanel {
                 "This client will need a new pairing link before reconnecting.",
             )
             .destructive()
-            .confirm_label("Revoke")
+            .confirm_label(tr("Revoke"))
             .busy(
                 self.mutation_pending(MutationTarget::Client(match &confirm {
                     AccessConfirm::RevokeClient { session_id, .. } => session_id.clone(),
@@ -238,7 +238,7 @@ impl AccessPanel {
 
         let mut body = vec![
             labeled(
-                "Client label (optional)",
+                tr("Client label (optional)"),
                 div()
                     .id("settings-access-pairing-label")
                     .debug_selector(|| "settings-access-pairing-label".to_owned())
@@ -262,7 +262,7 @@ impl AccessPanel {
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(tr("Permissions")),
                                 )
-                                .child(note("Limit what the paired client can do.", cx)),
+                                .child(note(tr("Limit what the paired client can do."), cx)),
                         )
                         .child(
                             h_flex()

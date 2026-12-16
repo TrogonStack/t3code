@@ -954,9 +954,9 @@ impl BrokerSandboxesPanel {
         let body = vec![
             v_flex()
                 .gap_4()
-                .child(labeled("Name", field(&dialog.name, busy, window, cx)))
+                .child(labeled(tr("Name"), field(&dialog.name, busy, window, cx)))
                 .child(labeled(
-                    "Lifetime (minutes)",
+                    tr("Lifetime (minutes)"),
                     field(&dialog.lifetime, busy, window, cx),
                 ))
                 .children(error.map(|error| problem(error, cx)))
@@ -1473,7 +1473,7 @@ impl BrokerSandboxesPanel {
         if !allowed {
             return;
         }
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Name")));
         let lifetime = cx.new(|cx| InputState::new(window, cx).default_value("15"));
         let subscriptions = vec![
             cx.subscribe_in(&name, window, |this, _, event: &InputEvent, _, cx| {

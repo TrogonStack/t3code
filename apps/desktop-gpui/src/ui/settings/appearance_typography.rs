@@ -147,7 +147,8 @@ impl AppearanceTypography {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = TypographySettings::load();
         let installed = installed_families(cx).to_vec();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search fonts\u{2026}"));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search fonts\u{2026}")));
         let mut subscriptions = vec![cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();

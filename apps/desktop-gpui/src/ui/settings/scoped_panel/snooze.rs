@@ -659,7 +659,7 @@ impl ScopedPanel {
         let row = self.setting(
             ids!("snooze-options"),
             "Snooze options",
-            "Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today.",
+            tr("Choices in every snooze menu, listed soonest first. Weekdays mean the next one after today."),
             field,
             reset,
             div().into_any_element(),

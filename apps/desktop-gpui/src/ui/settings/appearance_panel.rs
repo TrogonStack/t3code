@@ -1355,7 +1355,7 @@ impl AppearancePanel {
                 "You can bring it back anytime by importing its JSON file.",
             )
             .destructive()
-            .confirm_label("Remove theme");
+            .confirm_label(tr("Remove theme"));
             return Some(confirm_dialog(
                 spec,
                 move |_, cx| confirm.update(cx, |this, cx| this.confirm_remove_theme(cx)),
