@@ -79,6 +79,11 @@ const DESKTOP_LAUNCH = [
   /^scripts\/(smoke-desktop-app\.ts|fixtures\/desktop-launch\/)/,
 ];
 
+const GPUI_BUILD_CONFIG = [
+  /^(\.cargo\/|rust-toolchain(\.toml)?$)/,
+  /^\.github\/(workflows\/ci\.yml$|scripts\/ci-changes\.(cjs|d\.cts)$|actions\/ci-changes\/)/,
+];
+
 // The native client embeds files outside its Cargo package at compile time.
 const DESKTOP_GPUI = [
   /^apps\/desktop-gpui\/(?!.*\.md$)/,
@@ -86,8 +91,15 @@ const DESKTOP_GPUI = [
   /^apps\/web\/src\/(i18n\/translations\/.*\.json|assets\/.*\.mp3)$/,
   /^packages\/(shared\/src\/themePalettes|contracts\/schema\/rpc\.schema)\.json$/,
   /^third-party-licenses(\.config\.json$|\/spdx\/)/,
-  /^(\.cargo\/|rust-toolchain(\.toml)?$)/,
-  /^\.github\/(workflows\/ci\.yml$|scripts\/ci-changes\.(cjs|d\.cts)$|actions\/ci-changes\/)/,
+  ...GPUI_BUILD_CONFIG,
+];
+
+// apps/mobile-gpui/src/lib.rs imports these desktop modules by path.
+const MOBILE_GPUI = [
+  /^apps\/mobile-gpui\/(?!.*\.md$)/,
+  /^apps\/desktop-gpui\/(test-support\/gpui-pre-bench-metrics\/|tests\/fixtures\/shell-(snapshot|thread-updated)\.json$)/,
+  /^apps\/desktop-gpui\/src\/(auth|auth_dpop|dpop|html_artifact\/reference|rpc|slow_request_tracker|thread|wire\/(mod|generated))\.rs$/,
+  ...GPUI_BUILD_CONFIG,
 ];
 
 const OWN_TEST_JOB = new Set(["t3", "@t3tools/web", "@t3tools/monorepo", "@t3tools/desktop-gpui"]);
@@ -211,6 +223,8 @@ function decide(files, packages, full) {
       rust: everything || rust,
       desktop_gpui:
         files === null || files.some((file) => DESKTOP_GPUI.some((pattern) => pattern.test(file))),
+      mobile_gpui:
+        files === null || files.some((file) => MOBILE_GPUI.some((pattern) => pattern.test(file))),
       release_smoke: scriptsChanged,
       mobile_native: files === null || files.some((file) => MOBILE_NATIVE.test(file)),
     },

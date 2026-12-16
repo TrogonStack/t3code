@@ -34,6 +34,7 @@ jobs:
       test_server: ${{ steps.detect.outputs.test_server }}
       rust: ${{ steps.detect.outputs.rust }}
       desktop_gpui: ${{ steps.detect.outputs.desktop_gpui }}
+      mobile_gpui: ${{ steps.detect.outputs.mobile_gpui }}
       release_smoke: ${{ steps.detect.outputs.release_smoke }}
       mobile_native: ${{ steps.detect.outputs.mobile_native }}
     steps:
@@ -739,6 +740,47 @@ jobs:
       - name: Run headless tests and check generated wire types
         run: cargo test --locked --config 'profile.dev.package."*".opt-level=0' -- --test-threads=1
 
+  mobile_gpui:
+    name: GPUI iOS
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.mobile_gpui != 'false' }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            .cargo
+            apps/mobile-gpui
+            apps/desktop-gpui/src
+            apps/desktop-gpui/test-support
+            apps/desktop-gpui/tests/fixtures
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios-sim
+
+      - name: Ensure Xcode can compile Metal shaders
+        run: |
+          if ! xcrun -sdk iphonesimulator metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
+      - name: Build iOS simulator binary
+        working-directory: apps/mobile-gpui
+        run: cargo build --locked --target aarch64-apple-ios-sim --bin t3-mobile-gpui --config 'profile.dev.package."*".opt-level=0'
+
+      - name: Test mobile GPUI headlessly on the host
+        working-directory: apps/mobile-gpui
+        run: cargo test --locked --lib --config 'profile.dev.package."*".opt-level=0' -- --test-threads=1
+
   mobile_native_static_analysis:
     name: Mobile Native Static Analysis
     needs: changes
@@ -814,6 +856,7 @@ jobs:
         test_server,
         rust,
         desktop_gpui,
+        mobile_gpui,
         mobile_native_static_analysis,
         release_smoke,
       ]
