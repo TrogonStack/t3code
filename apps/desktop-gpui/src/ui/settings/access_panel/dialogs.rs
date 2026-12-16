@@ -188,7 +188,7 @@ impl AccessPanel {
                     div()
                         .text_xs()
                         .text_color(super::super::devices_panel::widgets::warning(&Tokens::of(cx)))
-                        .child("Terminal commands can read or change files within the server account's permissions."),
+                        .child(tr("Terminal commands can read or change files within the server account’s permissions.")),
                 );
             }
             if relay_admin && scope == "relay:configure" {
@@ -367,9 +367,9 @@ impl AccessPanel {
         )
         .debug_selector(|| "settings-access-create-submit".to_owned())
         .child(if creating {
-            "Creating…"
+            tr("Creating…")
         } else {
-            "Create link"
+            tr("Create link")
         })
         .on_click({
             let view = view.clone();
@@ -636,7 +636,7 @@ impl AccessPanel {
             Some((
                 "settings-mcp-disconnected",
                 format!("Connect to {label} first."),
-                vec!["This environment is not connected.".to_owned()],
+                vec![tr("This environment is not connected.")],
             ))
         } else if !facts.loaded && !can_discover {
             Some((
@@ -1074,7 +1074,7 @@ impl AccessPanel {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("Reach this environment via"),
+                                    .child(tr("Reach this environment via")),
                             )
                             .child(choices),
                     );
@@ -1381,7 +1381,7 @@ impl AccessPanel {
                     approval =
                         approval.child(div().text_xs().text_color(theme.muted_foreground).child(
                             if expired {
-                                "The code expired.".to_owned()
+                                tr("The code expired.")
                             } else {
                                 format!(
                                     "Expires {} · one use",
@@ -1412,9 +1412,9 @@ impl AccessPanel {
                     )
                     .debug_selector(|| "settings-mcp-get-code".to_owned())
                     .child(if minting {
-                        "Getting code…"
+                        tr("Getting code…")
                     } else {
-                        "Get code"
+                        tr("Get code")
                     })
                     .on_click({
                         let view = view.clone();

@@ -797,7 +797,7 @@ impl SecretsPanel {
         };
         let title = match existing_label {
             Some(label) => format!("Edit {label}"),
-            None => "Add a secret provider".to_owned(),
+            None => tr("Add a secret provider"),
         };
         let description = format!(
             "Provider variables on {label} can read values from it by name. Values are read on that server when a provider starts."
@@ -967,9 +967,9 @@ impl SecretsPanel {
                 .into_any_element(),
             button("secret-provider-save", Variant::Primary, enabled, cx)
                 .child(if editing {
-                    "Save changes"
+                    tr("Save changes")
                 } else {
-                    "Add provider"
+                    tr("Add provider")
                 })
                 .when(enabled, |save_button| {
                     save_button.on_click(move |_, window, cx| {
@@ -1081,10 +1081,9 @@ impl Render for SecretsPanel {
         let ctx = self.ctx(cx);
         let note_line = |text: String| div().px_4().child(note(text, cx));
         if !ctx.connected {
-            return note_line(
-                "Connect an environment to manage the secret providers its provider variables read from."
-                    .to_owned(),
-            );
+            return note_line(tr(
+                "Connect an environment to manage the secret providers its provider variables read from.",
+            ));
         }
         if !self.config.manageable {
             return note_line(format!(

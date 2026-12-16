@@ -284,7 +284,7 @@ impl SnapShotPanel {
 
     fn status_line(&self, state: &State) -> String {
         if self.pending.is_some() && self.wizard.is_none() {
-            "Updating capture settings…".to_owned()
+            tr("Updating capture settings…")
         } else if let Some(error) = &self.setup_error {
             error.clone()
         } else {
@@ -362,11 +362,11 @@ impl SnapShotPanel {
     /// `shortcutStatus`: recording, then a conflict, then the check result, then the bridge.
     fn shortcut_status(&self, state: &State) -> Option<String> {
         if self.recording {
-            Some("Press your shortcut. Esc cancels.".to_owned())
+            Some(tr("Press your shortcut. Esc cancels."))
         } else if let Some(command) = self.conflict() {
             Some(format!("T3 Code already uses this for \"{command}\"."))
         } else if self.shortcut_changed() {
-            Some("Ready to save.".to_owned())
+            Some(tr("Ready to save."))
         } else {
             snap::shortcut_status(Some(state))
         }
@@ -848,7 +848,11 @@ impl SnapShotPanel {
             SoundSelection::Sound(Sound::SoftPop) => h_flex()
                 .gap_1()
                 .child("Whoosh")
-                .child(div().text_color(muted).child("(Default)"))
+                .child(
+                    div()
+                        .text_color(muted)
+                        .child(format!("({})", tr("Default"))),
+                )
                 .into_any_element(),
             SoundSelection::Sound(Sound::CameraShutter) => {
                 div().child(tr("Click")).into_any_element()
@@ -934,7 +938,11 @@ impl SnapShotPanel {
                                 h_flex()
                                     .gap_1()
                                     .child("Whoosh")
-                                    .child(div().text_color(muted).child("(Default)"))
+                                    .child(
+                                        div()
+                                            .text_color(muted)
+                                            .child(format!("({})", tr("Default"))),
+                                    )
                                     .into_any_element(),
                                 Some(Sound::SoftPop),
                             ),
@@ -1111,7 +1119,7 @@ impl Render for SnapShotPanel {
                     controls
                         .child(
                             primary_button("snap-shot-save-shortcut", can_save, true, cx)
-                                .child(if busy { "Saving…" } else { "Save" })
+                                .child(if busy { tr("Saving…") } else { tr("Save") })
                                 .debug_selector(|| "snap-shot-save-shortcut".to_owned())
                                 .when(can_save, |button| {
                                     button.on_click(cx.listener(|this, _, _, cx| {
@@ -1370,7 +1378,11 @@ impl SnapShotPanel {
             .child(disabled_dim(
                 !busy,
                 wizard_ghost("snap-shot-close-setup", cx)
-                    .child(if was_enabled { "Close" } else { "Finish later" })
+                    .child(if was_enabled {
+                        tr("Close")
+                    } else {
+                        crate::localization::key_or_text("4411516c61edff34", "Finish later")
+                    })
                     .debug_selector(|| "snap-shot-close-setup".to_owned())
                     .when(!busy, |button| {
                         button.on_click(cx.listener(|this, _, _, cx| this.close_setup(false, cx)))

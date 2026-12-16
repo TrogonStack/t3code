@@ -462,7 +462,7 @@ impl ProvidersPanel {
             })
         };
         let label = if draft.api_type.is_empty() {
-            "Protocol".to_owned()
+            tr("Protocol")
         } else {
             draft.api_type.clone()
         };
@@ -568,9 +568,9 @@ impl ProvidersPanel {
                 )
                 .debug_selector(|| "acp-logout".to_owned())
                 .child(if self.sessions.logging_out {
-                    "Logging out"
+                    tr("Logging out")
                 } else {
-                    "Log out"
+                    tr("Log out")
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.logout_acp(cx)))
                 .into_any_element(),
@@ -630,7 +630,11 @@ impl ProvidersPanel {
                         cx,
                     )
                     .debug_selector(|| "acp-session-more".to_owned())
-                    .child(if loading { "Loading" } else { "Load more" })
+                    .child(if loading {
+                        tr("Loading")
+                    } else {
+                        tr("Load more")
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(scope) = this.sessions.scope.clone() {
                             this.load_sessions_for(scope, Some(cursor.clone()), cx);
@@ -867,7 +871,7 @@ impl ProvidersPanel {
                     let id = provider.provider_id.clone();
                     move || format!("acp-provider-save-{id}")
                 })
-                .child(if saving { "Saving" } else { "Save" })
+                .child(if saving { tr("Saving") } else { tr("Save") })
                 .on_click({
                     let id = provider.provider_id.clone();
                     cx.listener(move |this, _, _, cx| this.save_provider(&id, cx))

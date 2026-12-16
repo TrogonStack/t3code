@@ -227,7 +227,7 @@ impl ProjectsPanel {
             .iter()
             .any(|target| !self.can_write_settings(&target.environment_id, cx));
         let note = self.model_policy_note(cx).or(model_status).or_else(|| {
-            read_only.then(|| "This connection lacks permission to change settings on the selected environment.".to_owned())
+            read_only.then(|| crate::localization::settings_text("This connection lacks permission to change settings on the selected environment."))
         });
         let marker = self.model_marker(&ctx, mixed, cx);
         let controls = self.model_chips(Slot::Default, cx);

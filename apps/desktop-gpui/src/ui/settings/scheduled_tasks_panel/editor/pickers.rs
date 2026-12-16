@@ -505,7 +505,7 @@ impl ScheduledTasksPanel {
             self.pickers.ref_loading = true;
             self.pickers.ref_error = None;
         } else {
-            self.pickers.ref_error = Some("The environment is not connected.".to_owned());
+            self.pickers.ref_error = Some(tr("The environment is not connected."));
         }
     }
 
@@ -747,9 +747,9 @@ impl ScheduledTasksPanel {
         };
         let label = if draft.thread_id.is_empty() {
             if mode == ed::NEW_THREAD {
-                "New thread each run".to_owned()
+                tr("New thread each run")
             } else {
-                "Started by the first run".to_owned()
+                tr("Started by the first run")
             }
         } else {
             title_of(&draft.thread_id)
@@ -759,11 +759,7 @@ impl ScheduledTasksPanel {
         // None is "New thread each run"; Some is a thread id and its title.
         let mut rows: Vec<(Option<String>, String, bool)> = Vec::new();
         if !searching {
-            rows.push((
-                None,
-                "New thread each run".to_owned(),
-                draft.thread_id.is_empty(),
-            ));
+            rows.push((None, tr("New thread each run"), draft.thread_id.is_empty()));
         }
         if !draft.thread_id.is_empty() {
             let title = title_of(&draft.thread_id);

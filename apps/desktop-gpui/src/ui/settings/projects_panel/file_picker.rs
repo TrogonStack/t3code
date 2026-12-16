@@ -111,10 +111,7 @@ impl ProjectsPanel {
 
     fn file_search_access(&self, source: &FileTarget, cx: &App) -> (bool, Option<String>) {
         let Some(environment) = self.environment(&source.environment, cx) else {
-            return (
-                false,
-                Some("This connection cannot search host files.".to_owned()),
-            );
+            return (false, Some(tr("This connection cannot search host files.")));
         };
         if !environment.connected {
             return (
@@ -129,10 +126,7 @@ impl ProjectsPanel {
             );
         }
         if !environment.permission.grants_named("filesystem:read") {
-            return (
-                false,
-                Some("This connection cannot search host files.".to_owned()),
-            );
+            return (false, Some(tr("This connection cannot search host files.")));
         }
         (true, None)
     }
@@ -681,9 +675,9 @@ impl ProjectsPanel {
                 button("project-file-native", Variant::Outline, enabled, cx)
                     .debug_selector(|| "project-file-native".to_owned())
                     .child(if cfg!(target_os = "macos") {
-                        "Open in Finder"
+                        tr("Open in Finder")
                     } else {
-                        "Browse files"
+                        tr("Browse files")
                     })
                     .when(enabled, |button| {
                         button.on_click(

@@ -214,7 +214,9 @@ impl ScopedPanel {
             && let Some(environment) = data.environments.iter().find(|e| &e.id == id)
         {
             if !environment.connected {
-                return Err("Reconnect the selected environment to change this setting.".to_owned());
+                return Err(tr(
+                    "Reconnect the selected environment to change this setting.",
+                ));
             }
             if !environment.writable {
                 return Err(format!(
@@ -270,10 +272,11 @@ impl ScopedPanel {
             .collect();
         if targets.is_empty() {
             return Err(if matches!(resolved, Scope::Project(_)) {
-                "Connect the selected checkouts, or update their environments, to save a project override."
-                    .to_owned()
+                tr(
+                    "Connect the selected checkouts, or update their environments, to save a project override.",
+                )
             } else {
-                "Reconnect the selected environment to change this setting.".to_owned()
+                tr("Reconnect the selected environment to change this setting.")
             });
         }
         Ok(targets)
@@ -772,7 +775,7 @@ impl ScopedPanel {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("days"),
+                        .child(crate::localization::key("fa0ad46087381b40")),
                 )
                 .child(self.retention_step(rule, 1, disabled, cx))
                 .into_any_element()
@@ -910,11 +913,7 @@ impl ScopedPanel {
         {
             return self.scope_notice(
                 "Update the selected machines to configure project worktree cleanup.",
-                vec![(
-                    "all".to_owned(),
-                    "Open all environments".to_owned(),
-                    String::new(),
-                )],
+                vec![("all".to_owned(), tr("Open all environments"), String::new())],
                 cx,
             );
         }
@@ -1046,7 +1045,7 @@ impl ScopedPanel {
                     status.push(mixed.to_string());
                 }
                 if self.worktree_selected_ids(cx).len() > connected.len() {
-                    status.push("Offline machines will not get this setting".to_owned());
+                    status.push(tr("Offline machines will not get this setting"));
                 }
                 let status = (!status.is_empty()).then(|| SharedString::from(status.join(". ")));
                 let settled_days = self.retention(Rule::SettledDays, ctx, window, cx);

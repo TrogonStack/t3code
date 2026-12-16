@@ -239,7 +239,7 @@ impl ProvidersPanel {
                     },
                 );
             } else {
-                session.auth_error = Some("Could not reach the server.".to_owned());
+                session.auth_error = Some(tr("Could not reach the server."));
             }
         }
         if start_install {
@@ -260,7 +260,7 @@ impl ProvidersPanel {
                     },
                 );
             } else {
-                session.install_error = Some("Could not reach the server.".to_owned());
+                session.install_error = Some(tr("Could not reach the server."));
             }
         }
     }
@@ -455,7 +455,7 @@ impl ProvidersPanel {
             if !sent {
                 session.terminal_queue.clear();
                 session.auth_error =
-                    Some("The provider sign-in terminal is no longer available.".to_owned());
+                    Some(tr("The provider sign-in terminal is no longer available."));
                 return;
             }
             match session.terminal_queue.pop_front() {
@@ -535,9 +535,9 @@ impl ProvidersPanel {
                         | SetupCommand::InstallCancel
                         | SetupCommand::InstallRemove
                 ) {
-                    session.install_error = Some("Could not reach the server.".to_owned());
+                    session.install_error = Some(tr("Could not reach the server."));
                 } else {
-                    session.auth_error = Some("Could not reach the server.".to_owned());
+                    session.auth_error = Some(tr("Could not reach the server."));
                 }
             }
             cx.notify();
@@ -660,9 +660,9 @@ impl ProvidersPanel {
         };
         if !valid_web_url(&url) {
             if let Some(session) = self.setup_sessions.get_mut(&key) {
-                session.auth_error = Some(
-                    "This sign-in link is not a web address, so it was not opened.".to_owned(),
-                );
+                session.auth_error = Some(tr(
+                    "This sign-in link is not a web address, so it was not opened.",
+                ));
             }
             cx.notify();
             return;
@@ -774,7 +774,7 @@ impl ProvidersPanel {
         self.begin_setup_command(
             &key,
             SetupCommand::AuthRespond { open_url: None },
-            "Connecting".to_owned(),
+            tr("Connecting"),
             Call::ProviderAuthRespond,
             payload,
             cx,
@@ -809,7 +809,7 @@ impl ProvidersPanel {
         self.begin_setup_command(
             &key,
             SetupCommand::InstallStart,
-            "Starting installation".to_owned(),
+            tr("Starting installation"),
             Call::ProviderInstallStart,
             payload,
             cx,
@@ -830,7 +830,7 @@ impl ProvidersPanel {
         self.begin_setup_command(
             &key,
             SetupCommand::InstallCancel,
-            "Cancelling installation".to_owned(),
+            tr("Cancelling installation"),
             Call::ProviderInstallCancel,
             payload,
             cx,
@@ -848,7 +848,7 @@ impl ProvidersPanel {
         self.begin_setup_command(
             &key,
             SetupCommand::InstallRemove,
-            "Removing runtime".to_owned(),
+            tr("Removing runtime"),
             Call::ProviderInstallRemove,
             payload,
             cx,
@@ -1042,7 +1042,7 @@ impl ProvidersPanel {
                     auth.and_then(|auth| auth.message.clone())
                         .unwrap_or_else(|| {
                             if uses_credentials(instance) {
-                                "Connecting...".to_owned()
+                                tr("Connecting...")
                             } else {
                                 "Starting sign-in...".to_owned()
                             }
@@ -1057,17 +1057,17 @@ impl ProvidersPanel {
                 }
                 _ => match auth.and_then(|auth| auth.interaction.as_ref()) {
                     Some(AuthInteraction::Terminal { .. }) => {
-                        "Complete sign-in in the terminal below.".to_owned()
+                        tr("Complete sign-in in the terminal below.")
                     }
                     Some(AuthInteraction::Credentials { .. }) => {
-                        "Enter your credentials below.".to_owned()
+                        tr("Enter your credentials below.")
                     }
-                    _ => "Finish signing in in your browser.".to_owned(),
+                    _ => tr("Finish signing in in your browser."),
                 },
             };
         }
         if signed_in {
-            return "Signed in.".to_owned();
+            return tr("Signed in.");
         }
         if instance.driver == "acpRegistry" && auth.is_none() {
             return "Discovering sign-in methods...".to_owned();
@@ -1079,8 +1079,7 @@ impl ProvidersPanel {
                 .as_ref()
                 .is_some_and(|setup| !setup.can_authenticate)
         {
-            return "No in-app sign-in advertised. Follow the provider's docs to finish setup."
-                .to_owned();
+            return tr("No in-app sign-in advertised. Follow the provider's docs to finish setup.");
         }
         if uses_credentials(instance) {
             format!("Connect on {environment_label}.")
@@ -1370,7 +1369,7 @@ impl ProvidersPanel {
                 },
                 "extracting" => format!("Extracting {name}."),
                 "verifying" => format!("Checking {name}."),
-                _ if installed => "Installed.".to_owned(),
+                _ if installed => tr("Installed."),
                 _ if uses_custom_binary => {
                     if enabled {
                         format!("The configured {name} binary is unavailable.")
@@ -1380,7 +1379,7 @@ impl ProvidersPanel {
                 }
                 _ => match install.total_bytes {
                     Some(total) => format!("{} MB download.", (total as f64 / 1_000_000.).ceil()),
-                    None => "Not installed.".to_owned(),
+                    None => tr("Not installed."),
                 },
             },
         }
@@ -1589,9 +1588,9 @@ impl ProvidersPanel {
                 .as_ref()
                 .is_some_and(|install| matches!(install.phase.as_str(), "failed" | "cancelled"))
             {
-                "Retry installation".to_owned()
+                tr("Retry installation")
             } else if installed {
-                "Install managed runtime".to_owned()
+                tr("Install managed runtime")
             } else {
                 format!("Install {}", instance.mark.display_name)
             };
@@ -1760,7 +1759,7 @@ impl ProvidersPanel {
                 .iter()
                 .find(|method| method.id == method_id)
                 .map(|method| method.name.clone())
-                .unwrap_or_else(|| "Provider default".to_owned());
+                .unwrap_or_else(|| tr("Provider default"));
             let trigger = h_flex()
                 .min_h(px(28.))
                 .items_center()
@@ -1815,7 +1814,7 @@ impl ProvidersPanel {
             ))
             .content(move |_, _, cx| {
                 let theme = Tokens::of(cx);
-                let mut items = vec![(String::new(), "Provider default".to_owned())];
+                let mut items = vec![(String::new(), tr("Provider default"))];
                 items.extend(
                     options
                         .iter()
@@ -1975,20 +1974,20 @@ impl ProvidersPanel {
                 .is_some_and(|setup| setup.can_authenticate)
         {
             let label = if signed_in {
-                "Change account".to_owned()
+                tr("Change account")
             } else if auth
                 .as_ref()
                 .is_some_and(|auth| matches!(auth.phase.as_str(), "failed" | "cancelled"))
             {
                 if uses_credentials(instance) {
-                    "Retry connection".to_owned()
+                    tr("Retry connection")
                 } else {
-                    "Retry sign-in".to_owned()
+                    tr("Retry sign-in")
                 }
             } else if uses_credentials(instance) {
-                "Connect".to_owned()
+                tr("Connect")
             } else {
-                "Sign in".to_owned()
+                tr("Sign in")
             };
             let env = environment.to_owned();
             let id = instance.id.clone();
@@ -2234,9 +2233,9 @@ impl ProvidersPanel {
                             .text_xs()
                             .text_color(Tokens::of(cx).muted_foreground)
                             .child(if instance.driver == "claudeAgent" {
-                                "Paste the code."
+                                tr("Paste the code.")
                             } else {
-                                "If the final localhost page does not load, paste its full URL here."
+                                tr("If the final localhost page does not load, paste its full URL here.")
                             }),
                     )
                     .child(field(&callback, disabled, window, cx))

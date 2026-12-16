@@ -696,7 +696,9 @@ impl SourceControlPanel {
             return Err((*message).to_owned());
         }
         if ctx.in_project && fields.iter().any(|field| !field.project_scoped()) {
-            return Err("Environment-wide setting. Select an environment to change it.".to_owned());
+            return Err(crate::localization::settings_text(
+                "Environment-wide setting. Select an environment to change it.",
+            ));
         }
         if matches!(resolved, Scope::Environment(_))
             && !scope
@@ -706,14 +708,19 @@ impl SourceControlPanel {
                 .find(|environment| Some(&environment.id) == ctx.environment.as_ref())
                 .is_some_and(|environment| environment.connected)
         {
-            return Err("Reconnect the selected environment to change this setting.".to_owned());
+            return Err(crate::localization::settings_text(
+                "Reconnect the selected environment to change this setting.",
+            ));
         }
         if ctx.targets.is_empty() {
             return Err(if ctx.in_project {
-                "Connect the selected checkouts, or update their environments, to save a project override."
-                    .to_owned()
+                crate::localization::settings_text(
+                    "Connect the selected checkouts, or update their environments, to save a project override.",
+                )
             } else {
-                "Reconnect the selected environment to change this setting.".to_owned()
+                crate::localization::settings_text(
+                    "Reconnect the selected environment to change this setting.",
+                )
             });
         }
         let mut data = scope.data().clone();
@@ -847,7 +854,8 @@ impl SourceControlPanel {
             );
             self.host_writes.insert(token, rescan);
         } else {
-            self.host_error = Some("Could not reach the server.".into());
+            self.host_error =
+                Some(crate::localization::settings_text("Could not reach the server.").into());
         }
         cx.notify();
     }
@@ -1899,7 +1907,8 @@ impl SourceControlPanel {
             .debug_selector(move || selector.clone())
             .when(why.is_some(), |row| row.opacity(0.5))
             .tooltip(tooltip(why.unwrap_or_else(|| {
-                "Offer when adding or publishing a project".into()
+                crate::localization::settings_text("Offer when adding or publishing a project")
+                    .into()
             })))
             .child(switch(id, checked, toggle, window, cx))
             .into_any_element()

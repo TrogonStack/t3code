@@ -252,7 +252,7 @@ impl ProvidersPanel {
                     },
                 );
             } else {
-                session.auth_error = Some("Could not reach the server.".to_owned());
+                session.auth_error = Some(tr("Could not reach the server."));
             }
         }
         self.codex_accounts.accounts.entry(key.clone()).or_default();
@@ -309,9 +309,9 @@ impl ProvidersPanel {
                         | setup::SetupCommand::InstallCancel
                         | setup::SetupCommand::InstallRemove
                 ) {
-                    session.install_error = Some("Could not reach the server.".to_owned());
+                    session.install_error = Some(tr("Could not reach the server."));
                 } else {
-                    session.auth_error = Some("Could not reach the server.".to_owned());
+                    session.auth_error = Some(tr("Could not reach the server."));
                 }
             }
             cx.notify();
@@ -472,9 +472,9 @@ impl ProvidersPanel {
         };
         if !valid_web_url(&url) {
             if let Some(session) = self.setup_sessions.get_mut(&key) {
-                session.auth_error = Some(
-                    "This sign-in link is not a web address, so it was not opened.".to_owned(),
-                );
+                session.auth_error = Some(tr(
+                    "This sign-in link is not a web address, so it was not opened.",
+                ));
             }
             cx.notify();
             return;
@@ -693,7 +693,7 @@ impl ProvidersPanel {
                 account.handoff = None;
             }
             if let Some(session) = self.setup_sessions.get_mut(&key) {
-                session.auth_error = Some("Could not reach the server.".to_owned());
+                session.auth_error = Some(tr("Could not reach the server."));
             }
             cx.notify();
             return;
@@ -736,10 +736,9 @@ impl ProvidersPanel {
                 account.handoff = None;
             }
             if let Some(session) = self.setup_sessions.get_mut(key) {
-                session.auth_error = Some(
-                    "ChatGPT sign-in on the primary environment was interrupted. Try again."
-                        .to_owned(),
-                );
+                session.auth_error = Some(tr(
+                    "ChatGPT sign-in on the primary environment was interrupted. Try again.",
+                ));
             }
             cx.notify();
             return;
@@ -849,9 +848,10 @@ impl ProvidersPanel {
         match state {
             ChatGptHandoffState::Auth { state } => {
                 if matches!(state.phase.as_str(), "failed" | "cancelled") {
-                    let message = state.message.clone().unwrap_or_else(|| {
-                        "ChatGPT sign-in could not finish. Try again.".to_owned()
-                    });
+                    let message = state
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| tr("ChatGPT sign-in could not finish. Try again."));
                     if let Some(account) = self.codex_accounts.accounts.get_mut(key) {
                         account.handoff = None;
                     }
@@ -984,10 +984,9 @@ impl ProvidersPanel {
                             account.handoff = None;
                         }
                         if let Some(session) = self.setup_sessions.get_mut(&key) {
-                            session.auth_error = Some(
-                                "ChatGPT sign-in on the primary environment was interrupted. Try again."
-                                    .to_owned(),
-                            );
+                            session.auth_error = Some(tr(
+                                "ChatGPT sign-in on the primary environment was interrupted. Try again.",
+                            ));
                         }
                     }
                 }
@@ -1161,7 +1160,7 @@ impl ProvidersPanel {
         ) else {
             if let Some(picker) = self.codex_accounts.picker.as_mut() {
                 picker.busy = false;
-                picker.error = Some("Could not reach the server.".to_owned());
+                picker.error = Some(tr("Could not reach the server."));
             }
             cx.notify();
             return;
@@ -1244,7 +1243,7 @@ impl ProvidersPanel {
             model::create_instance_payload(&instance_id, &instance),
         ) else {
             if let Some(dialog) = self.codex_accounts.add_dialog.as_mut() {
-                dialog.error = Some("Could not reach the server.".to_owned());
+                dialog.error = Some(tr("Could not reach the server."));
             }
             cx.notify();
             return;
@@ -1292,7 +1291,7 @@ impl ProvidersPanel {
                         .child(
                             div()
                                 .text_sm()
-                                .child("We do not recommend managing multiple Codex accounts in T3 Code."),
+                                .child(tr("We do not recommend managing multiple Codex accounts in T3 Code.")),
                         )
                         .child(
                             div()
@@ -1501,7 +1500,7 @@ impl ProvidersPanel {
                 dialog.environment.clone(),
                 dialog.instance_id.clone(),
                 if dialog.display_name.is_empty() {
-                    "Add ChatGPT account".to_owned()
+                    tr("Add ChatGPT account")
                 } else {
                     dialog.display_name.clone()
                 },
@@ -1592,7 +1591,7 @@ impl ProvidersPanel {
                         !busy,
                         cx,
                     )
-                    .child(if done { "Done" } else { "Finish later" })
+                    .child(if done { tr("Done") } else { tr("Finish later") })
                     .debug_selector(|| "provider-codex-account-finish".to_owned())
                     .on_click(move |_, _, cx| {
                         view.update(cx, |this, cx| this.close_codex_account_dialog(cx));
@@ -1620,9 +1619,9 @@ impl ProvidersPanel {
                 cx,
             )
             .child(if busy {
-                "Adding account..."
+                tr("Adding account…")
             } else {
-                "Continue"
+                tr("Continue")
             })
             .debug_selector(|| "provider-codex-account-continue".to_owned())
             .on_click(move |_, _, cx| {
@@ -1981,9 +1980,9 @@ impl ProvidersPanel {
                 )
                 .child(Icon::new(Icons::Sparkles).size(px(14.)))
                 .child(if has_saved_account {
-                    "Reconnect account"
+                    tr("Reconnect account")
                 } else {
-                    "Continue with ChatGPT"
+                    tr("Continue with ChatGPT")
                 })
                 .debug_selector({
                     let id = instance.id.clone();
@@ -2171,7 +2170,7 @@ impl ProvidersPanel {
         } = state;
         if let Some(handoff) = account.handoff.as_ref() {
             if handoff.finished.is_some() && !account.transfer_failed {
-                return "Finishing sign-in...".to_owned();
+                return tr("Finishing sign-in...");
             }
             if let Some(auth) = handoff.auth.as_ref() {
                 if auth.phase == "waiting"
@@ -2183,7 +2182,7 @@ impl ProvidersPanel {
                 return auth
                     .message
                     .clone()
-                    .unwrap_or_else(|| "Finish signing in in your browser.".to_owned());
+                    .unwrap_or_else(|| tr("Finish signing in in your browser."));
             }
             return "Starting sign-in...".to_owned();
         }
@@ -2196,7 +2195,7 @@ impl ProvidersPanel {
             }
             return auth
                 .and_then(|auth| auth.message.clone())
-                .unwrap_or_else(|| "Finish signing in in your browser.".to_owned());
+                .unwrap_or_else(|| tr("Finish signing in in your browser."));
         }
         if install_active {
             return match install {
@@ -2211,9 +2210,9 @@ impl ProvidersPanel {
                         install.downloaded_bytes as f64 / 1_000_000.0
                     ),
                 },
-                Some(install) if install.phase == "extracting" => "Installing Codex.".to_owned(),
-                Some(install) if install.phase == "verifying" => "Checking Codex.".to_owned(),
-                _ => "Installing Codex.".to_owned(),
+                Some(install) if install.phase == "extracting" => tr("Installing Codex."),
+                Some(install) if install.phase == "verifying" => tr("Checking Codex."),
+                _ => tr("Installing Codex."),
             };
         }
         if signed_in {
@@ -2222,12 +2221,12 @@ impl ProvidersPanel {
                     "Signed in as {}.",
                     crate::settings_source_control::redacted(email)
                 ),
-                _ => "Signed in with ChatGPT.".to_owned(),
+                _ => tr("Signed in with ChatGPT."),
             };
         }
         codex_accounts::reconnect_email(methods)
             .map(str::to_owned)
-            .unwrap_or_else(|| "Use your ChatGPT subscription.".to_owned())
+            .unwrap_or_else(|| tr("Use your ChatGPT subscription."))
     }
 
     pub(super) fn codex_account_section(

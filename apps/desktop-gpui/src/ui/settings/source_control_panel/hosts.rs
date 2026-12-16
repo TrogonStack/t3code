@@ -328,7 +328,7 @@ impl SourceControlPanel {
             self.checks.insert(token, field.clone());
         } else {
             field.update(cx, |field, cx| {
-                field.set_check(Check::Failed("Could not reach the server.".to_owned()), cx)
+                field.set_check(Check::Failed(tr("Could not reach the server.")), cx)
             });
         }
     }

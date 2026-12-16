@@ -397,14 +397,17 @@ impl ConnectionsPanel {
                 self.add = None;
                 match route_label {
                     Some(name) => self.notice(
-                        "Route added",
+                        tr("Route added"),
                         Some(format!("{name} now has another way to connect.")),
                         false,
                         cx,
                     ),
                     None => self.notice(
-                        "Backend added",
-                        Some("The environment is saved and will reconnect on app startup.".into()),
+                        tr("Backend added"),
+                        Some(
+                            tr("The environment is saved and will reconnect on app startup.")
+                                .into(),
+                        ),
                         false,
                         cx,
                     ),
@@ -424,7 +427,7 @@ impl ConnectionsPanel {
         if let Some(add) = &mut self.add {
             add.error = Some(message.clone());
         }
-        self.notice("Could not add backend", Some(message), true, cx);
+        self.notice(tr("Could not add backend"), Some(message), true, cx);
         cx.notify();
     }
 
@@ -433,7 +436,7 @@ impl ConnectionsPanel {
         environment_prefs::set_route_hidden(&environment, "relay", false);
         self.add = None;
         self.notice(
-            "Route added",
+            tr("Route added"),
             Some(format!(
                 "{label} falls back to T3 Connect when its other routes are unreachable."
             )),
@@ -456,7 +459,9 @@ impl ConnectionsPanel {
         let (title, description) = match &add.intent {
             Intent::Route { label, .. } => (
                 format!("Add a route to {label}"),
-                "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.".to_owned(),
+                tr(
+                    "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.",
+                ),
             ),
             Intent::Connect(prefill) => (
                 format!("Connect to {}", prefill.label),
@@ -466,8 +471,8 @@ impl ConnectionsPanel {
                 ),
             ),
             Intent::Environment => (
-                "Add Environment".to_owned(),
-                "Pair another environment to this client.".to_owned(),
+                tr("Add Environment"),
+                tr("Pair another environment to this client."),
             ),
         };
         let routing = matches!(add.intent, Intent::Route { .. });

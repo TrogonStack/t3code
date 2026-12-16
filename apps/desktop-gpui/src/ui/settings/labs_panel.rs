@@ -1239,7 +1239,7 @@ impl Render for LabsPanel {
             }),
             row(
                 tr("Two-line folder rows"),
-                "In the boring sidebar, show folder threads on two lines: the title, then the branch, pull request, and agent.",
+                tr("In the boring sidebar, show folder threads on two lines: the title, then the branch, pull request, and agent."),
                 None,
                 self.flag(
                     "settings-boring-multiline",

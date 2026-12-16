@@ -78,9 +78,9 @@ impl AccessPanel {
             )
             .debug_selector(|| "settings-access-t3-connect-sign-in".to_owned())
             .child(if view.signing_in {
-                "Waiting for browser"
+                tr("Waiting for browser")
             } else {
-                "Sign in"
+                tr("Sign in")
             })
             .when(enabled, |button| {
                 button.on_click(|_, _, _| cloud::spawn_sign_in())

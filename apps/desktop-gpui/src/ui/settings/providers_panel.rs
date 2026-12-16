@@ -270,7 +270,7 @@ impl ProvidersPanel {
         let accent = cx.new(|cx| {
             accent::AccentPicker::new(
                 "provider-accent",
-                "Provider".to_owned(),
+                tr("Provider"),
                 Rc::new(move |value, _, cx| {
                     accent_view.update(cx, |this, cx| this.set_accent(value, cx));
                 }),
@@ -1291,14 +1291,14 @@ impl ProvidersPanel {
             self.toast(
                 cx,
                 if total == 1 {
-                    "Provider updated".to_owned()
+                    tr("Provider updated")
                 } else {
                     format!("{total} providers updated")
                 },
                 Some(if total == 1 {
-                    "New sessions will use the updated provider.".to_owned()
+                    tr("New sessions will use the updated provider.")
                 } else {
-                    "New sessions will use the updated providers.".to_owned()
+                    tr("New sessions will use the updated providers.")
                 }),
                 false,
             );
@@ -1306,9 +1306,9 @@ impl ProvidersPanel {
             let title = if failures.len() < total {
                 format!("{} of {total} provider updates failed", failures.len())
             } else if total == 1 {
-                "Provider update failed".to_owned()
+                tr("Provider update failed")
             } else {
-                "Provider updates failed".to_owned()
+                tr("Provider updates failed")
             };
             self.toast(cx, title, Some(failures.join("\n")), true);
         }
@@ -1510,10 +1510,9 @@ impl ProvidersPanel {
                         self.toast(
                             cx,
                             "Authentication request expired",
-                            Some(
-                                "Refresh the provider and start the authentication flow again."
-                                    .to_owned(),
-                            ),
+                            Some(tr(
+                                "Refresh the provider and start the authentication flow again.",
+                            )),
                             false,
                         );
                     }
@@ -1546,7 +1545,7 @@ impl ProvidersPanel {
                             update
                                 .message
                                 .clone()
-                                .unwrap_or_else(|| "Provider update did not finish.".to_owned())
+                                .unwrap_or_else(|| tr("Provider update did not finish."))
                         })
                 }
                 CallEvent::Failed(message) => Some(message),
@@ -2067,7 +2066,7 @@ impl ProvidersPanel {
             None => {
                 if let Some(row) = self.rows.iter().find(|r| r.id == row) {
                     row.field.update(cx, |field, cx| {
-                        field.set_check(Check::Failed("Could not reach the server.".to_owned()), cx)
+                        field.set_check(Check::Failed(tr("Could not reach the server.")), cx)
                     });
                 }
             }
@@ -2567,7 +2566,7 @@ impl ProvidersPanel {
                             cx,
                         )
                         .size(px(20.))
-                        .tooltip(tooltip("Remove argument".to_owned()))
+                        .tooltip(tooltip(tr("Remove argument")))
                         .child(Icon::new(Icons::X).size(px(12.)))
                         .debug_selector(move || remove_id.clone())
                         .on_click(move |_, window, cx| {
@@ -2826,7 +2825,7 @@ impl ProvidersPanel {
                 self.config_checks.insert(token, (key, runtime));
             }
             None => {
-                let state = Check::Failed("Could not reach the server.".to_owned());
+                let state = Check::Failed(tr("Could not reach the server."));
                 self.set_config_check(key, runtime, state, cx);
             }
         }
@@ -2938,9 +2937,9 @@ impl ProvidersPanel {
             && let Some(compatibility) = instance.compatibility_advisory.as_ref()
         {
             match compatibility.status.as_str() {
-                "broken" => return Some("Incompatible".to_owned()),
-                "unsupported" => return Some("Unsupported".to_owned()),
-                "graceful" => return Some("Limited support".to_owned()),
+                "broken" => return Some(tr("Incompatible")),
+                "unsupported" => return Some(tr("Unsupported")),
+                "graceful" => return Some(tr("Limited support")),
                 _ => {}
             }
         }
@@ -3569,7 +3568,7 @@ impl ProvidersPanel {
         if let Some(restart) = instance.restart_notice() {
             identity.push(
                 row(
-                    "Restart required",
+                    tr("Restart required"),
                     restart,
                     None,
                     div().into_any_element(),
@@ -3587,7 +3586,7 @@ impl ProvidersPanel {
                 instance
                     .update_status_line()
                     .map(|(message, _)| message)
-                    .unwrap_or_else(|| "Starting update".to_owned())
+                    .unwrap_or_else(|| tr("Starting update"))
             } else {
                 instance
                     .update_status_line()
@@ -3597,7 +3596,7 @@ impl ProvidersPanel {
             let view = cx.entity();
             let instance_id = instance.id.clone();
             let label = if active {
-                "Updating".to_owned()
+                tr("Updating")
             } else {
                 action.label()
             };
@@ -3654,9 +3653,9 @@ impl ProvidersPanel {
             .line_height(px(16.))
             .child(Icon::new(Icons::ExternalLink).size(px(12.)))
             .child(if authenticating {
-                "Continuing…"
+                tr("Continuing…")
             } else {
-                "Continue authentication"
+                tr("Continue authentication")
             })
             .debug_selector({
                 let id = instance.id.clone();
@@ -3676,7 +3675,7 @@ impl ProvidersPanel {
         if let Some(reason) = self.enable_lock(instance) {
             identity.push(
                 row(
-                    "Enablement",
+                    tr("Enablement"),
                     SharedString::from(reason),
                     None,
                     div().into_any_element(),
@@ -4638,7 +4637,7 @@ impl Render for ProvidersPanel {
             .filter_map(crate::usage::parse_timestamp)
             .max();
         let refresh_label = if busy {
-            "Refreshing providers".to_owned()
+            tr("Refreshing providers")
         } else if let Some(checked) = checked {
             format!(
                 "Checked {}",
@@ -4673,9 +4672,9 @@ impl Render for ProvidersPanel {
                     })
                     .child(Icon::new(Icons::CircleArrowUp).size(px(14.)))
                     .child(if updating {
-                        "Updating…"
+                        tr("Updating…")
                     } else {
-                        "Update all"
+                        tr("Update all")
                     })
                     .debug_selector(|| "provider-update-all".to_owned())
                     .on_click(cx.listener(|this, _, _, cx| this.update_all(cx)))

@@ -393,8 +393,7 @@ impl AccessDevicesPanel {
         {
             return Some(policy.managed_message());
         }
-        (!self.can_write)
-            .then(|| "Your session does not have permission to manage access.".to_owned())
+        (!self.can_write).then(|| tr("Your session does not have permission to manage access."))
     }
 
     /// The row's write, with its own pending state so a stale reply cannot flip the switch.
@@ -928,7 +927,7 @@ impl AccessDevicesPanel {
                             .gap_1()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Waiting for approval · ")
+                            .child(format!("{} · ", tr("Waiting for approval")))
                             .child(
                                 div()
                                     .font_family(mono)
@@ -961,7 +960,7 @@ impl AccessDevicesPanel {
                     .child(
                         xs_button(approve_id.clone(), Variant::Primary, enabled, cx)
                             .debug_selector(move || approve_id.clone())
-                            .child(if busy { "Saving…" } else { "Approve" })
+                            .child(if busy { tr("Saving…") } else { tr("Approve") })
                             .on_click({
                                 let id = link.id.clone();
                                 move |_, _, cx| {
@@ -1015,7 +1014,11 @@ impl AccessDevicesPanel {
             .child(
                 xs_button(revoke_id.clone(), Variant::DestructiveOutline, enabled, cx)
                     .debug_selector(move || revoke_id.clone())
-                    .child(if busy { "Revoking…" } else { "Revoke" })
+                    .child(if busy {
+                        tr("Revoking…")
+                    } else {
+                        tr("Revoke")
+                    })
                     .on_click({
                         let device = device.clone();
                         move |_, _, cx| {

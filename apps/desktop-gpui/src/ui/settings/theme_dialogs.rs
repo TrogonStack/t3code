@@ -205,7 +205,7 @@ impl ThemeEditor {
         self.sync_inputs(cx);
         let name = self.name.read(cx).value().trim().to_owned();
         if !is_theme_label(&name) {
-            self.error = Some("Theme files need a name (48 characters or fewer).".into());
+            self.error = Some(tr("Theme files need a name (48 characters or fewer).").into());
             cx.notify();
             return;
         }
@@ -244,8 +244,9 @@ impl ThemeEditor {
             _ => theme_id_from_name(&name),
         };
         if !is_valid_theme_id(&id) {
-            self.error =
-                Some("Theme ids may only contain lowercase letters, numbers, and hyphens.".into());
+            self.error = Some(
+                tr("Theme ids may only contain lowercase letters, numbers, and hyphens.").into(),
+            );
             cx.notify();
             return;
         }
@@ -371,7 +372,11 @@ impl ThemeEditor {
             cx,
         )
         .debug_selector(|| "settings-theme-editor-advanced".to_owned())
-        .child(if advanced { "Advanced" } else { "Simple" })
+        .child(if advanced {
+            tr("Advanced")
+        } else {
+            tr("Simple")
+        })
         .on_click(move |_, _, cx| view.update(cx, |this, cx| this.set_advanced(!advanced, cx)))
         .into_any_element()
     }
@@ -433,9 +438,9 @@ impl ThemeEditor {
             button("settings-theme-editor-save", Variant::Primary, true, cx)
                 .debug_selector(|| "settings-theme-editor-save".to_owned())
                 .child(if editing {
-                    "Save theme"
+                    tr("Save theme")
                 } else {
-                    "Create theme"
+                    tr("Create theme")
                 })
                 .on_click(move |_, window, cx| save.update(cx, |this, cx| this.save(window, cx)))
                 .into_any_element(),
@@ -722,7 +727,7 @@ impl ThemeImportDialog {
                 ThemeFileBody::Package(result) => result,
                 ThemeFileBody::Oversized { size, limit } => Err(unread_theme_message(size, limit)),
                 ThemeFileBody::Unreadable => {
-                    Err("Could not read that file. Paste the JSON below instead.".into())
+                    Err(tr("Could not read that file. Paste the JSON below instead.").into())
                 }
             };
             match themes {
@@ -850,9 +855,9 @@ impl ThemeImportDialog {
                 button("settings-theme-import-files", Variant::Outline, !busy, cx)
                     .debug_selector(|| "settings-theme-import-files".to_owned())
                     .child(if self.reading {
-                        "Reading…"
+                        tr("Reading…")
                     } else {
-                        "Choose files"
+                        tr("Choose files")
                     })
                     .on_click(move |_, window, cx| {
                         view.update(cx, |this, cx| this.choose_files(window, cx))
@@ -984,7 +989,11 @@ impl ThemeImportDialog {
                     cx,
                 )
                 .debug_selector(|| format!("settings-theme-search-result-{index}"))
-                .child(if installed { "Update" } else { "Import" })
+                .child(if installed {
+                    tr("Update")
+                } else {
+                    tr("Import")
+                })
                 .on_click(move |_, window, cx| {
                     view.update(cx, |this, cx| {
                         this.install_community(extension.clone(), false, window, cx);

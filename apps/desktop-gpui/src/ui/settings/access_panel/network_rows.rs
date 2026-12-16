@@ -122,7 +122,7 @@ impl AccessPanel {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .debug_selector(|| "settings-access-network-access-restarting".to_owned())
-                    .child("Restarting T3 Code…"),
+                    .child(tr("Restarting T3 Code…")),
             );
         }
         container
@@ -140,13 +140,15 @@ impl AccessPanel {
         let network_accessible =
             is_server_network_accessible(facts.auth_policy.as_deref(), &facts.direct_endpoints);
         let description = if network_accessible {
-            "Remote access is already configured. Change network exposure where the server starts."
-                .to_owned()
+            tr(
+                "Remote access is already configured. Change network exposure where the server starts.",
+            )
         } else if facts.auth_policy.as_deref() == Some("loopback-browser") {
-            "Only this machine can connect. Restart with a non-loopback host for remote pairing."
-                .to_owned()
+            tr(
+                "Only this machine can connect. Restart with a non-loopback host for remote pairing.",
+            )
         } else {
-            "Network exposure information is unavailable.".to_owned()
+            tr("Network exposure information is unavailable.")
         };
         let show_switch = matches!(
             facts.auth_policy.as_deref(),
@@ -317,8 +319,9 @@ impl AccessPanel {
             .is_some_and(|endpoint| endpoint.status == settings_access::EndpointStatus::Available);
         let description = match &endpoint {
             Some(endpoint) if available => endpoint.http_base_url.clone(),
-            Some(_) => "Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL."
-                .to_owned(),
+            Some(_) => {
+                tr("Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL.")
+            }
             None => missing_tailscale_description(&self.exposure.active).to_owned(),
         };
         let view = cx.entity();
@@ -384,7 +387,7 @@ impl AccessPanel {
                     .pb_3()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Restarting T3 Code…"),
+                    .child(tr("Restarting T3 Code…")),
             );
         }
         if let Some(error) = &self.exposure.error {
@@ -469,7 +472,7 @@ impl AccessPanel {
                     .child(
                         preview
                             .clone()
-                            .unwrap_or_else(|| "Pending MagicDNS endpoint".to_owned()),
+                            .unwrap_or_else(|| tr("Pending MagicDNS endpoint")),
                     ),
             );
         let body = vec![
@@ -514,9 +517,9 @@ impl AccessPanel {
             )
             .debug_selector(|| "settings-access-tailscale-setup-enable".to_owned())
             .child(if self.exposure.updating {
-                "Saving…"
+                tr("Saving…")
             } else {
-                "Enable"
+                tr("Enable")
             })
             .on_click(move |_, _, cx| {
                 accept.update(cx, |this, cx| this.confirm_tailscale_setup(cx));

@@ -613,16 +613,18 @@ pub(super) trait ChipHost: Render + Sized + 'static {
         };
         if matches!(slot, Slot::Text | Slot::Cleanup) {
             if !ctx.connected {
-                return muted("Connect an environment to choose its text generation model.".into());
+                return muted(
+                    tr("Connect an environment to choose its text generation model.").into(),
+                );
             }
             if instances.is_empty() {
-                return muted("No text generation providers available.".into());
+                return muted(tr("No text generation providers available.").into());
             }
         }
         let Some(active) = self.chip_active(slot, ctx, &instances) else {
             return muted(
                 self.chip_label(slot, ctx, cx)
-                    .unwrap_or_else(|| "No providers available".into()),
+                    .unwrap_or_else(|| tr("No providers available").into()),
             );
         };
         let view = cx.entity();

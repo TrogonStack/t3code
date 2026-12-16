@@ -614,7 +614,7 @@ impl ScheduledTasksPanel {
             deliveries.list_token = token;
             if token.is_none() {
                 deliveries.list_loading = false;
-                deliveries.list_error = Some("The environment is not connected.".to_owned());
+                deliveries.list_error = Some(tr("The environment is not connected."));
             }
         }
         cx.notify();
@@ -657,7 +657,7 @@ impl ScheduledTasksPanel {
             deliveries.detail_token = token;
             if token.is_none() {
                 deliveries.detail_loading = false;
-                deliveries.detail_error = Some("The environment is not connected.".to_owned());
+                deliveries.detail_error = Some(tr("The environment is not connected."));
             }
         }
         cx.notify();
@@ -818,7 +818,7 @@ impl ScheduledTasksPanel {
             (theme.muted_foreground.opacity(0.5), "Offline")
         };
         let subtitle = if environment.id == PRIMARY {
-            "This machine".to_owned()
+            tr("This machine")
         } else {
             environment.address.clone()
         };
@@ -1166,7 +1166,7 @@ impl ScheduledTasksPanel {
                 ));
             } else {
                 rows.push(Self::message_row(
-                    "Environment disconnected".to_owned(),
+                    tr("Environment disconnected"),
                     Some(format!("Reconnect {label} to view its scheduled tasks.")),
                     cx,
                 ));
@@ -1200,10 +1200,10 @@ impl ScheduledTasksPanel {
                     rows.push(if multiple {
                         message(format!("No tasks on {label}"), false, cx)
                     } else if list.is_empty() {
-                        Self::message_row("No scheduled tasks".to_owned(), None, cx)
+                        Self::message_row(tr("No scheduled tasks"), None, cx)
                     } else {
                         Self::message_row(
-                            "No tasks match this environment and project selection.".to_owned(),
+                            tr("No tasks match this environment and project selection."),
                             None,
                             cx,
                         )
@@ -1491,7 +1491,7 @@ impl ScheduledTasksPanel {
             "scheduled-task-deliveries",
             672.,
             format!("Deliveries \u{b7} {}", deliveries.task_title),
-            "Recent requests to this task's webhook URL.".to_owned(),
+            tr("Recent requests to this task's webhook URL."),
             body,
             footer,
             move |_, cx| dismiss.update(cx, |this, cx| this.close_deliveries(cx)),
@@ -1566,8 +1566,8 @@ impl Render for ScheduledTasksPanel {
             rows.push(Self::message_row((*message).to_owned(), None, cx));
         } else if environments.is_empty() {
             rows.push(Self::message_row(
-                "No environments available".to_owned(),
-                Some("Connect an environment to manage scheduled tasks.".to_owned()),
+                tr("No environments available"),
+                Some(tr("Connect an environment to manage scheduled tasks.")),
                 cx,
             ));
         } else {
