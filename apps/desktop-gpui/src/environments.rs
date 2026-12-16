@@ -420,10 +420,17 @@ struct Ready {
     environment: connection::Environment,
 }
 
+struct RouteAccess<'a> {
+    account: &'a cloud::Cloud,
+    key: Arc<crate::dpop::DpopKey>,
+    relay: RelayClient,
+}
+
 async fn direct_credential(
     client: &reqwest::Client,
     store: &Arc<dyn CredentialStore>,
     saved: &mut StoredCredential,
+    key: &Arc<crate::dpop::DpopKey>,
 ) -> Credential {
     let Some(dpop) = &saved.dpop else {
         return Credential::Bearer(saved.token.clone());
@@ -433,14 +440,12 @@ async fn direct_credential(
         .expires_at_ms
         .is_some_and(|expires| expires <= now + 60_000)
     {
-        return saved.connection_credential();
+        return saved.connection_credential_with_key(|| key.clone());
     }
-    let key = cloud::device_key();
     let Ok(token) =
-        crate::auth_dpop::renew_dpop_token(client, &saved.http_base, &key, &dpop.access_token)
-            .await
+        crate::auth_dpop::renew_dpop_token(client, &saved.http_base, key, &dpop.access_token).await
     else {
-        return saved.connection_credential();
+        return saved.connection_credential_with_key(|| key.clone());
     };
     let expires_at_ms = token.expires_in_secs.map(|secs| now + secs * 1000);
     let mut renewed = saved.clone();
@@ -460,14 +465,14 @@ async fn direct_credential(
         eprintln!("[environments] could not save a renewed direct session");
     }
     *saved = renewed;
-    saved.connection_credential()
+    saved.connection_credential_with_key(|| key.clone())
 }
 
 async fn open(
     route: Route,
     target: &mut Target,
     client: &reqwest::Client,
-    relay: &RelayClient,
+    access: &RouteAccess<'_>,
     store: &Arc<dyn CredentialStore>,
 ) -> Result<(Ready, MachineKind), Failure> {
     let via = match route {
@@ -496,7 +501,7 @@ async fn open(
             })?;
             (
                 saved.http_base.clone(),
-                direct_credential(client, store, saved).await,
+                direct_credential(client, store, saved, &access.key).await,
             )
         }
         Route::Relay => {
@@ -507,7 +512,8 @@ async fn open(
                     "not listed by T3 Connect".into(),
                 )
             })?;
-            let jwt = cloud::service()
+            let jwt = access
+                .account
                 .relay_jwt()
                 .await
                 .map_err(|message| fail(Hop::Relay, Reason::RelayUnavailable, message))?
@@ -518,11 +524,12 @@ async fn open(
                         "signed out of T3 Connect".into(),
                     )
                 })?;
-            let grant = relay
+            let grant = access
+                .relay
                 .connect_environment(&jwt, &target.id, None)
                 .await
                 .map_err(|error| fail(Hop::Relay, Reason::RelayUnavailable, error.to_string()))?;
-            let key = cloud::device_key();
+            let key = access.key.clone();
             let token = crate::auth_dpop::exchange_dpop_token(
                 client,
                 &listed.endpoint.http_base_url,
@@ -645,9 +652,23 @@ async fn resumed(id: &str) -> bool {
 }
 
 /// Mirrors one environment's projects into `status` for as long as the app runs.
-async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: StatusSender) {
+async fn follow(store: Arc<dyn CredentialStore>, target: Target, status: StatusSender) {
+    let key = cloud::device_key();
+    let access = RouteAccess {
+        account: cloud::service(),
+        relay: RelayClient::new(DEFAULT_RELAY_URL, key.clone()),
+        key,
+    };
+    follow_with(store, target, status, access).await;
+}
+
+async fn follow_with(
+    store: Arc<dyn CredentialStore>,
+    mut target: Target,
+    status: StatusSender,
+    access: RouteAccess<'_>,
+) {
     let client = auth::http_client();
-    let relay = RelayClient::new(DEFAULT_RELAY_URL, cloud::device_key());
     let (own_tx, own_rx) = async_channel::unbounded();
     // The connection ends its session when the action channel closes, so keep the sender here.
     let (actions_tx, actions_rx) = async_channel::unbounded();
@@ -1165,7 +1186,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                     crate::credentials::mark_credential_changed(&id);
                 }
             }
-            let signed_in = cloud::service().subscribe().borrow().signed_in;
+            let signed_in = access.account.subscribe().borrow().signed_in;
             drop(discovery.borrow_and_update());
             drop(route_prefs.borrow_and_update());
             let prefs = environment_prefs::load();
@@ -1194,7 +1215,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                 environment_state::update(&id, |state| {
                     state.phase = environment_state::pending_phase(state.attempt, &state.failure);
                 });
-                match open(route, &mut target, &client, &relay, &store).await {
+                match open(route, &mut target, &client, &access, &store).await {
                     Ok((ready, described)) => {
                         backoff.reset();
                         last_error = None;
@@ -1235,7 +1256,7 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
                                 &ready.http_base,
                                 &ready.credential,
                                 &ready.environment,
-                            Some(route),
+                                Some(connection::LinkedRoute {route, account: access.account}),
                                 &actions_rx,
                                 &own_tx,
                             ) => Some(ended),
@@ -1331,6 +1352,193 @@ async fn follow(store: Arc<dyn CredentialStore>, mut target: Target, status: Sta
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connection::tests::{read_http_request, write_http_response};
+    use crate::credentials::{MemoryStore, StoredDpop};
+    use tokio::net::TcpListener;
+
+    struct TestAccount;
+
+    impl cloud::AccountStore for TestAccount {
+        fn load(&self) -> Result<Option<cloud::Account>, String> {
+            Ok(Some(cloud::Account {
+                session_id: "fixture".into(),
+                client_jwt: "fixture".into(),
+            }))
+        }
+
+        fn save(&self, _: &cloud::Account) -> Result<(), String> {
+            unreachable!()
+        }
+
+        fn clear(&self) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+
+    async fn reply(listener: &TcpListener, expected: &str, body: &str) -> String {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = read_http_request(&mut socket).await;
+        assert!(request.starts_with(expected), "expected {expected}");
+        write_http_response(&mut socket, 200, body).await;
+        request
+    }
+
+    async fn accept_session(
+        listener: &TcpListener,
+        events: &async_channel::Receiver<Status>,
+        expected: &str,
+    ) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+        let ticket = reply(
+            listener,
+            "POST /api/auth/websocket-ticket/rpc ",
+            r#"{"ticket":"fixture"}"#,
+        )
+        .await;
+        assert!(
+            ticket
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case(expected))
+        );
+        let (socket, _) = listener.accept().await.unwrap();
+        let ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        reply(
+            listener,
+            "GET /api/auth/session ",
+            r#"{"authenticated":true}"#,
+        )
+        .await;
+        loop {
+            if let Status::Permissions { state, .. } = events.recv().await.unwrap()
+                && state.authenticated() == Some(true)
+            {
+                return ws;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn live_follower_picks_up_late_relay_then_reloads_and_renews_direct_pairing() {
+        const ID: &str = "loopback-late-relay";
+        const DESCRIPTOR: &str = r#"{"environmentId":"loopback-late-relay","label":"Fixture","capabilities":{"accessTokenRenewal":true}}"#;
+        let direct = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tunnel = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay_url = format!("http://{}", tunnel.local_addr().unwrap());
+        let ws_url = format!("ws://{}", tunnel.local_addr().unwrap());
+        let account = cloud::Cloud::new(Arc::new(TestAccount), &relay_url);
+        let key = Arc::new(crate::dpop::DpopKey::generate().unwrap());
+        let access = RouteAccess {
+            account: &account,
+            relay: RelayClient::new(&relay_url, key.clone()),
+            key,
+        };
+        let store: Arc<dyn CredentialStore> = Arc::new(MemoryStore::default());
+        let mut saved = StoredCredential {
+            environment_id: ID.into(),
+            label: "Fixture".into(),
+            http_base: format!("http://{}", direct.local_addr().unwrap()),
+            token: String::new(),
+            saved_at_ms: 0,
+            expires_at_ms: None,
+            dpop: Some(StoredDpop {
+                access_token: "first".into(),
+                expires_at_ms: None,
+                ws_base: None,
+                connection_method: "direct".into(),
+            }),
+        };
+        store.save(&saved).unwrap();
+        environment_prefs::set_route_hidden(ID, "relay", true);
+        let (status, events) = async_channel::unbounded();
+        let target = Target {
+            id: ID.into(),
+            label: saved.label.clone(),
+            saved: Some(saved.clone()),
+        };
+        let follower = follow_with(store.clone(), target, status, access);
+        let exercise = async {
+            reply(&direct, "GET /.well-known/t3/environment ", DESCRIPTOR).await;
+            let mut initial = accept_session(&direct, &events, "authorization: DPoP first").await;
+            account.restore().await;
+            set_connect_environment_for_test(RelayEnvironment {
+                environment_id: ID.into(),
+                label: "Fixture".into(),
+                endpoint: crate::relay::ManagedEndpoint {
+                    http_base_url: relay_url.clone(),
+                    ws_base_url: ws_url.clone(),
+                    provider_kind: None,
+                },
+            });
+            assert!(!has_relay_fallback(ID, true));
+            environment_prefs::set_route_hidden(ID, "relay", false);
+            initial.close(None).await.unwrap();
+            let grant = serde_json::json!({
+                "environmentId": ID,
+                "endpoint": {"httpBaseUrl":relay_url,"wsBaseUrl":ws_url},
+                "credential":"fixture",
+                "expiresAt":"2099-01-01T00:00:00Z",
+            })
+            .to_string();
+            let relay_session = async {
+                reply(&tunnel, "POST /v1/client/sessions/", r#"{"jwt":"fixture"}"#).await;
+                reply(
+                    &tunnel,
+                    "POST /v1/client/dpop-token ",
+                    r#"{"access_token":"fixture","expires_in":3600,"scope":"environment:connect"}"#,
+                )
+                .await;
+                reply(
+                    &tunnel,
+                    "POST /v1/environments/loopback-late-relay/connect ",
+                    &grant,
+                )
+                .await;
+                reply(
+                    &tunnel,
+                    "POST /oauth/token ",
+                    r#"{"access_token":"relay","expires_in":3600}"#,
+                )
+                .await;
+                reply(&tunnel, "GET /.well-known/t3/environment ", DESCRIPTOR).await;
+                accept_session(&tunnel, &events, "authorization: DPoP relay").await
+            };
+            let _relay_socket = tokio::select! {
+                session = relay_session => session,
+                _ = direct.accept() => panic!("the lost direct route was retried before the restored relay"),
+            };
+            assert_eq!(environment_state::get(ID).unwrap().via, Some(Via::Relay));
+            assert_eq!(store.load(ID).unwrap().as_ref(), Some(&saved));
+
+            // Pair directly completed while the relay was already serving requests.
+            saved.dpop.as_mut().unwrap().expires_at_ms = Some(0);
+            store.save(&saved).unwrap();
+            crate::credentials::mark_credential_changed(ID);
+            connection::reconnect(ID);
+            reply(&direct, "GET /.well-known/t3/environment ", DESCRIPTOR).await;
+            reply(
+                &direct,
+                "POST /oauth/token ",
+                r#"{"access_token":"renewed","expires_in":3600}"#,
+            )
+            .await;
+            let _direct_socket =
+                accept_session(&direct, &events, "authorization: DPoP renewed").await;
+            assert_eq!(environment_state::get(ID).unwrap().via, Some(Via::Direct));
+            let renewed = store.load(ID).unwrap().unwrap();
+            assert_eq!(renewed.http_base, saved.http_base);
+            assert!(
+                renewed
+                    .expires_at_ms
+                    .is_some_and(|expiry| expiry > auth::now_ms())
+            );
+            let session = renewed.dpop.as_ref().unwrap();
+            assert_eq!(session.expires_at_ms, renewed.expires_at_ms);
+            assert!(session.access_token == "renewed");
+            environment_state::remove(ID);
+        };
+        tokio::join!(follower, exercise);
+        remove_connect_environment_for_test(ID);
+        environment_prefs::forget(ID);
+    }
 
     #[test]
     fn relay_discovery_updates_an_already_followed_direct_environment() {

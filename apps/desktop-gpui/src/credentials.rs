@@ -84,9 +84,16 @@ impl std::fmt::Debug for StoredCredential {
 
 impl StoredCredential {
     pub fn connection_credential(&self) -> crate::auth::Credential {
+        self.connection_credential_with_key(crate::cloud::device_key)
+    }
+
+    pub(crate) fn connection_credential_with_key(
+        &self,
+        device_key: impl FnOnce() -> std::sync::Arc<crate::dpop::DpopKey>,
+    ) -> crate::auth::Credential {
         match &self.dpop {
             Some(dpop) => crate::auth::Credential::Dpop(crate::auth_dpop::DpopSession {
-                key: crate::cloud::device_key(),
+                key: device_key(),
                 access_token: dpop.access_token.clone(),
                 ws_base: dpop.ws_base.clone(),
                 connection_method: if dpop.connection_method == "relay" {
