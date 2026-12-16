@@ -51,7 +51,11 @@ mod open_vsx_themes;
 mod pairing;
 mod permissions;
 mod preview;
+#[cfg(unix)]
+mod preview_chrome;
 mod preview_stream;
+#[cfg(unix)]
+mod preview_tunnel;
 mod projects;
 mod providers;
 mod pull_request;

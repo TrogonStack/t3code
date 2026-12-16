@@ -12637,6 +12637,80 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[gpui::test]
+    fn preview_desktop_tunnel_requires_the_linked_owner_and_stops_on_revocation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, primary, cx) = preview_view(cx);
+        let owner = "desktop-tunnel-linked";
+        let (sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(owner, Some(sender));
+        synthetic_linked(
+            &view,
+            cx,
+            owner,
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        open_linked_threads_in_main(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_thread_target(owner, "first", window, cx)
+            })
+        });
+        grant_preview_operate(&view, cx, owner);
+        let configure = |enabled, terminal, cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                view.update(cx, |this, cx| {
+                    let mut grants = vec![
+                        "orchestration:read".to_owned(),
+                        "preview:operate".to_owned(),
+                    ];
+                    if terminal {
+                        grants.push("terminal:operate".to_owned());
+                    }
+                    this.session_permissions.insert(
+                        owner.into(),
+                        PermissionState::Known(
+                            crate::permissions::SessionGrants::from_permissions(grants),
+                        ),
+                    );
+                    this.sync_preview_input_gates();
+                    let catalog = Catalog::decode(serde_json::json!({
+                        "environment":{"capabilities":{"previewTunnelSetting":true}},
+                        "settings":{"enablePreviewTunnel":enabled}, "providers":[]
+                    }))
+                    .unwrap();
+                    this.set_status(
+                        Status::EnvironmentProviders {
+                            environment: owner.into(),
+                            catalog: Box::new(catalog),
+                        },
+                        cx,
+                    );
+                    cx.notify();
+                })
+            });
+            draw(cx);
+        };
+        preview_status(&view, cx, owner, desktop_browser_event(1, "linked-tunnel"));
+        configure(true, false, cx);
+        assert!(cx.debug_bounds("floating-desktop-tunnel").is_none());
+        configure(false, true, cx);
+        assert!(cx.debug_bounds("floating-desktop-tunnel").is_none());
+        configure(true, true, cx);
+        drain(&linked);
+        drain(&primary);
+        assert!(cx.debug_bounds("floating-desktop-tunnel").is_some());
+        click(cx, "floating-desktop-tunnel");
+        assert!(primary.try_recv().is_err());
+        assert!(linked.try_recv().is_ok());
+        configure(true, false, cx);
+        assert!(cx.debug_bounds("floating-desktop-tunnel").is_none());
+        crate::environments::set_sender_for_test(owner, None);
+    }
+
     #[gpui::test]
     fn preview_desktop_browser_remote_opens_only_on_its_own_server(cx: &mut gpui::TestAppContext) {
         let (view, primary, cx) = preview_view(cx);
