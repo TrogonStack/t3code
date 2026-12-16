@@ -139,6 +139,9 @@ async fn install(
         if !installed(&unpacked) {
             return Err(UNPACK);
         }
+        if destination.exists() && !installed(&destination) {
+            fs::rename(&destination, staging.path().join("incomplete")).map_err(|_| SAVE)?;
+        }
         if fs::rename(&unpacked, &destination).is_err() && !installed(&destination) {
             return Err(SAVE);
         }
