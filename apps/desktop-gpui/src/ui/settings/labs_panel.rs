@@ -9,6 +9,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::localization::{format, key_or_text, text as tr};
 use crate::permissions::ScopeRequirement;
 use crate::settings_labs::{
     self as labs, AgentFeedbackMode, DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT, GUEST_LINKS,
@@ -288,9 +289,10 @@ impl LabsPanel {
                 .filter(|flags| flags.locked.contains(&key))
                 .map(|flags| match &flags.managed_organization {
                     Some(organization) if !organization.is_empty() => {
-                        format!("Managed by {organization}.")
+                        format("004b2b37fbbf025e", &[("organization", organization)])
+                            .unwrap_or_else(|| format!("Managed by {organization}."))
                     }
-                    _ => "This setting is managed by your organization.".to_owned(),
+                    _ => tr("This setting is managed by your organization."),
                 })
         })
     }
@@ -498,7 +500,7 @@ impl LabsPanel {
         self.pending
             .values()
             .any(|pending| pending.key == key && targets.contains(&pending.environment))
-            .then(|| "Saving".into())
+            .then(|| tr("Saving"))
     }
 
     fn show_fast_worktree_checkout(&self, cx: &App) -> bool {
@@ -668,20 +670,38 @@ impl LabsPanel {
         &self,
         id: &'static str,
         pieces: &'static [Piece],
+        catalog_key: Option<&str>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = Tokens::of(cx).muted_foreground;
         let mut text = String::new();
         let mut ranges = Vec::new();
         let mut targets = Vec::new();
-        for piece in pieces {
-            match piece {
-                Piece::Text(plain) => text.push_str(plain),
-                Piece::Link(label, link) => {
-                    let start = text.len();
-                    text.push_str(label);
-                    ranges.push(start..text.len());
+        if let Some(localized) = catalog_key.and_then(|key| format(key, &[])) {
+            text = localized;
+            let mut offset = 0;
+            for piece in pieces {
+                if let Piece::Link(label, link) = piece {
+                    let Some(localized_label) = localized_link_label(label, &text, offset) else {
+                        break;
+                    };
+                    let start = offset + text[offset..].find(&localized_label).unwrap();
+                    let end = start + localized_label.len();
+                    ranges.push(start..end);
                     targets.push(*link);
+                    offset = end;
+                }
+            }
+        } else {
+            for piece in pieces {
+                match piece {
+                    Piece::Text(plain) => text.push_str(plain),
+                    Piece::Link(label, link) => {
+                        let start = text.len();
+                        text.push_str(label);
+                        ranges.push(start..text.len());
+                        targets.push(*link);
+                    }
                 }
             }
         }
@@ -738,7 +758,7 @@ impl LabsPanel {
             return (String::new(), String::new());
         };
         if self.skipped_runs_mixed(cx) {
-            (String::new(), "Mixed".to_owned())
+            (String::new(), key_or_text("bb45f1f3e73b1a88", "Mixed"))
         } else {
             (first.to_string(), String::new())
         }
@@ -917,8 +937,10 @@ impl LabsPanel {
                 )
             });
         Some(row(
-            "Skipped runs kept",
-            "How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.",
+            tr("Skipped runs kept"),
+            tr(
+                "How many skipped runs each workflow keeps in its history. Older skipped runs are deleted; runs that did something are always kept.",
+            ),
             reset,
             self.skipped_runs_control(block, cx),
             wide,
@@ -1004,7 +1026,7 @@ impl LabsPanel {
         let id = "settings-agent-feedback";
         let labels: Vec<SharedString> = AgentFeedbackMode::ALL
             .iter()
-            .map(|mode| mode.label().into())
+            .map(|mode| agent_feedback_label(*mode).into())
             .collect();
         let selected = if mixed {
             usize::MAX
@@ -1015,9 +1037,9 @@ impl LabsPanel {
                 .unwrap_or(0)
         };
         let label: SharedString = if mixed {
-            "Mixed".into()
+            key_or_text("bb45f1f3e73b1a88", "Mixed").into()
         } else {
-            mode.label().into()
+            agent_feedback_label(mode).into()
         };
         let view = cx.entity();
         let handle = tab_stop(&ElementId::from(id), window, cx);
@@ -1118,13 +1140,13 @@ impl LabsPanel {
             .and_then(ServerValue::as_feedback)
             .unwrap_or_default();
         let description: String = if mixed {
-            "The selected machines use different agent feedback modes.".to_owned()
+            tr("The selected machines use different agent feedback modes.")
         } else {
-            mode.description().to_owned()
+            agent_feedback_description(mode)
         };
         let block = self.read_only_reason(key, cx);
         row(
-            "Agent feedback",
+            tr("Agent feedback"),
             description,
             None,
             self.agent_feedback_control(mode, mixed, block, window, cx),
@@ -1137,6 +1159,36 @@ impl LabsPanel {
 fn parse_skipped_runs(text: &str) -> Option<u32> {
     let value = text.parse::<i64>().ok()?;
     Some(value.clamp(0, i64::from(MAX_WORKFLOW_SKIPPED_RUNS_KEPT)) as u32)
+}
+
+fn agent_feedback_label(mode: AgentFeedbackMode) -> String {
+    match mode {
+        AgentFeedbackMode::Off => key_or_text("30744965b7824336", mode.label()),
+        AgentFeedbackMode::OnRequest => key_or_text("67b629d0f2dcabdb", mode.label()),
+        AgentFeedbackMode::Auto => key_or_text("7649181bd2173f19", mode.label()),
+    }
+}
+
+fn agent_feedback_description(mode: AgentFeedbackMode) -> String {
+    let source = mode.description();
+    match mode {
+        AgentFeedbackMode::Off => tr(source),
+        AgentFeedbackMode::OnRequest => tr(source),
+        AgentFeedbackMode::Auto => tr(source),
+    }
+}
+
+fn localized_link_label(label: &str, text: &str, offset: usize) -> Option<String> {
+    let candidates = match label {
+        "Sharing & access" => vec![
+            key_or_text("e3c934558953f8ae", label),
+            key_or_text("b5833e5aa46f8faa", label),
+        ],
+        _ => vec![tr(label), label.to_owned()],
+    };
+    candidates
+        .into_iter()
+        .find(|candidate| text[offset..].contains(candidate))
 }
 
 impl Render for LabsPanel {
@@ -1152,8 +1204,8 @@ impl Render for LabsPanel {
         };
         let mut items = vec![
             row(
-                "Boring sidebar (group by project)",
-                "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.",
+                tr("Boring sidebar (group by project)"),
+                tr("Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders."),
                 None,
                 switch(
                     "settings-boring-sidebar",
@@ -1172,9 +1224,15 @@ impl Render for LabsPanel {
                 ),
                 wide,
                 cx,
-            ),
+            )
+            .debug_selector(|| {
+                format!(
+                    "labs-row-{}",
+                    tr("Boring sidebar (group by project)")
+                )
+            }),
             row(
-                "Two-line folder rows",
+                tr("Two-line folder rows"),
                 "In the boring sidebar, show folder threads on two lines: the title, then the branch, pull request, and agent.",
                 None,
                 self.flag(
@@ -1188,8 +1246,8 @@ impl Render for LabsPanel {
                 cx,
             ),
             row(
-                "Thread pop-out windows",
-                "Right-click a thread to open it in its own window.",
+                tr("Thread pop-out windows"),
+                tr("Right-click a thread to open it in its own window."),
                 None,
                 self.flag(
                     "settings-thread-popout-windows",
@@ -1202,16 +1260,26 @@ impl Render for LabsPanel {
                 cx,
             ),
             row(
-                "Guest links",
-                self.linked("settings-labs-guest-links", GUEST_LINKS, cx),
+                tr("Guest links"),
+                self.linked(
+                    "settings-labs-guest-links",
+                    GUEST_LINKS,
+                    Some("ec7623deed751c05"),
+                    cx,
+                ),
                 None,
                 self.server_switch("settings-guest-links", ServerKey::GuestSharing, window, cx),
                 wide,
                 cx,
             ),
             row(
-                "Linked environments",
-                self.linked("settings-labs-linked", LINKED_ENVIRONMENTS, cx),
+                tr("Linked environments"),
+                self.linked(
+                    "settings-labs-linked",
+                    LINKED_ENVIRONMENTS,
+                    Some("bff0033ea41eb38e"),
+                    cx,
+                ),
                 None,
                 self.server_switch(
                     "settings-linked-environments",
@@ -1223,8 +1291,13 @@ impl Render for LabsPanel {
                 cx,
             ),
             row(
-                "Simlock device hosts (alpha)",
-                self.linked("settings-labs-simlock", SIMLOCK_HOSTS, cx),
+                tr("Simlock device hosts (alpha)"),
+                self.linked(
+                    "settings-labs-simlock",
+                    SIMLOCK_HOSTS,
+                    Some("ce6a3933a976ac7e"),
+                    cx,
+                ),
                 None,
                 self.server_switch(
                     "settings-simlock-hosts",
@@ -1236,13 +1309,19 @@ impl Render for LabsPanel {
                 cx,
             ),
             row(
-                "Workflows",
+                key_or_text("b43641ed4dc3539a", "Workflows"),
                 "Run multi-step workflows from files in the workflows folder of this server's T3 home. Open them from the command palette. While off, nothing in that folder runs and runs wait until it is on again.",
                 None,
                 self.server_switch("settings-workflows", ServerKey::Workflows, window, cx),
                 wide,
                 cx,
-            ),
+            )
+            .debug_selector(|| {
+                format!(
+                    "labs-row-{}",
+                    key_or_text("b43641ed4dc3539a", "Workflows")
+                )
+            }),
         ];
         if self.thread_groups_available() {
             items.insert(
@@ -1251,7 +1330,7 @@ impl Render for LabsPanel {
                     .debug_selector(|| "settings-thread-groups-row".to_owned())
                     .child(row(
                         "Thread groups",
-                        self.linked("settings-labs-thread-groups", THREAD_GROUPS, cx),
+                        self.linked("settings-labs-thread-groups", THREAD_GROUPS, None, cx),
                         None,
                         self.server_switch(
                             "settings-thread-groups",
@@ -1268,8 +1347,8 @@ impl Render for LabsPanel {
             items.push(skipped);
         }
         items.push(row(
-            "Suggest next prompt",
-            "Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart.",
+            tr("Suggest next prompt"),
+            tr("Show a predicted next message in the empty composer after a Claude or Codex turn. Tab uses it. Each is an extra cached request on your plan. Needs Codex 0.165+. Claude threads update on restart."),
             None,
             self.server_switch(
                 "settings-prompt-suggestions",
@@ -1281,8 +1360,13 @@ impl Render for LabsPanel {
             cx,
         ));
         items.push(row(
-            "MCP gateway",
-            self.linked("settings-labs-mcp-gateway", MCP_GATEWAY, cx),
+            tr("MCP gateway"),
+            self.linked(
+                "settings-labs-mcp-gateway",
+                MCP_GATEWAY,
+                Some("4674823505f89562"),
+                cx,
+            ),
             None,
             self.server_switch("settings-mcp-gateway", ServerKey::McpGateway, window, cx),
             wide,
@@ -1290,7 +1374,7 @@ impl Render for LabsPanel {
         ));
         if self.show_fast_worktree_checkout(cx) {
             items.push(row(
-                "Fast worktree checkout",
+                tr("Fast worktree checkout"),
                 "On a Mac, clone new worktrees from a checkout cached in the T3 home folder instead of writing every file. Uses Git's normal checkout when it can't. Turning it off deletes the cache.",
                 None,
                 self.server_switch("settings-fast-worktree", ServerKey::FastWorktreeCheckout, window, cx),
@@ -1302,7 +1386,7 @@ impl Render for LabsPanel {
             items.push(self.agent_feedback_row(wide, window, cx));
         }
         let beta = group(rows(items), cx);
-        let panel = v_flex().w_full().child(section("Beta", beta));
+        let panel = v_flex().w_full().child(section(tr("Beta"), beta));
         #[cfg(test)]
         let panel = panel.child(
             div()
@@ -2329,5 +2413,30 @@ mod tests {
             });
         });
         assert!(drain_calls(&calls).is_empty());
+    }
+
+    #[gpui::test]
+    fn labs_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let (panel, _calls, cx) = open_panel(
+            cx,
+            data(vec![environment("primary", "Primary", read_write())]),
+            ScopeSearch::default(),
+            vec![("primary", ServerFlags::default())],
+        );
+        draw(cx);
+        assert!(
+            cx.debug_bounds("labs-row-Boring sidebar (group by project)")
+                .is_some()
+        );
+
+        let _german = crate::localization::test_locale("de");
+        cx.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("labs-row-Schlichte Seitenleiste (nach Projekt gruppieren)")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("labs-row-Workflows").is_some());
     }
 }

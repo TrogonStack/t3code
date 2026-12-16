@@ -13,6 +13,7 @@ use super::super::scope_pickers::{self, Picker, PickerStyle};
 use super::super::secret_field::{SecretEvent, SecretField, sm_field};
 use super::*;
 use crate::connection::{Action, Call, OpenRouterSignInRequest};
+use crate::localization::{format, format_slots, key_or_text, text as tr};
 use crate::permissions::ScopeRequirement;
 use crate::settings_labs::{Choice, ChoiceIcon};
 use crate::settings_voice::{
@@ -170,33 +171,42 @@ impl ScopedPanel {
         match pick {
             Pick::Shortcut => voice::SHORTCUTS
                 .iter()
-                .map(|(_, label, hint)| format!("{label} ({hint})"))
+                .map(|(_, label, hint)| format!("{} ({})", shortcut_label(label), tr(hint)))
                 .collect(),
             Pick::Destination => self
                 .destinations(cx)
                 .into_iter()
                 .map(|(_, label)| label)
                 .collect(),
-            Pick::Prompt => vec!["Built-in".to_owned(), "Custom".to_owned()],
+            Pick::Prompt => vec![tr("Built-in"), key_or_text("d75009ff8e9d41d5", "Custom")],
             Pick::Acceleration => self
                 .acceleration_options()
                 .into_iter()
-                .map(|(_, label)| label)
+                .map(|(value, label)| match value.as_str() {
+                    "auto" => key_or_text("bad8d825cfbc6c4c", "Auto"),
+                    "cpu" => key_or_text("a249c54a2e2de3b4", "CPU"),
+                    _ => label,
+                })
                 .collect(),
             Pick::UnloadTimeout => voice::UNLOAD_TIMEOUTS
                 .iter()
-                .map(|(_, label)| (*label).to_owned())
+                .map(|(wire, label)| {
+                    if *wire == "never" {
+                        key_or_text("ffd7e4d13da6ff1c", "Never")
+                    } else {
+                        tr(label)
+                    }
+                })
                 .collect(),
             Pick::SpeechSort => voice::MODEL_SORTS
                 .iter()
                 .map(|(_, label)| {
                     if *label == "Most accurate" && !self.voice_languages.is_empty() {
-                        format!(
-                            "Most accurate in {}",
-                            voice::language_label(&self.voice_languages[0])
-                        )
+                        let language = voice::language_label(&self.voice_languages[0]);
+                        format("23604cafef636979", &[("language", &language)])
+                            .unwrap_or_else(|| format!("Most accurate in {language}"))
                     } else {
-                        (*label).to_owned()
+                        tr(label)
                     }
                 })
                 .collect(),
@@ -216,7 +226,7 @@ impl ScopedPanel {
                 .iter()
                 .map(|model| model.name.clone())
                 .collect(),
-            Pick::ReadAloudVoice => std::iter::once("Default".to_owned())
+            Pick::ReadAloudVoice => std::iter::once(key_or_text("3a00471c7a24c9ca", "Default"))
                 .chain(self.read_aloud_voices().into_iter().map(|(_, name)| name))
                 .collect(),
             Pick::ReadAloudSpeed => READ_ALOUD_SPEEDS
@@ -265,7 +275,7 @@ impl ScopedPanel {
         match pick {
             Pick::Destination => self.destination_headings(cx),
             Pick::ReadAloudProvider => self.read_aloud_headings(cx),
-            Pick::Viewport => vec![(2, "Standard".into())],
+            Pick::Viewport => vec![(2, key_or_text("3417652ae271a7c3", "Standard").into())],
             _ => Vec::new(),
         }
     }
@@ -309,9 +319,16 @@ impl ScopedPanel {
         unset: &'static str,
     ) -> String {
         match pick {
-            Pick::Shortcut => voice::SHORTCUTS[selected.min(2)].1.to_owned(),
-            Pick::Acceleration if selected == Pick::UNSET => "Selected GPU".to_owned(),
-            Pick::Viewport => self.browser.settings.viewport.label(),
+            Pick::Shortcut => shortcut_label(voice::SHORTCUTS[selected.min(2)].1),
+            Pick::Acceleration if selected == Pick::UNSET => tr("Selected GPU"),
+            Pick::Viewport => {
+                let label = self.browser.settings.viewport.label();
+                if label == "Standard" {
+                    key_or_text("3417652ae271a7c3", &label)
+                } else {
+                    tr(&label)
+                }
+            }
             _ => labels
                 .get(selected)
                 .cloned()
@@ -322,11 +339,11 @@ impl ScopedPanel {
     /// Off, Apple Speech, each environment, then each cloud route.
     fn destinations(&self, cx: &App) -> Vec<(Option<Destination>, String)> {
         let environments = &self.scope.read(cx).data().environments;
-        let mut out = vec![(None, "Off".to_owned())];
+        let mut out = vec![(None, key_or_text("dae732e30148d98c", "Off"))];
         if !self.voice_apple_locales.is_empty()
             || matches!(self.grants.destination, Some(Destination::Device))
         {
-            out.push((Some(Destination::Device), "Apple Speech".to_owned()));
+            out.push((Some(Destination::Device), tr("Apple Speech")));
         }
         out.extend(environments.iter().map(|environment| {
             (
@@ -339,7 +356,7 @@ impl ScopedPanel {
         if let Some(chosen @ Destination::Environment { id }) = &self.grants.destination
             && !environments.iter().any(|e| &e.id == id)
         {
-            out.push((Some(chosen.clone()), UNAVAILABLE.to_owned()));
+            out.push((Some(chosen.clone()), tr(UNAVAILABLE)));
         }
         let cloud = self.cloud_transcription_environments(cx);
         for environment in &cloud {
@@ -358,7 +375,7 @@ impl ScopedPanel {
         if let Some(chosen @ Destination::Cloud { environment, .. }) = &self.grants.destination
             && !cloud.iter().any(|candidate| &candidate.id == environment)
         {
-            out.push((Some(chosen.clone()), UNAVAILABLE.to_owned()));
+            out.push((Some(chosen.clone()), tr(UNAVAILABLE)));
         }
         out
     }
@@ -406,11 +423,11 @@ impl ScopedPanel {
         let mut headings = Vec::new();
         let mut index = 1;
         if device {
-            headings.push((index, "On this Mac".into()));
+            headings.push((index, tr("On this Mac").into()));
             index += 1;
         }
         if !environments.is_empty() {
-            headings.push((index, "On an environment".into()));
+            headings.push((index, tr("On an environment").into()));
             index += environments.len();
         }
         if self
@@ -424,7 +441,12 @@ impl ScopedPanel {
             index += 1;
         }
         for environment in self.cloud_transcription_environments(cx) {
-            headings.push((index, format!("Cloud via {}", environment.label).into()));
+            headings.push((
+                index,
+                format_slots("0380a55af2abd035", &[&environment.label])
+                    .unwrap_or_else(|| format!("Cloud via {}", environment.label))
+                    .into(),
+            ));
             index += CloudSpeechProvider::ALL.len();
         }
         headings
@@ -546,7 +568,7 @@ impl ScopedPanel {
             .filter(|(keys_environment, _)| *keys_environment == environment)
             .map(|(_, keys)| keys.get(provider))
             .or_else(|| existing.as_ref().map(crate::secret_source::is_set));
-        let secret = cx.new(|cx| SecretField::new("voice-cloud-key", "API key", window, cx));
+        let secret = cx.new(|cx| SecretField::new("voice-cloud-key", tr("API key"), window, cx));
         secret.update(cx, |field, cx| {
             field.set_sources(&sources, cx);
             if let Some(existing) = &existing {
@@ -564,7 +586,7 @@ impl ScopedPanel {
         );
         let oauth_code = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Code from OpenRouter")
+                .placeholder(tr("Code from OpenRouter"))
                 .masked(true)
         });
         let oauth_code_subscription =
@@ -877,9 +899,9 @@ impl ScopedPanel {
                     )
                     .debug_selector(|| "settings-openrouter-sign-in".to_owned())
                     .child(if dialog.saved == Some(true) {
-                        "Sign in again"
+                        tr("Sign in again")
                     } else {
-                        "Sign in with OpenRouter"
+                        tr("Sign in with OpenRouter")
                     })
                     .on_click(move |_, _, cx| {
                         start.update(cx, |this, cx| this.start_openrouter_sign_in(cx))
@@ -897,7 +919,7 @@ impl ScopedPanel {
                             div()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
-                                .child("Starting the sign-in…"),
+                                .child(tr("Starting the sign-in…")),
                         )
                         .into_any_element(),
                 );
@@ -924,7 +946,7 @@ impl ScopedPanel {
                                 cx,
                             )
                             .debug_selector(|| "settings-openrouter-open".to_owned())
-                            .child("Open sign-in page")
+                            .child(tr("Open sign-in page"))
                             .on_click(move |_, _, cx| {
                                 open.update(cx, |this, cx| {
                                     this.open_openrouter_authorization_url(cx)
@@ -939,7 +961,7 @@ impl ScopedPanel {
                                 cx,
                             )
                             .debug_selector(|| "settings-openrouter-check".to_owned())
-                            .child("Check again")
+                            .child(tr("Check again"))
                             .on_click(move |_, _, cx| {
                                 check.update(cx, |this, cx| this.poll_openrouter_sign_in(cx))
                             }),
@@ -951,7 +973,7 @@ impl ScopedPanel {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Checking the sign-in…")
+                            .child(tr("Checking the sign-in…"))
                             .into_any_element(),
                     );
                 }
@@ -959,7 +981,7 @@ impl ScopedPanel {
             voice::OpenRouterPhase::Code => {
                 body.push(
                     labeled(
-                        "Code from OpenRouter",
+                        tr("Code from OpenRouter"),
                         field(&dialog.oauth_code, dialog.oauth.is_busy(), window, cx),
                     )
                     .into_any_element(),
@@ -974,7 +996,7 @@ impl ScopedPanel {
                         cx,
                     )
                     .debug_selector(|| "settings-openrouter-finish".to_owned())
-                    .child("Finish sign-in")
+                    .child(tr("Finish sign-in"))
                     .on_click(move |_, _, cx| {
                         finish.update(cx, |this, cx| this.finish_openrouter_code(cx))
                     })
@@ -991,7 +1013,7 @@ impl ScopedPanel {
                             div()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
-                                .child("Finishing the sign-in…"),
+                                .child(tr("Finishing the sign-in…")),
                         )
                         .into_any_element(),
                 );
@@ -1003,7 +1025,7 @@ impl ScopedPanel {
                 div()
                     .text_sm()
                     .text_color(theme.destructive)
-                    .child(error.to_owned())
+                    .child(tr(error))
                     .into_any_element(),
             );
         }
@@ -1015,7 +1037,7 @@ impl ScopedPanel {
             body.push(
                 button("settings-openrouter-cancel", Variant::Ghost, true, cx)
                     .debug_selector(|| "settings-openrouter-cancel".to_owned())
-                    .child("Back to API key")
+                    .child(tr("Back to API key"))
                     .on_click(move |_, window, cx| {
                         cancel.update(cx, |this, cx| this.cancel_openrouter_sign_in(window, cx))
                     })
@@ -1031,7 +1053,7 @@ impl ScopedPanel {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("or paste an API key"),
+                        .child(tr("or paste an API key")),
                 )
                 .child(div().h(px(1.)).flex_1().bg(theme.border))
                 .into_any_element(),
@@ -1064,25 +1086,42 @@ impl ScopedPanel {
             ) && self.voice_grants(&dialog.environment, ScopeRequirement::SettingsWrite, cx);
         let company = dialog.provider.company();
         let title = if dialog.remove {
-            format!("Remove the {company} key?")
+            format("822380c2ff0a8309", &[("company", company)])
+                .unwrap_or_else(|| format!("Remove the {company} key?"))
         } else {
             match &dialog.purpose {
                 KeyPurpose::Transcription { .. } => {
-                    format!("Use {} for dictation?", dialog.provider.label())
+                    format("1802ae99e5708939", &[("name", dialog.provider.label())]).unwrap_or_else(
+                        || format!("Use {} for dictation?", dialog.provider.label()),
+                    )
                 }
                 KeyPurpose::ReadAloud { .. } => {
-                    format!("Read replies aloud with {}?", dialog.provider.label())
+                    format("06b1ecea7b15828d", &[("name", dialog.provider.label())]).unwrap_or_else(
+                        || format!("Read replies aloud with {}?", dialog.provider.label()),
+                    )
                 }
             }
         };
         let description = if dialog.remove {
-            format!(
-                "Everyone using {company} for dictation or read aloud on {environment_label} will lose access."
+            format_slots(
+                "d714166664a03cf0",
+                &[company, "", &environment_label],
             )
+            .unwrap_or_else(|| {
+                format!(
+                    "Everyone using {company} for dictation or read aloud on {environment_label} will lose access."
+                )
+            })
         } else if matches!(dialog.purpose, KeyPurpose::ReadAloud { .. }) {
-            format!(
-                "Replies you play are sent to {company} through {environment_label}, which bills its API key. The key is shared with dictation."
+            format_slots(
+                "6a2aa7285096e11d",
+                &[company, "", &environment_label],
             )
+            .unwrap_or_else(|| {
+                format!(
+                    "Replies you play are sent to {company} through {environment_label}, which bills its API key. The key is shared with dictation."
+                )
+            })
         } else {
             format!(
                 "Audio is sent to {company} through {environment_label}, which bills its API key."
@@ -1093,14 +1132,18 @@ impl ScopedPanel {
             body.push(
                 div()
                     .text_sm()
-                    .child(format!("Connect to {environment_label} to continue."))
+                    .child(
+                        format_slots("82c3fa468dc6423c", &[&environment_label]).unwrap_or_else(
+                            || format!("Connect to {environment_label} to continue."),
+                        ),
+                    )
                     .into_any_element(),
             );
         } else if dialog.saved.is_none() {
             body.push(
                 div()
                     .text_sm()
-                    .child("Checking for an API key…")
+                    .child(tr("Checking for an API key…"))
                     .into_any_element(),
             );
         } else if can_manage {
@@ -1115,7 +1158,7 @@ impl ScopedPanel {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Leave blank to keep the saved key.")
+                        .child(tr("Leave blank to keep the saved key."))
                         .into_any_element(),
                 );
             }
@@ -1123,9 +1166,15 @@ impl ScopedPanel {
             body.push(
                 div()
                     .text_sm()
-                    .child(format!(
-                        "Ask an administrator on {environment_label} to add an API key."
-                    ))
+                    .child(
+                        format_slots("e3202f9db28aaf1c", &[&environment_label]).unwrap_or_else(
+                            || {
+                                format!(
+                                    "Ask an administrator on {environment_label} to add an API key."
+                                )
+                            },
+                        ),
+                    )
                     .into_any_element(),
             );
         }
@@ -1134,7 +1183,7 @@ impl ScopedPanel {
                 div()
                     .text_sm()
                     .text_color(theme.destructive)
-                    .child(error.clone())
+                    .child(tr(error))
                     .into_any_element(),
             );
         }
@@ -1146,19 +1195,19 @@ impl ScopedPanel {
         let enabled =
             !dialog.busy && !oauth_active && (dialog.remove || typed || dialog.saved == Some(true));
         let label = if dialog.remove {
-            "Remove key"
+            tr("Remove key")
         } else if typed {
-            "Save and enable"
+            tr("Save and enable")
         } else if dialog.saved == Some(true) {
-            "Use this provider"
+            "Use this provider".to_owned()
         } else {
-            "Save and enable"
+            tr("Save and enable")
         };
         let view = cx.entity();
         let cancel = view.clone();
         let mut footer = vec![
             button("settings-voice-key-cancel", Variant::Outline, true, cx)
-                .child("Cancel")
+                .child(key_or_text("c4a614427d045f96", "Cancel"))
                 .on_click(move |_, _, cx| {
                     cancel.update(cx, |this, cx| this.close_voice_key_dialog(cx))
                 })
@@ -1174,7 +1223,7 @@ impl ScopedPanel {
                     cx,
                 )
                 .debug_selector(|| "settings-voice-key-remove".to_owned())
-                .child("Remove key…")
+                .child(tr("Remove key…"))
                 .on_click(move |_, _, cx| {
                     remove.update(cx, |this, cx| {
                         if let Some(dialog) = this.voice_key_dialog.as_mut() {
@@ -1233,20 +1282,18 @@ impl ScopedPanel {
         let Some((languages, _)) = self.language_model() else {
             return Vec::new();
         };
-        let mut choices = vec![("auto".to_owned(), "Auto".to_owned())];
+        let mut choices = vec![("auto".to_owned(), key_or_text("845177f66a2eebea", "Auto"))];
         let mut languages = languages;
         languages.sort_by_key(|code| voice::language_label(code).to_lowercase());
         languages.dedup();
         if self.voice.language != "auto"
             && !languages.iter().any(|code| code == &self.voice.language)
         {
-            choices.push((
-                self.voice.language.clone(),
-                format!(
-                    "{} unavailable",
-                    voice::language_label(&self.voice.language)
-                ),
-            ));
+            choices.push((self.voice.language.clone(), {
+                let language = voice::language_label(&self.voice.language);
+                format("84e474aeafa24ef5", &[("language", &language)])
+                    .unwrap_or_else(|| format!("{language} unavailable"))
+            }));
         }
         choices.extend(
             languages
@@ -1291,8 +1338,8 @@ impl ScopedPanel {
     pub(super) fn read_aloud_choices(&self, cx: &App) -> Vec<(ReadAloudChoice, String)> {
         let environments = &self.scope.read(cx).data().environments;
         let mut choices = vec![
-            (ReadAloudChoice::Off, "Off".to_owned()),
-            (ReadAloudChoice::System, "System voices".to_owned()),
+            (ReadAloudChoice::Off, key_or_text("dae732e30148d98c", "Off")),
+            (ReadAloudChoice::System, tr("System voices")),
         ];
         for environment in environments {
             choices.push((
@@ -1317,21 +1364,26 @@ impl ScopedPanel {
         if !matches!(current, ReadAloudChoice::Off | ReadAloudChoice::System)
             && !choices.iter().any(|(choice, _)| *choice == current)
         {
-            choices.push((current, UNAVAILABLE.to_owned()));
+            choices.push((current, tr(UNAVAILABLE)));
         }
         choices
     }
 
     fn read_aloud_headings(&self, cx: &App) -> Vec<(usize, SharedString)> {
         let environments = &self.scope.read(cx).data().environments;
-        let mut headings = vec![(1, "On this device".into())];
+        let mut headings = vec![(1, tr("On this device").into())];
         let mut index = 2;
         if !environments.is_empty() {
-            headings.push((index, "On an environment".into()));
+            headings.push((index, tr("On an environment").into()));
             index += environments.len();
         }
         for environment in environments {
-            headings.push((index, format!("Cloud via {}", environment.label).into()));
+            headings.push((
+                index,
+                format_slots("0380a55af2abd035", &[&environment.label])
+                    .unwrap_or_else(|| format!("Cloud via {}", environment.label))
+                    .into(),
+            ));
             index += SpeechSynthesisProvider::CLOUD.len();
         }
         headings
@@ -1787,7 +1839,7 @@ impl ScopedPanel {
         let refresh = {
             let view = view.clone();
             icon_button("settings-refresh-microphones", Variant::Outline, true, cx)
-                .tooltip(tooltip("Refresh microphones"))
+                .tooltip(tooltip(tr("Refresh microphones")))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| {
                         this.voice = VoiceSettings::load();
@@ -1820,7 +1872,10 @@ impl ScopedPanel {
                     true,
                     cx,
                 )
-                .tooltip(tooltip(format!("Forget {name}")))
+                .tooltip(tooltip(
+                    format("83cae9e2273bb008", &[("name", &name)])
+                        .unwrap_or_else(|| format!("Forget {name}")),
+                ))
                 .on_click(move |_, _, cx| {
                     let key = key.clone();
                     view.update(cx, |this, cx| {
@@ -1879,7 +1934,7 @@ impl ScopedPanel {
                                 .px_1()
                                 .text_size(px(11.))
                                 .text_color(gpui::rgb(if theme.dark { 0x34d399 } else { 0x047857 }))
-                                .child("In use"),
+                                .child(key_or_text("d6d44db75e57322b", "In use")),
                         )
                     })
                     .when(not_connected && !is_in_use, |item| {
@@ -1890,7 +1945,7 @@ impl ScopedPanel {
                                 })
                                 .text_size(px(11.))
                                 .text_color(theme.muted_foreground)
-                                .child("Not connected"),
+                                .child(tr("Not connected")),
                         )
                     })
                     .child(
@@ -1910,14 +1965,16 @@ impl ScopedPanel {
                                 -1,
                                 Icons::ArrowUp,
                                 index > 0,
-                                format!("Move {name} up"),
+                                format("77ed3a8ee4c895f3", &[("name", &name)])
+                                    .unwrap_or_else(|| format!("Move {name} up")),
                             ))
                             .child(step(
                                 "settings-move-microphone-down",
                                 1,
                                 Icons::ArrowDown,
                                 index + 1 < count,
-                                format!("Move {name} down"),
+                                format("efea9381e4240de0", &[("name", &name)])
+                                    .unwrap_or_else(|| format!("Move {name} down")),
                             ))
                             .child(match forget {
                                 Some(forget) => forget.into_any_element(),
@@ -1927,19 +1984,20 @@ impl ScopedPanel {
             );
         }
         let microphone = row_with_preview(
-            "Microphone",
-            "Voice input uses the first connected microphone in this list.",
+            tr("Microphone"),
+            tr("Voice input uses the first connected microphone in this list."),
             None,
             refresh,
             div().mt_3().pb_2().child(list).into_any_element(),
             self.wide,
             cx,
-        );
+        )
+        .debug_selector(|| format!("voice-row-{}", tr("Microphone")));
         let test = self.voice_microphone_test(window, cx);
         let selected = voice::shortcut_index(&self.voice.shortcut);
-        let hint = voice::SHORTCUTS[selected].2;
+        let hint = tr(voice::SHORTCUTS[selected].2);
         let shortcut = row(
-            "Dictation shortcut",
+            tr("Dictation shortcut"),
             format!("{hint}."),
             None,
             self.select(Pick::Shortcut, selected, 192., None, cx),
@@ -1948,7 +2006,7 @@ impl ScopedPanel {
         );
         let _ = window;
         section(
-            "Input",
+            key_or_text("84f46bbfb6d142e3", "Input"),
             group(
                 vec![
                     microphone.into_any_element(),
@@ -1969,7 +2027,7 @@ impl ScopedPanel {
             MicTest::Starting => button("settings-test-microphone", Variant::Outline, false, cx)
                 .debug_selector(|| "settings-test-microphone".to_owned())
                 .child(glyph(Icons::Mic, 16., theme.muted_foreground).mx(px(-2.)))
-                .child("Opening…")
+                .child(tr("Opening…"))
                 .into_any_element(),
             MicTest::Recording => button("settings-test-microphone", Variant::Outline, true, cx)
                 .debug_selector(|| "settings-test-microphone".to_owned())
@@ -1980,7 +2038,7 @@ impl ScopedPanel {
                     }
                 })
                 .child(glyph(Icons::Square, 16., theme.foreground).mx(px(-2.)))
-                .child("Stop")
+                .child(key_or_text("0be6b2546df12f66", "Stop"))
                 .into_any_element(),
             MicTest::Idle | MicTest::Ready => {
                 let again = phase == MicTest::Ready;
@@ -2000,7 +2058,11 @@ impl ScopedPanel {
                         )
                         .mx(px(-2.)),
                     )
-                    .child(if again { "Record again" } else { "Record" })
+                    .child(if again {
+                        tr("Record again")
+                    } else {
+                        tr("Record")
+                    })
                     .into_any_element()
             }
         };
@@ -2013,7 +2075,7 @@ impl ScopedPanel {
                 cx,
             )
             .debug_selector(|| "settings-test-microphone-cancel".to_owned())
-            .tooltip(tooltip("Cancel microphone test"))
+            .tooltip(tooltip(tr("Cancel microphone test")))
             .on_click(move |_, _, cx| {
                 view.update(cx, |this, cx| this.cancel_mic_test(cx));
             })
@@ -2032,7 +2094,7 @@ impl ScopedPanel {
                                 .min_w_0()
                                 .text_xs()
                                 .text_color(gpui::rgb(0xef4444))
-                                .child(error),
+                                .child(tr(&error)),
                         )
                         .child(cancel())
                         .into_any_element(),
@@ -2048,7 +2110,7 @@ impl ScopedPanel {
                                     .flex_1()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("Opening microphone…"),
+                                    .child(tr("Opening microphone…")),
                             )
                             .child(cancel())
                             .into_any_element(),
@@ -2105,9 +2167,9 @@ impl ScopedPanel {
                                 )
                                 .debug_selector(|| "settings-test-microphone-play".to_owned())
                                 .tooltip(tooltip(if playing {
-                                    "Pause recording"
+                                    tr("Pause recording")
                                 } else {
-                                    "Play recording"
+                                    tr("Play recording")
                                 }))
                                 .on_click(move |_, _, cx| {
                                     play_view.update(cx, |this, cx| this.toggle_playback(cx));
@@ -2153,7 +2215,7 @@ impl ScopedPanel {
                                     cx,
                                 )
                                 .debug_selector(|| "settings-test-microphone-discard".to_owned())
-                                .tooltip(tooltip("Discard recording"))
+                                .tooltip(tooltip(tr("Discard recording")))
                                 .on_click(move |_, _, cx| {
                                     discard_view.update(cx, |this, cx| {
                                         this.discard_recording(cx);
@@ -2166,8 +2228,9 @@ impl ScopedPanel {
                     MicTest::Idle => None,
                 }
             };
-        let title = "Test microphone";
-        let description = "Record ten seconds and play it back. The audio stays on this device.";
+        let title = tr("Test microphone");
+        let description =
+            tr("Record ten seconds and play it back. The audio stays on this device.");
         match preview {
             Some(preview) => row_with_preview(
                 title,
@@ -2339,7 +2402,7 @@ impl ScopedPanel {
         if samples.is_empty() {
             self.voice_mic_test = MicTest::Idle;
             if self.voice_mic_error.is_none() {
-                self.voice_mic_error = Some("No audio was recorded. Try again.".to_owned());
+                self.voice_mic_error = Some(tr("No audio was recorded. Try again."));
             }
         } else {
             self.voice_recording = Some(Recording {
@@ -2514,7 +2577,7 @@ impl ScopedPanel {
                     .child(
                         icon_button("settings-voice-manage-key", Variant::Ghost, true, cx)
                             .debug_selector(|| "settings-voice-manage-key".to_owned())
-                            .tooltip(tooltip("Manage key"))
+                            .tooltip(tooltip(tr("Manage key")))
                             .on_click(move |_, window, cx| {
                                 let destination = destination.clone();
                                 view.update(cx, |this, cx| {
@@ -2532,8 +2595,8 @@ impl ScopedPanel {
             _ => select,
         };
         let destination = row(
-            "Transcribe with",
-            "Where your speech is turned into text.",
+            tr("Transcribe with"),
+            tr("Where your speech is turned into text."),
             None,
             destination_control,
             self.wide,
@@ -2542,21 +2605,21 @@ impl ScopedPanel {
         let silence = self.voice.silence_filtering;
         let silence_view = view.clone();
         let silence_reason = if is_device {
-            Some("Apple Speech handles silence itself.".to_owned())
+            Some(tr("Apple Speech handles silence itself."))
         } else if cloud_provider == Some(CloudSpeechProvider::OpenAi) {
-            Some("OpenAI handles silence itself.".to_owned())
+            Some(tr("OpenAI handles silence itself."))
         } else {
             None
         };
         let silence_enabled = silence_reason.is_none();
         let silence_row = row(
-            "Silence filtering",
+            tr("Silence filtering"),
             if is_device {
-                "Apple Speech handles silence itself."
+                tr("Apple Speech handles silence itself.")
             } else if cloud_provider == Some(CloudSpeechProvider::OpenAi) {
-                "OpenAI handles silence itself."
+                tr("OpenAI handles silence itself.")
             } else {
-                "Skip silence and background noise before transcribing."
+                tr("Skip silence and background noise before transcribing.")
             },
             None,
             Self::inert(
@@ -2581,14 +2644,14 @@ impl ScopedPanel {
             cx,
         );
         let fillers = self.voice.remove_fillers;
-        let filler_reason = is_device.then(|| "Not available with Apple Speech.".to_owned());
+        let filler_reason = is_device.then(|| tr("Not available with Apple Speech."));
         let filler_enabled = filler_reason.is_none();
         let filler_row = row(
-            "Remove filler words",
+            tr("Remove filler words"),
             if is_device {
-                "Not available with Apple Speech."
+                tr("Not available with Apple Speech.")
             } else {
-                "Drop \u{201c}um\u{201d} and \u{201c}uh\u{201d} from transcripts."
+                tr("Drop \u{201c}um\u{201d} and \u{201c}uh\u{201d} from transcripts.")
             },
             None,
             Self::inert(
@@ -2632,7 +2695,7 @@ impl ScopedPanel {
         if let Some(advanced) = self.voice_advanced(window, cx) {
             rows.push(advanced);
         }
-        section("Transcription", group(rows, cx)).into_any_element()
+        section(tr("Transcription"), group(rows, cx)).into_any_element()
     }
 
     fn voice_language_row(
@@ -2648,8 +2711,8 @@ impl ScopedPanel {
             {
                 return Some(
                     row(
-                        "Language",
-                        "Checking which languages the model supports…",
+                        tr("Language"),
+                        tr("Checking which languages the model supports…"),
                         None,
                         div().into_any_element(),
                         self.wide,
@@ -2668,17 +2731,17 @@ impl ScopedPanel {
             .unwrap_or(0);
         let description = match destination {
             Destination::Device => {
-                "Automatic uses your Mac’s language. The first use of a language downloads it."
+                tr("Automatic uses your Mac’s language. The first use of a language downloads it.")
             }
-            Destination::Cloud { .. } => "The provider detects your language automatically.",
+            Destination::Cloud { .. } => tr("The provider detects your language automatically."),
             Destination::Environment { .. } if detection => {
-                "The selected model detects the language automatically."
+                tr("The selected model detects the language automatically.")
             }
-            Destination::Environment { .. } => "This model uses one fixed language.",
+            Destination::Environment { .. } => tr("This model uses one fixed language."),
         };
         Some(
             row(
-                "Language",
+                tr("Language"),
                 description,
                 None,
                 self.select(Pick::Language, selected, 192., None, cx),
@@ -2726,8 +2789,8 @@ impl ScopedPanel {
             .into_any_element();
         Some(
             row(
-                "Translate to English",
-                "Speak any language and get English text.",
+                tr("Translate to English"),
+                tr("Speak any language and get English text."),
                 None,
                 control,
                 self.wide,
@@ -2764,14 +2827,14 @@ impl ScopedPanel {
                     true,
                     cx,
                 )
-                .child("Retry loading models")
+                .child(tr("Retry loading models"))
                 .on_click(move |_, _, cx| view.update(cx, |this, cx| this.load_cloud_voice(cx)))
                 .into_any_element()
             } else {
                 div()
                     .text_sm()
                     .text_color(Tokens::of(cx).muted_foreground)
-                    .child("Loading transcription models…")
+                    .child(tr("Loading transcription models…"))
                     .into_any_element()
             }
         } else {
@@ -2844,8 +2907,8 @@ impl ScopedPanel {
             .into_any_element();
         Some(
             row(
-                "Model",
-                "The OpenRouter model that transcribes your dictation.",
+                tr("Model"),
+                tr("The OpenRouter model that transcribes your dictation."),
                 None,
                 control,
                 self.wide,
@@ -2871,8 +2934,8 @@ impl ScopedPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mine = row_with_preview(
-            "Your dictionary",
-            "Names and terms to spell your way, saved on this device.",
+            tr("Your dictionary"),
+            tr("Names and terms to spell your way, saved on this device."),
             None,
             div().into_any_element(),
             self.dictionary(Dictionary::Mine, ctx, window, cx),
@@ -2881,13 +2944,14 @@ impl ScopedPanel {
         );
         let (title, description) = if ctx.in_project {
             (
-                "Project dictionary",
-                format!("Used by everyone who dictates in {}.", ctx.label),
+                tr("Project dictionary"),
+                format("52ef3fd63ce86c7e", &[("label", &ctx.label)])
+                    .unwrap_or_else(|| format!("Used by everyone who dictates in {}.", ctx.label)),
             )
         } else {
             (
-                "Shared dictionary",
-                "Used by everyone who dictates on this environment.".to_owned(),
+                tr("Shared dictionary"),
+                tr("Used by everyone who dictates on this environment."),
             )
         };
         let shared_editor = self.dictionary(Dictionary::Shared, ctx, window, cx);
@@ -2904,7 +2968,7 @@ impl ScopedPanel {
             cx,
         );
         section(
-            "Dictionary",
+            tr("Dictionary"),
             group(vec![mine.into_any_element(), shared], cx),
         )
         .into_any_element()
@@ -2951,7 +3015,7 @@ impl ScopedPanel {
                 })
             })
             .child(glyph(Icons::Plus, 16., theme.muted_foreground).mx(px(-2.)))
-            .child("Add");
+            .child(tr("Add"));
         let alias_for = editor.alias_for;
         let mut chips = h_flex().flex_wrap().gap_1p5();
         for (index, word) in words.iter().enumerate() {
@@ -3011,7 +3075,7 @@ impl ScopedPanel {
                                 .update(cx, |this, cx| this.begin_alias(which, index, window, cx))
                         })
                     })
-                    .child("Alias"),
+                    .child(tr("Alias")),
                 )
             };
             let _ = alias_id;
@@ -3019,7 +3083,10 @@ impl ScopedPanel {
                 chip.child(
                     icon_button((remove_id, index), Variant::GhostMuted, !disabled, cx)
                         .size(px(24.))
-                        .tooltip(tooltip(format!("Remove {}", word.term)))
+                        .tooltip(tooltip(
+                            format("ca2186d929e928bc", &[("name", &word.term)])
+                                .unwrap_or_else(|| format!("Remove {}", word.term)),
+                        ))
                         .when(!disabled, |button| {
                             button.on_click(move |_, _, cx| {
                                 remove_view.update(cx, |this, cx| {
@@ -3061,8 +3128,8 @@ impl ScopedPanel {
         let enabled = self.grants.cleanup;
         let mut rows = vec![
             row(
-                "Clean up transcripts",
-                "Off by default. Sends the transcript and nearby draft text, never audio, to the cleanup model.",
+                tr("Clean up transcripts"),
+                tr("Off by default. Sends the transcript and nearby draft text, never audio, to the cleanup model."),
                 None,
                 switch(
                     "settings-clean-up-transcripts",
@@ -3085,14 +3152,14 @@ impl ScopedPanel {
         if enabled {
             let custom = self.voice.custom_prompt;
             let description = if custom {
-                "Your own instructions for cleanup."
+                tr("Your own instructions for cleanup.")
             } else {
-                "Fix punctuation, numbers, lists, and spoken corrections."
+                tr("Fix punctuation, numbers, lists, and spoken corrections.")
             };
             let select = self.select(Pick::Prompt, usize::from(custom), 128., None, cx);
             rows.push(if custom {
                 row_with_preview(
-                    "Instructions",
+                    tr("Instructions"),
                     description,
                     None,
                     select,
@@ -3102,13 +3169,13 @@ impl ScopedPanel {
                 )
                 .into_any_element()
             } else {
-                row("Instructions", description, None, select, self.wide, cx).into_any_element()
+                row(tr("Instructions"), description, None, select, self.wide, cx).into_any_element()
             });
             rows.push(self.cleanup_model(ctx, window, cx));
             rows.push(
                 row(
-                    "Correction cue",
-                    "The phrase you say to fix a mistake, like \u{201c}scratch that\u{201d}.",
+                    tr("Correction cue"),
+                    tr("The phrase you say to fix a mistake, like \u{201c}scratch that\u{201d}."),
                     None,
                     div()
                         .w(px(160.))
@@ -3120,7 +3187,7 @@ impl ScopedPanel {
                 .into_any_element(),
             );
         }
-        section("Cleanup", group(rows, cx)).into_any_element()
+        section(tr("Cleanup"), group(rows, cx)).into_any_element()
     }
 
     fn instructions_area(&self, window: &Window, cx: &App) -> AnyElement {
@@ -3150,7 +3217,7 @@ impl ScopedPanel {
                         Textarea::new(&self.instructions)
                             .appearance(false)
                             .bordered(false)
-                            .aria_label("Custom cleanup instructions"),
+                            .aria_label(tr("Custom cleanup instructions")),
                     ),
             )
             .into_any_element()
@@ -3166,7 +3233,7 @@ impl ScopedPanel {
         let field = Field::SpeechCleanupModel;
         const DESCRIPTION: &str = "Model for transcript cleanup, such as a cheaper or faster one. When disabled, use the text generation model configured for this environment.";
         let control = if !ctx.connected {
-            Self::label_control("Connect an environment first.", cx)
+            Self::label_control(tr("Connect an environment first."), cx)
         } else {
             let selection = self.value(field, ctx);
             let dedicated = !selection.is_null();
@@ -3186,7 +3253,7 @@ impl ScopedPanel {
             let name = if dedicated {
                 sc::model_label(&selection)
             } else if on.is_null() {
-                Some("No text generation providers available.".to_owned())
+                Some(tr("No text generation providers available."))
             } else {
                 None
             };
@@ -3205,8 +3272,8 @@ impl ScopedPanel {
         };
         self.setting(
             ids!("speech-post-processing-model"),
-            "Cleanup model",
-            DESCRIPTION,
+            tr("Cleanup model"),
+            tr(DESCRIPTION),
             field,
             None,
             control,
@@ -4167,8 +4234,8 @@ impl ScopedPanel {
         };
         let row = if !self.voice_connected(&environment, cx) {
             row(
-                "Models",
-                "Connect an environment first.",
+                tr("Models"),
+                tr("Connect an environment first."),
                 None,
                 div().into_any_element(),
                 self.wide,
@@ -4176,7 +4243,7 @@ impl ScopedPanel {
             )
         } else if !self.voice_grants(&environment, ScopeRequirement::OrchestrationOperate, cx) {
             row(
-                "Models",
+                tr("Models"),
                 "This connection cannot read transcription models.",
                 None,
                 div().into_any_element(),
@@ -4185,7 +4252,7 @@ impl ScopedPanel {
             )
         } else if let Some(error) = self.voice_catalog.error.clone() {
             row(
-                "Models",
+                tr("Models"),
                 error,
                 None,
                 div().into_any_element(),
@@ -4194,7 +4261,7 @@ impl ScopedPanel {
             )
         } else if self.voice_catalog.environment.is_none() {
             row(
-                "Models",
+                tr("Models"),
                 "Loading transcription models.",
                 None,
                 div().into_any_element(),
@@ -4204,7 +4271,7 @@ impl ScopedPanel {
         } else if let Some(status) = self.voice_catalog.status.clone() {
             if !status.supported {
                 row(
-                    "Models",
+                    tr("Models"),
                     format!(
                         "This environment can't transcribe audio: {}.",
                         status.reason
@@ -4219,7 +4286,7 @@ impl ScopedPanel {
             }
         } else {
             row(
-                "Models",
+                tr("Models"),
                 "Loading transcription models.",
                 None,
                 div().into_any_element(),
@@ -4315,9 +4382,9 @@ impl ScopedPanel {
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(if catalog_empty {
-                        "No transcription models."
+                        tr("No transcription models.")
                     } else {
-                        "No models match."
+                        tr("No models match.")
                     }),
             );
         }
@@ -4358,10 +4425,10 @@ impl ScopedPanel {
             }
             if let Some(path) = shown.linked_from.clone() {
                 body = body.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("Using your file at {path}")),
+                    div().text_xs().text_color(theme.muted_foreground).child(
+                        format_slots("41713934f94f2521", &[&path])
+                            .unwrap_or_else(|| format!("Using your file at {path}")),
+                    ),
                 );
             }
             body = body.child(detail_row);
@@ -4383,7 +4450,7 @@ impl ScopedPanel {
         let toolbar = self.voice_model_toolbar(window, cx);
         let link = self.voice_link_form(manage, locked, window, cx);
         row_with_status_preview(
-            "Models",
+            tr("Models"),
             "Download a model onto the environment, or use a model file already on that machine. Transcription uses the selected model.",
             notice,
             div().into_any_element(),
@@ -4405,7 +4472,7 @@ impl ScopedPanel {
         let languages_open = self.voice_languages_open;
         let selected = self.voice_languages.clone();
         let label = if selected.is_empty() {
-            "All languages".to_owned()
+            tr("All languages")
         } else {
             selected
                 .iter()
@@ -4451,7 +4518,7 @@ impl ScopedPanel {
                 })
             }
         })
-        .child("Downloaded only");
+        .child(tr("Downloaded only"));
         let mut bar = h_flex()
             .gap_2()
             .items_center()
@@ -4500,7 +4567,7 @@ impl ScopedPanel {
                         cx.notify();
                     })
                 })
-                .child("All languages"),
+                .child(tr("All languages")),
             );
             for code in codes {
                 let on = selected.iter().any(|language| language == &code);
@@ -4588,7 +4655,7 @@ impl ScopedPanel {
                         cx,
                     )),
             )
-            .child(submit.child("Use existing"))
+            .child(submit.child(tr("Use existing")))
             .into_any_element()
     }
 
@@ -4626,7 +4693,7 @@ impl ScopedPanel {
                     })
                 });
             }
-            actions = actions.child(cancel.child("Cancel"));
+            actions = actions.child(cancel.child(key_or_text("c4a614427d045f96", "Cancel")));
         } else if model.state == "downloadable" {
             let enabled = manage && !locked;
             let id = model.id.clone();
@@ -4650,7 +4717,7 @@ impl ScopedPanel {
                     })
                 });
             }
-            actions = actions.child(download.child("Download"));
+            actions = actions.child(download.child(tr("Download")));
         } else if model.active {
             actions = actions.child(
                 button(
@@ -4660,7 +4727,7 @@ impl ScopedPanel {
                     cx,
                 )
                 .debug_selector(move || format!("settings-speech-model-selected-{index}"))
-                .child("Selected"),
+                .child(tr("Selected")),
             );
         } else if model.state == "installed" {
             let enabled = manage && !locked;
@@ -4685,7 +4752,7 @@ impl ScopedPanel {
                     })
                 });
             }
-            actions = actions.child(use_model.child("Use model"));
+            actions = actions.child(use_model.child(tr("Use model")));
         }
         if model.state == "installed" {
             let enabled = manage && !locked;
@@ -4710,7 +4777,7 @@ impl ScopedPanel {
                     })
                 });
             }
-            actions = actions.child(remove.child("Remove"));
+            actions = actions.child(remove.child(tr("Remove")));
         }
         actions.into_any_element()
     }
@@ -4741,7 +4808,7 @@ impl ScopedPanel {
                     .child(
                         icon_button("settings-read-aloud-key", Variant::Ghost, true, cx)
                             .debug_selector(|| "settings-read-aloud-key".to_owned())
-                            .tooltip(tooltip("Manage key"))
+                            .tooltip(tooltip(tr("Manage key")))
                             .on_click(move |_, window, cx| {
                                 let environment = environment.clone();
                                 view.update(cx, |this, cx| {
@@ -4787,18 +4854,18 @@ impl ScopedPanel {
         {
             div()
                 .text_color(theme.destructive)
-                .child(error.clone())
+                .child(tr(error))
                 .into_any_element()
         } else {
             div()
                 .child(
-                    "Read completed replies with the play button beside Copy. Hosted providers receive the response text through the selected environment; a local model runs on it.",
+                    tr("Read completed replies with the play button beside Copy. Hosted providers receive the response text through the selected environment; a local model runs on it."),
                 )
                 .into_any_element()
         };
         let mut rows = vec![
             row(
-                "Speech provider",
+                tr("Speech provider"),
                 description,
                 None,
                 provider_control,
@@ -4822,8 +4889,10 @@ impl ScopedPanel {
                     .unwrap_or("speech");
                 rows.push(
                     row(
-                        "Model",
-                        format!("The {company} model that reads replies aloud."),
+                        tr("Model"),
+                        format("22ad648f364e866c", &[("company", company)]).unwrap_or_else(|| {
+                            format!("The {company} model that reads replies aloud.")
+                        }),
                         None,
                         self.select(Pick::ReadAloudModel, selected, 256., None, cx),
                         self.wide,
@@ -4856,8 +4925,8 @@ impl ScopedPanel {
                 };
                 rows.push(
                     row(
-                        "Voice",
-                        "An empty value uses the provider's default voice.",
+                        key_or_text("19e2a9ff13a49122", "Voice"),
+                        tr("An empty value uses the provider’s default voice."),
                         None,
                         control,
                         self.wide,
@@ -4872,8 +4941,8 @@ impl ScopedPanel {
                 .unwrap_or(1);
             rows.push(
                 row(
-                    "Speed",
-                    "Playback speed.",
+                    key_or_text("b971c34c2a6001c1", "Speed"),
+                    tr("Playback speed."),
                     None,
                     self.select(Pick::ReadAloudSpeed, speed_selected, 112., None, cx),
                     self.wide,
@@ -4885,8 +4954,8 @@ impl ScopedPanel {
             let view = cx.entity();
             rows.push(
                 row(
-                    "Skip code blocks",
-                    "Read the prose and inline identifiers without narrating fenced code blocks.",
+                    tr("Skip code blocks"),
+                    tr("Read the prose and inline identifiers without narrating fenced code blocks."),
                     None,
                     switch(
                         "settings-read-aloud-skip-code",
@@ -4917,11 +4986,11 @@ impl ScopedPanel {
             )
             .debug_selector(|| "settings-read-aloud-preview".to_owned())
             .child(if playing {
-                "Stop preview"
+                tr("Stop preview")
             } else if self.voice_synthesis_loading {
-                "Generating…"
+                "Generating…".to_owned()
             } else {
-                "Play preview"
+                tr("Play preview")
             })
             .on_click(move |_, _, cx| {
                 preview_view.update(cx, |this, cx| {
@@ -4933,12 +5002,13 @@ impl ScopedPanel {
                     }
                 })
             });
-            let preview_description = self.voice_preview_error.clone().unwrap_or_else(|| {
-                "Play a short sample using the selected speech provider.".to_owned()
-            });
+            let preview_description = self
+                .voice_preview_error
+                .clone()
+                .unwrap_or_else(|| tr("Play a short sample using the selected speech provider."));
             rows.push(
                 row(
-                    "Preview",
+                    key_or_text("c4bc14284dfb850e", "Preview"),
                     preview_description,
                     None,
                     preview_button.into_any_element(),
@@ -4948,7 +5018,9 @@ impl ScopedPanel {
                 .into_any_element(),
             );
         }
-        section("Read aloud", group(rows, cx)).into_any_element()
+        section(tr("Read aloud"), group(rows, cx))
+            .debug_selector(|| format!("voice-section-{}", tr("Read aloud")))
+            .into_any_element()
     }
 
     fn voice_advanced(
@@ -4985,7 +5057,7 @@ impl ScopedPanel {
             "This model doesn't support native streaming."
         };
         let streaming_row = row(
-            "Streaming transcription",
+            tr("Streaming transcription"),
             description,
             None,
             control,
@@ -4994,8 +5066,8 @@ impl ScopedPanel {
         );
         let why = self.voice_mutation_reason(cx);
         let hardware = row(
-            "Hardware",
-            "Auto uses the environment's GPU when it has one.",
+            tr("Hardware"),
+            tr("Auto uses the environment’s GPU when it has one."),
             None,
             self.select(
                 Pick::Acceleration,
@@ -5008,8 +5080,8 @@ impl ScopedPanel {
             cx,
         );
         let unload = row(
-            "Unload model",
-            "Release the model's memory on the environment after it sits idle.",
+            tr("Unload model"),
+            tr("Release the model’s memory on the environment after it sits idle."),
             None,
             self.select(Pick::UnloadTimeout, self.unload_index(), 288., why, cx),
             self.wide,
@@ -5078,14 +5150,14 @@ impl ScopedPanel {
         }
         let _ = window;
         row(
-            "Model memory",
+            tr("Model memory"),
             if self.voice_memory_unavailable {
-                "Model memory status is unavailable."
+                tr("Model memory status is unavailable.")
             } else {
-                voice::memory_description(load_state)
+                tr(voice::memory_description(load_state))
             },
             None,
-            unload.child("Unload now").into_any_element(),
+            unload.child(tr("Unload now")).into_any_element(),
             self.wide,
             cx,
         )
@@ -5098,6 +5170,15 @@ fn format_time(seconds: f32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+fn shortcut_label(label: &str) -> String {
+    match label {
+        "Auto" => key_or_text("d4d5c3f7ad6081dc", label),
+        "Hold" => key_or_text("cd68c58680f1bf16", label),
+        "Toggle" => key_or_text("71891fc6045ccfaf", label),
+        _ => tr(label),
+    }
+}
+
 fn microphone_error(message: &str) -> String {
     let lower = message.to_lowercase();
     if lower.contains("denied") || lower.contains("permission") || lower.contains("not authorized")
@@ -5105,7 +5186,7 @@ fn microphone_error(message: &str) -> String {
         "Microphone access is off. Enable it in System Settings → Privacy & Security → Microphone."
             .to_owned()
     } else if lower.contains("no microphone") || lower.contains("not found") {
-        "No microphone found.".to_owned()
+        tr("No microphone found.")
     } else {
         message.to_owned()
     }
@@ -7193,6 +7274,19 @@ mod tests {
         cx.update(|_, cx| panel.update(cx, |panel, _| panel.set_voice_active(false)));
         assert!(cx.read(|cx| panel.read(cx).voice_key_dialog.is_none()));
         assert!(!cx.read(|cx| panel.read(cx).voice_synthesis_loading));
+    }
+
+    #[gpui::test]
+    fn voice_settings_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let (actions, _calls) = async_channel::unbounded();
+        let (panel, cx) = open_voice(cx, ENV_ID, actions);
+        assert!(painted(cx, "voice-row-Microphone"));
+
+        let _german = crate::localization::test_locale("de");
+        cx.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+        assert!(painted(cx, "voice-row-Mikrofon"));
+        assert!(painted(cx, "voice-section-Vorlesen"));
     }
 }
 

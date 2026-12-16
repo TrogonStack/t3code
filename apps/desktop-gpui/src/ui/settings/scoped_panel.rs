@@ -1932,7 +1932,7 @@ impl ScopedPanel {
     fn setting(
         &self,
         ids: Ids,
-        title: &'static str,
+        title: impl Into<SharedString>,
         description: impl IntoElement,
         field: Field,
         reset: Option<AnyElement>,
@@ -1942,6 +1942,8 @@ impl ScopedPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let title = title.into();
+        let title = crate::localization::text(title.as_ref());
         marker_row_with(
             ids.row,
             title,
@@ -1961,7 +1963,7 @@ impl ScopedPanel {
     fn setting_with_status(
         &self,
         ids: Ids,
-        title: &'static str,
+        title: impl Into<SharedString>,
         description: impl IntoElement,
         status: Option<SharedString>,
         field: Field,
@@ -1972,6 +1974,8 @@ impl ScopedPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let title = title.into();
+        let title = crate::localization::text(title.as_ref());
         super::scope_inheritance::marker_row_with_status(
             ids.row,
             title,
