@@ -1,6 +1,7 @@
 //! `RenameEnvironmentDialog.tsx`: rename the environment on its server, so every device sees it.
 
 use super::*;
+use crate::localization::text as tr;
 use crate::ui::settings::devices_panel::widgets::{dialog_of, field};
 use gpui::Subscription;
 use gpui_component::input::{InputEvent, InputState};
@@ -194,7 +195,7 @@ impl ConnectionsPanel {
                 cx,
             )
             .debug_selector(|| "rename-environment-cancel".to_owned())
-            .child("Cancel")
+            .child(tr("Cancel"))
             .when(!rename.busy, |button| {
                 button.on_click(move |_, _, cx| {
                     panel.update(cx, |this, cx| {

@@ -2,6 +2,7 @@
 //! the base branch refs popover (`BranchPicker`) and the thread combobox of the destination.
 
 use super::*;
+use crate::localization::text as tr;
 use crate::model_picker::{self, Focus, Origin, State, Tab};
 use crate::providers::{Controls, Mark, PickerInstance, Trigger};
 use crate::refs::Page;
@@ -379,7 +380,7 @@ impl ScheduledTasksPanel {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No providers available"),
+                    .child(tr("No providers available")),
                 cx,
             )
             .into_any_element();
@@ -605,7 +606,7 @@ impl ScheduledTasksPanel {
                             .text_color(theme.muted_foreground)
                             .tooltip(crate::details_card::tip(BASE_REMOTE_TIP))
                             .child(Icon::new(Icons::RefreshCw).size(px(12.)))
-                            .child("Start from remote"),
+                            .child(tr("Start from remote")),
                     )
                     .child(switch(
                         "scheduled-task-base-remote",
@@ -832,7 +833,7 @@ impl ScheduledTasksPanel {
                             .text_sm()
                             .text_center()
                             .text_color(theme.muted_foreground)
-                            .child("No threads found.")
+                            .child(tr("No threads found."))
                             .into_any_element()
                     } else {
                         v_flex()

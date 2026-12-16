@@ -970,7 +970,7 @@ impl AppearancePanel {
                         .pb_1()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Show in thread details"),
+                        .child(tr("Show in thread details")),
                 );
                 for (index, item) in items.iter().copied().enumerate() {
                     let block = block_for_item(item.key);
@@ -1939,7 +1939,7 @@ impl AppearancePanel {
                     .size(px(14.))
                     .text_color(theme.muted_foreground),
             )
-            .child("Create theme")
+            .child(tr("Create theme"))
             .on_click(move |_, window, cx| {
                 create_view.update(cx, |this, cx| this.open_create_theme(window, cx))
             });
@@ -1951,7 +1951,7 @@ impl AppearancePanel {
                     .size(px(14.))
                     .text_color(theme.muted_foreground),
             )
-            .child("Add theme")
+            .child(tr("Add theme"))
             .on_click(move |_, window, cx| {
                 add_view.update(cx, |this, cx| this.open_import_themes(window, cx))
             });

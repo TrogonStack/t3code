@@ -2,6 +2,7 @@
 //! and its fix text, tunnel account links, and relay scope notices.
 
 use super::*;
+use crate::localization::text as tr;
 use crate::settings_access::{
     ConnectInput, T3_CONNECT_ACCOUNT_URL, T3CHAT_SUBSCRIPTION_URL, connect_view,
 };
@@ -105,7 +106,7 @@ impl AccessPanel {
             div().into_any_element()
         };
         let mut container = v_flex().child(row(
-            "T3 Connect",
+            tr("T3 Connect"),
             view.description.clone(),
             None,
             control,
@@ -144,7 +145,7 @@ impl AccessPanel {
                             .cursor_pointer()
                             .text_xs()
                             .text_color(theme.foreground)
-                            .child("More info")
+                            .child(tr("More info"))
                             .on_click(move |_, _, cx| cx.open_url(&help)),
                     ),
             );
@@ -197,7 +198,7 @@ impl AccessPanel {
                         cx,
                     )
                     .debug_selector(|| "settings-access-t3-connect-get-more-tunnels".to_owned())
-                    .child("Get more tunnels")
+                    .child(tr("Get more tunnels"))
                     .on_click(|_, _, cx| cx.open_url(T3CHAT_SUBSCRIPTION_URL)),
                 );
             }
@@ -210,7 +211,7 @@ impl AccessPanel {
                         cx,
                     )
                     .debug_selector(|| "settings-access-t3-connect-manage-tunnels".to_owned())
-                    .child("Manage tunnels")
+                    .child(tr("Manage tunnels"))
                     .on_click(|_, _, cx| cx.open_url(T3_CONNECT_ACCOUNT_URL)),
                 );
             }

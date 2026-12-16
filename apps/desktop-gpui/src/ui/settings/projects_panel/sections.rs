@@ -139,7 +139,7 @@ impl RenderOnce for ImportScriptsTrigger {
         xs_button("project-action-import", Variant::Ghost, self.enabled, cx)
             .debug_selector(|| "project-action-import".to_owned())
             .when(self.selected, |button| button.bg(theme.accent))
-            .child("Import scripts")
+            .child(tr("Import scripts"))
             .child(Icon::new(Icons::ChevronDown).size(px(12.)))
     }
 }
@@ -216,14 +216,11 @@ fn import_scripts_menu(
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.muted_foreground)
-                        .child("Import from t3.json"),
+                        .child(tr("Import from t3.json")),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("Add actions declared by this checkout without editing them first."),
-                ),
+                .child(div().text_xs().text_color(theme.muted_foreground).child(tr(
+                    "Add actions declared by this checkout without editing them first.",
+                ))),
         )
         .children(rows)
 }
@@ -1182,7 +1179,7 @@ impl ProjectsPanel {
                             editable,
                             cx,
                         )
-                        .child("Edit")
+                        .child(tr("Edit"))
                         .aria_label(label)
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
@@ -1730,7 +1727,7 @@ impl ProjectsPanel {
                 )
                 .debug_selector(|| format!("project-checkout-remove-{index}"))
                 .text_color(theme.destructive)
-                .child("Remove")
+                .child(tr("Remove"))
                 .aria_label(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.confirm = Some(vec![target.clone()]);
@@ -2029,12 +2026,9 @@ impl ProjectsPanel {
                 window,
                 cx,
             ))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Open this URL in the in-app preview when this action runs."),
-            );
+            .child(div().text_xs().text_color(theme.muted_foreground).child(tr(
+                "Open this URL in the in-app preview when this action runs.",
+            )));
         let has_preview = !self.script_preview.read(cx).value().trim().is_empty();
         let shortcut = v_flex()
             .gap_1()
@@ -2055,7 +2049,7 @@ impl ProjectsPanel {
                     .child(if recording || keybinding.is_empty() {
                         div()
                             .text_color(theme.muted_foreground)
-                            .child("Press shortcut")
+                            .child(tr("Press shortcut"))
                             .into_any_element()
                     } else {
                         div().child(keybinding.clone()).into_any_element()
@@ -2140,7 +2134,7 @@ impl ProjectsPanel {
             footer.push(
                 button("project-action-delete", Variant::Outline, true, cx)
                     .text_color(theme.destructive)
-                    .child("Delete")
+                    .child(tr("Delete"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.delete_script = Some((id.clone(), name.clone()));
                         cx.notify();
@@ -2153,7 +2147,7 @@ impl ProjectsPanel {
         footer.push(
             button("project-action-cancel", Variant::Outline, true, cx)
                 .debug_selector(|| "project-action-cancel".to_owned())
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .on_click(move |_, _, cx| {
                     cancel.update(cx, |this, cx| {
                         this.editor = None;

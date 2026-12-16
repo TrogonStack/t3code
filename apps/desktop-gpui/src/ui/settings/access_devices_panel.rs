@@ -6,6 +6,7 @@ use super::devices_panel::widgets::{Variant, button, dialog_of, problem, xs_butt
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::localization::text as tr;
 use crate::permissions::ScopeRequirement;
 use crate::projects::MachineKind;
 use crate::providers::ManagedPolicy;
@@ -948,7 +949,7 @@ impl AccessDevicesPanel {
                     .child(
                         xs_button(deny_id.clone(), Variant::DestructiveOutline, enabled, cx)
                             .debug_selector(move || deny_id.clone())
-                            .child("Deny")
+                            .child(tr("Deny"))
                             .on_click({
                                 let view = view.clone();
                                 let id = link.id.clone();
@@ -1056,7 +1057,9 @@ impl AccessDevicesPanel {
                         .pl(px(26.))
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("The device has to be approved here before it can connect again."),
+                        .child(tr(
+                            "The device has to be approved here before it can connect again.",
+                        )),
                 )
                 .children(error.map(|error| {
                     div()
@@ -1073,7 +1076,7 @@ impl AccessDevicesPanel {
                 cx,
             )
             .debug_selector(|| "settings-access-connect-revoke-cancel".to_owned())
-            .child("Cancel")
+            .child(tr("Cancel"))
             .on_click({
                 let view = cx.entity();
                 move |_, _, cx| view.update(cx, |this, cx| this.cancel_revoke(cx))
@@ -1086,7 +1089,7 @@ impl AccessDevicesPanel {
                 cx,
             )
             .debug_selector(|| "settings-access-connect-revoke-confirm".to_owned())
-            .child("Revoke")
+            .child(tr("Revoke"))
             .on_click({
                 let view = cx.entity();
                 move |_, _, cx| view.update(cx, |this, cx| this.confirm_revoke(cx))
@@ -1143,7 +1146,7 @@ impl Render for AccessDevicesPanel {
                     .map(|device| self.device_row(device, cx)),
             );
         }
-        section("T3 Connect devices", group(rows, cx))
+        section(tr("T3 Connect devices"), group(rows, cx))
             .id("settings-access-connect-devices")
             .debug_selector(|| "settings-access-connect-devices".to_owned())
             .into_any_element()

@@ -10,6 +10,7 @@ use super::widgets::{
     Variant, button, dialog, field, icon_button, labeled, menu_item, note, problem, spinner,
     warning,
 };
+use crate::localization::text as tr;
 use crate::secret_source::SecretSource;
 use crate::settings_devices::{
     self as devices, AddKind, Availability, DeviceConfig, EasHost, SimlockHost, Source, SshHost,
@@ -942,7 +943,7 @@ impl Editor {
                     )
                     .child(
                         button("device-ssh-test", Variant::Outline, enabled, cx)
-                            .child("Test connection")
+                            .child(tr("Test connection"))
                             .when(enabled, |b| {
                                 b.on_click(move |_, _, cx| {
                                     view.update(cx, |this, cx| this.test_connection(cx))
@@ -996,7 +997,7 @@ impl Editor {
             )
             .child(
                 button("device-eas-check", Variant::Outline, enabled, cx)
-                    .child("Check account")
+                    .child(tr("Check account"))
                     .when(enabled, |b| {
                         b.on_click(move |_, _, cx| {
                             view.update(cx, |this, cx| this.check_account(cx))
@@ -1225,7 +1226,7 @@ impl Editor {
         let (cancel, save, dismiss) = (view.clone(), view.clone(), view.clone());
         let footer = vec![
             button("device-editor-cancel", Variant::Ghost, !saving, cx)
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .when(!saving, |b| {
                     b.on_click(move |_, window, cx| {
                         cancel.update(cx, |this, cx| {
@@ -1235,7 +1236,7 @@ impl Editor {
                 })
                 .into_any_element(),
             button("device-editor-save", Variant::Primary, can_save, cx)
-                .child("Save host")
+                .child(tr("Save host"))
                 .when(can_save, |b| {
                     b.on_click(move |_, _, cx| save.update(cx, |this, cx| this.save_editor(cx)))
                 })
@@ -1284,7 +1285,7 @@ impl Editor {
                 })
             })
             .child(chevron)
-            .child("SSH options");
+            .child(tr("SSH options"));
         v_flex()
             .gap_3()
             .child(header)

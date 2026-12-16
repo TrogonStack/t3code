@@ -14,6 +14,7 @@ use super::secret_field::{Check, SecretEvent, SecretField, sm_field};
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::localization::text as tr;
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::providers::{
     Advisory, Catalog, InstanceRow, ManagedInstanceLocks, ManagedPolicy, UpdateAction,
@@ -2502,7 +2503,7 @@ impl ProvidersPanel {
         let disabled = !editable || locked;
         let mut description = v_flex()
             .gap_1()
-            .child("One literal argument per row, in launch order.");
+            .child(tr("One literal argument per row, in launch order."));
         if locked {
             self.clear_runtime_args();
             let reason = self
@@ -2529,7 +2530,7 @@ impl ProvidersPanel {
                 .into_any_element();
             return Some(
                 row_with_preview(
-                    "Arguments",
+                    tr("Arguments"),
                     description,
                     None,
                     div().into_any_element(),
@@ -2600,7 +2601,7 @@ impl ProvidersPanel {
             .children(input_rows)
             .child(h_flex().w(px(288.)).justify_end().child(add))
             .into_any_element();
-        Some(row("Arguments", description, None, control, self.wide, cx).into_any_element())
+        Some(row(tr("Arguments"), description, None, control, self.wide, cx).into_any_element())
     }
 
     fn make_setup_fields(
@@ -3413,7 +3414,7 @@ impl ProvidersPanel {
             .text_size(px(12.))
             .line_height(px(16.))
             .child(Icon::new(Icons::Plus).size(px(12.)))
-            .child("Add variable")
+            .child(tr("Add variable"))
             .when(can_add, |button| {
                 button.on_click(cx.listener(|this, _, window, cx| this.add_variable(window, cx)))
             });
@@ -3434,16 +3435,16 @@ impl ProvidersPanel {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child("Variables"),
+                                    .child(tr("Variables")),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .line_height(px(16.))
                                     .text_color(theme.muted_foreground)
-                                    .child(
+                                    .child(tr(
                                         "API keys, base URLs, and other per-instance CLI settings.",
-                                    ),
+                                    )),
                             ),
                     )
                     .child(add),
@@ -3477,7 +3478,8 @@ impl ProvidersPanel {
         let sessions = self.sessions_sections(environment, instance, window, cx);
         let mut sections = Vec::new();
         if let Some(args_row) = self.arguments_row(environment, instance, editable, window, cx) {
-            sections.push(section("Runtime", flat_group(vec![args_row], cx)).into_any_element());
+            sections
+                .push(section(tr("Runtime"), flat_group(vec![args_row], cx)).into_any_element());
         }
         v_flex()
             .gap_6()
@@ -3486,7 +3488,7 @@ impl ProvidersPanel {
             .children(self.grok_account_note(instance, editable, cx))
             .children(sections)
             .children(sessions)
-            .child(section("Models", models))
+            .child(section(tr("Models"), models))
             .into_any_element()
     }
 
@@ -3505,8 +3507,8 @@ impl ProvidersPanel {
             div()
                 .debug_selector(|| "provider-grok-account-note".to_owned())
                 .child(row(
-                    "Grok Build account",
-                    "Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in.",
+                    tr("Grok Build account"),
+                    tr("Using CURSOR_API_KEY. Remove it from this provider's environment to use browser sign-in."),
                     None,
                     div().into_any_element(),
                     self.wide,
@@ -3554,7 +3556,7 @@ impl ProvidersPanel {
             .unwrap_or_else(|| div().into_any_element());
         identity.push(
             row(
-                "Status",
+                tr("Status"),
                 Self::status_line(instance),
                 None,
                 status_control,
@@ -3626,7 +3628,7 @@ impl ProvidersPanel {
                 });
             })
             .into_any_element();
-            identity.push(row("Update", detail, None, control, wide, cx).into_any_element());
+            identity.push(row(tr("Update"), detail, None, control, wide, cx).into_any_element());
         }
         if action_editable && let Some(action) = instance.auth.action.clone() {
             let authenticating = self.auth_pending(&instance.id);
@@ -3665,8 +3667,9 @@ impl ProvidersPanel {
                 });
             })
             .into_any_element();
-            identity
-                .push(row("Authentication", detail, None, control, wide, cx).into_any_element());
+            identity.push(
+                row(tr("Authentication"), detail, None, control, wide, cx).into_any_element(),
+            );
         }
         identity.extend(self.grok_account_note(instance, editable, cx));
         if let Some(reason) = self.enable_lock(instance) {
@@ -3688,7 +3691,7 @@ impl ProvidersPanel {
                     .h(px(24.))
                     .px(px(7.))
                     .text_size(px(12.))
-                    .child("Copy update command")
+                    .child(tr("Copy update command"))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
                     })
@@ -3708,7 +3711,7 @@ impl ProvidersPanel {
         }
         identity.push(
             row(
-                "Display name",
+                tr("Display name"),
                 "",
                 None,
                 display.into_any_element(),
@@ -3725,7 +3728,7 @@ impl ProvidersPanel {
             });
             identity.push(
                 row(
-                    "Usage access",
+                    tr("Usage access"),
                     Self::usage_description(&instance.driver),
                     None,
                     div()
@@ -3828,9 +3831,9 @@ impl ProvidersPanel {
             .child(section_with_action(title, action, identity))
             .children(setup)
             .children(runtime)
-            .child(section("Environment", environment))
+            .child(section(tr("Environment"), environment))
             .children(sessions)
-            .child(section("Models", models))
+            .child(section(tr("Models"), models))
             .into_any_element()
     }
 
@@ -3868,10 +3871,17 @@ impl ProvidersPanel {
                     "This instance uses {driver}, which is not available in this build. Its configuration is preserved."
                 )
             });
-            let driver_row = row("Driver", detail, None, div().into_any_element(), wide, cx);
+            let driver_row = row(
+                tr("Driver"),
+                detail,
+                None,
+                div().into_any_element(),
+                wide,
+                cx,
+            );
             return Some(
                 section(
-                    "Runtime",
+                    tr("Runtime"),
                     flat_group(vec![driver_row.into_any_element()], cx),
                 )
                 .into_any_element(),
@@ -3892,7 +3902,7 @@ impl ProvidersPanel {
         let mut fields = Vec::new();
         if managed {
             fields = self.managed_codex_runtime_rows("primary", instance, cx);
-            return Some(section("Runtime", flat_group(fields, cx)).into_any_element());
+            return Some(section(tr("Runtime"), flat_group(fields, cx)).into_any_element());
         }
         for spec in specs {
             if !self.runtime_field_visible(instance, spec) {
@@ -3928,7 +3938,7 @@ impl ProvidersPanel {
                     div()
                         .text_xs()
                         .text_color(Tokens::of(cx).destructive)
-                        .child("Enter a valid value. It was not saved."),
+                        .child(tr("Enter a valid value. It was not saved.")),
                 );
             }
             let control = if spec.secret {
@@ -4018,7 +4028,7 @@ impl ProvidersPanel {
                 fields.push(args_row);
             }
         }
-        Some(section("Runtime", flat_group(fields, cx)).into_any_element())
+        Some(section(tr("Runtime"), flat_group(fields, cx)).into_any_element())
     }
 
     fn runtime_field_visible(&self, instance: &InstanceRow, spec: &model::RuntimeField) -> bool {
@@ -4551,7 +4561,7 @@ impl Render for ProvidersPanel {
                         .text_color(theme.foreground)
                 })
                 .child(Icon::new(Icons::Plus).size(px(16.)).flex_shrink_0())
-                .child("Add provider")
+                .child(tr("Add provider"))
                 .on_click(cx.listener(|this, _, window, cx| this.open_add(window, cx)))
         });
         let split = self.split;
@@ -4596,7 +4606,7 @@ impl Render for ProvidersPanel {
                     .p_6()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No providers configured.")
+                    .child(tr("No providers configured."))
                     .into_any_element(),
             },
         };
@@ -4692,7 +4702,7 @@ impl Render for ProvidersPanel {
         let title = h_flex()
             .items_center()
             .gap_1()
-            .child("Providers")
+            .child(tr("Providers"))
             .children(can_add.then_some(plus));
         let sections = self.sections(
             &environment,
@@ -4708,11 +4718,11 @@ impl Render for ProvidersPanel {
                 ctx.label
             );
             section(
-                "Providers",
+                tr("Providers"),
                 flat_group(
                     vec![
                         row(
-                            "Limited permissions",
+                            tr("Limited permissions"),
                             SharedString::from(detail),
                             None,
                             div().into_any_element(),

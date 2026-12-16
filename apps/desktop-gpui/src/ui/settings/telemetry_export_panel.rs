@@ -10,6 +10,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::localization::text as tr;
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings_labs::{Scope, resolve};
 use crate::settings_telemetry_export as telemetry;
@@ -641,7 +642,7 @@ impl TelemetryExportPanel {
         let mut input_row = h_flex().w_full().items_center().gap_2().child(input);
         if can_check {
             let test = widgets::button(test_id.clone(), Variant::Outline, test_enabled, cx)
-                .child("Test")
+                .child(tr("Test"))
                 .debug_selector(move || test_id.clone());
             input_row = input_row.child(if test_enabled {
                 test.on_click(move |_, _, cx| {
@@ -766,7 +767,7 @@ impl TelemetryExportPanel {
             );
         let view = cx.entity();
         let discard = widgets::xs_button("telemetry-discard", Variant::Outline, enabled, cx)
-            .child("Discard")
+            .child(tr("Discard"))
             .debug_selector(|| "telemetry-discard".to_owned());
         let save_enabled = enabled;
         let save = widgets::xs_button("telemetry-save", Variant::Primary, save_enabled, cx)
@@ -800,7 +801,7 @@ impl Render for TelemetryExportPanel {
         self.refresh_draft_from_inputs(cx);
         let Some(environment) = self.environment.as_deref() else {
             return section(
-                "OpenTelemetry export",
+                tr("OpenTelemetry export"),
                 group(
                     vec![
                         note_row(
@@ -872,7 +873,7 @@ impl Render for TelemetryExportPanel {
             );
             rows.push(self.footer(cx));
         }
-        section("OpenTelemetry export", group(rows, cx)).into_any_element()
+        section(tr("OpenTelemetry export"), group(rows, cx)).into_any_element()
     }
 }
 

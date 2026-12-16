@@ -4,6 +4,7 @@
 use super::super::components::disclosure;
 use super::super::model_chips::{ChipHost, Slot};
 use super::*;
+use crate::localization::text as tr;
 use crate::settings_threads as threads;
 
 pub(super) const RESET: &str = "Reset to default";
@@ -165,7 +166,7 @@ impl ScopedPanel {
             window,
             cx,
         );
-        section("New projects", group(vec![row, clone_layout], cx)).into_any_element()
+        section(tr("New projects"), group(vec![row, clone_layout], cx)).into_any_element()
     }
 
     fn new_threads(
@@ -287,7 +288,7 @@ impl ScopedPanel {
             window,
             cx,
         ));
-        section("New threads", group(rows, cx)).into_any_element()
+        section(tr("New threads"), group(rows, cx)).into_any_element()
     }
 
     fn usage_limits(&self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -329,7 +330,7 @@ impl ScopedPanel {
                 cx,
             ),
         ];
-        section("Usage limits", group(rows, cx)).into_any_element()
+        section(tr("Usage limits"), group(rows, cx)).into_any_element()
     }
 
     fn auto_settle(&self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -429,7 +430,7 @@ impl ScopedPanel {
                 ));
             }
         }
-        section("Auto-settle", group(rows, cx)).into_any_element()
+        section(tr("Auto-settle"), group(rows, cx)).into_any_element()
     }
 
     fn text_generation(
@@ -531,7 +532,7 @@ impl ScopedPanel {
             window,
             cx,
         ));
-        section("Text generation", group(rows, cx)).into_any_element()
+        section(tr("Text generation"), group(rows, cx)).into_any_element()
     }
 }
 

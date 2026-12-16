@@ -5,6 +5,7 @@ use super::components::{card, section_with_action, tab_stop};
 use super::devices_panel::widgets::{Variant, icon_button, xs_button};
 use super::tokens::Tokens;
 use super::*;
+use crate::localization::text as tr;
 use gpui::ElementId;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -252,12 +253,12 @@ impl OpenSourceLicenses {
                 .py_5()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("Loading open-source notices…")
+                .child(tr("Loading open-source notices…"))
                 .into_any_element(),
             LoadState::Failed(message) => {
                 let retry = xs_button("about-licenses-retry", Variant::Outline, true, cx)
                     .debug_selector(|| "about-licenses-retry".to_owned())
-                    .child("Try again")
+                    .child(tr("Try again"))
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
                 v_flex()
                     .id("about-licenses-error")
@@ -274,7 +275,7 @@ impl OpenSourceLicenses {
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.foreground)
-                                    .child("Open-source notices are unavailable"),
+                                    .child(tr("Open-source notices are unavailable")),
                             )
                             .child(
                                 div()
@@ -305,7 +306,7 @@ impl OpenSourceLicenses {
                 .text_center()
                 .text_sm()
                 .text_color(Tokens::of(cx).muted_foreground)
-                .child("No licenses match that search.")
+                .child(tr("No licenses match that search."))
                 .into_any_element();
         }
         let rows = list(self.list.clone(), cx.processor(Self::entry_row)).size_full();
@@ -480,7 +481,7 @@ impl Render for OpenSourceLicenses {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let action = self.header_action(window, cx);
         let body = self.status_content(window, cx);
-        section_with_action("Third-party notices", action, card(cx).child(body))
+        section_with_action(tr("Third-party notices"), action, card(cx).child(body))
     }
 }
 

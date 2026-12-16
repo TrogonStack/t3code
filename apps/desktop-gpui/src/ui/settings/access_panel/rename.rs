@@ -1,6 +1,7 @@
 //! `RenameEnvironmentDialog.tsx` from the Sharing & access card.
 
 use super::*;
+use crate::localization::text as tr;
 use crate::ui::settings::devices_panel::widgets::{button, dialog_of, field, note, problem};
 use gpui::Subscription;
 use gpui_component::input::{InputEvent, InputState};
@@ -196,7 +197,7 @@ impl AccessPanel {
                 cx,
             )
             .debug_selector(|| "settings-access-rename-cancel".to_owned())
-            .child("Cancel")
+            .child(tr("Cancel"))
             .when(!rename.busy, |button| {
                 button.on_click(move |_, _, cx| {
                     panel.update(cx, |this, cx| {

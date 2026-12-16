@@ -7,6 +7,7 @@
 //! environment's own transport and `providers:manage` grant.
 
 use super::*;
+use crate::localization::text as tr;
 use crate::settings_providers::{AuthInteraction, AuthState, InstallState};
 use std::collections::VecDeque;
 
@@ -1284,8 +1285,8 @@ impl ProvidersPanel {
                 .into_any_element();
             rows.push(
                 row(
-                    "Environment",
-                    "Device that runs this provider.",
+                    tr("Environment"),
+                    tr("Device that runs this provider."),
                     None,
                     control,
                     self.wide,
@@ -1296,8 +1297,8 @@ impl ProvidersPanel {
             if !editable {
                 rows.push(
                     row(
-                        "Setup unavailable",
-                        "Provider setup is read-only.",
+                        tr("Setup unavailable"),
+                        tr("Provider setup is read-only."),
                         None,
                         div().into_any_element(),
                         self.wide,
@@ -1306,14 +1307,14 @@ impl ProvidersPanel {
                     .debug_selector(|| "provider-setup-unavailable".to_owned())
                     .into_any_element(),
                 );
-                return Some(section("Setup", flat_group(rows, cx)).into_any_element());
+                return Some(section(tr("Setup"), flat_group(rows, cx)).into_any_element());
             }
             if setup.is_none() {
                 rows.push(
                     div()
                         .debug_selector(|| "provider-setup-update-required".to_owned())
                         .child(row(
-                            "Update required",
+                            tr("Update required"),
                             format!(
                                 "Update this environment to manage {}.",
                                 instance.mark.display_name
@@ -1325,7 +1326,7 @@ impl ProvidersPanel {
                         ))
                         .into_any_element(),
                 );
-                return Some(section("Setup", flat_group(rows, cx)).into_any_element());
+                return Some(section(tr("Setup"), flat_group(rows, cx)).into_any_element());
             }
             rows.push(self.install_row(environment, instance, window, cx));
         }
@@ -1339,7 +1340,7 @@ impl ProvidersPanel {
         if rows.is_empty() {
             return None;
         }
-        Some(section("Setup", flat_group(rows, cx)).into_any_element())
+        Some(section(tr("Setup"), flat_group(rows, cx)).into_any_element())
     }
 
     fn install_status(
@@ -1429,7 +1430,9 @@ impl ProvidersPanel {
                 div()
                     .text_xs()
                     .text_color(Tokens::of(cx).muted_foreground)
-                    .child("Uses the custom binary path below. Installation keeps that path."),
+                    .child(tr(
+                        "Uses the custom binary path below. Installation keeps that path.",
+                    )),
             );
         }
         if !installed && !can_install && !uses_custom_binary {
@@ -1438,7 +1441,7 @@ impl ProvidersPanel {
                     .text_xs()
                     .text_color(Tokens::of(cx).muted_foreground)
                     .child(
-                        "Automatic installation unavailable. Set a binary path or use another environment.",
+                        tr("Automatic installation unavailable. Set a binary path or use another environment."),
                     ),
             );
         }
@@ -1546,7 +1549,7 @@ impl ProvidersPanel {
                 .px(px(7.))
                 .text_size(px(12.))
                 .line_height(px(16.))
-                .child("Cancel installation")
+                .child(tr("Cancel installation"))
                 .debug_selector({
                     let id = instance.id.clone();
                     move || format!("provider-install-cancel-{id}")
@@ -1646,7 +1649,7 @@ impl ProvidersPanel {
             );
         }
         row(
-            "Runtime",
+            tr("Runtime"),
             description,
             None,
             control.into_any_element(),
@@ -1872,7 +1875,7 @@ impl ProvidersPanel {
                 .px(px(7.))
                 .text_size(px(12.))
                 .line_height(px(16.))
-                .child("Open browser")
+                .child(tr("Open browser"))
                 .debug_selector({
                     let id = instance.id.clone();
                     move || format!("provider-auth-open-{id}")
@@ -1929,7 +1932,7 @@ impl ProvidersPanel {
                     .px(px(7.))
                     .text_size(px(12.))
                     .line_height(px(16.))
-                    .child("Open docs")
+                    .child(tr("Open docs"))
                     .debug_selector({
                         let id = instance.id.clone();
                         move || format!("provider-auth-docs-{id}")
@@ -1953,7 +1956,7 @@ impl ProvidersPanel {
                 .px(px(7.))
                 .text_size(px(12.))
                 .line_height(px(16.))
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .debug_selector({
                     let id = instance.id.clone();
                     move || format!("provider-auth-cancel-{id}")
@@ -2038,7 +2041,7 @@ impl ProvidersPanel {
                 .px(px(7.))
                 .text_size(px(12.))
                 .line_height(px(16.))
-                .child("Sign out")
+                .child(tr("Sign out"))
                 .debug_selector({
                     let id = instance.id.clone();
                     move || format!("provider-auth-signout-{id}")
@@ -2087,7 +2090,7 @@ impl ProvidersPanel {
         }
         rows.push(
             row(
-                "Account",
+                tr("Account"),
                 description,
                 None,
                 controls.into_any_element(),
@@ -2153,7 +2156,7 @@ impl ProvidersPanel {
                                 !disabled,
                                 cx,
                             )
-                            .child("Send")
+                            .child(tr("Send"))
                             .debug_selector({
                                 let id = instance.id.clone();
                                 move || format!("provider-auth-terminal-send-{id}")
@@ -2200,7 +2203,7 @@ impl ProvidersPanel {
                     !disabled,
                     cx,
                 )
-                .child("Connect")
+                .child(tr("Connect"))
                 .debug_selector({
                     let id = instance.id.clone();
                     move || format!("provider-auth-credentials-submit-{id}")
@@ -2247,7 +2250,7 @@ impl ProvidersPanel {
                             !disabled,
                             cx,
                         )
-                        .child("Continue")
+                        .child(tr("Continue"))
                         .debug_selector({
                             let id = instance.id.clone();
                             move || format!("provider-auth-callback-{id}")
@@ -2280,7 +2283,7 @@ impl ProvidersPanel {
                             true,
                             cx,
                         )
-                        .child("Retry setup status")
+                        .child(tr("Retry setup status"))
                         .debug_selector({
                             let id = instance.id.clone();
                             move || format!("provider-setup-retry-{id}")
@@ -2313,7 +2316,7 @@ impl ProvidersPanel {
             return None;
         }
         let rows = self.managed_codex_runtime_rows(environment, instance, cx);
-        Some(section("Runtime", flat_group(rows, cx)).into_any_element())
+        Some(section(tr("Runtime"), flat_group(rows, cx)).into_any_element())
     }
 
     pub(super) fn managed_codex_runtime_rows(
@@ -2344,8 +2347,8 @@ impl ProvidersPanel {
             .into_any_element();
         vec![
             row(
-                "Binary path",
-                "Selected by T3 Code.",
+                tr("Binary path"),
+                tr("Selected by T3 Code."),
                 None,
                 binary,
                 self.wide,
@@ -2353,8 +2356,8 @@ impl ProvidersPanel {
             )
             .into_any_element(),
             row(
-                "CODEX_HOME path",
-                "Shared Codex config, sessions, and state.",
+                tr("CODEX_HOME path"),
+                tr("Shared Codex config, sessions, and state."),
                 None,
                 self.read_only_value(&paths.home_path, "Unavailable", cx),
                 self.wide,
@@ -2362,7 +2365,7 @@ impl ProvidersPanel {
             )
             .into_any_element(),
             row(
-                "Shadow home path",
+                tr("Shadow home path"),
                 shadow.as_ref().map_or(
                     "This instance uses the shared Codex home directly.",
                     |_| "Account-specific home sharing the Codex state above.",

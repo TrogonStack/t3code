@@ -11,6 +11,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::localization::text as tr;
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings_diagnostics::{ProcessSignal, SignalProcessResult};
 use crate::settings_labs::{Scope, resolve};
@@ -783,7 +784,7 @@ impl ResourceMonitorPanel {
                                 .line_height(px(16.))
                                 .text_color(theme.muted_foreground)
                                 .child(
-                                    "Live native counters for the server, providers, terminals, desktop processes, and the monitor itself.",
+                                    tr("Live native counters for the server, providers, terminals, desktop processes, and the monitor itself."),
                                 ),
                         ),
                 )
@@ -975,7 +976,7 @@ impl ResourceMonitorPanel {
             .debug_selector(|| "resource-monitor-retry".to_owned())
             .tooltip(tooltip("Retry the native resource monitor"))
             .child(Icon::new(Icons::RefreshCw).size(px(12.)))
-            .child("Retry monitor");
+            .child(tr("Retry monitor"));
             if can_maintain && !retrying {
                 retry.on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.retry_monitor(cx));
@@ -1065,7 +1066,7 @@ impl ResourceMonitorPanel {
                     div()
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)
-                        .child("Desktop host signals not connected"),
+                        .child(tr("Desktop host signals not connected")),
                 )
                 .child(
                     div()
@@ -1073,7 +1074,7 @@ impl ResourceMonitorPanel {
                         .line_height(px(15.))
                         .text_color(theme.muted_foreground.opacity(0.7))
                         .child(
-                            "Power, idle, lock, and thermal state are supplied by the desktop host. Process telemetry remains fully active in this browser session.",
+                            tr("Power, idle, lock, and thermal state are supplied by the desktop host. Process telemetry remains fully active in this browser session."),
                         ),
                 )
                 .into_any_element();
@@ -1945,7 +1946,7 @@ impl ResourceMonitorPanel {
                 div()
                     .text_size(px(10.))
                     .text_color(theme.muted_foreground.opacity(0.55))
-                    .child("Logical bytes by operation")
+                    .child(tr("Logical bytes by operation"))
                     .into_any_element(),
             ),
             group(
@@ -1957,7 +1958,7 @@ impl ResourceMonitorPanel {
                         .line_height(px(15.))
                         .text_color(theme.muted_foreground)
                         .child(
-                            "Native counters identify which process is reading or writing. These application-level counters identify known T3 operations so process spikes can be correlated with specific persistence and logging paths.",
+                            tr("Native counters identify which process is reading or writing. These application-level counters identify known T3 operations so process spikes can be correlated with specific persistence and logging paths."),
                         )
                         .into_any_element(),
                     table.into_any_element(),

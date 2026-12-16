@@ -5,6 +5,7 @@ mod pickers;
 mod widgets;
 
 use super::*;
+use crate::localization::text as tr;
 use crate::settings_labs::{Choice, ChoiceIcon};
 use crate::settings_scheduled_task_editor::{
     self as ed, Draft, EditorData, Encoding, Failure, FilterOp, Mode, Model, ProjectChoice,
@@ -999,7 +1000,7 @@ impl ScheduledTasksPanel {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("This task uses a legacy interval below one minute. Saving updates it to at least one minute."),
+                    .child(tr("This task uses a legacy interval below one minute. Saving updates it to at least one minute.")),
             );
         }
         schedule = schedule.child(
@@ -1008,7 +1009,7 @@ impl ScheduledTasksPanel {
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(div().text_size(px(14.)).child("Schedule"))
+                .child(div().text_size(px(14.)).child(tr("Schedule")))
                 .child(tabs),
         );
         let inline = |label: &'static str| {
@@ -1167,7 +1168,7 @@ impl ScheduledTasksPanel {
             None => div()
                 .text_sm()
                 .text_color(Tokens::of(cx).muted_foreground)
-                .child("The URL appears after you save.")
+                .child(tr("The URL appears after you save."))
                 .into_any_element(),
             Some(url) => {
                 set_text(&self.inputs.webhook_url, &url, window, cx);
@@ -1188,14 +1189,14 @@ impl ScheduledTasksPanel {
                         ))
                         .child(
                             button("scheduled-task-rotate-confirm", Variant::Primary, true, cx)
-                                .child("Rotate")
+                                .child(tr("Rotate"))
                                 .on_click(move |_, _, cx| {
                                     confirm_view.update(cx, |this, cx| this.rotate(cx))
                                 }),
                         )
                         .child(
                             button("scheduled-task-rotate-cancel", Variant::Outline, true, cx)
-                                .child("Cancel")
+                                .child(tr("Cancel"))
                                 .on_click(move |_, _, cx| {
                                     cancel_view.update(cx, |this, cx| {
                                         if let Some(editor) = this.editor.as_mut() {
@@ -1222,7 +1223,7 @@ impl ScheduledTasksPanel {
                         )
                         .child(
                             button("scheduled-task-rotate", Variant::Outline, !rotating, cx)
-                                .child("Rotate")
+                                .child(tr("Rotate"))
                                 .on_click(move |_, _, cx| {
                                     rotate_view.update(cx, |this, cx| {
                                         if let Some(editor) = this.editor.as_mut() {
@@ -1255,7 +1256,7 @@ impl ScheduledTasksPanel {
                 .debug_selector(|| "scheduled-task-delivery-mode-link".to_owned())
                 .cursor_pointer()
                 .underline()
-                .child("Change in Sharing & access")
+                .child(tr("Change in Sharing & access"))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| {
                         this.editor = None;
@@ -1396,18 +1397,18 @@ impl ScheduledTasksPanel {
                             v_flex()
                                 .min_w_0()
                                 .gap_1()
-                                .child(div().text_size(px(14.)).child("Filters"))
+                                .child(div().text_size(px(14.)).child(tr("Filters")))
                                 .child(
                                     div()
                                         .text_size(px(14.))
                                         .text_color(theme.muted_foreground)
-                                        .child("Run only when every filter matches. Other requests are logged as filtered. Separate \u{201c}is one of\u{201d} values with commas; a value can't contain a comma."),
+                                        .child(tr("Run only when every filter matches. Other requests are logged as filtered. Separate \u{201c}is one of\u{201d} values with commas; a value can't contain a comma.")),
                                 ),
                         )
                         .child(
                             button("scheduled-task-filter-add", Variant::Outline, can_add, cx)
                                 .child(Icon::new(Icons::Plus).size(px(14.)))
-                                .child("Add filter")
+                                .child(tr("Add filter"))
                                 .on_click(move |_, window, cx| {
                                     add.update(cx, |this, cx| {
                                         if !can_add {
@@ -1594,7 +1595,7 @@ impl ScheduledTasksPanel {
                 !saving,
                 cx,
             )
-            .child("Cancel")
+            .child(tr("Cancel"))
             .on_click(move |_, _, cx| {
                 cancel.update(cx, |this, cx| {
                     if this.editor.as_ref().is_some_and(|e| !e.saving) {

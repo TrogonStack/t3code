@@ -11,6 +11,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::localization::text as tr;
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::providers::ManagedPolicy;
 use crate::settings_labs::{self as labs, Scope};
@@ -815,7 +816,7 @@ impl ToolsPanel {
             button("tools-add-server", Variant::Outline, enabled, cx)
                 .debug_selector(|| "tools-add-server".to_owned())
                 .child(Icon::new(Icons::Plus).size(px(14.)))
-                .child("Add server")
+                .child(tr("Add server"))
                 .when_some(reason, |button, reason| button.tooltip(tooltip(reason)))
                 .when(enabled, |button| {
                     button.on_click(move |_, window, cx| {
@@ -875,7 +876,7 @@ impl ToolsPanel {
                     cx,
                 )
                 .debug_selector(|| "tools-sign-in".to_owned())
-                .child("Sign in")
+                .child(tr("Sign in"))
                 .when(enabled, |button| {
                     button.on_click(move |_, window, cx| {
                         view.update(cx, |this, cx| this.start_sign_in(&name, window, cx));
@@ -950,7 +951,7 @@ impl ToolsPanel {
                             button("tools-server-edit", Variant::Ghost, true, cx)
                                 .debug_selector(|| "tools-server-edit".to_owned())
                                 .justify_start()
-                                .child("Edit")
+                                .child(tr("Edit"))
                                 .on_click(move |_, window, cx| {
                                     edit.update(cx, |this, cx| {
                                         this.server_menu = None;
@@ -963,7 +964,7 @@ impl ToolsPanel {
                             button("tools-server-remove", Variant::GhostDestructive, true, cx)
                                 .debug_selector(|| "tools-server-remove".to_owned())
                                 .justify_start()
-                                .child("Remove")
+                                .child(tr("Remove"))
                                 .on_click(move |_, _, cx| {
                                     remove.update(cx, |this, cx| {
                                         this.server_menu = None;
@@ -1000,7 +1001,7 @@ impl ToolsPanel {
                 _ => "No environment is available.",
             };
             rows.push(note_row(message, true, cx).into_any_element());
-            return section_with_action("MCP servers", add, group(rows, cx)).into_any_element();
+            return section_with_action(tr("MCP servers"), add, group(rows, cx)).into_any_element();
         }
 
         if let Some(target) = &target
@@ -1017,7 +1018,7 @@ impl ToolsPanel {
                 )
                 .into_any_element(),
             );
-            return section_with_action("MCP servers", add, group(rows, cx)).into_any_element();
+            return section_with_action(tr("MCP servers"), add, group(rows, cx)).into_any_element();
         }
 
         if let Some(target) = &target
@@ -1032,7 +1033,7 @@ impl ToolsPanel {
                 }
             };
             rows.push(note_row(message, true, cx).into_any_element());
-            return section_with_action("MCP servers", add, group(rows, cx)).into_any_element();
+            return section_with_action(tr("MCP servers"), add, group(rows, cx)).into_any_element();
         }
 
         if self.mcp_request.is_some() && self.mcp.is_none() {
@@ -1048,7 +1049,7 @@ impl ToolsPanel {
                     .text_sm()
                     .text_color(theme.foreground)
                     .child(spinner(16., theme.muted_foreground))
-                    .child("Checking your MCP servers…")
+                    .child(tr("Checking your MCP servers…"))
                     .into_any_element(),
             );
         } else if let Some(Err(error)) = &self.mcp {
@@ -1058,11 +1059,11 @@ impl ToolsPanel {
             let view = cx.entity();
             rows.push(
                 row(
-                    "Couldn't check your MCP servers",
+                    tr("Couldn't check your MCP servers"),
                     SharedString::from(error.clone()),
                     None,
                     button("tools-mcp-retry", Variant::Outline, true, cx)
-                        .child("Try again")
+                        .child(tr("Try again"))
                         .on_click(move |_, _, cx| {
                             view.update(cx, |this, cx| this.retry_mcp(cx));
                         })
@@ -1084,7 +1085,7 @@ impl ToolsPanel {
                 };
                 rows.push(
                     row(
-                        "No MCP servers",
+                        tr("No MCP servers"),
                         description,
                         None,
                         div().into_any_element(),
@@ -1126,7 +1127,7 @@ impl ToolsPanel {
                             )
                             .child(
                                 button("tools-open-labs", Variant::Outline, true, cx)
-                                    .child("Open Labs")
+                                    .child(tr("Open Labs"))
                                     .on_click(move |_, _, cx| {
                                         view.update(cx, |_, cx| cx.emit(ToolsEvent::OpenLabs));
                                     }),
@@ -1149,8 +1150,8 @@ impl ToolsPanel {
                             .py_2()
                             .text_xs()
                             .text_color(theme.muted_foreground.opacity(0.75))
-                            .child(div().w(px(208.)).flex_shrink_0().child("Server"))
-                            .child(div().flex_1().min_w_0().child("Address or command"))
+                            .child(div().w(px(208.)).flex_shrink_0().child(tr("Server")))
+                            .child(div().flex_1().min_w_0().child(tr("Address or command")))
                             .child(div().w(px(150.)).flex_shrink_0())
                             .into_any_element(),
                     );
@@ -1193,12 +1194,12 @@ impl ToolsPanel {
                     .text_sm()
                     .text_color(theme.foreground)
                     .child(spinner(16., theme.muted_foreground))
-                    .child("Checking your MCP servers…")
+                    .child(tr("Checking your MCP servers…"))
                     .into_any_element(),
             );
         }
 
-        section_with_action("MCP servers", add, group(rows, cx)).into_any_element()
+        section_with_action(tr("MCP servers"), add, group(rows, cx)).into_any_element()
     }
 
     fn agent_filter(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1387,7 +1388,7 @@ impl ToolsPanel {
                             .size(px(14.))
                             .text_color(theme.muted_foreground),
                     )
-                    .child("Added")
+                    .child(tr("Added"))
                     .into_any_element(),
             )
         } else if unsupported {
@@ -1400,7 +1401,7 @@ impl ToolsPanel {
                     .text_color(theme.muted_foreground)
                     .tooltip(tooltip("Uses SSE, which T3 Code doesn't support."))
                     .child(div().size_2().rounded_full().bg(warning(&theme)))
-                    .child("Unsupported")
+                    .child(tr("Unsupported"))
                     .into_any_element(),
             )
         } else {
@@ -1485,18 +1486,18 @@ impl ToolsPanel {
                     .text_sm()
                     .text_color(theme.foreground)
                     .child(spinner(16., theme.muted_foreground))
-                    .child("Reading your agents' configs…")
+                    .child(tr("Reading your agents' configs…"))
                     .into_any_element(),
             );
         } else if let Some(Err(error)) = &self.agents {
             let view = cx.entity();
             rows.push(
                 row(
-                    "Couldn't read your agents' configs",
+                    tr("Couldn't read your agents' configs"),
                     SharedString::from(error.clone()),
                     None,
                     button("tools-agents-retry", Variant::Outline, true, cx)
-                        .child("Try again")
+                        .child(tr("Try again"))
                         .on_click(move |_, _, cx| {
                             view.update(cx, |this, cx| this.retry_agents(cx));
                         })
@@ -1511,8 +1512,8 @@ impl ToolsPanel {
             if indices.is_empty() {
                 rows.push(
                     row(
-                        "No MCP servers found",
-                        "None of Claude, Codex, Grok Build, Kiro, Antigravity or fx names one in its config.",
+                        tr("No MCP servers found"),
+                        tr("None of Claude, Codex, Grok Build, Kiro, Antigravity or fx names one in its config."),
                         None,
                         div().into_any_element(),
                         self.wide,
@@ -1531,9 +1532,9 @@ impl ToolsPanel {
                             .py_2()
                             .text_xs()
                             .text_color(theme.muted_foreground.opacity(0.75))
-                            .child(div().w(px(208.)).flex_shrink_0().child("Server"))
-                            .child(div().flex_1().min_w_0().child("Address or command"))
-                            .child(div().w(px(176.)).flex_shrink_0().child("From"))
+                            .child(div().w(px(208.)).flex_shrink_0().child(tr("Server")))
+                            .child(div().flex_1().min_w_0().child(tr("Address or command")))
+                            .child(div().w(px(176.)).flex_shrink_0().child(tr("From")))
                             .child(div().w(px(100.)).flex_shrink_0())
                             .into_any_element(),
                     );
@@ -1557,13 +1558,13 @@ impl ToolsPanel {
                     .text_sm()
                     .text_color(theme.foreground)
                     .child(spinner(16., theme.muted_foreground))
-                    .child("Reading your agents' configs…")
+                    .child(tr("Reading your agents' configs…"))
                     .into_any_element(),
             );
         }
 
         let filter = self.agent_filter(cx);
-        section_with_action("Found in your agents", filter, group(rows, cx)).into_any_element()
+        section_with_action(tr("Found in your agents"), filter, group(rows, cx)).into_any_element()
     }
 }
 

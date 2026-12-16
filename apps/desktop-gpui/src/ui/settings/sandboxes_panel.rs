@@ -11,6 +11,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::localization::text as tr;
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings_broker_sandboxes::EnvironmentSummary as BrokerEnvironmentSummary;
 use crate::settings_labs::Environment;
@@ -653,7 +654,7 @@ impl SandboxesPanel {
             } else {
                 Icon::new(Icons::RefreshCw).size_3p5().into_any_element()
             })
-            .child("Refresh")
+            .child(tr("Refresh"))
             .debug_selector(move || selector.clone())
             .when(!pending, |button| {
                 button.on_click(move |_, _, cx| {
@@ -682,7 +683,7 @@ impl SandboxesPanel {
                         true,
                         cx,
                     )
-                    .child("Environments")
+                    .child(tr("Environments"))
                     .child(Icon::new(Icons::ArrowUpRight).size_3p5())
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(SandboxesEvent::OpenEnvironments);
@@ -699,8 +700,8 @@ impl SandboxesPanel {
                     div()
                         .debug_selector(move || selector.clone())
                         .child(row(
-                            "Environment offline",
-                            "Connect this environment to view its sandbox inventory.",
+                            tr("Environment offline"),
+                            tr("Connect this environment to view its sandbox inventory."),
                             None,
                             div().into_any_element(),
                             self.wide,
@@ -715,7 +716,7 @@ impl SandboxesPanel {
                     div()
                         .debug_selector(move || selector.clone())
                         .child(row(
-                            "Checking access…",
+                            tr("Checking access…"),
                             "Reading this environment's sandbox capability.",
                             None,
                             div().into_any_element(),
@@ -731,8 +732,8 @@ impl SandboxesPanel {
                     div()
                         .debug_selector(move || selector.clone())
                         .child(row(
-                            "Permission required",
-                            "Pair this connection with permission to view threads to see its sandboxes.",
+                            tr("Permission required"),
+                            tr("Pair this connection with permission to view threads to see its sandboxes."),
                             None,
                             div().into_any_element(),
                             self.wide,
@@ -747,8 +748,8 @@ impl SandboxesPanel {
                     div()
                         .debug_selector(move || selector.clone())
                         .child(row(
-                            "Sandbox inventory unavailable",
-                            "Update T3 Code on this environment to view its sandboxes.",
+                            tr("Sandbox inventory unavailable"),
+                            tr("Update T3 Code on this environment to view its sandboxes."),
                             None,
                             div().into_any_element(),
                             self.wide,
@@ -763,7 +764,7 @@ impl SandboxesPanel {
                     div()
                         .debug_selector(move || selector.clone())
                         .child(row(
-                            "Loading sandboxes…",
+                            tr("Loading sandboxes…"),
                             "Reading workspace pools and reservations.",
                             None,
                             div().into_any_element(),
@@ -779,7 +780,7 @@ impl SandboxesPanel {
                     div()
                         .debug_selector(move || selector.clone())
                         .child(row(
-                            "Could not load sandbox inventory",
+                            tr("Could not load sandbox inventory"),
                             message.to_owned(),
                             None,
                             div().into_any_element(),
@@ -796,8 +797,8 @@ impl SandboxesPanel {
                         div()
                             .debug_selector(move || selector.clone())
                             .child(row(
-                                "Configuration needs attention",
-                                "The environment could not read its workspace pool configuration. Existing workspace reservations are shown below.",
+                                tr("Configuration needs attention"),
+                                tr("The environment could not read its workspace pool configuration. Existing workspace reservations are shown below."),
                                 None,
                                 div().into_any_element(),
                                 self.wide,
@@ -819,7 +820,7 @@ impl SandboxesPanel {
                         div()
                             .debug_selector(move || selector.clone())
                             .child(row(
-                                "No workspace reservations.",
+                                tr("No workspace reservations."),
                                 description,
                                 None,
                                 div().into_any_element(),
@@ -886,8 +887,8 @@ impl SandboxesPanel {
             div()
                 .debug_selector(move || host_selector.clone())
                 .child(row(
-                    "Host-managed configuration",
-                    "Pool configuration is managed on the host. Restart the environment after changing it.",
+                    tr("Host-managed configuration"),
+                    tr("Pool configuration is managed on the host. Restart the environment after changing it."),
                     None,
                     div().into_any_element(),
                     self.wide,
@@ -1070,7 +1071,7 @@ impl SandboxesPanel {
             cx,
         )
         .child(chevron)
-        .child("Details")
+        .child(tr("Details"))
         .debug_selector(move || selector.clone())
         .on_click(toggle);
         let mut content = v_flex().child(
@@ -1143,7 +1144,7 @@ impl SandboxesPanel {
                 true,
                 cx,
             )
-            .child("Open thread")
+            .child(tr("Open thread"))
             .child(Icon::new(Icons::ArrowUpRight).size_3p5())
             .debug_selector(move || selector.clone())
             .on_click(cx.listener(move |_, _, _, cx| {
@@ -1205,11 +1206,11 @@ impl Render for SandboxesPanel {
                 div()
                     .debug_selector(|| "sandbox-environments-loading".to_owned())
                     .child(section(
-                        "Environments",
+                        tr("Environments"),
                         group(
                             vec![
                                 row(
-                                    "Loading environments…",
+                                    tr("Loading environments…"),
                                     "",
                                     None,
                                     div().into_any_element(),
@@ -1225,7 +1226,7 @@ impl Render for SandboxesPanel {
             );
         } else if environments.is_empty() {
             let open = xs_button("sandboxes-open-environments", Variant::Outline, true, cx)
-                .child("Environments")
+                .child(tr("Environments"))
                 .debug_selector(|| "sandboxes-open-environments".to_owned())
                 .on_click(cx.listener(|_, _, _, cx| {
                     cx.emit(SandboxesEvent::OpenEnvironments);
@@ -1234,11 +1235,11 @@ impl Render for SandboxesPanel {
                 div()
                     .debug_selector(|| "sandbox-environments-empty".to_owned())
                     .child(section(
-                        "No environments connected",
+                        tr("No environments connected"),
                         group(
                             vec![
                                 row(
-                                    "Connect an environment to see its sandboxes",
+                                    tr("Connect an environment to see its sandboxes"),
                                     "",
                                     None,
                                     open.into_any_element(),

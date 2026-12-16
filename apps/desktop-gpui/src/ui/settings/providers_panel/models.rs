@@ -4,6 +4,7 @@
 
 use super::devices_panel::widgets::warning;
 use super::*;
+use crate::localization::text as tr;
 use crate::settings_models::{self as logic, CustomModel, ProviderModel};
 use gpui::Subscription;
 use gpui_component::input::{InputEvent, InputState};
@@ -1406,7 +1407,7 @@ impl ProvidersPanel {
             let instance = instance.clone();
             xs("provider-models-add", Variant::GhostMuted, true, cx)
                 .child(Icon::new(Icons::Plus).size(px(12.)))
-                .child("Add custom model")
+                .child(tr("Add custom model"))
                 .on_click(move |_, window, cx| {
                     view.update(cx, |this, cx| {
                         this.open_model_add_for(&environment, &instance, window, cx)
@@ -1457,7 +1458,7 @@ impl ProvidersPanel {
                         )
                         .child(
                             xs("provider-model-add-cancel", Variant::Ghost, !busy, cx)
-                                .child("Cancel")
+                                .child(tr("Cancel"))
                                 .on_click(move |_, _, cx| {
                                     view_cancel.update(cx, |this, cx| this.cancel_model_add(cx))
                                 }),
@@ -1482,7 +1483,7 @@ impl ProvidersPanel {
                     .line_height(px(16.))
                     .text_color(theme.muted_foreground)
                     .child(
-                        "Model preferences and custom models are saved on the selected environment and shared across connected devices.",
+                        tr("Model preferences and custom models are saved on the selected environment and shared across connected devices."),
                     ),
             )
             .child(header)
@@ -1584,7 +1585,7 @@ impl ProvidersPanel {
                         .flex_shrink_0()
                         .text_size(px(10.))
                         .text_color(theme.muted_foreground.opacity(0.7))
-                        .child("custom"),
+                        .child(tr("custom")),
                 )
             });
         let capabilities = (!capability_labels.is_empty()).then(|| {
@@ -1859,7 +1860,7 @@ impl ProvidersPanel {
             let view = view.clone();
             xs("model-add-option", Variant::GhostMuted, editable, cx)
                 .child(Icon::new(Icons::Plus).size(px(12.)))
-                .child("Custom option")
+                .child(tr("Custom option"))
                 .on_click(move |_, window, cx| {
                     view.update(cx, |this, cx| {
                         this.add_descriptor(
@@ -1884,7 +1885,7 @@ impl ProvidersPanel {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Display name"),
+                    .child(tr("Display name")),
             )
             .child(div().w(px(288.)).child(sm_field(
                 &editor.name,
@@ -1903,7 +1904,7 @@ impl ProvidersPanel {
         let cancel = {
             let view = view.clone();
             xs("model-edit-cancel", Variant::Ghost, !busy, cx)
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .on_click(move |_, _, cx| view.update(cx, |this, cx| this.cancel_model_editor(cx)))
         };
         v_flex()
@@ -1929,7 +1930,7 @@ impl ProvidersPanel {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("Options shown in the composer"),
+                                    .child(tr("Options shown in the composer")),
                             )
                             .children(copy_button),
                     )
@@ -2023,7 +2024,7 @@ impl ProvidersPanel {
                 cx,
             )
             .child(Icon::new(Icons::Plus).size(px(12.)))
-            .child("Add choice")
+            .child(tr("Add choice"))
             .on_click(move |_, window, cx| {
                 view.update(cx, |this, cx| this.add_choice(index, window, cx))
             })
@@ -2135,7 +2136,7 @@ impl ProvidersPanel {
                         window,
                         cx,
                     ))
-                    .child("Default"),
+                    .child(tr("Default")),
             )
             .child(remove)
             .into_any_element()

@@ -5,6 +5,7 @@ use super::super::components::{Menu, SelectTrigger, select_menu};
 use super::super::devices_panel::widgets::{Variant, button, icon_button};
 use super::threads::RESET;
 use super::*;
+use crate::localization::text as tr;
 use crate::settings_threads as threads;
 use gpui::{Anchor, TextAlign};
 use gpui_component::input::Input;
@@ -555,7 +556,7 @@ impl ScopedPanel {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("at"),
+                                .child(tr("at")),
                         )
                         .child(self.snooze_time(index, inert, cx)),
                 );
@@ -644,7 +645,7 @@ impl ScopedPanel {
                         })
                     })
                     .child(Icon::new(Icons::Plus).size(px(14.)))
-                    .child("Add option"),
+                    .child(tr("Add option")),
                 )
                 .when(full, |footer| {
                     footer.child(
@@ -667,6 +668,6 @@ impl ScopedPanel {
             window,
             cx,
         );
-        section("Snooze", group(vec![row], cx)).into_any_element()
+        section(tr("Snooze"), group(vec![row], cx)).into_any_element()
     }
 }

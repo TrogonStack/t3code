@@ -12,6 +12,7 @@ use super::super::wizard::{
     StepHandler, wizard_footer, wizard_header, wizard_panel, wizard_popup, wizard_steps,
 };
 use super::*;
+use crate::localization::text as tr;
 use crate::providers::PickerInstance;
 use crate::settings_provider_extras::{
     self as ext, Brand, IdleMode, Model, ModelList as Models, PRESETS, TASKS, TextGenerator,
@@ -1053,7 +1054,7 @@ impl ProvidersPanel {
         if sources.is_empty() {
             rows.push(
                 row(
-                    "No usage sources configured.",
+                    tr("No usage sources configured."),
                     "",
                     None,
                     div().into_any_element(),
@@ -1068,7 +1069,7 @@ impl ProvidersPanel {
                 let id = source.id.clone();
                 let environment = environment.to_owned();
                 xs_button(("usage-remove", index), Variant::Ghost, true, cx)
-                    .child("Remove")
+                    .child(tr("Remove"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.extras.hub_remove = Some((environment.clone(), id.clone()));
                         cx.notify();
@@ -1106,7 +1107,7 @@ impl ProvidersPanel {
                 ))
                 .into_any_element()
         });
-        section_with_action("Usage providers", action, group(rows, cx))
+        section_with_action(tr("Usage providers"), action, group(rows, cx))
     }
 
     fn generators_section(
@@ -1121,8 +1122,8 @@ impl ProvidersPanel {
         if generators.is_empty() {
             rows.push(
                 row(
-                    "No text generators yet",
-                    "Add a model API to write thread titles, commit messages, and other short text without starting a coding agent.",
+                    tr("No text generators yet"),
+                    tr("Add a model API to write thread titles, commit messages, and other short text without starting a coding agent."),
                     None,
                     div().into_any_element(),
                     wide,
@@ -1154,7 +1155,7 @@ impl ProvidersPanel {
                 cx,
             )
         });
-        section_with_action("Text generators", action, group(rows, cx))
+        section_with_action(tr("Text generators"), action, group(rows, cx))
     }
 
     fn generator_controls(
@@ -1365,7 +1366,11 @@ impl ProvidersPanel {
                 .child(
                     div()
                         .relative()
-                        .child(div().when(busy, |label| label.invisible()).child("Test"))
+                        .child(
+                            div()
+                                .when(busy, |label| label.invisible())
+                                .child(tr("Test")),
+                        )
                         .children(spin),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.test_task(index, cx)))
@@ -1509,7 +1514,7 @@ impl ProvidersPanel {
         );
         let idle = self.idle_row(idle_editable, window, cx);
         section_with_action(
-            "Advanced",
+            tr("Advanced"),
             None,
             group(vec![health.into_any_element(), idle], cx),
         )
@@ -1696,8 +1701,8 @@ impl ProvidersPanel {
             )
         });
         row(
-            "Compact idle threads",
-            "When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this.",
+            tr("Compact idle threads"),
+            tr("When to compact an idle Claude thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Each Claude provider can override this."),
             reset,
             control.into_any_element(),
             wide,
@@ -1847,7 +1852,7 @@ impl ProvidersPanel {
         ];
         let footer = vec![
             button("hub-cancel", Variant::Outline, true, cx)
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .on_click(move |_, _, cx| {
                     cancel.update(cx, |this, cx| {
                         this.extras.hub_open = false;
@@ -1930,14 +1935,14 @@ impl ProvidersPanel {
             button("models-refresh", Variant::Outline, !refreshing, cx)
                 .gap(px(6.))
                 .child(Icon::new(Icons::RotateCcw).size(px(16.)))
-                .child("Refresh")
+                .child(tr("Refresh"))
                 .on_click(move |_, _, cx| {
                     let id = refresh_id.clone();
                     refresh.update(cx, |this, cx| this.refresh_models(&id, cx))
                 })
                 .into_any_element(),
             button("models-done", Variant::Primary, true, cx)
-                .child("Done")
+                .child(tr("Done"))
                 .on_click(move |_, _, cx| {
                     done.update(cx, |this, cx| {
                         this.extras.models_for = None;
@@ -1996,7 +2001,7 @@ impl ProvidersPanel {
                     .py_2()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No models match.")
+                    .child(tr("No models match."))
                     .into_any_element(),
             ]
         } else {
@@ -2142,7 +2147,7 @@ impl ProvidersPanel {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child("Service"),
+                                .child(tr("Service")),
                         )
                         .child(h_flex().gap_2().children(cards)),
                 );
@@ -2202,7 +2207,7 @@ impl ProvidersPanel {
                 None,
                 vec![
                     button("generator-cancel", Variant::Outline, true, cx)
-                        .child("Cancel")
+                        .child(tr("Cancel"))
                         .on_click(move |_, _, cx| {
                             cancel.update(cx, |this, cx| {
                                 this.extras.wizard = None;
@@ -2223,7 +2228,7 @@ impl ProvidersPanel {
             wizard_footer(
                 Some(
                     button("generator-back", Variant::Ghost, true, cx)
-                        .child("Back")
+                        .child(tr("Back"))
                         .on_click(move |_, _, cx| {
                             back.update(cx, |this, cx| {
                                 if let Some(wizard) = &mut this.extras.wizard {
@@ -2236,7 +2241,7 @@ impl ProvidersPanel {
                 ),
                 vec![
                     button("generator-done", Variant::Primary, true, cx)
-                        .child("Done")
+                        .child(tr("Done"))
                         .on_click(move |_, _, cx| {
                             done.update(cx, |this, cx| {
                                 this.extras.wizard = None;

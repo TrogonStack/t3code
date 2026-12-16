@@ -7,6 +7,7 @@
 use super::devices_panel::widgets::{Variant, button, dialog_of, field, labeled, problem, spinner};
 use super::*;
 use crate::connection::McpGatewayRpc;
+use crate::localization::text as tr;
 use crate::rpc::{McpGatewaySignInStartResult, ProviderMcpSignInCompleteResult};
 use crate::status::CallEvent;
 use gpui::{AnyElement, ClipboardItem, Entity, EventEmitter, Subscription};
@@ -518,7 +519,7 @@ impl<Effects: McpSignInEffects> McpSignInDialog<Effects> {
                             div()
                                 .text_sm()
                                 .text_color(Tokens::of(cx).muted_foreground)
-                                .child("Starting the sign-in…"),
+                                .child(tr("Starting the sign-in…")),
                         )
                         .into_any_element(),
                 );
@@ -545,7 +546,7 @@ impl<Effects: McpSignInEffects> McpSignInDialog<Effects> {
                                         .items_center()
                                         .gap_2()
                                         .child(Icon::new(Icons::ExternalLink).size(px(14.)))
-                                        .child("Open sign-in page"),
+                                        .child(tr("Open sign-in page")),
                                 )
                                 .on_click(move |_, _, cx| {
                                     open.update(cx, |this, cx| this.open_authorization_url(cx));
@@ -623,7 +624,7 @@ impl<Effects: McpSignInEffects> McpSignInDialog<Effects> {
             footer.push(
                 button("mcp-sign-in-done", Variant::Primary, true, cx)
                     .debug_selector(|| "mcp-sign-in-done".to_owned())
-                    .child("Done")
+                    .child(tr("Done"))
                     .on_click(move |_, _, cx| done.update(cx, |this, cx| this.dismiss(cx)))
                     .into_any_element(),
             );
@@ -632,7 +633,7 @@ impl<Effects: McpSignInEffects> McpSignInDialog<Effects> {
             footer.push(
                 button("mcp-sign-in-cancel", Variant::Outline, true, cx)
                     .debug_selector(|| "mcp-sign-in-cancel".to_owned())
-                    .child("Cancel")
+                    .child(tr("Cancel"))
                     .on_click(move |_, _, cx| cancel.update(cx, |this, cx| this.cancel(cx)))
                     .into_any_element(),
             );
@@ -647,7 +648,7 @@ impl<Effects: McpSignInEffects> McpSignInDialog<Effects> {
                 footer.push(
                     button("mcp-sign-in-retry", Variant::Primary, true, cx)
                         .debug_selector(|| "mcp-sign-in-retry".to_owned())
-                        .child("Try again")
+                        .child(tr("Try again"))
                         .on_click(move |_, _, cx| {
                             retry.update(cx, |this, cx| {
                                 let _ = this.retry(cx);
@@ -665,7 +666,7 @@ impl<Effects: McpSignInEffects> McpSignInDialog<Effects> {
                         cx,
                     )
                     .debug_selector(|| "mcp-sign-in-finish".to_owned())
-                    .child("Finish sign-in")
+                    .child(tr("Finish sign-in"))
                     .on_click(move |_, _, cx| {
                         finish.update(cx, |this, cx| {
                             let _ = this.finish(cx);

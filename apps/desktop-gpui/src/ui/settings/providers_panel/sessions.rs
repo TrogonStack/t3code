@@ -3,6 +3,7 @@
 
 use super::super::components::{Menu, SelectTrigger, flat_group, section_with_action, tab_stop};
 use super::*;
+use crate::localization::text as tr;
 use crate::settings_provider_sessions::{
     self as model, ConfigurableProvider, NativeSession, ProviderDraft,
 };
@@ -649,7 +650,7 @@ impl ProvidersPanel {
             div()
                 .text_xs()
                 .text_color(Tokens::of(cx).muted_foreground)
-                .child("Resume agent-owned conversations as T3 threads."),
+                .child(tr("Resume agent-owned conversations as T3 threads.")),
         );
         if let Some(status) = status {
             content = content.child(
@@ -662,7 +663,7 @@ impl ProvidersPanel {
         content = content.child(list);
         Some(
             section_with_action(
-                "Native sessions",
+                tr("Native sessions"),
                 Some(control),
                 flat_group(vec![content.into_any_element()], cx),
             )
@@ -816,7 +817,7 @@ impl ProvidersPanel {
             div()
                 .text_xs()
                 .text_color(Tokens::of(cx).muted_foreground)
-                .child("Configure non-secret routing. Headers are write-only."),
+                .child(tr("Configure non-secret routing. Headers are write-only.")),
         );
         if let Some(project_picker) = project_picker {
             content = content.child(project_picker);
@@ -883,7 +884,7 @@ impl ProvidersPanel {
                             let id = provider.provider_id.clone();
                             move || format!("acp-provider-disable-{id}")
                         })
-                        .child("Disable")
+                        .child(tr("Disable"))
                         .on_click({
                             let id = provider.provider_id.clone();
                             cx.listener(move |this, _, _, cx| this.disable_provider(&id, cx))
@@ -966,7 +967,7 @@ impl ProvidersPanel {
         }
         Some(
             section_with_action(
-                "Agent providers",
+                tr("Agent providers"),
                 Some(list_button),
                 flat_group(vec![content.into_any_element()], cx),
             )

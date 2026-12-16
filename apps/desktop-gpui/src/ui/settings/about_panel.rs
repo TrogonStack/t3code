@@ -7,6 +7,7 @@ use super::tokens::Tokens;
 use super::*;
 use crate::app_update::{self, UpdateAction, UpdateStatus};
 use crate::connection::ActionSender;
+use crate::localization::text as tr;
 use crate::server_maintenance::{
     self, NpmRelease, PlannedUpdate, ReleaseLookup, UpdateChannel, UpdatePlan,
 };
@@ -184,7 +185,7 @@ impl AboutPanel {
                     .size(px(14.))
                     .text_color(theme.muted_foreground),
             )
-            .child("About")
+            .child(tr("About"))
             .on_click(cx.listener(|this, _, _, cx| this.close_licenses(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -206,7 +207,7 @@ impl AboutPanel {
                         .text_base()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
-                        .child("Open source licenses"),
+                        .child(tr("Open source licenses")),
                 ),
             )
             .child(viewer)
@@ -557,7 +558,7 @@ impl AboutPanel {
         outline_button("about-open-welcome", cx)
             .track_focus(&handle)
             .debug_selector(|| "about-open-welcome".to_owned())
-            .child("Open")
+            .child(tr("Open"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(AboutEvent::OpenWelcome)))
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -859,7 +860,7 @@ impl AboutPanel {
                 .debug_selector(|| "about-review-local-app".to_owned())
                 .justify_between()
                 .gap_4()
-                .child(div().text_sm().child("This app"))
+                .child(div().text_sm().child(tr("This app")))
                 .child(
                     div()
                         .text_xs()
@@ -1053,7 +1054,7 @@ impl AboutPanel {
             let view = view.clone();
             xs_button("about-review-machines", Variant::Outline, !updates_off, cx)
                 .debug_selector(|| "about-review-machines".to_owned())
-                .child("Review")
+                .child(tr("Review"))
                 .when(!updates_off, |button| {
                     button.on_click(move |_, _, cx| {
                         view.update(cx, |this, cx| this.open_review(channel, cx));
@@ -1069,11 +1070,18 @@ impl AboutPanel {
             .into_any_element();
         Some(
             section(
-                "Updates",
+                tr("Updates"),
                 group(
                     vec![
-                        row("Update track", description, None, controls, self.wide, cx)
-                            .into_any_element(),
+                        row(
+                            tr("Update track"),
+                            description,
+                            None,
+                            controls,
+                            self.wide,
+                            cx,
+                        )
+                        .into_any_element(),
                     ],
                     cx,
                 ),
@@ -1132,7 +1140,7 @@ impl AboutPanel {
                             div()
                                 .text_xs()
                                 .text_color(muted)
-                                .child("Scan with your phone camera."),
+                                .child(tr("Scan with your phone camera.")),
                         )
                         .child(
                             div()
@@ -1193,7 +1201,7 @@ impl Render for AboutPanel {
                 );
             }
             rows.push(row(
-                "Organization",
+                tr("Organization"),
                 format!(
                     "This environment is managed by {}. Some settings and features follow its policy.",
                     policy.organization
@@ -1206,7 +1214,7 @@ impl Render for AboutPanel {
         }
 
         rows.push(row(
-            "Version",
+            tr("Version"),
             self.version_description(),
             None,
             h_flex()
@@ -1223,8 +1231,8 @@ impl Render for AboutPanel {
         rows.extend(self.cli_row(window, cx));
 
         rows.push(row(
-            "Mobile app",
-            "Connect to your server from your phone or tablet.",
+            tr("Mobile app"),
+            tr("Connect to your server from your phone or tablet."),
             None,
             h_flex()
                 .items_center()
@@ -1241,7 +1249,7 @@ impl Render for AboutPanel {
         ));
 
         rows.push(row(
-            "Welcome",
+            tr("Welcome"),
             "Find agent sessions and import projects and their threads.",
             None,
             self.welcome_button(window, cx),
@@ -1264,10 +1272,10 @@ impl Render for AboutPanel {
             window,
             cx,
         );
-        let legal = row("Privacy policy", privacy, None, policy_button, wide, cx);
+        let legal = row(tr("Privacy policy"), privacy, None, policy_button, wide, cx);
         let licenses_button = outline_button("about-open-licenses", cx)
             .debug_selector(|| "about-open-licenses".to_owned())
-            .child("View licenses")
+            .child(tr("View licenses"))
             .on_click(cx.listener(|this, _, window, cx| this.open_licenses(window, cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -1276,8 +1284,8 @@ impl Render for AboutPanel {
                 }
             }));
         let licenses = row(
-            "Open source licenses",
-            "Notices for dependencies, assets, and optional tools used by T3 Code.",
+            tr("Open source licenses"),
+            tr("Notices for dependencies, assets, and optional tools used by T3 Code."),
             None,
             licenses_button.into_any_element(),
             wide,
@@ -1290,7 +1298,7 @@ impl Render for AboutPanel {
             .child(section(FORK_NAME, group(rows, cx)))
             .children(machines)
             .child(section(
-                "Legal",
+                tr("Legal"),
                 group(
                     vec![legal.into_any_element(), licenses.into_any_element()],
                     cx,

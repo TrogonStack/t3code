@@ -4,6 +4,7 @@ use super::super::wizard::{
     StepHandler, wizard_footer, wizard_header, wizard_panel, wizard_popup, wizard_steps,
 };
 use super::*;
+use crate::localization::text as tr;
 use gpui::{ImageSource, RenderImage, img};
 use gpui_component::Disableable as _;
 use gpui_component::checkbox::Checkbox;
@@ -197,7 +198,9 @@ impl AccessPanel {
                         .text_color(super::super::devices_panel::widgets::warning(&Tokens::of(
                             cx,
                         )))
-                        .child("This client can change who can issue pairing credentials."),
+                        .child(tr(
+                            "This client can change who can issue pairing credentials.",
+                        )),
                 );
             }
             let row = h_flex()
@@ -257,7 +260,7 @@ impl AccessPanel {
                                     div()
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child("Permissions"),
+                                        .child(tr("Permissions")),
                                 )
                                 .child(note("Limit what the paired client can do.", cx)),
                         )
@@ -274,7 +277,7 @@ impl AccessPanel {
                                     .debug_selector(|| {
                                         "settings-access-preset-read-only".to_owned()
                                     })
-                                    .child("Read only")
+                                    .child(tr("Read only"))
                                     .on_click({
                                         let view = view.clone();
                                         move |_, _, cx| {
@@ -292,7 +295,7 @@ impl AccessPanel {
                                         cx,
                                     )
                                     .debug_selector(|| "settings-access-preset-standard".to_owned())
-                                    .child("Standard")
+                                    .child(tr("Standard"))
                                     .on_click({
                                         let view = view.clone();
                                         move |_, _, cx| {
@@ -319,7 +322,7 @@ impl AccessPanel {
                 div()
                     .text_xs()
                     .text_color(Tokens::of(cx).destructive)
-                    .child("Select at least one permission.")
+                    .child(tr("Select at least one permission."))
                     .into_any_element(),
             );
         } else if access_write {
@@ -329,7 +332,9 @@ impl AccessPanel {
                     .text_color(super::super::devices_panel::widgets::warning(&Tokens::of(
                         cx,
                     )))
-                    .child("This client can create or revoke access for other devices.")
+                    .child(tr(
+                        "This client can create or revoke access for other devices.",
+                    ))
                     .into_any_element(),
             );
         }
@@ -342,7 +347,7 @@ impl AccessPanel {
             !creating,
             cx,
         )
-        .child("Cancel")
+        .child(tr("Cancel"))
         .on_click({
             let view = view.clone();
             move |_, _, cx| {
@@ -489,7 +494,7 @@ impl AccessPanel {
                             div()
                                 .text_xs()
                                 .text_color(Tokens::of(cx).muted_foreground)
-                                .child("Reach this machine via"),
+                                .child(tr("Reach this machine via")),
                         )
                         .child(choices)
                         .into_any_element(),
@@ -536,7 +541,7 @@ impl AccessPanel {
         );
         let view = cx.entity();
         let done = button("settings-access-reveal-done", Variant::Outline, true, cx)
-            .child("Done")
+            .child(tr("Done"))
             .on_click({
                 let view = view.clone();
                 move |_, _, cx| {
@@ -551,7 +556,7 @@ impl AccessPanel {
             footer.push(
                 button("settings-access-copy-link", Variant::Outline, true, cx)
                     .debug_selector(|| "settings-access-copy-link".to_owned())
-                    .child("Copy link")
+                    .child(tr("Copy link"))
                     .on_click({
                         let view = view.clone();
                         let id = reveal.link_id.clone();
@@ -565,7 +570,7 @@ impl AccessPanel {
         footer.push(
             button("settings-access-copy-code", Variant::Primary, true, cx)
                 .debug_selector(|| "settings-access-copy-code".to_owned())
-                .child("Copy code")
+                .child(tr("Copy code"))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.copy_reveal(&reveal.link_id, false, cx));
                 })
@@ -705,7 +710,7 @@ impl AccessPanel {
                 .into_any_element();
             let close = button("settings-mcp-close", Variant::Primary, true, cx)
                 .debug_selector(|| "settings-mcp-close".to_owned())
-                .child("Done")
+                .child(tr("Done"))
                 .on_click({
                     let view = view.clone();
                     move |_, _, cx| {
@@ -833,7 +838,7 @@ impl AccessPanel {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Which app?"),
+                            .child(tr("Which app?")),
                     )
                     .child(cards)
                     .child(
@@ -857,7 +862,7 @@ impl AccessPanel {
                             })
                             .cursor_pointer()
                             .hover(|style| style.bg(theme.accent))
-                            .child(div().text_sm().child("Something else…"))
+                            .child(div().text_sm().child(tr("Something else…")))
                             .on_click(move |_, _, cx| {
                                 view.update(cx, |this, cx| {
                                     this.set_mcp_choice(McpChoice::Other, cx)
@@ -934,7 +939,7 @@ impl AccessPanel {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("What can the app do?"),
+                            .child(tr("What can the app do?")),
                     )
                     .child(rows)
                     .into_any_element()
@@ -992,7 +997,7 @@ impl AccessPanel {
                                 vec![
                                     button("settings-mcp-done", Variant::Primary, true, cx)
                                         .debug_selector(|| "settings-mcp-done".to_owned())
-                                        .child("Done")
+                                        .child(tr("Done"))
                                         .on_click({
                                             let view = view.clone();
                                             move |_, _, cx| {
@@ -1093,7 +1098,7 @@ impl AccessPanel {
                                 .flex_shrink_0()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("URL"),
+                                .child(tr("URL")),
                         )
                         .child(
                             div()
@@ -1107,7 +1112,7 @@ impl AccessPanel {
                         .child(
                             button("settings-mcp-copy-url", Variant::Ghost, true, cx)
                                 .debug_selector(|| "settings-mcp-copy-url".to_owned())
-                                .child("Copy")
+                                .child(tr("Copy"))
                                 .on_click({
                                     let view = view.clone();
                                     move |_, _, cx| {
@@ -1138,7 +1143,7 @@ impl AccessPanel {
                                             .flex_shrink_0()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child("Message"),
+                                            .child(tr("Message")),
                                     )
                                     .child(
                                         div()
@@ -1156,7 +1161,7 @@ impl AccessPanel {
                                             cx,
                                         )
                                         .debug_selector(|| "settings-mcp-copy-message".to_owned())
-                                        .child("Copy")
+                                        .child(tr("Copy"))
                                         .on_click({
                                             let view = view.clone();
                                             move |_, _, cx| {
@@ -1278,7 +1283,7 @@ impl AccessPanel {
                                                     format!("settings-mcp-copy-command-{index}");
                                                 move || selector.clone()
                                             })
-                                            .child("Copy")
+                                            .child(tr("Copy"))
                                             .on_click(
                                                 move |_, _, cx| {
                                                     view.update(cx, |this, cx| {
@@ -1306,21 +1311,19 @@ impl AccessPanel {
                         setup = setup.child(
                             button("settings-mcp-another-way", Variant::Ghost, true, cx)
                                 .debug_selector(|| "settings-mcp-another-way".to_owned())
-                                .child("Set up another way")
+                                .child(tr("Set up another way"))
                                 .on_click(move |_, _, cx| {
                                     view.update(cx, |this, cx| this.set_mcp_another_way(true, cx));
                                 }),
                         );
                     }
                 } else {
-                    setup = setup
-                        .child(mcp_steps(settings_mcp::OTHER_STEPS, theme.muted_foreground))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("Apps that require their own client ID cannot connect."),
-                        );
+                    setup =
+                        setup
+                            .child(mcp_steps(settings_mcp::OTHER_STEPS, theme.muted_foreground))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(tr(
+                                "Apps that require their own client ID cannot connect.",
+                            )));
                 }
                 body = body.child(setup);
 
@@ -1344,7 +1347,7 @@ impl AccessPanel {
                                     .flex_shrink_0()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("Code"),
+                                    .child(tr("Code")),
                             )
                             .child(
                                 div()
@@ -1360,7 +1363,7 @@ impl AccessPanel {
                             .child(
                                 button("settings-mcp-copy-code", Variant::Ghost, true, cx)
                                     .debug_selector(|| "settings-mcp-copy-code".to_owned())
-                                    .child("Copy")
+                                    .child(tr("Copy"))
                                     .on_click({
                                         let view = view.clone();
                                         move |_, _, cx| {
@@ -1391,7 +1394,7 @@ impl AccessPanel {
                         approval = approval.child(
                             button("settings-mcp-get-code", Variant::Outline, true, cx)
                                 .debug_selector(|| "settings-mcp-get-code".to_owned())
-                                .child("New code")
+                                .child(tr("New code"))
                                 .on_click(move |_, _, cx| {
                                     view.update(cx, |this, cx| this.mint_mcp_approval(cx));
                                 }),
@@ -1461,7 +1464,7 @@ impl AccessPanel {
                     vec![
                         button("settings-mcp-next", Variant::Primary, enabled, cx)
                             .debug_selector(|| "settings-mcp-next".to_owned())
-                            .child("Next")
+                            .child(tr("Next"))
                             .on_click({
                                 let view = view.clone();
                                 move |_, _, cx| {
@@ -1487,7 +1490,7 @@ impl AccessPanel {
                     vec![
                         button("settings-mcp-back", Variant::Outline, true, cx)
                             .debug_selector(|| "settings-mcp-back".to_owned())
-                            .child("Back")
+                            .child(tr("Back"))
                             .on_click({
                                 let view = view.clone();
                                 move |_, _, cx| {
@@ -1497,7 +1500,7 @@ impl AccessPanel {
                             .into_any_element(),
                         button("settings-mcp-next", Variant::Primary, enabled, cx)
                             .debug_selector(|| "settings-mcp-next".to_owned())
-                            .child("Next")
+                            .child(tr("Next"))
                             .on_click({
                                 let view = view.clone();
                                 move |_, _, cx| {
@@ -1515,7 +1518,7 @@ impl AccessPanel {
                 vec![
                     button("settings-mcp-done", Variant::Primary, true, cx)
                         .debug_selector(|| "settings-mcp-done".to_owned())
-                        .child("Done")
+                        .child(tr("Done"))
                         .on_click({
                             let view = view.clone();
                             move |_, _, cx| {
