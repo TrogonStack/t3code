@@ -83,8 +83,7 @@ export T3CODE_GPUI_VERSION="$VERSION"
 export T3CODE_GPUI_CLI_VERSION="$VERSION"
 export T3CODE_GPUI_CLI_RUNTIME_DIR="$cli_root"
 export T3CODE_GPUI_MAC_SIGN_IDENTITY="${T3CODE_GPUI_MAC_SIGN_IDENTITY:--}"
-bundle_script="${T3CODE_GPUI_BUNDLE_SCRIPT:-$here/bundle.sh}"
-app="$(sh "$bundle_script" release build)"
+app="$(cd "$here" && sh scripts/bundle.sh release build)"
 
 plist="$app/Contents/Info.plist"
 if [ "$(plutil -extract CFBundleShortVersionString raw "$plist")" != "$VERSION" ] ||

@@ -192,10 +192,9 @@ if [ -n "$cli_root" ]; then
   fi
 fi
 
-lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-[ -x "$lsregister" ] && "$lsregister" -f "$app" >/dev/null 2>&1 || true
-
 if [ "$action" = "run" ]; then
+  lsregister="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  [ -x "$lsregister" ] && "$lsregister" -f "$app" >/dev/null 2>&1 || true
   if [ $# -ge 2 ]; then shift 2; else shift $#; fi
   exec "$app/Contents/MacOS/$binary" "$@"
 fi
