@@ -217,7 +217,9 @@ impl Pick {
             Self::FollowUp => FollowUp::ALL
                 .iter()
                 .map(|mode| match mode {
-                    FollowUp::Steer => crate::localization::key_or_text("e8b66ff2206124b3", "Steer"),
+                    FollowUp::Steer => {
+                        crate::localization::key_or_text("e8b66ff2206124b3", "Steer")
+                    }
                     _ => tr(mode.label()),
                 })
                 .collect(),
@@ -3814,7 +3816,12 @@ mod tests {
                 .iter()
                 .any(|label| label.contains("für mehrzeilige Prompts"))
         );
-        assert!(Pick::FollowUp.labels().iter().any(|label| label == "Umlenken"));
+        assert!(
+            Pick::FollowUp
+                .labels()
+                .iter()
+                .any(|label| label == "Umlenken")
+        );
         assert!(
             cx.debug_bounds("settings-advanced-label-Erweitert")
                 .is_some()

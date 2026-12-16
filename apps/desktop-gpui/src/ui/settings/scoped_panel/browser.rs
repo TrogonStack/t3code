@@ -1192,7 +1192,7 @@ impl ScopedPanel {
         );
         rows.push(
             row(
-                "Auto-show floating preview",
+                tr("Auto-show floating preview"),
                 "Show floating session status when an agent opens a browser or device unless the agent says otherwise.",
                 self.device_reset(
                     "settings-browser-auto-show-reset",
@@ -1315,7 +1315,7 @@ impl ScopedPanel {
             .into_any_element();
         vec![
             row(
-                "Default browser viewport",
+                tr("Default browser viewport"),
                 tr("Tab size for you and agents. Fill fits the panel; other sizes show the device toolbar."),
                 self.device_reset(
                     "settings-browser-viewport-reset",
