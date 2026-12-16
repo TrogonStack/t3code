@@ -219,6 +219,78 @@ mod tests {
             environment: linked.to_owned(),
             ..primary_target.clone()
         };
+        let take_source = |calls: &async_channel::Receiver<Action>, target: &Target| {
+            std::iter::from_fn(|| calls.try_recv().ok())
+                .find_map(|action| match action {
+                    Action::FetchHtmlSource {
+                        environment_id,
+                        thread_id,
+                        attachment_id,
+                        reply,
+                    } => {
+                        assert_eq!(environment_id, target.environment);
+                        assert_eq!(thread_id, target.thread);
+                        assert_eq!(attachment_id, target.attachment);
+                        Some(reply)
+                    }
+                    _ => None,
+                })
+                .expect("source request")
+        };
+        let open_fallback = |cx: &mut gpui::VisualTestContext,
+                             calls: &async_channel::Receiver<Action>,
+                             target: &Target,
+                             surface: TranscriptSurface| {
+            draw(cx);
+            if cfg!(target_os = "macos") {
+                let reply = std::iter::from_fn(|| calls.try_recv().ok())
+                    .find_map(|action| match action {
+                        Action::FetchHtmlArtifact {
+                            environment_id,
+                            thread_id,
+                            attachment_id,
+                            reply,
+                        } => {
+                            assert_eq!(environment_id, target.environment);
+                            assert_eq!(thread_id, target.thread);
+                            assert_eq!(attachment_id, target.attachment);
+                            Some(reply)
+                        }
+                        _ => None,
+                    })
+                    .expect("mounted preview requests its own artifact");
+                reply.finish(None);
+                cx.run_until_parked();
+                cx.update(|_, cx| {
+                    let preview = &view.read(cx).html_artifacts[&(target.clone(), surface)];
+                    assert!(matches!(
+                        preview.view,
+                        super::super::html_artifact::View::Failed
+                    ));
+                });
+            }
+            cx.update(|_, cx| {
+                view.update(cx, |this, cx| this.toggle_html_source(target.clone(), cx))
+            });
+            let text = format!("<p>{surface:?} source</p>");
+            take_source(calls, target).finish(Some(Source {
+                text: text.clone(),
+                truncated: false,
+            }));
+            cx.run_until_parked();
+            draw(cx);
+            cx.update(|_, cx| {
+                view.update(cx, |this, cx| {
+                    let preview = this.html_source.as_ref().expect("loaded fallback");
+                    assert_eq!(&preview.target, target);
+                    assert!(matches!(&preview.view, View::Ready(source) if source.text == text));
+                    // Reopen the source and leave the new request pending for the cancellation check.
+                    this.toggle_html_source(target.clone(), cx);
+                    this.toggle_html_source(target.clone(), cx);
+                });
+            });
+            take_source(calls, target)
+        };
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
                 this.selected_thread = Some(primary_target.thread.clone());
@@ -229,30 +301,14 @@ mod tests {
                     primary_target.environment.clone(),
                     PermissionState::granted(ScopeRequirement::OrchestrationRead),
                 );
-                this.toggle_html_source(primary_target.clone(), cx);
+                cx.notify();
             })
         });
-        let take_source = |calls: &async_channel::Receiver<Action>| {
-            std::iter::from_fn(|| calls.try_recv().ok())
-                .find_map(|action| match action {
-                    Action::FetchHtmlSource {
-                        environment_id,
-                        thread_id,
-                        attachment_id,
-                        reply,
-                    } => Some((environment_id, thread_id, attachment_id, reply)),
-                    _ => None,
-                })
-                .expect("asset request")
-        };
-        let (environment, thread, attachment, primary_reply) = take_source(&primary_calls);
-        assert_eq!(
-            (environment, thread, attachment),
-            (
-                primary_target.environment.clone(),
-                primary_target.thread.clone(),
-                primary_target.attachment.clone()
-            )
+        let primary_reply = open_fallback(
+            cx,
+            &primary_calls,
+            &primary_target,
+            TranscriptSurface::Attached,
         );
         cx.update(|window, cx| {
             view.update(cx, |this, cx| {
@@ -274,13 +330,14 @@ mod tests {
                     (environment, thread),
                     (linked, linked_target.thread.as_str())
                 );
-                this.toggle_html_source(linked_target.clone(), cx);
             })
         });
-        let (environment, thread, attachment, panel_reply) = take_source(&linked_calls);
-        assert_eq!(environment, linked);
-        assert_eq!(thread, linked_target.thread);
-        assert_eq!(attachment, linked_target.attachment);
+        let panel_reply = open_fallback(
+            cx,
+            &linked_calls,
+            &linked_target,
+            TranscriptSurface::SidePanel,
+        );
         cx.update(|_, cx| {
             view.update(cx, |this, _| this.close_panel_linked_thread());
         });
@@ -292,23 +349,15 @@ mod tests {
                 assert!(this.open_linked_thread(linked, &linked_target.thread, window, cx));
                 this.set_linked_transcript(linked, &linked_target.thread, Ok(vec![entry.clone()]));
                 this.toggle_html_source(primary_target.clone(), cx);
-                this.toggle_html_source(linked_target.clone(), cx);
             })
         });
+        let linked_reply =
+            open_fallback(cx, &linked_calls, &linked_target, TranscriptSurface::Linked);
         cx.run_until_parked();
         assert!(primary_reply.is_closed());
         assert!(
             std::iter::from_fn(|| primary_calls.try_recv().ok())
                 .all(|action| !matches!(action, Action::FetchHtmlSource { .. }))
-        );
-        let (environment, thread, attachment, linked_reply) = take_source(&linked_calls);
-        assert_eq!(
-            (environment, thread, attachment),
-            (
-                linked_target.environment.clone(),
-                linked_target.thread.clone(),
-                linked_target.attachment.clone()
-            )
         );
 
         cx.update(|_, cx| {
@@ -336,8 +385,7 @@ mod tests {
                 this.toggle_html_source(replacement.clone(), cx)
             });
         });
-        let (_, _, attachment, reply) = take_source(&linked_calls);
-        assert_eq!(attachment, replacement.attachment);
+        let reply = take_source(&linked_calls, &replacement);
         reply.finish(Some(Source {
             text: "<p>Raw source</p>".to_owned(),
             truncated: false,
