@@ -1,7 +1,10 @@
 use super::*;
 use bytes::{Buf, Bytes, BytesMut};
 use std::ffi::c_void;
-use tokio::{sync::oneshot, time::timeout};
+use tokio::{
+    sync::oneshot,
+    time::{Instant, timeout, timeout_at},
+};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 const WAIT: Duration = Duration::from_secs(15);
@@ -87,10 +90,18 @@ struct Video {
     sps: Bytes,
     pps: Bytes,
     configured: bool,
-    rendered: bool,
+    last_frame: Option<Instant>,
 }
 
 impl Video {
+    fn deadline(&self, started: Instant) -> Result<Instant, End> {
+        // Metadata and partial frames can keep the transport busy after video stalls.
+        let deadline = self.last_frame.unwrap_or(started) + WAIT;
+        (Instant::now() < deadline)
+            .then_some(deadline)
+            .ok_or(End::Disconnected)
+    }
+
     fn description(&mut self, mut data: Bytes) -> Result<(), End> {
         fn parameter(data: &mut Bytes, kind: u8) -> Result<Bytes, End> {
             let len = data.try_get_u16().map_err(|_| End::Unavailable)? as usize;
@@ -149,7 +160,7 @@ impl Video {
             .map_err(|_| End::Unavailable)?;
         let image = result.await.ok().flatten().ok_or(End::Unavailable)?;
         self.configured = true;
-        self.rendered = true;
+        self.last_frame = Some(Instant::now());
         feed.publish(View::Frame(image));
         Ok(())
     }
@@ -217,7 +228,12 @@ pub(super) async fn avcc(hub: Hub<'_>, feed: &Feed) -> Result<(), End> {
         return Err(End::Unauthorized);
     }
     if response.status() == reqwest::StatusCode::CONFLICT {
-        drop(response);
+        let reason = timeout(WRITE_TIMEOUT, webrtc::bounded_json(response))
+            .await
+            .map_err(|_| End::Disconnected)??;
+        if reason["error"] != "stream_transport_locked" || reason["transport"] != "webrtc" {
+            return Err(End::Unavailable);
+        }
         return webrtc::play(hub, feed, true).await;
     }
     if !response.status().is_success() {
@@ -225,9 +241,10 @@ pub(super) async fn avcc(hub: Hub<'_>, feed: &Feed) -> Result<(), End> {
     }
     let mut video = Video::default();
     let mut buffer = BytesMut::new();
+    let started = Instant::now();
     feed.publish(View::Waiting);
     loop {
-        let chunk = timeout(WAIT, response.chunk())
+        let chunk = timeout_at(video.deadline(started)?, response.chunk())
             .await
             .ok()
             .and_then(Result::ok)
@@ -248,7 +265,7 @@ pub(super) async fn avcc(hub: Hub<'_>, feed: &Feed) -> Result<(), End> {
             match tag {
                 1 => video.description(data)?,
                 2 | 3 => video.submit(tag == 2, data, feed).await?,
-                4 if !video.rendered => {
+                4 if video.last_frame.is_none() => {
                     if let Ok(Some(image)) =
                         tokio::task::spawn_blocking(move || decode(&data)).await
                     {
@@ -289,9 +306,10 @@ pub(super) async fn semu(hub: Hub<'_>, feed: &Feed) -> Result<(), End> {
     .await
     .map_err(|_| End::Disconnected)??;
     let mut video = Video::default();
+    let started = Instant::now();
     feed.publish(View::Waiting);
     loop {
-        let message = timeout(WAIT, socket.next())
+        let message = timeout_at(video.deadline(started)?, socket.next())
             .await
             .ok()
             .flatten()
@@ -306,7 +324,10 @@ pub(super) async fn semu(hub: Hub<'_>, feed: &Feed) -> Result<(), End> {
                 if serde_json::from_str::<serde_json::Value>(&text)
                     .is_ok_and(|v| v["type"] == "video-session")
                 {
-                    video = Video::default();
+                    video = Video {
+                        last_frame: video.last_frame,
+                        ..Video::default()
+                    };
                 }
             }
             Message::Close(Some(frame)) if matches!(u16::from(frame.code), 1008 | 4401 | 4403) => {

@@ -1,4 +1,5 @@
 #import <WebKit/WebKit.h>
+#include <poll.h>
 
 // Only static code runs in the windowless page. The parent handles all HTTP and
 // exchanges a length-prefixed settings object, SDP offer, answer and JPEGs.
@@ -86,8 +87,11 @@ int main(void) {
         if (!answer || ![answer[@"type"] isEqual:@"answer"]) return 1;
         if (!evaluate(web, JS(await peer.setRemoteDescription(answer); return true;), @{@"answer":answer}))
             return 1;
+        // The pipe closes even if the parent exits while the peer has stopped sending frames.
+        struct pollfd parent = {.fd = STDIN_FILENO, .events = POLLIN};
         while (true) {
             @autoreleasepool {
+                if (poll(&parent, 1, 0) > 0) return 0;
                 NSString *jpeg = evaluate(web, JS(
                     if (peer.connectionState === 'failed' || peer.connectionState === 'closed') return null;
                     if (!window.capture) return "";

@@ -23,13 +23,17 @@ fn receiver() -> Result<PathBuf, End> {
     Err(End::Unavailable)
 }
 
-async fn response(mut response: reqwest::Response) -> Result<Value, End> {
+async fn response(response: reqwest::Response) -> Result<Value, End> {
     match response.status().as_u16() {
         200..=299 => {}
         401 | 403 => return Err(End::Unauthorized),
         409 | 500..=599 => return Err(End::Disconnected),
         _ => return Err(End::Unavailable),
     }
+    bounded_json(response).await
+}
+
+pub(super) async fn bounded_json(mut response: reqwest::Response) -> Result<Value, End> {
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| End::Disconnected)? {
         if data.len() + chunk.len() > SIGNAL_LIMIT {
