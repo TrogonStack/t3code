@@ -1406,6 +1406,70 @@ mod tests {
         assert_eq!(stable.available_version.as_deref(), Some("2026.1215.1"));
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[tokio::test]
+    async fn failed_track_switch_download_can_retry_the_signed_release() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let feed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let assets = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let channel = UpdateChannel::Nightly;
+        let version = "2026.1215.0-nightly.20261215.1".to_owned();
+        let key = fixture_key(3);
+        let mut release = payload("nightly", &version);
+        release.assets[0].url = format!("https://{}/app.zip", assets.local_addr().unwrap());
+        let body = signed_envelope(&release, &key);
+        let (state, observed) = watch::channel(State::new(UpdateChannel::Latest));
+        let worker = Worker {
+            config: Some(UpdateConfig {
+                public_key: public_key(&key),
+                stable_feed: None,
+                nightly_feed: Some(format!("http://{}/feed", feed.local_addr().unwrap())),
+            }),
+            policy: UpdatePolicy::default(),
+            state,
+            release: None,
+            download: None,
+        };
+        let server = tokio::spawn(async move {
+            let (socket, _) = feed.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            while socket.read_line(&mut line).await.unwrap() > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let header = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            socket.get_mut().write_all(header.as_bytes()).await.unwrap();
+            socket.get_mut().write_all(&body).await.unwrap();
+        });
+        let (attempt, mut attempts) = mpsc::unbounded_channel();
+        let unavailable = tokio::spawn(async move {
+            // Reject each connection before the asset request can complete.
+            while let Ok((socket, _)) = assets.accept().await {
+                attempt.send(()).unwrap();
+                drop(socket);
+            }
+        });
+        let (sender, commands) = mpsc::unbounded_channel();
+        sender.send(Command::SwitchTrack { channel }).unwrap();
+        sender
+            .send(Command::Download {
+                channel,
+                version: version.clone(),
+            })
+            .unwrap();
+        drop(sender);
+        worker.run(commands).await;
+        unavailable.abort();
+        let state = observed.borrow();
+        assert_eq!(state.channel, channel);
+        assert_eq!(state.action(), Some(UpdateAction::Download));
+        assert_eq!(state.offered_version(), Some(version.as_str()));
+        assert_eq!(attempts.try_recv(), Ok(()));
+        assert_eq!(attempts.try_recv(), Ok(()));
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn streaming_download_stops_at_the_limit_without_content_length() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

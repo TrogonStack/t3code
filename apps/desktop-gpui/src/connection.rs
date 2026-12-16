@@ -1218,13 +1218,18 @@ pub enum Ended {
     DirectTransportLost,
 }
 
+pub(crate) struct LinkedRoute<'a> {
+    pub route: crate::routes::Route,
+    pub account: &'a crate::cloud::Cloud,
+}
+
 /// Connects and stays connected until cancelled, reporting through `status`. A saved
 /// (`Credential::Bearer`) session that the server rejects ends it instead of retrying forever.
 pub async fn run(
     http_base: &str,
     credential: &Credential,
     environment: &Environment,
-    route: Option<crate::routes::Route>,
+    linked: Option<LinkedRoute<'_>>,
     actions: &ActionReceiver,
     status: &StatusSender,
 ) -> Ended {
@@ -1240,13 +1245,16 @@ pub async fn run(
     let mut backoff = Backoff::new();
     let retry = retry_signal(&environment.id);
     let reconnect = reconnect_signal(&environment.id);
+    let route = linked.as_ref().map(|linked| linked.route);
     let route_order = route.map(|_| crate::environment_prefs::load().route_order(&environment.id));
     let may_fall_back = || {
-        route == Some(crate::routes::Route::Direct)
-            && crate::environments::has_relay_fallback(
-                &environment.id,
-                crate::cloud::service().subscribe().borrow().signed_in,
-            )
+        linked.as_ref().is_some_and(|linked| {
+            linked.route == crate::routes::Route::Direct
+                && crate::environments::has_relay_fallback(
+                    &environment.id,
+                    linked.account.subscribe().borrow().signed_in,
+                )
+        })
     };
     loop {
         let generation = permissions::next_connection_generation();
@@ -4571,7 +4579,7 @@ fn handle(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::credentials::CredentialStore;
     use serde_json::json;
@@ -4857,7 +4865,7 @@ mod tests {
         assert!(updates.is_empty());
     }
 
-    async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
+    pub(crate) async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
         let mut data = Vec::new();
         let mut buffer = [0_u8; 4096];
         loop {
@@ -4882,7 +4890,11 @@ mod tests {
         String::from_utf8(data).expect("utf-8 request")
     }
 
-    async fn write_http_response(socket: &mut tokio::net::TcpStream, status: u16, body: &str) {
+    pub(crate) async fn write_http_response(
+        socket: &mut tokio::net::TcpStream,
+        status: u16,
+        body: &str,
+    ) {
         let reason = if status == 200 { "OK" } else { "Forbidden" };
         let response = format!(
             "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
