@@ -59,6 +59,8 @@ impl Drop for BrowserView {
 
 #[derive(Default)]
 pub(super) struct BrowserViews {
+    #[cfg(test)]
+    pub(super) managed_primary: bool,
     visible: HashMap<BrowserTarget, BrowserView>,
     unavailable: HashMap<BrowserTarget, &'static str>,
     painted: Vec<Arc<RenderImage>>,

@@ -12246,7 +12246,7 @@ mod tests {
                 "snapshot": {
                     "threadId": "first", "tabId": "desktop-tab", "runtime": "desktop",
                     "reveal": true, "revealRequest": {"id": reveal, "force": false},
-                    "navStatus": {"_tag": "Success", "title": "Desktop page"}
+                    "navStatus": {"_tag": "Success", "title": "Desktop page", "url": "http://localhost:4132/start"}
                 }
             }))
             .unwrap(),
@@ -12548,6 +12548,162 @@ mod tests {
             !std::iter::from_fn(|| calls.try_recv().ok())
                 .any(|call| matches!(call, Action::ViewBrowserPreview { .. }))
         );
+    }
+
+    #[gpui::test]
+    #[cfg(target_os = "macos")]
+    fn preview_desktop_browser_managed_local_view_docks_and_closes_on_permission_loss(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, calls, cx) = preview_view(cx);
+        cx.update(|_, cx| view.update(cx, |this, _| this.browser_views.managed_primary = true));
+        grant_preview_operate(&view, cx, "primary-real");
+        let event = serde_json::json!({
+            "type": "opened", "threadId": "first", "tabId": "legacy",
+            "revision": 1, "serverEpoch": "e",
+            "snapshot": {
+                "threadId": "first", "tabId": "legacy", "reveal": true,
+                "navStatus": {"_tag": "Loading", "title": "Page", "url": "http://localhost:4132/start"}
+            }
+        });
+        preview_status(
+            &view,
+            cx,
+            "primary-real",
+            crate::preview::Update::BrowserEvent(serde_json::from_value(event).unwrap()),
+        );
+        assert!(cx.debug_bounds("floating-desktop-open").is_some());
+        click(cx, "floating-desktop-open");
+        assert!(cx.debug_bounds("floating-desktop-webview").is_some());
+        click(cx, "dock-floating-preview");
+        assert!(cx.debug_bounds("docked-desktop-webview").is_some());
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.session_permissions.remove("primary-real");
+                this.sync_preview_input_gates();
+                cx.notify();
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("docked-desktop-webview").is_none());
+        assert!(cx.debug_bounds("docked-desktop-open").is_none());
+        assert!(
+            !std::iter::from_fn(|| calls.try_recv().ok()).any(|action| matches!(
+                action,
+                Action::ViewBrowserPreview { .. }
+                    | Action::Call {
+                        call: Call::OpenPreview,
+                        ..
+                    }
+            ))
+        );
+    }
+
+    #[gpui::test]
+    fn preview_desktop_browser_remote_opens_only_on_its_own_server(cx: &mut gpui::TestAppContext) {
+        let (view, primary, cx) = preview_view(cx);
+        let owner = "desktop-linked";
+        let (sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test(owner, Some(sender));
+        synthetic_linked(
+            &view,
+            cx,
+            owner,
+            true,
+            PermissionState::granted(ScopeRequirement::OrchestrationRead),
+        );
+        open_linked_threads_in_main(&view, cx);
+        cx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.browser_views.managed_primary = true;
+                this.open_thread_target(owner, "first", window, cx);
+            })
+        });
+        preview_status(&view, cx, owner, desktop_browser_event(1, "linked"));
+        assert!(cx.debug_bounds("floating-desktop-open").is_none());
+        grant_preview_operate(&view, cx, owner);
+        draw(cx);
+        assert!(cx.debug_bounds("floating-desktop-open").is_none());
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                let catalog = Catalog::decode(serde_json::json!({
+                    "environment": {"capabilities": {"serverBrowser": true}}, "providers": []
+                }))
+                .unwrap();
+                this.set_status(
+                    Status::EnvironmentProviders {
+                        environment: owner.into(),
+                        catalog: Box::new(catalog),
+                    },
+                    cx,
+                );
+            })
+        });
+        draw(cx);
+        drain(&linked);
+        drain(&primary);
+        assert!(cx.debug_bounds("floating-desktop-open").is_some());
+        click(cx, "floating-desktop-open");
+        let Action::Call {
+            token,
+            call: Call::OpenPreview,
+            payload,
+        } = linked.try_recv().unwrap()
+        else {
+            panic!("expected server preview")
+        };
+        assert_eq!(
+            payload,
+            serde_json::json!({"threadId":"first","url":"http://localhost:4132/start","runtime":"server","reveal":true})
+        );
+        assert!(cx.debug_bounds("floating-desktop-webview").is_none());
+        assert!(cx.debug_bounds("floating-desktop-open").is_none());
+        let reply = CallEvent::Done(serde_json::json!({
+            "threadId":"first", "tabId":"tab-1", "runtime":"server",
+            "navStatus":{"_tag":"Loading","title":"Page"}
+        }));
+        click(cx, "close-floating-preview");
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Call {
+                        token,
+                        event: reply.clone(),
+                    },
+                    cx,
+                )
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("right-panel").is_none());
+        assert!(linked.try_recv().is_err());
+        preview_status(&view, cx, owner, desktop_browser_event(2, "again"));
+        click(cx, "floating-desktop-open");
+        let Action::Call {
+            token,
+            call: Call::OpenPreview,
+            ..
+        } = linked.try_recv().unwrap()
+        else {
+            panic!("expected retry")
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.set_status(
+                    Status::Call {
+                        token,
+                        event: reply,
+                    },
+                    cx,
+                )
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("right-panel").is_some());
+        assert!(cx.debug_bounds("floating-preview").is_none());
+        let _feed = browser_feed(&linked, owner);
+        assert!(primary.try_recv().is_err());
+        crate::environments::set_sender_for_test(owner, None);
     }
 
     #[gpui::test]
