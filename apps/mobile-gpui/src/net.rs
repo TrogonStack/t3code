@@ -3,41 +3,76 @@
 
 use crate::auth::{self, AuthError, Credential};
 use crate::rpc::{Event, PING_FRAME, Session, SubscribeShell, SubscribeThread};
-use crate::shell_model::{Shell, ThreadRow};
+use crate::shell_model::{Project, Shell, ThreadRow};
 use crate::thread::{Entry, ThreadState};
 use crate::wire::{SubscribeShellPayload, SubscribeThreadPayload};
+use crate::{compose, rpc, search};
 use async_channel::{Receiver, Sender};
 use futures_util::{SinkExt, StreamExt};
 #[cfg(target_os = "ios")]
 use security_framework::passwords::{
     delete_generic_password, get_generic_password, set_generic_password,
 };
+use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::time::Duration;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 const PING_INTERVAL: Duration = Duration::from_secs(5);
+#[cfg(test)]
+mod tests;
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(target_os = "ios")]
 const SESSION_SERVICE: &str = "dev.t3code.mobile-gpui.poc.session";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     pub base: String,
     pub token: Option<String>,
 }
 
+pub type Owner = u64;
+
+pub enum Destination {
+    New {
+        project: String,
+        model: compose::Model,
+    },
+    Thread(String),
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Access {
+    pub epoch: u64,
+    pub read: bool,
+    pub operate: bool,
+}
+
 pub enum Command {
     Connect(Target),
+    Disconnect,
+    Search {
+        generation: u64,
+        query: String,
+        project: Option<String>,
+    },
+    Send {
+        epoch: u64,
+        destination: Destination,
+        text: String,
+    },
     Open(String),
     Close,
 }
 
 pub enum Update {
     Connecting,
-    Connected,
+    Connected(Access),
+    Models(Vec<compose::Model>),
+    Matches(u64, Result<search::Results, String>),
+    Sent(Result<Option<String>, String>),
     Failed(String),
-    Threads(Vec<ThreadRow>),
+    Threads(Vec<Project>, Vec<ThreadRow>),
     Transcript(String, Vec<Entry>),
     ThreadFailed(String, String),
 }
@@ -46,23 +81,23 @@ type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 enum Ended {
-    Retarget(Target),
     Stop(String),
     Closed,
 }
 
 struct Link {
+    owner: Owner,
     cmds: Receiver<Command>,
-    updates: Sender<Update>,
+    updates: Sender<(Owner, Update)>,
     selected: Option<String>,
 }
 
 impl Link {
     async fn emit(&self, update: Update) {
-        let _ = self.updates.send(update).await;
+        let _ = self.updates.send((self.owner, update)).await;
     }
 
-    /// Waits out a backoff, still hearing the UI. A new target cuts the wait short.
+    /// Never replay a write on a replacement connection.
     async fn pause(&mut self, delay: Duration) -> Option<Ended> {
         let timer = sleep(delay);
         tokio::pin!(timer);
@@ -71,7 +106,9 @@ impl Link {
                 _ = &mut timer => return None,
                 cmd = self.cmds.recv() => match cmd {
                     Err(_) => return Some(Ended::Closed),
-                    Ok(Command::Connect(target)) => return Some(Ended::Retarget(target)),
+                    Ok(Command::Connect(_) | Command::Disconnect) => return Some(Ended::Closed),
+                    Ok(Command::Send {..}) => self.emit(Update::Sent(Err("Connection lost. Check the thread before retrying.".into()))).await,
+                    Ok(Command::Search {..}) => {}
                     Ok(Command::Open(id)) => self.selected = Some(id),
                     Ok(Command::Close) => self.selected = None,
                 },
@@ -80,34 +117,41 @@ impl Link {
     }
 }
 
-pub async fn run(cmds: Receiver<Command>, updates: Sender<Update>) {
-    let mut link = Link {
-        cmds,
-        updates,
-        selected: None,
-    };
-    let mut target = loop {
-        match link.cmds.recv().await {
-            Ok(Command::Connect(target)) => break target,
-            Ok(_) => {}
-            Err(_) => return,
-        }
-    };
-    loop {
-        match session(&target, &mut link).await {
-            Ended::Retarget(next) => target = next,
-            Ended::Closed => return,
-            Ended::Stop(message) => {
-                link.emit(Update::Failed(message)).await;
-                target = loop {
-                    match link.cmds.recv().await {
-                        Ok(Command::Connect(target)) => break target,
-                        Ok(_) => {}
-                        Err(_) => return,
-                    }
+pub async fn run(cmds: Receiver<(Owner, Command)>, updates: Sender<(Owner, Update)>) {
+    let mut links: HashMap<Owner, (Sender<Command>, tokio::task::JoinHandle<()>)> = HashMap::new();
+    while let Ok((owner, command)) = cmds.recv().await {
+        match command {
+            Command::Connect(target) => {
+                let (tx, cmds) = async_channel::unbounded();
+                let mut link = Link {
+                    owner,
+                    cmds,
+                    updates: updates.clone(),
+                    selected: None,
                 };
+                let handle = tokio::spawn(async move {
+                    if let Ended::Stop(message) = session(&target, &mut link).await {
+                        link.emit(Update::Failed(message)).await;
+                    }
+                });
+                if let Some((_, old)) = links.insert(owner, (tx, handle)) {
+                    old.abort();
+                }
+            }
+            Command::Disconnect => {
+                if let Some((_, handle)) = links.remove(&owner) {
+                    handle.abort();
+                }
+            }
+            other => {
+                if let Some((tx, _)) = links.get(&owner) {
+                    let _ = tx.try_send(other);
+                }
             }
         }
+    }
+    for (_, handle) in links.into_values() {
+        handle.abort();
     }
 }
 
@@ -155,7 +199,10 @@ fn socket_url(base: &str, ticket: &str) -> Result<reqwest::Url, String> {
     let ws = base
         .strip_prefix("https://")
         .map(|rest| format!("wss://{rest}"))
-        .or_else(|| base.strip_prefix("http://").map(|rest| format!("ws://{rest}")))
+        .or_else(|| {
+            base.strip_prefix("http://")
+                .map(|rest| format!("ws://{rest}"))
+        })
         .ok_or_else(|| format!("unsupported server URL: {base}"))?;
     reqwest::Url::parse_with_params(
         &format!("{}/ws", ws.trim_end_matches('/')),
@@ -182,19 +229,21 @@ async fn connect(
     base: &str,
     bearer: &str,
 ) -> Result<Socket, ConnectError> {
-    let ticket = auth::issue_ws_ticket(client, base, bearer)
-        .await
-        .map_err(|error| match error {
-            AuthError::Rejected(_) => ConnectError::Rejected,
-            other => ConnectError::Failed(other.to_string()),
-        })?;
+    let ticket =
+        auth::issue_ws_ticket(client, base, bearer)
+            .await
+            .map_err(|error| match error {
+                AuthError::Rejected(_) => ConnectError::Rejected,
+                other => ConnectError::Failed(other.to_string()),
+            })?;
     let url = socket_url(base, &ticket).map_err(ConnectError::Failed)?;
     let config = WebSocketConfig::default()
         .max_frame_size(None)
         .max_message_size(None);
-    let (socket, _) = tokio_tungstenite::connect_async_with_config(url.as_str(), Some(config), false)
-        .await
-        .map_err(|error| ConnectError::Failed(error.to_string()))?;
+    let (socket, _) =
+        tokio_tungstenite::connect_async_with_config(url.as_str(), Some(config), false)
+            .await
+            .map_err(|error| ConnectError::Failed(error.to_string()))?;
     Ok(socket)
 }
 
@@ -211,6 +260,7 @@ async fn session(target: &Target, link: &mut Link) -> Ended {
     #[cfg(not(target_os = "ios"))]
     let mut bearer: Option<String> = None;
     let mut attempt = 0u32;
+    let mut epoch = 0;
     link.selected = None;
     loop {
         link.emit(Update::Connecting).await;
@@ -227,8 +277,10 @@ async fn session(target: &Target, link: &mut Link) -> Ended {
             match connect(&client, &target.base, &token).await {
                 Ok(socket) => {
                     attempt = 0;
-                    link.emit(Update::Connected).await;
-                    match serve(socket, link).await {
+                    epoch += 1;
+                    let access = permissions(&client, &target.base, &token, epoch).await;
+                    link.emit(Update::Connected(access)).await;
+                    match serve(socket, link, access).await {
                         Ended::Stop(message) => break 'attempt message,
                         other => return other,
                     }
@@ -252,7 +304,8 @@ async fn session(target: &Target, link: &mut Link) -> Ended {
                 }
             }
         };
-        link.emit(Update::Failed(format!("{failure} Retrying."))).await;
+        link.emit(Update::Failed(format!("{failure} Retrying.")))
+            .await;
         if let Some(ended) = link.pause(backoff(attempt)).await {
             return ended;
         }
@@ -266,8 +319,140 @@ struct OpenThread {
     state: ThreadState,
 }
 
+async fn permissions(client: &reqwest::Client, base: &str, token: &str, epoch: u64) -> Access {
+    let response = tokio::time::timeout(Duration::from_secs(6), async {
+        client
+            .get(format!("{base}/api/auth/session"))
+            .bearer_auth(token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await
+    })
+    .await;
+    let session = response.ok().and_then(Result::ok).unwrap_or_default();
+    Access {
+        epoch,
+        read: compose::may_read(&session),
+        operate: compose::may_operate(&session),
+    }
+}
+
+struct Write {
+    request_id: String,
+    launched: Option<String>,
+    deadline: Instant,
+}
+
+impl Write {
+    fn finish(self, value: &Value) -> Update {
+        let confirmed = match &self.launched {
+            Some(id) => value["threadId"] == *id,
+            None => value["sequence"].is_u64(),
+        };
+        Update::Sent(if confirmed {
+            Ok(self.launched)
+        } else {
+            Err("No confirmation. Check the thread before retrying.".into())
+        })
+    }
+}
+
+#[derive(Default)]
+struct Calls {
+    models: Vec<compose::Model>,
+    project_search: bool,
+    config: Option<String>,
+    search: Option<(String, u64)>,
+    write: Option<Write>,
+}
+
+impl Calls {
+    fn send(
+        &mut self,
+        session: &mut Session,
+        shell: &Shell,
+        access: Access,
+        selected: Option<&str>,
+        destination: Destination,
+        text: &str,
+    ) -> Result<String, String> {
+        if !access.operate || !access.read || self.write.is_some() {
+            return Err("Cannot send on this connection.".into());
+        }
+        let ((request_id, frame), launched) = match destination {
+            Destination::New { project, model } => {
+                if !shell.has_project(&project) || !self.models.contains(&model) {
+                    return Err("Choose an available project and model.".into());
+                }
+                let plan = compose::launch(&project, &model, text)?;
+                (
+                    session.request::<rpc::OrchestrationLaunchThread>(&plan.payload)?,
+                    Some(plan.thread_id),
+                )
+            }
+            Destination::Thread(id) => {
+                let running = shell
+                    .message_running(&id)
+                    .filter(|_| selected == Some(id.as_str()))
+                    .ok_or("This thread is no longer available for messages.")?;
+                let plan = compose::dispatch(&id, running, text)?;
+                (
+                    session.request::<rpc::OrchestrationDispatchCommand>(&plan.payload)?,
+                    None,
+                )
+            }
+        };
+        self.write = Some(Write {
+            request_id,
+            launched,
+            deadline: Instant::now() + Duration::from_secs(30),
+        });
+        Ok(frame)
+    }
+
+    fn complete(&mut self, id: &str, result: Result<&Value, &str>) -> Option<Update> {
+        if self.config.as_deref() == Some(id) {
+            self.config = None;
+            self.project_search = result.is_ok_and(|v| v["shellOlderSettled"] == true);
+            self.models = result.map(compose::models).unwrap_or_default();
+            return Some(Update::Models(self.models.clone()));
+        }
+        if self
+            .search
+            .as_ref()
+            .is_some_and(|(request, _)| request == id)
+        {
+            let (_, generation) = self.search.take()?;
+            return Some(Update::Matches(
+                generation,
+                result
+                    .map_err(str::to_owned)
+                    .and_then(search::Results::decode),
+            ));
+        }
+        if self
+            .write
+            .as_ref()
+            .is_some_and(|write| write.request_id == id)
+        {
+            let write = self.write.take()?;
+            return Some(match result {
+                Ok(value) => write.finish(value),
+                Err(message) => Update::Sent(Err(message.to_owned())),
+            });
+        }
+        None
+    }
+}
+
 /// Returns `Ended::Stop(reason)` when the socket drops, so the caller reconnects.
-async fn serve(socket: Socket, link: &mut Link) -> Ended {
+async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    socket: tokio_tungstenite::WebSocketStream<S>,
+    link: &mut Link,
+    access: Access,
+) -> Ended {
     let (mut sink, mut stream) = socket.split();
     let mut rpc = Session::new();
     let mut shell = Shell::default();
@@ -281,6 +466,15 @@ async fn serve(socket: Socket, link: &mut Link) -> Ended {
         Err(error) => return Ended::Stop(error),
     };
     let mut open: Option<OpenThread> = None;
+    let mut calls = Calls::default();
+    if access.read
+        && let Ok((id, frame)) = rpc.request::<rpc::ServerGetConfig>(&json!({}))
+    {
+        if let Err(error) = sink.send(Message::text(frame)).await {
+            return Ended::Stop(error.to_string());
+        }
+        calls.config = Some(id);
+    }
     let mut want = link.selected.clone();
     let mut ping = interval(PING_INTERVAL);
     ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -325,6 +519,9 @@ async fn serve(socket: Socket, link: &mut Link) -> Ended {
         }
         tokio::select! {
             _ = ping.tick() => {
+                if calls.write.as_ref().is_some_and(|write| Instant::now() >= write.deadline) {
+                    return Ended::Stop("Message confirmation timed out.".into());
+                }
                 if let Err(error) = sink.send(Message::text(PING_FRAME)).await {
                     return Ended::Stop(error.to_string());
                 }
@@ -334,7 +531,34 @@ async fn serve(socket: Socket, link: &mut Link) -> Ended {
             }
             cmd = link.cmds.recv() => match cmd {
                 Err(_) => return Ended::Closed,
-                Ok(Command::Connect(target)) => return Ended::Retarget(target),
+                Ok(Command::Connect(_) | Command::Disconnect) => return Ended::Closed,
+                Ok(Command::Send {epoch,destination,text}) => {
+                    if epoch != access.epoch { continue; }
+                    match calls.send(&mut rpc, &shell, access, link.selected.as_deref(), destination, &text) {
+                        Ok(frame) => if let Err(error) = sink.send(Message::text(frame)).await {
+                            return Ended::Stop(error.to_string());
+                        },
+                        Err(error) => link.emit(Update::Sent(Err(error))).await,
+                    }
+                }
+                Ok(Command::Search {generation, query, project}) => {
+                    if let Some((id,_)) = calls.search.take()
+                        && let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
+                        return Ended::Stop(error.to_string());
+                    }
+                    if !access.read { continue; }
+                    let Some(mut payload) = search::payload(&query) else { continue; };
+                    if calls.project_search && let Some(id) = project { payload["projectIds"] = json!([id]); }
+                    match rpc.request::<search::SearchThreads>(&payload) {
+                        Ok((id, frame)) => {
+                            calls.search = Some((id, generation));
+                            if let Err(error) = sink.send(Message::text(frame)).await {
+                                return Ended::Stop(error.to_string());
+                            }
+                        }
+                        Err(error) => link.emit(Update::Matches(generation, Err(error))).await,
+                    }
+                }
                 Ok(Command::Open(id)) => {
                     link.selected = Some(id);
                     want = link.selected.clone();
@@ -360,7 +584,7 @@ async fn serve(socket: Socket, link: &mut Link) -> Ended {
                         match event {
                             Event::Item { request_id, value } if request_id == shell_request => {
                                 if shell.apply(&value) {
-                                    link.emit(Update::Threads(shell.rows())).await;
+                                    link.emit(Update::Threads(shell.projects(), shell.rows())).await;
                                 }
                             }
                             Event::Item { request_id, value } => {
@@ -374,12 +598,19 @@ async fn serve(socket: Socket, link: &mut Link) -> Ended {
                                 return Ended::Stop(message);
                             }
                             Event::Failed { request_id, message, .. } => {
-                                if let Some(thread) = open.as_ref().filter(|t| t.request_id == request_id) {
+                                if let Some(update) = calls.complete(&request_id, Err(&message)) {
+                                    link.emit(update).await;
+                                } else if let Some(thread) = open.as_ref().filter(|t| t.request_id == request_id) {
                                     link.emit(Update::ThreadFailed(thread.id.clone(), message)).await;
                                 }
                             }
                             Event::Defect(message) => return Ended::Stop(message),
-                            Event::Pong | Event::Done { .. } | Event::Ignored => {}
+                            Event::Done { request_id, value } => {
+                                if let Some(update) = calls.complete(&request_id, Ok(&value)) {
+                                    link.emit(update).await;
+                                }
+                            }
+                            Event::Pong | Event::Ignored => {}
                         }
                     }
                 }

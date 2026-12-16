@@ -4,8 +4,8 @@
 use gpui::{
     App, Bounds, Context, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, GlobalElementId, LayoutId, MouseButton, MouseDownEvent, PaintQuad,
-    Pixels, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
-    div, fill, hsla, point, prelude::*, px, relative, rgb, size,
+    Pixels, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div,
+    fill, hsla, point, prelude::*, px, relative, rgb, size,
 };
 use std::ops::Range;
 
@@ -43,10 +43,24 @@ impl TextInput {
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.replace_text_in_range(Some(0..self.content.encode_utf16().count()), "", window, cx);
+        self.set_text("", window, cx);
     }
 
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_text(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text_in_range(
+            Some(0..self.content.encode_utf16().count()),
+            value,
+            window,
+            cx,
+        );
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.focus_handle, cx);
         window.request_virtual_keyboard();
         let offset = match (self.last_bounds, &self.last_layout) {
@@ -94,7 +108,8 @@ impl TextInput {
 
     fn splice(&mut self, range: Range<usize>, new_text: &str) {
         self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
+            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
+                .into();
     }
 }
 
@@ -111,14 +126,24 @@ impl EntityInputHandler for TextInput {
         Some(self.content[range].to_string())
     }
 
-    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
             range: self.range_to_utf16(&self.selected_range),
             reversed: false,
         })
     }
 
-    fn set_selected_text_range(&mut self, range_utf16: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_selected_text_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.selected_range = self.range_from_utf16(&range_utf16);
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
@@ -129,7 +154,9 @@ impl EntityInputHandler for TextInput {
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked_range.as_ref().map(|range| self.range_to_utf16(range))
+        self.marked_range
+            .as_ref()
+            .map(|range| self.range_to_utf16(range))
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -178,13 +205,15 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         self.splice(range.clone(), new_text);
-        self.marked_range = (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
+        self.marked_range =
+            (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
         let start_utf16 = self.offset_to_utf16(range.start);
         let length_utf16 = new_text.encode_utf16().count();
         self.selected_range = new_selected_range_utf16
             .map(|selected| {
                 self.range_from_utf16(
-                    &(start_utf16 + selected.start.min(length_utf16)..start_utf16 + selected.end.min(length_utf16)),
+                    &(start_utf16 + selected.start.min(length_utf16)
+                        ..start_utf16 + selected.end.min(length_utf16)),
                 )
             })
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
@@ -206,8 +235,14 @@ impl EntityInputHandler for TextInput {
         }
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
-            point(bounds.left() + layout.x_for_index(range.start), bounds.top()),
-            point(bounds.left() + layout.x_for_index(range.end), bounds.bottom()),
+            point(
+                bounds.left() + layout.x_for_index(range.start),
+                bounds.top(),
+            ),
+            point(
+                bounds.left() + layout.x_for_index(range.end),
+                bounds.bottom(),
+            ),
         ))
     }
 
@@ -285,15 +320,29 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = match input.marked_range.as_ref().filter(|_| !input.content.is_empty()) {
+        let runs = match input
+            .marked_range
+            .as_ref()
+            .filter(|_| !input.content.is_empty())
+        {
             Some(marked) => [
-                TextRun { len: marked.start, ..run.clone() },
                 TextRun {
-                    len: marked.end - marked.start,
-                    underline: Some(UnderlineStyle { color: Some(color), thickness: px(1.), wavy: false }),
+                    len: marked.start,
                     ..run.clone()
                 },
-                TextRun { len: text.len() - marked.end, ..run },
+                TextRun {
+                    len: marked.end - marked.start,
+                    underline: Some(UnderlineStyle {
+                        color: Some(color),
+                        thickness: px(1.),
+                        wavy: false,
+                    }),
+                    ..run.clone()
+                },
+                TextRun {
+                    len: text.len() - marked.end,
+                    ..run
+                },
             ]
             .into_iter()
             .filter(|run| run.len > 0)
@@ -301,7 +350,9 @@ impl Element for TextElement {
             None => vec![run],
         };
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let line = window.text_system().shape_line(text, font_size, &runs, None);
+        let line = window
+            .text_system()
+            .shape_line(text, font_size, &runs, None);
         let cursor_x = line.x_for_index(input.selected_range.end);
         let scroll = (cursor_x - bounds.size.width + px(4.)).max(Pixels::ZERO);
         let cursor = Some(fill(
@@ -311,7 +362,11 @@ impl Element for TextElement {
             ),
             rgb(0x6ea8ff),
         ));
-        Prepaint { line, cursor, scroll }
+        Prepaint {
+            line,
+            cursor,
+            scroll,
+        }
     }
 
     fn paint(
@@ -325,11 +380,22 @@ impl Element for TextElement {
         cx: &mut App,
     ) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
-        window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.input.clone()),
+            cx,
+        );
         let origin = point(bounds.origin.x - prepaint.scroll, bounds.origin.y);
         prepaint
             .line
-            .paint(origin, window.line_height(), gpui::TextAlign::Left, None, window, cx)
+            .paint(
+                origin,
+                window.line_height(),
+                gpui::TextAlign::Left,
+                None,
+                window,
+                cx,
+            )
             .ok();
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
@@ -339,7 +405,10 @@ impl Element for TextElement {
         let line = prepaint.line.clone();
         self.input.update(cx, |input, _| {
             input.last_layout = Some(line);
-            input.last_bounds = Some(Bounds { origin, size: bounds.size });
+            input.last_bounds = Some(Bounds {
+                origin,
+                size: bounds.size,
+            });
         });
     }
 }
@@ -358,7 +427,11 @@ impl Render for TextInput {
             .overflow_hidden()
             .bg(rgb(0x1a2234))
             .border_1()
-            .border_color(if self.focus_handle.is_focused(window) { rgb(0x6ea8ff) } else { rgb(0x2a3550) })
+            .border_color(if self.focus_handle.is_focused(window) {
+                rgb(0x6ea8ff)
+            } else {
+                rgb(0x2a3550)
+            })
             .text_size(px(16.))
             .child(TextElement { input: cx.entity() })
     }
