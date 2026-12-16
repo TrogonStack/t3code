@@ -4192,6 +4192,7 @@ impl AccessPanel {
 
 impl Render for AccessPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::settings::sync_placeholder(&self.search, "Search environments", window, cx);
         let candidates = self.candidates(cx);
         let selected = self.selected_environment(cx);
         let mut children: Vec<AnyElement> = Vec::new();

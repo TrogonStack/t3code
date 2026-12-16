@@ -1193,6 +1193,12 @@ fn localized_link_label(label: &str, text: &str, offset: usize) -> Option<String
 
 impl Render for LabsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::settings::sync_placeholder(
+            &self.skipped_runs_input,
+            "Skipped runs kept",
+            window,
+            cx,
+        );
         self.sync_skipped_runs(window, cx);
         let s = self.settings;
         let wide = self.wide;
@@ -2438,5 +2444,12 @@ mod tests {
                 .is_some()
         );
         assert!(cx.debug_bounds("labs-row-Workflows").is_some());
+        cx.update(|_, cx| {
+            let input = panel.read(cx).skipped_runs_input.read(cx);
+            assert_eq!(
+                input.presentation().placeholder().as_ref(),
+                "Behaltene übersprungene Läufe"
+            );
+        });
     }
 }
