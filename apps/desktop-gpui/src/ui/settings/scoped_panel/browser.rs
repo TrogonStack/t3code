@@ -238,6 +238,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_profile_name_can_be_copied_without_access_to_browser_sessions(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let mut browser = source();
+        browser.unavailable = Some(UnavailableReason::BrowserRunning);
+        browser.profiles.push(SourceProfile {
+            directory: "Profile 2".into(),
+            name: "Work".into(),
+            cookie_count: None,
+        });
+        let (harness, cx) = open_panel(
+            cx,
+            Arc::new(FakeSource {
+                source: browser,
+                reads: reads.clone(),
+            }),
+            Arc::new(crate::browser_import::UnavailableCookieTarget),
+        );
+        let panel = panel(&harness, cx);
+        click(cx, "settings-browser-add-profile");
+        click(cx, "settings-browser-import-0");
+        click(cx, "profile-name-source-1");
+        assert!(cx.update(|_, cx| panel.read(cx).browser.settings.profiles.is_empty()));
+        click(cx, "create-empty-profile");
+        cx.update(|_, cx| {
+            let browser = &panel.read(cx).browser;
+            assert!(browser.wizard.is_none());
+            assert_eq!(browser.settings.profiles.len(), 1);
+            assert_eq!(browser.settings.profiles[0].name, "Work");
+            assert_ne!(browser.settings.profiles[0].id, "Profile 2");
+        });
+        assert!(reads.lock().unwrap().is_empty());
+    }
+
+    #[gpui::test]
     fn add_profile_shows_detection_and_managed_policy_states(cx: &mut gpui::TestAppContext) {
         let (harness, cx) = open_panel(
             cx,
