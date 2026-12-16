@@ -1221,6 +1221,7 @@ pub enum Ended {
 pub(crate) struct LinkedRoute<'a> {
     pub route: crate::routes::Route,
     pub account: &'a crate::cloud::Cloud,
+    pub direct_expires_at_ms: Option<u64>,
 }
 
 /// Connects and stays connected until cancelled, reporting through `status`. A saved
@@ -1314,20 +1315,20 @@ pub async fn run(
                     (environment_http, route.is_none()),
                     status,
                 );
-                let failure = if let Some(auth) = auth {
+                let session = async {
                     tokio::pin!(socket);
-                    tokio::select! {
-                        failure = &mut socket => failure,
-                        () = reconnect.notified() => return Ended::RouteUnavailable,
-                        () = permissions::follow(&client, http_base, &auth, &environment.id, generation, status) => {
-                            socket.await
+                    if let Some(auth) = auth {
+                        tokio::select! {
+                            failure = &mut socket => return failure,
+                            () = permissions::follow(&client, http_base, &auth, &environment.id, generation, status) => {}
                         }
                     }
-                } else {
-                    tokio::select! {
-                        failure = socket => failure,
-                        () = reconnect.notified() => return Ended::RouteUnavailable,
-                    }
+                    socket.await
+                };
+                // A newly paired route can replace the socket even after permissions resolve.
+                let failure = tokio::select! {
+                    failure = session => failure,
+                    () = reconnect.notified() => return Ended::RouteUnavailable,
                 };
                 PreviewWatches::publish(&environment.id, preview::Update::BrowserReset, status);
                 crate::server_maintenance::on_transport_loss(&environment.id, &failure);
@@ -1361,6 +1362,15 @@ pub async fn run(
             _ = sleep(backoff.next_delay()) => {}
             _ = retry.notified() => {}
             _ = reconnect.notified() => return Ended::RouteUnavailable,
+        }
+        // The follower owns renewable pairings. Re-open there before minting
+        // another ticket with an expired access token.
+        if route == Some(crate::routes::Route::Direct)
+            && crate::environments::renewal_due(
+                linked.as_ref().and_then(|link| link.direct_expires_at_ms),
+            )
+        {
+            return Ended::RouteUnavailable;
         }
     }
 }

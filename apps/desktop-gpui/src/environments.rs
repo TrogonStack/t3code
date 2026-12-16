@@ -426,28 +426,39 @@ struct RouteAccess<'a> {
     relay: RelayClient,
 }
 
+pub(crate) fn renewal_due(expires_at_ms: Option<u64>) -> bool {
+    expires_at_ms.is_some_and(|expires| expires <= auth::now_ms() + 60_000)
+}
+
 async fn direct_credential(
     client: &reqwest::Client,
     store: &Arc<dyn CredentialStore>,
     saved: &mut StoredCredential,
     key: &Arc<crate::dpop::DpopKey>,
-) -> Credential {
+) -> Result<Credential, String> {
     let Some(dpop) = &saved.dpop else {
-        return Credential::Bearer(saved.token.clone());
+        return Ok(Credential::Bearer(saved.token.clone()));
     };
-    let now = auth::now_ms();
-    if !dpop
-        .expires_at_ms
-        .is_some_and(|expires| expires <= now + 60_000)
-    {
-        return saved.connection_credential_with_key(|| key.clone());
+    if !renewal_due(dpop.expires_at_ms) {
+        return Ok(saved.connection_credential_with_key(|| key.clone()));
     }
-    let Ok(token) =
-        crate::auth_dpop::renew_dpop_token(client, &saved.http_base, key, &dpop.access_token).await
-    else {
-        return saved.connection_credential_with_key(|| key.clone());
+    let now = auth::now_ms();
+    let token = match tokio::time::timeout(
+        routes::DIRECT_TIMEOUT,
+        crate::auth_dpop::renew_dpop_token(client, &saved.http_base, key, &dpop.access_token),
+    )
+    .await
+    {
+        Ok(Ok(token)) => token,
+        Ok(Err(auth::AuthError::Rejected(_))) => {
+            return Ok(saved.connection_credential_with_key(|| key.clone()));
+        }
+        Ok(Err(error)) => return Err(error.to_string()),
+        Err(_) => return Err("direct session renewal timed out".into()),
     };
-    let expires_at_ms = token.expires_in_secs.map(|secs| now + secs * 1000);
+    let expires_at_ms = token
+        .expires_in_secs
+        .map(|secs| now.saturating_add(secs.saturating_mul(1000)));
     let mut renewed = saved.clone();
     renewed.expires_at_ms = expires_at_ms;
     renewed.dpop = Some(crate::credentials::StoredDpop {
@@ -465,7 +476,7 @@ async fn direct_credential(
         eprintln!("[environments] could not save a renewed direct session");
     }
     *saved = renewed;
-    saved.connection_credential_with_key(|| key.clone())
+    Ok(saved.connection_credential_with_key(|| key.clone()))
 }
 
 async fn open(
@@ -490,7 +501,36 @@ async fn open(
         failure.via = Some(via);
         failure
     };
-    let (http_base, credential) = match route {
+    let describe = async |http_base: &str| {
+        let described = tokio::time::timeout(
+            routes::DIRECT_TIMEOUT,
+            server::fetch_environment(client, http_base),
+        )
+        .await
+        .map_err(|_| fail(answering, Reason::Timeout, "no answer".into()))?
+        .map_err(|message| {
+            match message
+                .strip_prefix("HTTP ")
+                .and_then(|code| code.parse::<u16>().ok())
+            {
+                Some(code) => {
+                    let mut failure = fail(answering, Reason::EndpointUnavailable, message);
+                    failure.http_status = Some(code);
+                    failure
+                }
+                None => fail(answering, Reason::Network, message),
+            }
+        })?;
+        if described.id != target.id {
+            return Err(fail(
+                Hop::Server,
+                Reason::Configuration,
+                "answers as a different environment".into(),
+            ));
+        }
+        Ok(described)
+    };
+    let (http_base, described, credential) = match route {
         Route::Direct => {
             let saved = target.saved.as_mut().ok_or_else(|| {
                 fail(
@@ -501,7 +541,10 @@ async fn open(
             })?;
             (
                 saved.http_base.clone(),
-                direct_credential(client, store, saved, &access.key).await,
+                describe(&saved.http_base).await?,
+                direct_credential(client, store, saved, &access.key)
+                    .await
+                    .map_err(|message| fail(Hop::Server, Reason::Network, message))?,
             )
         }
         Route::Relay => {
@@ -529,6 +572,14 @@ async fn open(
                 .connect_environment(&jwt, &target.id, None)
                 .await
                 .map_err(|error| fail(Hop::Relay, Reason::RelayUnavailable, error.to_string()))?;
+            if grant.environment_id != target.id {
+                return Err(fail(
+                    Hop::Relay,
+                    Reason::Configuration,
+                    "the relay answered for another environment".into(),
+                ));
+            }
+            let described = describe(&listed.endpoint.http_base_url).await?;
             let key = access.key.clone();
             let token = crate::auth_dpop::exchange_dpop_token(
                 client,
@@ -546,6 +597,7 @@ async fn open(
             })?;
             (
                 listed.endpoint.http_base_url.clone(),
+                described,
                 Credential::Dpop(DpopSession {
                     key,
                     access_token: token.access_token,
@@ -555,32 +607,6 @@ async fn open(
             )
         }
     };
-    let described = tokio::time::timeout(
-        routes::DIRECT_TIMEOUT,
-        server::fetch_environment(client, &http_base),
-    )
-    .await
-    .map_err(|_| fail(answering, Reason::Timeout, "no answer".into()))?
-    .map_err(|message| {
-        match message
-            .strip_prefix("HTTP ")
-            .and_then(|code| code.parse::<u16>().ok())
-        {
-            Some(code) => {
-                let mut failure = fail(answering, Reason::EndpointUnavailable, message);
-                failure.http_status = Some(code);
-                failure
-            }
-            None => fail(answering, Reason::Network, message),
-        }
-    })?;
-    if described.id != target.id {
-        return Err(fail(
-            Hop::Server,
-            Reason::Configuration,
-            "answers as a different environment".into(),
-        ));
-    }
     let machine = described.machine;
     // The server names itself; an empty name would fall back to the machine's name, not the
     // label this device saved at pairing time.
@@ -1211,7 +1237,15 @@ async fn follow_with(
                 }
                 continue;
             }
-            for route in routes {
+            // A direct socket may live through sign-in or a restored fallback.
+            // Recheck the current listing and visibility when the socket ends.
+            let late_relay = (routes == [Route::Direct]).then_some(Route::Relay);
+            for route in routes.into_iter().chain(late_relay) {
+                if route == Route::Relay
+                    && !has_relay_fallback(&id, access.account.subscribe().borrow().signed_in)
+                {
+                    continue;
+                }
                 environment_state::update(&id, |state| {
                     state.phase = environment_state::pending_phase(state.attempt, &state.failure);
                 });
@@ -1256,7 +1290,12 @@ async fn follow_with(
                                 &ready.http_base,
                                 &ready.credential,
                                 &ready.environment,
-                                Some(connection::LinkedRoute {route, account: access.account}),
+                                Some(connection::LinkedRoute {
+                                    route,
+                                    account: access.account,
+                                    direct_expires_at_ms: target.saved.as_ref()
+                                        .and_then(|saved| saved.dpop.as_ref()?.expires_at_ms),
+                                }),
                                 &actions_rx,
                                 &own_tx,
                             ) => Some(ended),
@@ -1492,13 +1531,13 @@ mod tests {
                     &grant,
                 )
                 .await;
+                reply(&tunnel, "GET /.well-known/t3/environment ", DESCRIPTOR).await;
                 reply(
                     &tunnel,
                     "POST /oauth/token ",
                     r#"{"access_token":"relay","expires_in":3600}"#,
                 )
                 .await;
-                reply(&tunnel, "GET /.well-known/t3/environment ", DESCRIPTOR).await;
                 accept_session(&tunnel, &events, "authorization: DPoP relay").await
             };
             let _relay_socket = tokio::select! {
@@ -1535,7 +1574,11 @@ mod tests {
             assert!(session.access_token == "renewed");
             environment_state::remove(ID);
         };
-        tokio::join!(follower, exercise);
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            tokio::join!(follower, exercise);
+        })
+        .await
+        .expect("the direct and relay handshakes finished");
         remove_connect_environment_for_test(ID);
         environment_prefs::forget(ID);
     }
