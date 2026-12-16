@@ -42,6 +42,16 @@ pub enum Navigation {
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 pub struct PageUrl(String);
 
+#[cfg(unix)]
+impl PageUrl {
+    pub(crate) fn from_url(url: &url::Url) -> Self {
+        Self(url.to_string())
+    }
+    pub(crate) fn validated(&self) -> Option<url::Url> {
+        page_url(&self.0)
+    }
+}
+
 impl std::fmt::Debug for PageUrl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("PageUrl(..)")

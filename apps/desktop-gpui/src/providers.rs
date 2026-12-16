@@ -425,6 +425,8 @@ struct Favorite {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct Settings {
+    #[serde(default)]
+    enable_preview_tunnel: Option<bool>,
     /// `None` on servers that predate server-side favorites.
     #[serde(default)]
     favorites: Option<Vec<Favorite>>,
@@ -1729,6 +1731,15 @@ impl Catalog {
     /// Whether the attached environment runs server browsers (`capabilities.serverBrowser`).
     pub fn server_browser(&self) -> bool {
         self.server_browser
+    }
+
+    #[cfg(unix)]
+    pub fn preview_tunnel(&self) -> bool {
+        self.settings.enable_preview_tunnel.unwrap_or(true)
+            && !self
+                .managed_policy
+                .as_ref()
+                .is_some_and(ManagedPolicy::preview_tunnel_disabled)
     }
 
     pub fn local_server_stop(&self) -> bool {

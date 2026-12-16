@@ -287,6 +287,14 @@ pub enum Action {
         interactive: bool,
         feed: crate::preview_stream::Feed,
     },
+    #[cfg(unix)]
+    ViewTunneledPreview {
+        environment_id: String,
+        thread_id: String,
+        tab_id: String,
+        page: crate::preview::PageUrl,
+        feed: crate::preview_stream::Feed,
+    },
     ViewDevicePreview {
         environment_id: String,
         host_id: String,
@@ -600,6 +608,8 @@ impl Action {
             Self::WatchThread { watch: false, .. } => "stop watching the thread",
             Self::SubscribeThread { .. } => "open the thread in another window",
             Self::ViewBrowserPreview { .. } => "view the browser preview",
+            #[cfg(unix)]
+            Self::ViewTunneledPreview { .. } => "open a private browser preview",
             Self::ViewDevicePreview { .. } => "view the device preview",
             Self::FetchHtmlSource { .. } => "load HTML source",
             Self::FetchHtmlArtifact { .. } => "load the HTML preview",
@@ -3132,6 +3142,18 @@ async fn serve(
                             preview_tasks.spawn(crate::preview_stream::view(
                                 http.base.clone(), http.auth.clone(), thread_id.clone(),
                                 tab_id.clone(), *interactive, feed.clone(),
+                            ));
+                        }
+                        continue;
+                    }
+                    #[cfg(unix)]
+                    Action::ViewTunneledPreview { environment_id, thread_id, tab_id, page, feed } => {
+                        if environment_id == &environment.id && selected.as_ref() == Some(thread_id)
+                            && let Some(http) = &environment_http
+                        {
+                            feed.bind_tab(tab_id);
+                            preview_tasks.spawn(crate::preview_stream::chromium::view(
+                                http.base.clone(), http.auth.clone(), page.clone(), feed.clone(),
                             ));
                         }
                         continue;

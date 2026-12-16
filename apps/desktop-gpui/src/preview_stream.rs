@@ -888,6 +888,28 @@ fn stream_url(
     interactive: bool,
     ticket: &str,
 ) -> Result<reqwest::Url, End> {
+    media_socket_url(
+        base,
+        auth,
+        STREAM_PATH,
+        ticket,
+        &[
+            ("threadId", thread),
+            ("tabId", tab),
+            ("interactive", if interactive { "true" } else { "false" }),
+            ("maxWidth", "1600"),
+            ("maxHeight", "1000"),
+        ],
+    )
+}
+
+fn media_socket_url(
+    base: &str,
+    auth: &ConnectionAuth,
+    path: &str,
+    ticket: &str,
+    query: &[(&str, &str)],
+) -> Result<reqwest::Url, End> {
     // Media uses the environment's HTTP origin, even when its RPC socket has a separate route.
     let mut url = reqwest::Url::parse(base).map_err(|_| End::Unavailable)?;
     let scheme = match url.scheme() {
@@ -896,17 +918,12 @@ fn stream_url(
         _ => return Err(End::Unavailable),
     };
     url.set_scheme(scheme).map_err(|_| End::Unavailable)?;
-    url.set_path(STREAM_PATH);
+    url.set_path(path);
     url.set_query(None);
     url.set_fragment(None);
-    url.query_pairs_mut().extend_pairs([
-        ("threadId", thread),
-        ("tabId", tab),
-        ("interactive", if interactive { "true" } else { "false" }),
-        ("maxWidth", "1600"),
-        ("maxHeight", "1000"),
-        ("wsTicket", ticket),
-    ]);
+    url.query_pairs_mut()
+        .extend_pairs(query.iter().copied())
+        .append_pair("wsTicket", ticket);
     if let ConnectionAuth::Dpop(session) = auth {
         let proof = crate::auth_dpop::upgrade_proof(&session.key, &url, ticket)
             .map_err(|_| End::Unavailable)?;
@@ -1118,6 +1135,30 @@ mod tests {
             URL_SAFE_NO_PAD.encode(<sha2::Sha256 as sha2::Digest>::digest(b"sample-ticket"))
         );
         assert!(!url.as_str().contains("synthetic-access"));
+        let tunnel = media_socket_url(
+            "https://owner.invalid:8443",
+            &auth,
+            "/api/preview/tunnel",
+            "sample-ticket",
+            &[("port", "4132")],
+        )
+        .unwrap();
+        assert_eq!(tunnel.scheme(), "wss");
+        assert_eq!(tunnel.host_str(), Some("owner.invalid"));
+        let query: std::collections::HashMap<_, _> = tunnel.query_pairs().collect();
+        assert_eq!(query["port"], "4132");
+        assert_eq!(query["wsTicket"], "sample-ticket");
+        let claims: serde_json::Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(query["dpop"].split('.').nth(1).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            claims["htu"],
+            "https://owner.invalid:8443/api/preview/tunnel"
+        );
+        assert!(!tunnel.as_str().contains("synthetic-access"));
         let hub = Hub {
             base: "https://owner.invalid:8443",
             auth: &auth,

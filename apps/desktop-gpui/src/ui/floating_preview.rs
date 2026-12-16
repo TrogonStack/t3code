@@ -264,11 +264,7 @@ impl MainView {
     /// Permission changes take effect immediately for already-mounted previews; the stream itself
     /// reconnects with the new `interactive` value on the next render.
     pub(super) fn sync_preview_input_gates(&mut self) {
-        self.browser_views.desktop.retain(|target, _| {
-            self.session_permissions
-                .get(&target.thread.environment)
-                .is_some_and(|state| state.grants_named("preview:operate"))
-        });
+        self.sync_desktop_pages(None);
         // The Android video socket also admits input. Drop it on a scope change, then
         // let the next render choose the read-only feed or a fresh socket.
         self.device_views.visible.retain(|target, view| {
@@ -367,6 +363,12 @@ impl MainView {
                 }
             }
         }
+        self.sync_desktop_pages(Some(&wanted_desktop));
+        for (target, view) in &self.browser_views.desktop {
+            if view.tunneled() {
+                wanted_browser.insert(target.clone());
+            }
+        }
         self.browser_views
             .visible
             .retain(|target, _| wanted_browser.contains(target));
@@ -395,7 +397,6 @@ impl MainView {
         for target in reconnect {
             self.browser_views.visible.remove(&target);
         }
-        self.sync_desktop_pages(&wanted_desktop);
         for target in wanted_browser {
             if self.browser_views.visible.contains_key(&target) {
                 continue;
@@ -420,17 +421,25 @@ impl MainView {
                     }
                 }
             });
-            if !sender.is_some_and(|sender| {
-                sender
-                    .try_send(Action::ViewBrowserPreview {
-                        environment_id: target.thread.environment.clone(),
-                        thread_id: target.thread.id.clone(),
-                        tab_id: target.tab.clone(),
-                        interactive,
-                        feed: feed.clone(),
-                    })
-                    .is_ok()
-            }) {
+            let action = || {
+                #[cfg(unix)]
+                if let Some(view) = self
+                    .browser_views
+                    .desktop
+                    .get(&target)
+                    .filter(|view| view.tunneled())
+                {
+                    return view.tunnel_action(&target, feed.clone());
+                }
+                Action::ViewBrowserPreview {
+                    environment_id: target.thread.environment.clone(),
+                    thread_id: target.thread.id.clone(),
+                    tab_id: target.tab.clone(),
+                    interactive,
+                    feed: feed.clone(),
+                }
+            };
+            if !sender.is_some_and(|sender| sender.try_send(action()).is_ok()) {
                 feed.publish(View::Ended("Browser preview disconnected."));
             }
             self.browser_views.visible.insert(
@@ -573,7 +582,16 @@ impl MainView {
                 .and_then(|tabs| tabs.browser_runtime(source))
                 == Some("desktop")
         {
-            return info.child(self.desktop_info(target.clone(), floating, cx));
+            match self.browser_views.visible.get(target).map(|v| &v.sampled) {
+                None => return info.child(self.desktop_info(target.clone(), floating, cx)),
+                Some(View::Ended(message)) => {
+                    return info
+                        .child(div().text_xs().child(*message))
+                        .child(self.desktop_info(target.clone(), floating, cx));
+                }
+                Some(View::Connecting) => return info.child("Preparing private Chromium…"),
+                _ => {}
+            }
         }
         let browser_view = browser_target
             .as_ref()
