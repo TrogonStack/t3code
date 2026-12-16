@@ -916,6 +916,20 @@ mod tests {
             denials[3].as_deref(),
             Some("Linked Corp limits threads to Auto-accept edits.")
         );
+        let _language = crate::localization::test_locale("ja");
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(panel.menu_labels(Pick::Permissions, cx)[3], "フルアクセス");
+            let descriptions = panel.menu_descriptions(Pick::Permissions, cx);
+            assert_eq!(
+                descriptions[0].as_deref(),
+                Some("コマンドとファイルの変更の前に確認します。")
+            );
+            assert_eq!(
+                descriptions[2].as_deref(),
+                Some("Linked Corp により、スレッドは「編集を自動承認」に制限されています。")
+            );
+        });
         crate::environments::set_sender_for_test("linked-policy", None);
     }
 

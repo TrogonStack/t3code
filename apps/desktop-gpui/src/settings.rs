@@ -1611,6 +1611,18 @@ mod tests {
         );
         assert_eq!(ids("sidebar manual"), ["project-order"]);
         assert_eq!(normalize("Café  Ñandú"), "cafe nandu");
+        let _language = crate::localization::test_locale("ja");
+        assert_eq!(ids("一般 言語"), ["language"]);
+        assert_eq!(ids("時刻の形式")[0], "time-format");
+        assert_eq!(ids("time format")[0], "time-format");
+        assert_eq!(
+            search("Bitbucket の認証情報", searchable())[0].id,
+            "source-control-host-bitbucket"
+        );
+        let _language = crate::localization::test_locale("pl");
+        assert_eq!(ids("Język")[0], "language");
+        assert_eq!(ids("jezyk")[0], "language");
+        assert!(ids("時刻の形式").is_empty());
     }
 
     #[test]
