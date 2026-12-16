@@ -92,4 +92,4 @@ Known gaps: typify cannot represent the success union of `orchestration.subscrib
 - `gpui` and `gpui_platform` are the crates.io packages `gpui-pre` and `gpui-pre-platform`, pinned to the exact version `gpui-component` requires. Bump them together with `gpui-component` and `gpui-kit-assets`.
 - macOS needs the Xcode Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`) and the `font-kit` feature, which is enabled.
 - Server spawning uses a unix pipe for fd 3, so it is macOS and Linux only for now.
-- CI does not build this crate yet. GPUI needs a macOS runner or Linux system libraries (wayland, x11, xkbcommon, vulkan).
+- The GPUI Desktop job runs on macOS for changes to the crate, its build and test inputs, or CI routing. It checks formatting, builds the native client, and runs the locked headless tests, including the generated wire check and Chromium preview tunnel fixture. To exercise the tunnel locally, set `T3CODE_GPUI_TEST_HEADLESS_SHELL` to a Chrome Headless Shell executable. The test skips its browser assertions when this variable is absent. CI does not launch the app or exercise live accounts, hardware, or release packaging.
