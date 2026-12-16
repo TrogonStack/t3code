@@ -144,6 +144,12 @@ cp "$T3CODE_GPUI_CLI_RUNTIME_DIR/t3" target/release/t3-desktop-gpui
     assert.equal(run("ditto", ["-x", "-k", archive, expanded], env).status, 0);
     const executable = NodePath.join(expanded, "T3 Code (GPUI).app/Contents/MacOS/t3-desktop-gpui");
     assert.equal(run(executable, [], env).stdout.trim(), version);
+    const receiver = NodePath.join(NodePath.dirname(executable), "t3-device-webrtc");
+    assert.equal(run("codesign", ["--verify", "--strict", receiver], env).status, 0);
+    assert.equal(
+      run("lipo", ["-archs", receiver], env).stdout,
+      run("lipo", ["-archs", executable], env).stdout,
+    );
     const config = JSON.parse(
       NodeFS.readFileSync(
         NodePath.join(expanded, "T3 Code (GPUI).app/Contents/Resources/gpui-update.json"),
