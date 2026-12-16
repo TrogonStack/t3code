@@ -979,6 +979,11 @@ mod tests {
             .add_imported_profile("profile-imported-2", "Chrome")
             .unwrap();
         assert_eq!(second.name, "Chrome 2");
+        let long_name = "名".repeat(PROFILE_NAME_MAX);
+        settings.add_imported_profile("first", &long_name).unwrap();
+        let copy = settings.add_imported_profile("copy", &long_name).unwrap();
+        assert_eq!(copy.name.chars().count(), PROFILE_NAME_MAX);
+        assert!(copy.name.ends_with(" 2"));
         assert!(
             settings
                 .add_imported_profile("profile-imported", "Other")
