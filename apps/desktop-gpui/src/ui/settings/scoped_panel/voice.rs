@@ -970,7 +970,7 @@ impl ScopedPanel {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(tr("Checking the sign-in…"))
+                            .child(tr("Checking your sign-in…"))
                             .into_any_element(),
                     );
                 }

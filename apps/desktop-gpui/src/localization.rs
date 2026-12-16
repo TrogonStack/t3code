@@ -13,6 +13,8 @@ use std::sync::{OnceLock, RwLock};
 use std::cell::Cell;
 
 const DEFAULT_LOCALE: &str = "en";
+// Native-only controls have no source in the generated web catalogs.
+const NATIVE_SETTINGS: &str = include_str!("localization/settings.json");
 
 const CATALOGS: &[(&str, &str)] = &[
     (
@@ -124,6 +126,8 @@ fn find_catalog(locale: &str) -> Option<&'static Catalog> {
     static CATALOGS_BY_LOCALE: OnceLock<HashMap<&'static str, Catalog>> = OnceLock::new();
     CATALOGS_BY_LOCALE
         .get_or_init(|| {
+            let native: HashMap<&str, HashMap<&str, &str>> =
+                serde_json::from_str(NATIVE_SETTINGS).expect("native Settings translations");
             let english = parse(DEFAULT_LOCALE);
             let mut by_source_keys: HashMap<&str, Vec<&str>> = HashMap::new();
             for (key, message) in &english {
@@ -136,6 +140,11 @@ fn find_catalog(locale: &str) -> Option<&'static Catalog> {
                 let by_key = parse(locale);
                 let mut by_source = HashMap::new();
                 if *locale != DEFAULT_LOCALE {
+                    for (&source, translations) in &native {
+                        if let Some(&translation) = translations.get(locale) {
+                            by_source.insert(source.to_owned(), translation.to_owned());
+                        }
+                    }
                     for (source, keys) in &by_source_keys {
                         let mut translations = keys
                             .iter()
@@ -539,6 +548,11 @@ pub fn settings_text(source: &str) -> String {
         "Automatic" => "7649181bd2173f19",
         "Back" => "dacf5e91681c0bf1",
         "Cancel" => "744985ab3a0d1e4e",
+        "Checking…" => "fc05a3512bf05489",
+        "Download" => "193d5c0bdab38589",
+        "Install" => "5a7141d30e272792",
+        "Restarting…" => "336b538d6e55ed78",
+        "Remove" => "9fcba6ab75be131d",
         "Close" => "10da7d087cc8511f",
         "Connect" => "90f46dbf8782cfde",
         "Copy" => "ffd3cdd328e21c9d",
@@ -802,6 +816,53 @@ mod tests {
         );
         assert_eq!(key_in("de", "3289313a9cc92802"), "Fertig");
         assert_eq!(text_in("en", "Settings"), "Settings");
+    }
+
+    #[test]
+    fn navigation_and_search_titles_resolve_for_every_settings_language() {
+        let native: HashMap<&str, HashMap<&str, &str>> =
+            serde_json::from_str(NATIVE_SETTINGS).unwrap();
+        let mut unique = std::collections::HashSet::new();
+        for item in crate::settings::searchable() {
+            assert!(unique.insert((item.section, item.id)), "{}", item.id);
+        }
+        for &(locale, _) in CATALOGS {
+            let _language = test_locale(locale);
+            for (source, translations) in &native {
+                if locale != DEFAULT_LOCALE {
+                    let value = &translations[locale];
+                    assert!(!value.trim().is_empty());
+                    assert_eq!(settings_text(source), *value);
+                    if let Some((_, tail)) = source.split_once('{') {
+                        let (name, _) = tail.split_once('}').unwrap();
+                        assert!(value.contains(&format!("{{{name}}}")), "{locale} {source}");
+                    }
+                }
+            }
+            let mut missing = Vec::new();
+            let mut check = |source: &str, displayed: String| {
+                if displayed.is_empty()
+                    || (locale != DEFAULT_LOCALE
+                        && displayed == source
+                        && !catalog(locale).by_source.contains_key(source)
+                        && !catalog(locale)
+                            .by_key
+                            .values()
+                            .any(|v| v.as_simple() == Some(source)))
+                {
+                    missing.push(source.to_owned());
+                }
+            };
+            for group in crate::settings::NAV_GROUPS {
+                for section in group.sections {
+                    check(section.label(), settings_text(section.label()));
+                }
+            }
+            for item in crate::settings::searchable() {
+                check(item.title, item.localized_title());
+            }
+            assert!(missing.is_empty(), "{locale} {missing:?}");
+        }
     }
 
     #[test]

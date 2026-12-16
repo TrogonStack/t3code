@@ -7,7 +7,7 @@ use super::tokens::Tokens;
 use super::*;
 use crate::app_update::{self, UpdateAction, UpdateStatus};
 use crate::connection::ActionSender;
-use crate::localization::settings_text as tr;
+use crate::localization::{self, settings_text as tr};
 use crate::server_maintenance::{
     self, NpmRelease, PlannedUpdate, ReleaseLookup, UpdateChannel, UpdatePlan,
 };
@@ -261,7 +261,7 @@ impl AboutPanel {
                 this.cli_busy = false;
                 if let Some((title, error)) = failure {
                     cx.emit(Notice {
-                        title: title.into(),
+                        title: tr(title).into(),
                         description: Some(error.to_string().into()),
                         error: true,
                     });
@@ -277,20 +277,22 @@ impl AboutPanel {
     fn cli_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         use crate::cli_command::Action;
         let (command, state) = self.cli.as_ref()?;
-        let path = command.link().display();
+        let path = command.link().display().to_string();
         let description = if let Some(conflict) = &state.conflict {
-            format!("Another t3 is present at {}.", conflict.display())
+            tr("Another t3 is present at {path}.")
+                .replace("{path}", &conflict.display().to_string())
         } else if !state.installed {
-            "Run T3 Code’s CLI as t3 from any terminal.".into()
+            localization::key("003d296d65c98d09")
         } else if state.on_path {
-            format!("Installed at {path}. Open a new terminal to use it.")
+            localization::format("497204e7b2dfae2d", &[("path", &path)]).unwrap_or(path)
         } else if let Some((file, true)) = &state.path_setup {
-            format!(
-                "Installed at {path} and added to PATH in {}. Open a new terminal to use it.",
-                file.display()
+            localization::format(
+                "08a21c563e58a6e1",
+                &[("path", &path), ("file", &file.display().to_string())],
             )
+            .unwrap_or(path)
         } else {
-            format!("Installed at {path}. Add its folder to PATH to run t3.")
+            localization::format("06d1d1d6663b2bf2", &[("path", &path)]).unwrap_or(path)
         };
         let mut controls = h_flex().gap_2().flex_wrap();
         if let Some((_, false)) = &state.path_setup {
@@ -317,7 +319,7 @@ impl AboutPanel {
             cx,
         ));
         Some(row(
-            "CLI command",
+            tr("t3 command"),
             description,
             None,
             controls.into_any_element(),
@@ -336,7 +338,7 @@ impl AboutPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let button = outline_button(id, cx).child(label);
+        let button = outline_button(id, cx).child(tr(label));
         if !enabled {
             return button.opacity(0.5).into_any_element();
         }
@@ -426,7 +428,20 @@ impl AboutPanel {
             && app_update::feed_available(self.update_state.channel) != Some(false);
         let button = xs_button(id, Variant::Outline, enabled, cx)
             .debug_selector(|| id.to_owned())
-            .child(self.update_state.button_label());
+            .child(
+                match (self.update_state.status, self.update_state.download_percent) {
+                    (UpdateStatus::Downloading, Some(percent))
+                        if !self.update_state.restart_required =>
+                    {
+                        localization::format(
+                            "c45575c537bfaa12",
+                            &[("percent", &percent.to_string())],
+                        )
+                        .unwrap_or_else(|| self.update_state.button_label())
+                    }
+                    _ => tr(&self.update_state.button_label()),
+                },
+            );
         if !enabled {
             return button.into_any_element();
         }
@@ -487,37 +502,45 @@ impl AboutPanel {
         let state = &self.update_state;
         if let Some(policy) = &self.managed_policy {
             if policy.updates_off() {
-                return format!("{} manages T3 Code updates.", policy.organization);
+                return localization::format(
+                    "1c0b60942485e277",
+                    &[("organization", &policy.organization)],
+                )
+                .unwrap_or_else(|| format!("{} manages T3 Code updates.", policy.organization));
             }
             if state.channel == UpdateChannel::Nightly && policy.nightly_updates_denied() {
-                return format!(
-                    "{} manages T3 Code updates. Only stable releases can be installed.",
-                    policy.organization
-                );
+                return localization::format(
+                    "3790963245580be2",
+                    &[("organization", &policy.organization)],
+                )
+                .unwrap_or_else(|| {
+                    format!(
+                        "{} manages T3 Code updates. Only stable releases can be installed.",
+                        policy.organization
+                    )
+                });
             }
         }
         if let Some(reason) = state.disabled_reason() {
             return reason.to_owned();
         }
         if app_update::feed_available(state.channel) == Some(false) {
-            return format!(
-                "Automatic updates are not available because no {} update feed is configured.",
-                state.channel.label()
-            );
+            return tr("Automatic updates are not available because no {channel} update feed is configured.").replace("{channel}", state.channel.label());
         }
         if state.status == UpdateStatus::Error {
             return state
                 .message
                 .clone()
-                .unwrap_or_else(|| "The update could not be completed.".to_owned());
+                .unwrap_or_else(|| tr("The update could not be completed."));
         }
         if let Some(version) = state.downloaded_version.as_deref() {
-            return format!("Version {version} is downloaded and ready to install.");
+            return tr("Version {version} is downloaded and ready to install.")
+                .replace("{version}", version);
         }
         if let Some(version) = state.available_version.as_deref() {
-            return format!("Version {version} is available.");
+            return tr("Version {version} is available.").replace("{version}", version);
         }
-        "Current version of the application.".to_owned()
+        tr("Current version of the application.")
     }
 
     fn external_button(
@@ -541,7 +564,7 @@ impl AboutPanel {
         let key_url = url.clone();
         button
             .debug_selector(|| id.to_owned())
-            .child(label)
+            .child(tr(label))
             .on_click(move |_, _, cx| cx.open_url(&url))
             .on_key_down(move |event: &KeyDownEvent, _, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -592,22 +615,17 @@ impl AboutPanel {
         if !self.install_confirm {
             return None;
         }
-        let version = self
+        let prompt = self
             .update_state
             .offered_version()
-            .unwrap_or("the downloaded update")
-            .to_owned();
+            .and_then(|version| localization::format("3ac5c5f3a546423a", &[("version", version)]))
+            .unwrap_or_else(|| localization::key("3675d866837f3ca0"));
         let view = cx.entity();
         let (accept, dismiss) = (view.clone(), view.clone());
         Some(confirm_dialog(
-            ConfirmSpec::titled(
-                "app-update-install",
-                format!("Install {version}?"),
-                "T3 Code will replace this app and restart. Sessions running on this Mac will stop."
-                    .to_owned(),
-            )
-            .confirm_label("Install and Restart")
-            .confirm_enabled(self.update_state.action() == Some(UpdateAction::Install)),
+            ConfirmSpec::from_message("app-update-install", &prompt)
+                .confirm_label(tr("Install and Restart"))
+                .confirm_enabled(self.update_state.action() == Some(UpdateAction::Install)),
             move |_, cx| {
                 accept.update(cx, |this, cx| {
                     this.install_confirm = false;
@@ -695,7 +713,11 @@ impl AboutPanel {
         if let Some(policy) = &self.managed_policy {
             if policy.updates_off() {
                 return (
-                    format!("{} manages T3 Code updates.", policy.organization),
+                    localization::format(
+                        "1c0b60942485e277",
+                        &[("organization", &policy.organization)],
+                    )
+                    .unwrap_or_else(|| format!("{} manages T3 Code updates.", policy.organization)),
                     None,
                 );
             }
@@ -704,10 +726,16 @@ impl AboutPanel {
                 && build != channel
             {
                 return (
-                    format!(
-                        "{} manages T3 Code updates. Only stable releases can be installed.",
-                        policy.organization
-                    ),
+                    localization::format(
+                        "3790963245580be2",
+                        &[("organization", &policy.organization)],
+                    )
+                    .unwrap_or_else(|| {
+                        format!(
+                            "{} manages T3 Code updates. Only stable releases can be installed.",
+                            policy.organization
+                        )
+                    }),
                     None,
                 );
             }
@@ -1202,10 +1230,7 @@ impl Render for AboutPanel {
             }
             rows.push(row(
                 tr("Organization"),
-                format!(
-                    "This environment is managed by {}. Some settings and features follow its policy.",
-                    policy.organization
-                ),
+                localization::format("515276a96c03e6f4", &[("organization", &policy.organization)]).unwrap_or_else(|| format!("This environment is managed by {}. Some settings and features follow its policy.", policy.organization)),
                 None,
                 control,
                 wide,
@@ -1403,6 +1428,12 @@ mod tests {
             AboutHost { panel }
         });
         draw(cx);
+        {
+            let _language = crate::localization::test_locale("ja");
+            let description = cx.update(|_, cx| host.read(cx).panel.read(cx).version_description());
+            assert!(description.contains("2026.1215.1"));
+            assert!(description.contains("インストール"));
+        }
         click(cx, "about-update-action");
         draw(cx);
         assert!(cx.debug_bounds("app-update-install-confirm").is_some());
