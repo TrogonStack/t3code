@@ -943,6 +943,8 @@ impl Worker {
                     let archive = match download_release(&release).await {
                         Ok(archive) => archive,
                         Err(message) => {
+                            // Retry uses the regular Download command, which needs the verified release.
+                            self.release = Some(release);
                             state.fail(UpdateAction::Download, message);
                             self.publish(state);
                             continue;
