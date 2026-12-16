@@ -178,7 +178,6 @@ mod tests {
         source: Arc<dyn CookieSource>,
         target: Arc<dyn CookieTarget>,
     ) -> (Entity<Harness>, &'a mut gpui::VisualTestContext) {
-        crate::settings_browser::suppress_saves_for_test();
         cx.update(gpui_component::init);
         let (actions, _calls) = async_channel::unbounded();
         let (harness, cx) = cx.add_window_view(|window, cx| {
@@ -266,10 +265,41 @@ mod tests {
         click(cx, "settings-browser-import-0");
         click(cx, "profile-name-source-1");
         assert!(cx.update(|_, cx| panel.read(cx).browser.settings.profiles.is_empty()));
+        let path =
+            std::env::temp_dir().join(format!("gpui-profile-{}.json", getrandom::u64().unwrap()));
+        std::fs::write(&path, "{").unwrap();
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.browser.settings_path = Some(path.clone())
+            })
+        });
         click(cx, "create-empty-profile");
         cx.update(|_, cx| {
             let browser = &panel.read(cx).browser;
+            assert!(browser.settings.profiles.is_empty());
+            assert_eq!(
+                browser.wizard.as_ref().unwrap().source_profile_directory,
+                "Profile 2"
+            );
+            assert!(browser.notice.as_ref().unwrap().error);
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+        std::fs::write(&path, r#"{"settings":{"language":"pl"}}"#).unwrap();
+        click(cx, "create-empty-profile");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&saved).unwrap()["settings"]["language"],
+            "pl"
+        );
+        assert_eq!(
+            BrowserSettings::parse(&saved).unwrap().profiles[0].name,
+            "Work"
+        );
+        cx.update(|_, cx| {
+            let browser = &panel.read(cx).browser;
             assert!(browser.wizard.is_none());
+            assert!(browser.notice.is_none());
             assert_eq!(browser.settings.profiles.len(), 1);
             assert_eq!(browser.settings.profiles[0].name, "Work");
             assert_ne!(browser.settings.profiles[0].id, "Profile 2");
@@ -450,6 +480,7 @@ struct Notice {
 
 pub(super) struct State {
     pub settings: BrowserSettings,
+    settings_path: Option<std::path::PathBuf>,
     server_browser: bool,
     sources: Option<Vec<crate::browser_import::ImportSource>>,
     detecting_sources: bool,
@@ -466,9 +497,32 @@ pub(super) struct State {
 }
 
 impl State {
+    fn commit(&mut self, next: BrowserSettings) -> bool {
+        if self
+            .settings_path
+            .as_ref()
+            .is_some_and(|path| next.save_to(path).is_err())
+        {
+            self.notice = Some(Notice {
+                title: tr("Could not save settings"),
+                description: None,
+                error: true,
+            });
+            return false;
+        }
+        self.settings = next;
+        self.notice = None;
+        true
+    }
+
     pub(super) fn new() -> Self {
         Self {
             settings: BrowserSettings::load(),
+            settings_path: if cfg!(test) {
+                None
+            } else {
+                BrowserSettings::path()
+            },
             server_browser: false,
             sources: None,
             detecting_sources: false,
@@ -636,6 +690,7 @@ impl ScopedPanel {
         if needs_permission {
             wizard.begin_full_disk_access_check();
         }
+        self.browser.notice = None;
         self.browser.wizard = Some(wizard);
         self.browser.add_menu = false;
         if needs_permission {
@@ -666,16 +721,16 @@ impl ScopedPanel {
         else {
             return;
         };
-        if self
-            .browser
-            .settings
+        let mut next = self.browser.settings.clone();
+        if next
             .add_imported_profile(&wizard.new_profile_id, &profile.name)
             .is_none()
         {
             return;
         }
-        self.browser.settings.save();
-        self.browser.wizard = None;
+        if self.browser.commit(next) {
+            self.browser.wizard = None;
+        }
         cx.notify();
     }
 
@@ -808,16 +863,12 @@ impl ScopedPanel {
             && let ImportTarget::New { profile_id, .. } = &request.target
             && result.imported > 0
         {
-            match self
-                .browser
-                .settings
-                .add_imported_profile(profile_id, &result.target_name)
-            {
-                Some(profile) => {
-                    self.browser.settings.save();
+            let mut next = self.browser.settings.clone();
+            match next.add_imported_profile(profile_id, &result.target_name) {
+                Some(profile) if self.browser.commit(next) => {
                     result.target_name = profile.name;
                 }
-                None => {
+                _ => {
                     outcome = Err(crate::browser_import::ImportError::new(
                         FailureReason::ProfileNotSaved,
                     ));
@@ -903,8 +954,9 @@ impl ScopedPanel {
                 error: true,
             });
         } else {
-            change(&mut self.browser.settings);
-            self.browser.settings.save();
+            let mut next = self.browser.settings.clone();
+            change(&mut next);
+            self.browser.commit(next);
         }
         cx.notify();
     }
@@ -1131,8 +1183,9 @@ impl ScopedPanel {
                 });
             }
             _ if confirm.remove => {
-                self.browser.settings.remove_profile(&confirm.id);
-                self.browser.settings.save();
+                let mut next = self.browser.settings.clone();
+                next.remove_profile(&confirm.id);
+                self.browser.commit(next);
                 self.browser.confirm = None;
             }
             _ => {
@@ -2096,6 +2149,9 @@ impl ScopedPanel {
                         },
                         cx,
                     ));
+                }
+                if let Some(notice) = self.browser.notice.as_ref().filter(|notice| notice.error) {
+                    profiles = profiles.child(problem(notice.title.clone(), cx));
                 }
                 let allowed = self.can_copy_profile_name(cx) && !wizard.source.profiles.is_empty();
                 let copy = crate::localization::profile_name_copy();
