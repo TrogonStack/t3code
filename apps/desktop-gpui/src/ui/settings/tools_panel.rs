@@ -853,9 +853,9 @@ impl ToolsPanel {
                     cx,
                 )
                 .child(if self.signing_out(&name) {
-                    "Signing out…"
+                    tr("Signing out…")
                 } else {
-                    "Sign out"
+                    tr("Sign out")
                 })
                 .when(enabled, |button| {
                     button.on_click(move |_, _, cx| {
@@ -895,9 +895,9 @@ impl ToolsPanel {
                     cx,
                 )
                 .child(if checking {
-                    "Checking…"
+                    tr("Checking…")
                 } else {
-                    "Check again"
+                    tr("Check again")
                 })
                 .when(!checking, |button| {
                     button.on_click(move |_, _, cx| {
@@ -1216,7 +1216,7 @@ impl ToolsPanel {
                     .find(|source| source.driver == driver)
                     .map(|source| source.agent.clone())
             })
-            .unwrap_or_else(|| "All agents".to_owned());
+            .unwrap_or_else(|| tr("All agents"));
         let view = cx.entity();
         let trigger = ComponentButton::new("tools-agent-filter")
             .outline()
@@ -1230,7 +1230,7 @@ impl ToolsPanel {
         let choices: Vec<Option<String>> = std::iter::once(None)
             .chain(agents.iter().map(|source| Some(source.driver.clone())))
             .collect();
-        let mut labels: Vec<SharedString> = vec!["All agents".into()];
+        let mut labels: Vec<SharedString> = vec![tr("All agents").into()];
         labels.extend(agents.iter().map(|source| source.agent.clone().into()));
         let pick_view = view.clone();
         let content =
@@ -1350,9 +1350,9 @@ impl ToolsPanel {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(if server.unsupported.as_deref() == Some("sse") {
-                    "SSE transport"
+                    tr("SSE transport")
                 } else {
-                    "Unsupported transport"
+                    tr("Unsupported transport")
                 })
                 .into_any_element(),
         };
@@ -1422,7 +1422,7 @@ impl ToolsPanel {
                 .tooltip(tooltip(
                     reason.unwrap_or_else(|| format!("Add {} to T3 Code", server.name)),
                 ))
-                .child("Add to T3 Code")
+                .child(tr("Add to T3 Code"))
                 .when(enabled, |button| {
                     button.on_click(move |_, window, cx| {
                         view.update(cx, |this, cx| this.import_server(&server, window, cx));

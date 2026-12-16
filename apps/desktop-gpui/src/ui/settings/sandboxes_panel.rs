@@ -352,7 +352,7 @@ impl SandboxesPanel {
             self.loads.insert(
                 environment.id.clone(),
                 Load {
-                    support: Support::Failed("The environment is not connected.".to_owned()),
+                    support: Support::Failed(tr("The environment is not connected.")),
                     permission: environment.permission.clone(),
                     ..Load::default()
                 },
@@ -372,7 +372,7 @@ impl SandboxesPanel {
                 load.support = Support::Checking;
             }
         } else {
-            load.support = Support::Failed("The environment is not connected.".to_owned());
+            load.support = Support::Failed(tr("The environment is not connected."));
         }
     }
 
@@ -414,7 +414,7 @@ impl SandboxesPanel {
         }
         let Some(sender) = sender else {
             load.inventory
-                .settle(Err("The environment is not connected.".to_owned()));
+                .settle(Err(tr("The environment is not connected.")));
             return;
         };
         let token = sandboxes::next_token();
@@ -427,7 +427,7 @@ impl SandboxesPanel {
             load.inventory_request = Some(token);
         } else {
             load.inventory
-                .settle(Err("The environment is not connected.".to_owned()));
+                .settle(Err(tr("The environment is not connected.")));
         }
     }
 
@@ -717,7 +717,7 @@ impl SandboxesPanel {
                         .debug_selector(move || selector.clone())
                         .child(row(
                             tr("Checking access…"),
-                            "Reading this environment's sandbox capability.",
+                            tr("Reading this environment's sandbox capability."),
                             None,
                             div().into_any_element(),
                             self.wide,
@@ -765,7 +765,7 @@ impl SandboxesPanel {
                         .debug_selector(move || selector.clone())
                         .child(row(
                             tr("Loading sandboxes…"),
-                            "Reading workspace pools and reservations.",
+                            tr("Reading workspace pools and reservations."),
                             None,
                             div().into_any_element(),
                             self.wide,
@@ -1027,12 +1027,12 @@ impl SandboxesPanel {
     ) -> AnyElement {
         let title = self.workspace_title(&environment.id, workspace);
         let mut state = match workspace.guest_state {
-            None => "Reserved".to_owned(),
-            Some(GuestState::Planned) => "Planned".to_owned(),
-            Some(GuestState::Creating) => "Creating".to_owned(),
-            Some(GuestState::Ready) => "Ready (recorded)".to_owned(),
-            Some(GuestState::Stopping) => "Stopping".to_owned(),
-            Some(GuestState::Stopped) => "Stopped".to_owned(),
+            None => tr("Reserved"),
+            Some(GuestState::Planned) => tr("Planned"),
+            Some(GuestState::Creating) => tr("Creating"),
+            Some(GuestState::Ready) => tr("Ready (recorded)"),
+            Some(GuestState::Stopping) => tr("Stopping"),
+            Some(GuestState::Stopped) => tr("Stopped"),
         };
         if workspace.expired {
             state.push_str(" · Lease expired");

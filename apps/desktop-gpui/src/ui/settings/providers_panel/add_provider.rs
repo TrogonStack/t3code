@@ -418,7 +418,7 @@ impl ProvidersPanel {
                     dialog.request_auth = sign_in || (driver == ACP_REGISTRY_DRIVER && !local_acp);
                     self.creating = Some((token, id));
                 }
-                None => dialog.error = Some("Could not reach the server.".to_owned()),
+                None => dialog.error = Some(tr("Could not reach the server.")),
             }
         }
         cx.notify();
@@ -650,7 +650,7 @@ impl ProvidersPanel {
             }
             None => self.set_add_secret_check(
                 key,
-                Check::Failed("Could not reach the server.".into()),
+                Check::Failed(tr("Could not reach the server.").into()),
                 cx,
             ),
         }
@@ -719,12 +719,12 @@ impl ProvidersPanel {
         if dialog.registry_mode == RegistryMode::Local {
             return model::runtime_value(&dialog.config, "commandPath")
                 .is_empty()
-                .then(|| "Executable is required.".to_owned());
+                .then(|| tr("Executable is required."));
         }
         let selected = dialog.selected_agent.is_some()
             || (dialog.registry_mode == RegistryMode::Manual
                 && !model::runtime_value(&dialog.config, "agentId").is_empty());
-        (!selected).then(|| "Select an ACP or configure one manually.".to_owned())
+        (!selected).then(|| tr("Select an ACP or configure one manually."))
     }
 
     fn set_add_step(&mut self, step: usize, cx: &mut Context<Self>) {
@@ -834,7 +834,7 @@ impl ProvidersPanel {
             }
             None => {
                 if let Some(auth) = self.dialog.as_mut().and_then(|dialog| dialog.auth.as_mut()) {
-                    auth.error = Some("Could not reach the server.".to_owned());
+                    auth.error = Some(tr("Could not reach the server."));
                 }
             }
         }
@@ -866,7 +866,7 @@ impl ProvidersPanel {
             }
             None => {
                 if let Some(auth) = self.dialog.as_mut().and_then(|dialog| dialog.auth.as_mut()) {
-                    auth.error = Some("Could not reach the server.".to_owned());
+                    auth.error = Some(tr("Could not reach the server."));
                 }
             }
         }
@@ -902,9 +902,9 @@ impl ProvidersPanel {
         };
         if !Self::valid_auth_url(&url) {
             if let Some(auth) = self.dialog.as_mut().and_then(|dialog| dialog.auth.as_mut()) {
-                auth.error = Some(
-                    "This sign-in link is not a web address, so it was not opened.".to_owned(),
-                );
+                auth.error = Some(tr(
+                    "This sign-in link is not a web address, so it was not opened.",
+                ));
             }
             cx.notify();
             return;
@@ -950,7 +950,7 @@ impl ProvidersPanel {
                 None => {
                     if let Some(auth) = self.dialog.as_mut().and_then(|dialog| dialog.auth.as_mut())
                     {
-                        auth.error = Some("Could not reach the server.".to_owned());
+                        auth.error = Some(tr("Could not reach the server."));
                     }
                 }
             }
@@ -1075,7 +1075,7 @@ impl ProvidersPanel {
             }
             None => {
                 if let Some(auth) = self.dialog.as_mut().and_then(|dialog| dialog.auth.as_mut()) {
-                    auth.error = Some("Could not reach the server.".to_owned());
+                    auth.error = Some(tr("Could not reach the server."));
                 }
             }
         }
@@ -1353,7 +1353,7 @@ impl ProvidersPanel {
                 dialog.registry_loading = true;
                 dialog.registry_error = None;
             }
-            None => dialog.registry_error = Some("Could not reach the server.".to_owned()),
+            None => dialog.registry_error = Some(tr("Could not reach the server.")),
         }
         cx.notify();
     }
@@ -1378,7 +1378,7 @@ impl ProvidersPanel {
                 dialog.prepare = Some((token, agent));
                 dialog.registry_error = None;
             }
-            None => dialog.registry_error = Some("Could not reach the server.".to_owned()),
+            None => dialog.registry_error = Some(tr("Could not reach the server.")),
         }
         cx.notify();
     }
@@ -1440,8 +1440,7 @@ impl ProvidersPanel {
                     }
                     Ok(_) => {
                         if let Some(dialog) = &mut self.dialog {
-                            dialog.registry_error =
-                                Some("The ACP could not be prepared.".to_owned());
+                            dialog.registry_error = Some(tr("The ACP could not be prepared."));
                         }
                     }
                     Err(error) => {
@@ -1639,7 +1638,7 @@ impl ProvidersPanel {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Early Access"),
+                        .child(tr("Early Access")),
                 )
             })
             .when(chosen, |card| {
@@ -1687,7 +1686,11 @@ impl ProvidersPanel {
             );
         }
         let toggle = button("provider-show-more", Variant::GhostMuted, !busy, cx)
-            .child(if show_more { "Show less" } else { "Show more" })
+            .child(if show_more {
+                tr("Show less")
+            } else {
+                tr("Show more")
+            })
             .debug_selector(|| "provider-show-more".to_owned())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_more(cx)));
         body = body.child(h_flex().child(toggle));
@@ -1764,9 +1767,9 @@ impl ProvidersPanel {
                                     .text_xs()
                                     .text_color(Tokens::of(cx).muted_foreground)
                                     .child(if mode == RegistryMode::Local {
-                                        "Run an installed ACP executable on this environment."
+                                        tr("Run an installed ACP executable on this environment.")
                                     } else {
-                                        "Enter an official registry ID and any local overrides."
+                                        tr("Enter an official registry ID and any local overrides.")
                                     }),
                             ),
                         )
@@ -1839,7 +1842,7 @@ impl ProvidersPanel {
                     .justify_center()
                     .text_sm()
                     .text_color(Tokens::of(cx).muted_foreground)
-                    .child("No compatible agents found."),
+                    .child(tr("No compatible agents found")),
             );
         } else {
             let agents = agents
@@ -1905,13 +1908,13 @@ impl ProvidersPanel {
                     !configured && !preparing,
                     cx,
                 )
-                .child(if configured {
+                .child(tr(if configured {
                     "Added"
                 } else if preparing {
                     "Preparing..."
                 } else {
                     "Add"
-                })
+                }))
                 .debug_selector(move || format!("provider-acp-add-{index}"))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.prepare_agent(agent.clone(), cx));
@@ -1968,7 +1971,7 @@ impl ProvidersPanel {
                     div()
                         .text_xs()
                         .text_color(Tokens::of(cx).destructive)
-                        .child("Enter a valid value."),
+                        .child(tr("Enter a valid value.")),
                 );
             }
             let control = if spec.secret {
@@ -2212,7 +2215,7 @@ impl ProvidersPanel {
                     tr("Instance ID"),
                     v_flex()
                         .gap_1()
-                        .child("Letters, digits, '-' and '_'. It cannot change later.")
+                        .child(tr("Letters, digits, '-' and '_'. It cannot change later."))
                         .children(id_error.map(|error| {
                             div()
                                 .text_xs()
@@ -2331,9 +2334,9 @@ impl ProvidersPanel {
             actions.push(
                 button("provider-add-codex-sign-in", Variant::Primary, !busy, cx)
                     .child(if busy {
-                        "Adding..."
+                        tr("Adding...")
                     } else {
-                        "Sign in to Codex"
+                        tr("Sign in to Codex")
                     })
                     .debug_selector(|| "provider-add-codex-sign-in".to_owned())
                     .on_click({
@@ -2384,7 +2387,7 @@ impl ProvidersPanel {
             actions.push(primary);
         }
         let back = button("provider-add-cancel", Variant::Outline, !busy, cx)
-            .child(if step == 0 { "Cancel" } else { "Back" })
+            .child(if step == 0 { tr("Cancel") } else { tr("Back") })
             .debug_selector(|| "provider-add-cancel".to_owned())
             .on_click({
                 let view = view.clone();
@@ -2476,25 +2479,25 @@ impl ProvidersPanel {
                 .and_then(|instance| instance.auth.email.clone())
                 .filter(|email| !email.is_empty())
                 .map(|email| format!("Signed in as {email}."))
-                .unwrap_or_else(|| "Signed in.".to_owned())
+                .unwrap_or_else(|| tr("Signed in."))
         } else if active {
             match state.as_ref().map(|state| state.phase.as_str()) {
                 Some("starting") => "Starting sign-in...".to_owned(),
                 Some("verifying") => "Checking your account...".to_owned(),
                 _ => match state.as_ref().and_then(|state| state.interaction.as_ref()) {
                     Some(AuthInteraction::Terminal { .. }) => {
-                        "Complete sign-in in the terminal below.".to_owned()
+                        tr("Complete sign-in in the terminal below.")
                     }
                     Some(AuthInteraction::Credentials { .. }) => {
-                        "Enter your credentials below.".to_owned()
+                        tr("Enter your credentials below.")
                     }
-                    _ => "Finish signing in in your browser.".to_owned(),
+                    _ => tr("Finish signing in in your browser."),
                 },
             }
         } else if state.is_none() {
             "Discovering sign-in methods...".to_owned()
         } else if methods.is_empty() && !can_default_sign_in {
-            "No in-app sign-in advertised. Follow the provider's docs to finish setup.".to_owned()
+            tr("No in-app sign-in advertised. Follow the provider's docs to finish setup.")
         } else {
             "Sign in on this environment.".to_owned()
         };
@@ -2515,7 +2518,7 @@ impl ProvidersPanel {
                         div()
                             .text_sm()
                             .text_color(Tokens::of(cx).muted_foreground)
-                            .child("Discovering sign-in methods..."),
+                            .child(tr("Discovering sign-in methods…")),
                     ),
             );
         }
@@ -2731,7 +2734,11 @@ impl ProvidersPanel {
             !active,
             cx,
         )
-        .child(if signed_in { "Done" } else { "Skip for now" })
+        .child(if signed_in {
+            tr("Done")
+        } else {
+            tr("Skip for now")
+        })
         .debug_selector(|| "provider-auth-finish".to_owned())
         .on_click({
             let view = view.clone();

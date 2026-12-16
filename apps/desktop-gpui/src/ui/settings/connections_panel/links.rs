@@ -488,7 +488,7 @@ impl ConnectionsPanel {
                 let title = if host_ids.len() > 1 {
                     format!("Linked environments \u{b7} {}", host.label)
                 } else {
-                    "Linked environments".to_owned()
+                    tr("Linked environments")
                 };
                 let source = self.source_info(&host.scope_id, cx).unwrap_or(SourceInfo {
                     scope_id: host.scope_id.clone(),
@@ -650,7 +650,11 @@ impl ConnectionsPanel {
                     let environment = environment.clone();
                     move || format!("linked-forget-{selector_source}-{environment}")
                 })
-                .child(if busy { "Forgetting…" } else { "Forget" })
+                .child(if busy {
+                    tr("Forgetting…")
+                } else {
+                    tr("Forget")
+                })
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| {
                         this.confirm = Some(Confirm::ForgetLink {
@@ -1951,7 +1955,11 @@ impl ConnectionsPanel {
             let view = view.clone();
             button("link-submit", Variant::Primary, !dialog.busy && ready, cx)
                 .debug_selector(|| "link-submit".to_owned())
-                .child(if dialog.busy { "Linking…" } else { "Link" })
+                .child(if dialog.busy {
+                    tr("Linking…")
+                } else {
+                    tr("Link")
+                })
                 .on_click(move |_, _, cx| view.update(cx, |this, cx| this.submit_link_dialog(cx)))
         };
         dialog_of(
@@ -2137,13 +2145,13 @@ impl ConnectionsPanel {
                     _ => None,
                 };
                 let status = if dialog.linking.contains(&id) {
-                    Some("Linking…".to_owned())
+                    Some(tr("Linking…"))
                 } else {
                     match outcome {
                         Some(LinkBatchOutcome::Linked { back }) => Some(match back {
-                            Some(LinkAttemptOutcome::Linked) => "Linked both ways".to_owned(),
-                            Some(LinkAttemptOutcome::Failed { .. }) => "Linked one way".to_owned(),
-                            None => "Linked".to_owned(),
+                            Some(LinkAttemptOutcome::Linked) => tr("Linked both ways"),
+                            Some(LinkAttemptOutcome::Failed { .. }) => tr("Linked one way"),
+                            None => tr("Linked"),
                         }),
                         Some(LinkBatchOutcome::Failed { failure, .. }) => {
                             Some(link_batch_failure_label(*failure).to_owned())
@@ -2252,9 +2260,9 @@ impl ConnectionsPanel {
                 )
                 .debug_selector(|| "batch-select-all".to_owned())
                 .child(if everything {
-                    "Select none"
+                    tr("Select none")
                 } else {
-                    "Select all"
+                    tr("Select all")
                 })
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| {
@@ -2291,7 +2299,7 @@ impl ConnectionsPanel {
                                         .flex_1()
                                         .text_xs()
                                         .text_color(Tokens::of(cx).destructive)
-                                        .child("Could not check which machines are already linked, so none can be picked."),
+                                        .child(tr("Could not check which machines are already linked, so none can be picked.")),
                                 )
                                 .child(
                                     button("batch-retry-links", Variant::Outline, true, cx)
@@ -2393,9 +2401,9 @@ impl ConnectionsPanel {
             button("batch-cancel", Variant::Outline, !busy, cx)
                 .debug_selector(|| "batch-cancel".to_owned())
                 .child(if dialog.outcomes.is_empty() {
-                    "Cancel"
+                    tr("Cancel")
                 } else {
-                    "Done"
+                    tr("Done")
                 })
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| {
@@ -2416,7 +2424,7 @@ impl ConnectionsPanel {
             button("batch-submit", Variant::Primary, enabled, cx)
                 .debug_selector(|| "batch-submit".to_owned())
                 .child(if busy {
-                    "Linking…".to_owned()
+                    tr("Linking…")
                 } else {
                     format!(
                         "Link {} {}",

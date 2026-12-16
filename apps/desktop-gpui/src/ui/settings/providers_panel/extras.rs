@@ -1411,7 +1411,7 @@ impl ProvidersPanel {
         let title = h_flex()
             .items_center()
             .gap(px(6.))
-            .child("Provider health check interval")
+            .child(tr("Provider health interval"))
             .child(tip);
         let reset = (editable && current != preset).then(|| {
             let view = view.clone();
@@ -1549,11 +1549,11 @@ impl ProvidersPanel {
         let scope = self.scope.read(cx);
         let resolved = resolve(scope.search(), scope.data());
         if matches!(resolved, Scope::Project(_) | Scope::Unavailable(_)) {
-            return Err("Environment-wide setting. Select an environment to change it.".into());
+            return Err(tr("Environment-wide setting. Select an environment to change it.").into());
         }
         let targets = self.idle_settings_targets(cx);
         if targets.is_empty() {
-            return Err("Reconnect the selected environment to change this setting.".into());
+            return Err(tr("Reconnect the selected environment to change this setting.").into());
         }
         if targets.iter().any(|environment| {
             !self.can_write_environment_settings(environment, ScopeRequirement::SettingsWrite, cx)
@@ -1604,7 +1604,7 @@ impl ProvidersPanel {
             .collect();
         let state = ext::idle_state(&settings);
         let label: SharedString = if state.mixed {
-            "Mixed".into()
+            tr("Mixed").into()
         } else {
             state.mode.label().into()
         };
@@ -1778,8 +1778,7 @@ impl ProvidersPanel {
                 "usage-remove-dialog",
                 format!("Remove {title}?"),
                 if http {
-                    "The saved connection and its credentials are removed from this environment."
-                        .to_owned()
+                    tr("The saved connection and its credentials are removed from this environment.")
                 } else {
                     "The hub's management key is deleted from this server. Its accounts leave the Limits view; the hub itself is untouched. Add it again with the URL and key to bring them back."
                         .to_owned()
@@ -1862,7 +1861,11 @@ impl ProvidersPanel {
                 .into_any_element(),
             button("hub-add", Variant::Primary, can_add, cx)
                 .debug_selector(|| "usage-source-add".to_owned())
-                .child(if http { "Add source" } else { "Add hub" })
+                .child(if http {
+                    tr("Add source")
+                } else {
+                    tr("Add hub")
+                })
                 .on_click(move |_, _, cx| add.update(cx, |this, cx| this.submit_hub(cx)))
                 .into_any_element(),
         ];
@@ -1914,13 +1917,13 @@ impl ProvidersPanel {
                 )
             }
             Some(Models::Failed(error)) => (
-                "The model list couldn't load.".to_owned(),
+                tr("The model list couldn't load."),
                 problem(error.clone(), cx)
                     .text_size(px(14.))
                     .into_any_element(),
             ),
             _ => (
-                "Loading the model list.".to_owned(),
+                tr("Loading the model list."),
                 spinner(16., theme.muted_foreground),
             ),
         };
@@ -2065,7 +2068,7 @@ impl ProvidersPanel {
         let key_required = Self::key_required(wizard);
         let title = match &wizard.existing {
             Some(generator) => format!("Edit {}", generator.name()),
-            None => "Add a text generator".to_owned(),
+            None => tr("Add a text generator"),
         };
         let connected_name = self
             .wizard_config(cx)
@@ -2131,11 +2134,11 @@ impl ProvidersPanel {
                             }
                         })
                         .child(icon)
-                        .child(if custom {
+                        .child(tr(if custom {
                             "Custom"
                         } else {
                             PRESETS[index].label
-                        })
+                        }))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.pick_preset(index, window, cx)
                         }))

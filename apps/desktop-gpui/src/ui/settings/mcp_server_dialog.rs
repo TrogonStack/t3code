@@ -535,16 +535,16 @@ impl McpServerDialog {
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .child(if http {
-                                "Headers"
+                                tr("Headers")
                             } else {
-                                "Environment variables"
+                                tr("Environment variables")
                             }),
                     )
                     .child(
                         button("mcp-server-add-variable", Variant::Outline, true, cx)
                             .debug_selector(|| "mcp-server-add-variable".to_owned())
                             .child(Icon::new(Icons::Plus).size(px(14.)))
-                            .child(if http { "Add header" } else { "Add variable" })
+                            .child(if http { tr("Add header") } else { tr("Add variable") })
                             .on_click(move |_, window, cx| {
                                 add.update(cx, |this, cx| this.add_variable(window, cx));
                             }),
@@ -779,11 +779,11 @@ impl McpServerDialog {
                 .into_any_element(),
             button("mcp-server-save", Variant::Primary, !self.saving, cx)
                 .debug_selector(|| "mcp-server-save".to_owned())
-                .child(if self.saving {
+                .child(tr(if self.saving {
                     "Saving…"
                 } else {
                     self.mode.submit_label()
-                })
+                }))
                 .on_click(move |_, _, cx| save.update(cx, |this, cx| this.submit(cx)))
                 .into_any_element(),
         ];

@@ -795,7 +795,7 @@ impl AboutPanel {
                         None,
                     );
                 }
-                UpdateStatus::Checking => return ("Checking releases…".to_owned(), None),
+                UpdateStatus::Checking => return (tr("Checking releases…"), None),
                 _ => {}
             }
         }
@@ -1275,7 +1275,7 @@ impl Render for AboutPanel {
 
         rows.push(row(
             tr("Welcome"),
-            "Find agent sessions and import projects and their threads.",
+            tr("Find agent sessions and import projects and their threads."),
             None,
             self.welcome_button(window, cx),
             wide,
@@ -1288,7 +1288,7 @@ impl Render for AboutPanel {
             .collect::<Vec<_>>();
         let privacy = self.managed_policy.as_ref().filter(|policy| policy.telemetry_disabled())
             .map(|policy| format!("How we handle your data. {} turned off product usage data.", policy.organization))
-            .unwrap_or_else(|| "How we handle your data, including the pseudonymous product usage data T3 Code collects.".into());
+            .unwrap_or_else(|| tr("How we handle your data, including the pseudonymous product usage data T3 Code collects.").into());
         let policy_button = Self::external_button(
             "about-privacy-policy",
             None,

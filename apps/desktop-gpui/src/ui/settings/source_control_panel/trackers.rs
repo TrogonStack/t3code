@@ -357,7 +357,7 @@ impl SourceControlPanel {
         if !self.send_tracker_action(&environment, Call::IssueTrackersList, json!({}), token) {
             let state = self.trackers.environments.entry(environment).or_default();
             state.loading = false;
-            state.error = Some("This environment is not connected.".to_owned());
+            state.error = Some(tr("This environment is not connected."));
             cx.notify();
             return;
         }
@@ -589,7 +589,7 @@ impl SourceControlPanel {
         ) {
             self.trackers
                 .failures
-                .insert(form, "This environment is not connected.".to_owned());
+                .insert(form, tr("This environment is not connected."));
             cx.notify();
             return;
         }

@@ -1145,7 +1145,12 @@ impl ScopedPanel {
         if sent {
             self.browser.job = Some(Job { token, confirm });
         } else if confirm.remove {
-            confirm.error = Some("Connect to an environment before removing this profile.".into());
+            confirm.error = Some(
+                crate::localization::settings_text(
+                    "Connect to an environment before removing this profile.",
+                )
+                .into(),
+            );
             self.browser.confirm = Some(confirm);
         } else {
             self.browser.confirm = None;
@@ -1173,7 +1178,12 @@ impl ScopedPanel {
         };
         match event {
             CallEvent::Failed(message) if confirm.remove => {
-                confirm.error = Some("Profile data could not be deleted. Try again.".into());
+                confirm.error = Some(
+                    crate::localization::settings_text(
+                        "Profile data could not be deleted. Try again.",
+                    )
+                    .into(),
+                );
                 self.browser.confirm = Some(confirm);
             }
             CallEvent::Failed(message) => {
@@ -2206,7 +2216,7 @@ impl ScopedPanel {
                             true,
                             cx,
                         )
-                        .child("I've quit it")
+                        .child(crate::localization::settings_text("I’ve quit it"))
                         .on_click(move |_, _, cx| {
                             view.update(cx, |this, cx| this.recheck_import_source(false, cx))
                         })
@@ -2253,14 +2263,14 @@ impl ScopedPanel {
                                     !wizard.opening_settings,
                                     cx,
                                 )
-                                    .child(if wizard.opening_settings { "Opening…" } else { "Allow" })
+                                    .child(if wizard.opening_settings { crate::localization::settings_text("Opening…") } else { crate::localization::settings_text("Allow") })
                                     .on_click(move |_, _, cx| {
                                         allow_view.update(cx, |this, cx| {
                                             this.open_full_disk_access_settings(cx)
                                         })
                                     }),
                             )
-                            .child(div().text_sm().child(if granted { "Allowed" } else { "Not allowed" })),
+                            .child(div().text_sm().child(if granted { crate::localization::settings_text("Allowed") } else { crate::localization::settings_text("Not allowed") })),
                     )
                     .children(wizard.permission_error.clone().map(|error| {
                         div()
@@ -2274,9 +2284,9 @@ impl ScopedPanel {
                                 .text_xs()
                                 .text_color(Tokens::of(cx).muted_foreground)
                                 .child(if *checked {
-                                    "Access is still required. Quit and reopen T3 Code if you just allowed it, then retry the import."
+                                    crate::localization::settings_text("Access is still required. Quit and reopen T3 Code if you just allowed it, then retry the import.")
                                 } else {
-                                    "If access doesn't update after you allow it, quit and reopen T3 Code, then retry the import."
+                                    crate::localization::settings_text("If access doesn't update after you allow it, quit and reopen T3 Code, then retry the import.")
                                 }),
                         )
                     });
@@ -2359,7 +2369,9 @@ impl ScopedPanel {
                         "cookie-import-target-new",
                         "cookie-import-target-new".to_owned(),
                         "New profile".to_owned(),
-                        Some("Created for these cookies".to_owned()),
+                        Some(crate::localization::settings_text(
+                            "Created for these cookies",
+                        )),
                         matches!(wizard.target, TargetSelection::New),
                         move |_, cx| {
                             view.update(cx, |this, cx| {
@@ -2379,7 +2391,7 @@ impl ScopedPanel {
                         ("cookie-import-target", index),
                         format!("cookie-import-target-{index}"),
                         profile.name.clone(),
-                        Some("Existing profile".to_owned()),
+                        Some(crate::localization::settings_text("Existing profile")),
                         matches!(&wizard.target, TargetSelection::Existing { profile_id: selected } if selected == &profile.id),
                         move |_, cx| {
                             view.update(cx, |this, cx| {
@@ -2397,13 +2409,11 @@ impl ScopedPanel {
                 let feedback = wizard.target_error.clone().or_else(|| {
                     if wizard.target_missing() {
                         Some(
-                            "That profile is no longer available. Choose where to import these cookies."
-                                .to_owned(),
+                            crate::localization::settings_text("That profile is no longer available. Choose where to import these cookies."),
                         )
                     } else if wizard.target_uncreatable() {
                         Some(
-                            "You've reached the profile limit. Choose an existing profile to import into."
-                                .to_owned(),
+                            crate::localization::settings_text("You've reached the profile limit. Choose an existing profile to import into."),
                         )
                     } else {
                         None
@@ -2495,8 +2505,12 @@ impl ScopedPanel {
             WizardStep::Checking { check } => (
                 format!("Checking {}", wizard.source.name),
                 Some(match check {
-                    Check::FullDiskAccess => "Checking Full Disk Access.".to_owned(),
-                    Check::Browser => "Checking whether the browser has closed.".to_owned(),
+                    Check::FullDiskAccess => {
+                        crate::localization::settings_text("Checking Full Disk Access.")
+                    }
+                    Check::Browser => crate::localization::settings_text(
+                        "Checking whether the browser has closed.",
+                    ),
                 }),
                 h_flex()
                     .items_center()
@@ -2519,8 +2533,10 @@ impl ScopedPanel {
                 Vec::new(),
             ),
             WizardStep::Importing => (
-                "Importing cookies".to_owned(),
-                Some("This may take a moment.".to_owned()),
+                crate::localization::settings_text("Importing cookies"),
+                Some(crate::localization::settings_text(
+                    "This may take a moment.",
+                )),
                 h_flex()
                     .items_center()
                     .gap_3()
@@ -2555,7 +2571,7 @@ impl ScopedPanel {
                         if *skipped == 1 { "cookie" } else { "cookies" }
                     )
                 } else {
-                    "No cookies found".to_owned()
+                    crate::localization::settings_text("No cookies found")
                 };
                 let description = if *imported > 0 {
                     let mut text = format!("Added to {target_name} for {destination}.");

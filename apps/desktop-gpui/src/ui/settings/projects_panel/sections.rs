@@ -65,7 +65,7 @@ fn workspace_layers(choice: &CheckoutWorkspace) -> Vec<Layer> {
             value: if project {
                 mode_label.clone()
             } else {
-                "Inherits".to_owned()
+                crate::localization::settings_text("Inherits")
             },
             effective: project,
             set: project,
@@ -88,15 +88,15 @@ fn workspace_layers(choice: &CheckoutWorkspace) -> Vec<Layer> {
             value: if file {
                 mode_label
             } else {
-                "Inherits".to_owned()
+                crate::localization::settings_text("Inherits")
             },
             effective: file,
             set: file,
         },
         Layer {
             kind: LayerKind::Default,
-            label: "Default".to_owned(),
-            value: "Local".to_owned(),
+            label: crate::localization::settings_text("Default"),
+            value: crate::localization::settings_text("Local"),
             effective: choice.resolution.source == model::WorkspaceSource::Environment
                 && !environment_set,
             set: true,
@@ -787,7 +787,9 @@ impl ProjectsPanel {
                 DeviceSettings::save_grouping_override(&key, mode);
                 self.grouping = DeviceSettings::grouping_overrides();
                 if self.grouping.get(&key).copied() != mode {
-                    self.error = Some("Could not save grouping rule".to_owned());
+                    self.error = Some(crate::localization::settings_text(
+                        "Could not save grouping rule",
+                    ));
                 }
             }
         }
@@ -875,15 +877,18 @@ impl ProjectsPanel {
         } else if mixed {
             (
                 State::Mixed,
-                "Mixed across selected environments".to_owned(),
+                crate::localization::settings_text("Mixed across selected environments"),
             )
         } else if all_file {
             (
                 State::Inherited,
-                "Inherited from the repository's t3.json".to_owned(),
+                crate::localization::settings_text("Inherited from the repository's t3.json"),
             )
         } else if all_project {
-            (State::Overridden, "Overridden for this project".to_owned())
+            (
+                State::Overridden,
+                crate::localization::settings_text("Overridden for this project"),
+            )
         } else if let Some(choice) = representative {
             sc::inheritance(
                 Field::ThreadEnvMode,
@@ -1300,7 +1305,7 @@ impl ProjectsPanel {
             rows.push(
                 row(
                     tr("Different actions across checkouts"),
-                    "Narrow the selection above to one checkout to view its list. Importing an action here adds it to every selected checkout.",
+                    crate::localization::settings_text("Narrow the selection above to one checkout to view its list. Importing an action here adds it to every selected checkout."),
                     None,
                     div().into_any_element(),
                     self.wide,
@@ -1391,7 +1396,7 @@ impl ProjectsPanel {
             rows.push(
                 row(
                     tr("Different actions across checkouts"),
-                    "Narrow the selection above to one checkout to view its list. Adding an action here adds it to every selected checkout.",
+                    crate::localization::settings_text("Narrow the selection above to one checkout to view its list. Adding an action here adds it to every selected checkout."),
                     None,
                     div().into_any_element(),
                     self.wide,
@@ -2060,9 +2065,7 @@ impl ProjectsPanel {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(
-                        "Press a shortcut. Use Backspace to clear. Shortcuts are environment-wide. Projects using the same action share its shortcut.",
-                    ),
+                    .child(crate::localization::key("86f71ac04d41f95e")),
             );
         let mut body = vec![
             field("Name", name.into_any_element()),
@@ -2160,9 +2163,9 @@ impl ProjectsPanel {
             button("project-action-save", Variant::Primary, true, cx)
                 .debug_selector(|| "project-action-save".to_owned())
                 .child(if editing.is_some() {
-                    "Save changes"
+                    crate::localization::settings_text("Save changes")
                 } else {
-                    "Save action"
+                    crate::localization::settings_text("Save action")
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.save_script(cx)))
                 .into_any_element(),

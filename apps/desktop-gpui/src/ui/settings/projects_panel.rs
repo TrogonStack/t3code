@@ -2070,7 +2070,7 @@ impl ProjectsPanel {
             .any(|other| other.scope_key() != entry.scope_key() && other.title == entry.title);
         let mut parts: Vec<String> = Vec::new();
         if entry.archived {
-            parts.push("Archived".to_owned());
+            parts.push(crate::localization::settings_text("Archived"));
         }
         if shared_name {
             let data = self.scope.read(cx).data();
@@ -2290,7 +2290,7 @@ impl ProjectsPanel {
 
         if let Some(member) = single.clone() {
             let change = button("project-location-change", Variant::Outline, editable, cx)
-                .child("Change...")
+                .child(crate::localization::settings_text("Change…"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.change_location(member.clone(), window, cx)
                 }));

@@ -278,7 +278,7 @@ impl DiagnosticsPanel {
             },
             CallEvent::Failed(message) => {
                 self.error = Some(if message.is_empty() {
-                    "The environment request failed.".to_owned()
+                    tr("The environment request failed.")
                 } else {
                     message
                 });
@@ -367,8 +367,7 @@ impl DiagnosticsPanel {
                             self.emit_notice(
                                 "Process already exited",
                                 Some(
-                                    "The process is not a child of the T3 Server. It might already have exited."
-                                        .to_owned(),
+                                    tr("The process is not a child of the T3 Server. It might already have exited."),
                                 ),
                                 false,
                                 cx,
@@ -595,12 +594,12 @@ impl DiagnosticsPanel {
         let installed = details::installed_editors(&folder.editors);
         let Some(editor) = details::preferred_editor(self.last_editor.as_deref(), &installed)
         else {
-            self.open_logs_error = Some("Unable to open logs folder.".to_owned());
+            self.open_logs_error = Some(tr("Unable to open logs folder."));
             cx.notify();
             return;
         };
         let Some(sender) = self.sender(&environment) else {
-            self.open_logs_error = Some("Unable to open logs folder.".to_owned());
+            self.open_logs_error = Some(tr("Unable to open logs folder."));
             cx.notify();
             return;
         };
@@ -614,7 +613,7 @@ impl DiagnosticsPanel {
         if sent.is_ok() {
             self.open_request = Some(Request { token, environment });
         } else {
-            self.open_logs_error = Some("Unable to open logs folder.".to_owned());
+            self.open_logs_error = Some(tr("Unable to open logs folder."));
         }
         cx.notify();
     }
@@ -631,7 +630,7 @@ impl DiagnosticsPanel {
             CallEvent::Done(_) => self.open_logs_error = None,
             CallEvent::Failed(message) => {
                 self.open_logs_error = Some(if message.is_empty() {
-                    "Unable to open logs folder.".to_owned()
+                    tr("Unable to open logs folder.")
                 } else {
                     message
                 });
@@ -760,7 +759,7 @@ impl DiagnosticsPanel {
         self.loaded_environment = Some(environment.clone());
         self.error = None;
         let Some(sender) = self.sender(&environment) else {
-            self.error = Some("This environment is not connected.".to_owned());
+            self.error = Some(tr("This environment is not connected."));
             cx.notify();
             return;
         };
@@ -782,7 +781,7 @@ impl DiagnosticsPanel {
         self.loaded_processes = Some(environment.clone());
         self.process_error = None;
         let Some(sender) = self.sender(&environment) else {
-            self.process_error = Some("This environment is not connected.".to_owned());
+            self.process_error = Some(tr("This environment is not connected."));
             cx.notify();
             return;
         };
@@ -805,7 +804,7 @@ impl DiagnosticsPanel {
         self.loaded_resources = Some((environment.clone(), window.window_ms));
         self.resource_error = None;
         let Some(sender) = self.sender(&environment) else {
-            self.resource_error = Some("This environment is not connected.".to_owned());
+            self.resource_error = Some(tr("This environment is not connected."));
             cx.notify();
             return;
         };
@@ -874,7 +873,7 @@ impl DiagnosticsPanel {
             self.pending_signal_confirmation = None;
             self.emit_notice(
                 &format!("Could not send {}", pending.signal.as_str()),
-                Some("This environment is not connected.".to_owned()),
+                Some(tr("This environment is not connected.")),
                 true,
                 cx,
             );
@@ -1211,7 +1210,7 @@ impl DiagnosticsPanel {
             .text_xs()
             .text_color(theme.muted_foreground)
             .hover(|style| style.text_color(theme.foreground))
-            .child(if expanded { "Show less" } else { expand_label })
+            .child(tr(if expanded { "Show less" } else { expand_label }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_expanded(&toggle_key);
                 cx.notify();
@@ -1568,8 +1567,7 @@ impl DiagnosticsPanel {
                     })),
                     tone: None,
                     tooltip: Some(
-                        "Total CPU across live child processes of the current server process. The desktop shell and other parent processes are not included."
-                            .to_owned(),
+                        tr("Total CPU across live child processes of the current server process. The desktop shell and other parent processes are not included."),
                     ),
                 },
                 StatSpec {
@@ -1579,8 +1577,7 @@ impl DiagnosticsPanel {
                     ),
                     tone: None,
                     tooltip: Some(
-                        "Total resident memory across live child processes of the current server process. The desktop shell and other parent processes are not included."
-                            .to_owned(),
+                        tr("Total resident memory across live child processes of the current server process. The desktop shell and other parent processes are not included."),
                     ),
                 },
                 StatSpec {
@@ -1876,8 +1873,7 @@ impl DiagnosticsPanel {
                     })),
                     tone: None,
                     tooltip: Some(
-                        "Approximate active CPU time for the T3 server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves."
-                            .to_owned(),
+                        tr("Approximate active CPU time for the T3 server root process and its descendants during the selected window. It grows only while sampled processes use CPU and older samples leave as the window moves."),
                     ),
                 },
                 StatSpec {
@@ -1885,15 +1881,14 @@ impl DiagnosticsPanel {
                     value: count(data.map(|data| data.retained_sample_count)),
                     tone: None,
                     tooltip: Some(
-                        "In-memory process samples retained by the server. The server samples only while diagnostics is open, and this resets when the server restarts."
-                            .to_owned(),
+                        tr("In-memory process samples retained by the server. The server samples only while diagnostics is open, and this resets when the server restarts."),
                     ),
                 },
                 StatSpec {
                     label: "Interval",
                     value: value(data.map(|data| {
                         if data.sample_interval_ms == 0 {
-                            "On demand".to_owned()
+                            tr("On demand")
                         } else {
                             settings_diagnostics::format_duration(
                                 data.sample_interval_ms as f64,
@@ -2317,7 +2312,7 @@ fn right_aligned(content: AnyElement) -> AnyElement {
 
 fn request_error(message: String) -> String {
     if message.is_empty() {
-        "The environment request failed.".to_owned()
+        tr("The environment request failed.")
     } else {
         message
     }

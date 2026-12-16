@@ -926,7 +926,11 @@ impl ScopedPanel {
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Finish signing in on OpenRouter, then come back here. Close the browser tab if you want to stop.")
+                        .child(format!(
+                            "{} {}",
+                            tr("Finish signing in on OpenRouter, then come back here."),
+                            tr("Close the browser tab if you want to stop.")
+                        ))
                         .into_any_element(),
                 );
                 let open = view.clone();
@@ -3450,7 +3454,7 @@ impl ScopedPanel {
         }
         let sender = self
             .voice_sender(&environment)
-            .ok_or_else(|| "The environment is not connected.".to_owned())?;
+            .ok_or_else(|| tr("The environment is not connected."))?;
         self.cancel_native_transcription();
         let token = self.next_token;
         self.next_token += 1;
@@ -4241,7 +4245,7 @@ impl ScopedPanel {
         } else if !self.voice_grants(&environment, ScopeRequirement::OrchestrationOperate, cx) {
             row(
                 tr("Models"),
-                "This connection cannot read transcription models.",
+                tr("This connection cannot read transcription models."),
                 None,
                 div().into_any_element(),
                 self.wide,

@@ -674,7 +674,7 @@ impl DevicesPanel {
                 editor.finish_identity(
                     &environment,
                     generation,
-                    CallEvent::Failed("The environment is not connected.".to_owned()),
+                    CallEvent::Failed(tr("The environment is not connected.")),
                 );
             }
         }
@@ -1016,9 +1016,9 @@ impl DevicesPanel {
                     },
                     _ => Notice {
                         title: format!("{host}: connection checks passed"),
-                        description:
-                            "Connected or already available locally on each selected environment."
-                                .to_owned(),
+                        description: tr(
+                            "Connected or already available locally on each selected environment.",
+                        ),
                         error: false,
                     },
                 });
@@ -1189,7 +1189,7 @@ impl DevicesPanel {
             ) {
                 self.settle_simlock_save(
                     &environment,
-                    Some("The environment is not connected.".to_owned()),
+                    Some(tr("The environment is not connected.")),
                     cx,
                 );
             }
@@ -1317,7 +1317,7 @@ impl DevicesPanel {
         if !self.send(Call::CheckSecretSource, payload, pending) {
             field.update(cx, |field, cx| {
                 field.set_check(
-                    super::secret_field::Check::Failed("Could not reach the server.".to_owned()),
+                    super::secret_field::Check::Failed(tr("Could not reach the server.")),
                     cx,
                 )
             });
@@ -1474,7 +1474,7 @@ impl DevicesPanel {
         let label = self
             .state
             .as_ref()
-            .map_or_else(|| "Version unknown".to_owned(), |s| s.tool_label(tool));
+            .map_or_else(|| tr("Version unknown"), |s| s.tool_label(tool));
         let trigger = div()
             .id(key)
             .font_weight(FontWeight::MEDIUM)
@@ -1539,7 +1539,11 @@ impl DevicesPanel {
                 .flex_wrap()
                 .items_center()
                 .gap(px(4.))
-                .child("Open simulators and emulators in the Device panel. Hub:")
+                .child(
+                    crate::localization::format_slots("862a3e2e99dfadb6", &[""]).unwrap_or_else(
+                        || "Open simulators and emulators in the Device panel. Hub:".into(),
+                    ),
+                )
                 .child(hub_status),
             Some(self.marker("settings-devices-hub-marker", Key::Hub, ctx)),
             self.reset_control("settings-devices-hub-reset", Key::Hub, ctx, window, cx),
@@ -1555,7 +1559,14 @@ impl DevicesPanel {
                 .flex_wrap()
                 .items_center()
                 .gap(px(4.))
-                .child("New agent sessions can open and drive these devices. agent-device:")
+                .child(
+                    crate::localization::format_slots("151f86b6dcd56244", &[""]).unwrap_or_else(
+                        || {
+                            "New agent sessions can open and drive these devices. agent-device:"
+                                .into()
+                        },
+                    ),
+                )
                 .child(agent_status),
             Some(self.marker("settings-devices-agent-marker", Key::Agent, ctx)),
             self.reset_control("settings-devices-agent-reset", Key::Agent, ctx, window, cx),
@@ -1902,7 +1913,7 @@ impl DevicesPanel {
                             let detail = if *available {
                                 None
                             } else {
-                                Some(reason.clone().unwrap_or_else(|| "Not available".to_owned()))
+                                Some(reason.clone().unwrap_or_else(|| tr("Not available")))
                             };
                             rows = rows.child(environment_row(
                                 &row_key,
@@ -1918,7 +1929,7 @@ impl DevicesPanel {
                     let reason = entries
                         .first()
                         .and_then(|(_, _, _, reason)| reason.clone())
-                        .unwrap_or_else(|| "Not set up on this machine.".to_owned());
+                        .unwrap_or_else(|| tr("Not set up on this machine."));
                     body = body.child(
                         div()
                             .mt_1()
@@ -2443,7 +2454,7 @@ impl DevicesPanel {
                         retrying.is_none(),
                         cx,
                     )
-                    .child(if pending { "Retrying\u{2026}" } else { "Retry" })
+                    .child(if pending { tr("Retrying…") } else { tr("Retry") })
                     .when(retrying.is_none(), |button| {
                         button.on_click(move |_, _, cx| {
                             view.update(cx, |this, cx| this.retry_host(host.clone(), cx))
@@ -2562,7 +2573,7 @@ fn versions_body(snapshot: &VersionsView, view: &Entity<DevicesPanel>, cx: &App)
             let running = version
                 .running
                 .as_ref()
-                .map_or_else(|| "Not running".to_owned(), |v| format!("v{v}"));
+                .map_or_else(|| tr("Not running"), |v| format!("v{v}"));
             body = body.child(
                 div()
                     .mt_4()
@@ -2648,9 +2659,9 @@ fn versions_body(snapshot: &VersionsView, view: &Entity<DevicesPanel>, cx: &App)
                     cx,
                 )
                 .child(if checking {
-                    "Checking\u{2026}"
+                    tr("Checking…")
                 } else {
-                    "Check versions"
+                    tr("Check versions")
                 })
                 .when(snapshot.enabled, |b| {
                     b.on_click(move |_, _, cx| view.update(cx, |this, cx| this.check_versions(cx)))

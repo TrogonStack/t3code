@@ -651,7 +651,7 @@ impl ScheduledTasksPanel {
     fn project_label(options: &[ed::ProjectOption], id: &str) -> (String, bool) {
         match options.iter().find(|option| option.id == id) {
             Some(option) => (option.title.clone(), false),
-            None if id.is_empty() => ("Select a project".to_owned(), true),
+            None if id.is_empty() => (tr("Select a project"), true),
             None => (id.to_owned(), false),
         }
     }
@@ -1215,7 +1215,7 @@ impl ScheduledTasksPanel {
                         .child(
                             button("scheduled-task-copy-url", Variant::Outline, true, cx)
                                 .child(Icon::new(Icons::Copy).size(px(14.)))
-                                .child(if copied { "Copied" } else { "Copy" })
+                                .child(if copied { tr("Copied") } else { tr("Copy") })
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_url.clone(),
@@ -1609,7 +1609,11 @@ impl ScheduledTasksPanel {
             })
             .into_any_element(),
             button("scheduled-task-editor-save", Variant::Primary, can_save, cx)
-                .child(if editing { "Save task" } else { "Create task" })
+                .child(if editing {
+                    tr("Save task")
+                } else {
+                    tr("Create task")
+                })
                 .on_click(move |_, _, cx| save.update(cx, |this, cx| this.save(cx)))
                 .into_any_element(),
         ];
@@ -1617,7 +1621,9 @@ impl ScheduledTasksPanel {
             "scheduled-task-editor",
             EDITOR_WIDTH,
             if editing { "Edit task" } else { "New task" },
-            "Run a prompt automatically on an interval, at a fixed time, once at a set date, or when a webhook is called.".to_owned(),
+            tr(
+                "Run a prompt automatically on an interval, at a fixed time, once at a set date, or when a webhook is called.",
+            ),
             body,
             footer,
             move |_, cx| {

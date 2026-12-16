@@ -117,7 +117,7 @@ impl ConnectionsPanel {
         }
         let Some(sender) = crate::environments::sender(&env.id) else {
             if let Some(rename) = &mut self.rename {
-                rename.error = Some("Connect to this environment to rename it.".into());
+                rename.error = Some(tr("Connect to this environment to rename it.").into());
             }
             cx.notify();
             return;
@@ -130,7 +130,7 @@ impl ConnectionsPanel {
         };
         if sender.try_send(action).is_err() {
             if let Some(rename) = &mut self.rename {
-                rename.error = Some("This environment is not connected.".into());
+                rename.error = Some(tr("This environment is not connected.").into());
             }
             cx.notify();
             return;
@@ -179,7 +179,11 @@ impl ConnectionsPanel {
             let panel = view.clone();
             button("rename-environment-save", Variant::Primary, can_save, cx)
                 .debug_selector(|| "rename-environment-save".to_owned())
-                .child(if rename.busy { "Saving…" } else { "Save" })
+                .child(if rename.busy {
+                    tr("Saving…")
+                } else {
+                    tr("Save")
+                })
                 .when(can_save, |button| {
                     button
                         .on_click(move |_, _, cx| panel.update(cx, |this, cx| this.save_rename(cx)))

@@ -914,13 +914,13 @@ impl Editor {
             ),
             Check::Done(done, result) if *done == key => (
                 if result.is_ok() {
-                    "Connection checks passed".to_owned()
+                    tr("Connection checks passed")
                 } else {
                     "1 of 1 failed".to_owned()
                 },
                 Some(result_row(label, Some(result), cx)),
             ),
-            _ => ("Check access before saving".to_owned(), None),
+            _ => (tr("Check access before saving"), None),
         };
         let enabled = valid && !self.saving && !self.checking();
         let view = view.clone();
@@ -968,7 +968,7 @@ impl Editor {
                 theme.muted_foreground,
             ),
             Account::Idle => (
-                "Check the Expo account before choosing a project.".to_owned(),
+                tr("Check the Expo account before choosing a project."),
                 theme.muted_foreground,
             ),
         };
@@ -1010,7 +1010,7 @@ impl Editor {
     fn project_select(&self, view: &Entity<DevicesPanel>, cx: &App) -> AnyElement {
         let theme = Tokens::of(cx);
         let mut options: Vec<(Option<String>, String)> =
-            vec![(None, "From the thread's project".to_owned())];
+            vec![(None, tr("From the thread's project"))];
         let apps = match &self.account {
             Account::Signed { apps, .. } => apps.clone(),
             _ => Vec::new(),
@@ -1024,10 +1024,7 @@ impl Editor {
         let current = options
             .iter()
             .find(|(id, _)| *id == self.app_id)
-            .map_or_else(
-                || "From the thread's project".to_owned(),
-                |(_, name)| name.clone(),
-            );
+            .map_or_else(|| tr("From the thread's project"), |(_, name)| name.clone());
         let selected = self.app_id.clone();
         let trigger = h_flex()
             .id("device-eas-app")
@@ -1105,18 +1102,34 @@ impl Editor {
         let (id, title, description): (&'static str, &'static str, String) = match self.kind {
             AddKind::Ssh => (
                 "device-host-dialog",
-                if editing { "Edit device host" } else { "Add device host" },
+                if editing {
+                    "Edit device host"
+                } else {
+                    "Add device host"
+                },
                 format!("Connect from {label}. Hosts on the same machine are skipped."),
             ),
             AddKind::Eas => (
                 "eas-host-dialog",
-                if editing { "Edit EAS host" } else { "Add EAS host" },
-                "The environment's server signs in to Expo and starts the sessions. Without a token here it uses EXPO_TOKEN, then its eas login.".to_owned(),
+                if editing {
+                    "Edit EAS host"
+                } else {
+                    "Add EAS host"
+                },
+                tr(
+                    "The environment's server signs in to Expo and starts the sessions. Without a token here it uses EXPO_TOKEN, then its eas login.",
+                ),
             ),
             AddKind::Simlock => (
                 "simlock-host-dialog",
-                if editing { "Edit Simlock host" } else { "Add Simlock host" },
-                "The environment's server leases devices from your Simlock gateway and releases them when they close.".to_owned(),
+                if editing {
+                    "Edit Simlock host"
+                } else {
+                    "Add Simlock host"
+                },
+                tr(
+                    "The environment's server leases devices from your Simlock gateway and releases them when they close.",
+                ),
             ),
         };
         body.push(
@@ -1319,12 +1332,12 @@ fn result_row(label: &str, result: Option<&Result<Outcome, String>>, cx: &App) -
     let (status, color, detail): (String, _, Option<String>) = match result {
         None => ("Checking\u{2026}".to_owned(), theme.muted_foreground, None),
         Some(Ok(Outcome::Local)) => (
-            "Already available locally".to_owned(),
+            tr("Already available locally"),
             theme.muted_foreground,
             None,
         ),
         Some(Ok(Outcome::Connected(platforms))) => (
-            "Connected".to_owned(),
+            tr("Connected"),
             warning_free(&theme),
             (!platforms.is_empty()).then(|| {
                 platforms
@@ -1347,11 +1360,7 @@ fn result_row(label: &str, result: Option<&Result<Outcome, String>>, cx: &App) -
                     .join(", ")
             }),
         ),
-        Some(Err(message)) => (
-            "Failed".to_owned(),
-            theme.destructive,
-            Some(message.clone()),
-        ),
+        Some(Err(message)) => (tr("Failed"), theme.destructive, Some(message.clone())),
     };
     v_flex()
         .gap_1()

@@ -1055,7 +1055,7 @@ impl ProvidersPanel {
             }
             None => {
                 if let Some(editor) = &mut self.models.editing {
-                    editor.error = Some("Could not reach the server.".to_owned());
+                    editor.error = Some(tr("Could not reach the server."));
                 }
             }
         }
@@ -1303,9 +1303,9 @@ impl ProvidersPanel {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(if filtering {
-                        "No models match."
+                        tr("No models match.")
                     } else {
-                        "No models reported for this provider yet."
+                        tr("No models reported for this provider yet.")
                     })
                     .into_any_element(),
             );
@@ -1388,9 +1388,9 @@ impl ProvidersPanel {
                 cx,
             )
             .child(if all_hidden {
-                "Enable all"
+                tr("Enable all")
             } else {
-                "Disable all"
+                tr("Disable all")
             })
             .on_click(move |_, _, cx| {
                 if can_write_preferences {
@@ -1452,7 +1452,11 @@ impl ProvidersPanel {
                         .child(input)
                         .child(
                             xs("provider-model-add-confirm", Variant::Outline, !busy, cx)
-                                .child(if busy { "Add..." } else { "Add" })
+                                .child(if busy {
+                                    format!("{}…", tr("Add"))
+                                } else {
+                                    tr("Add")
+                                })
                                 .on_click(move |_, _, cx| {
                                     view_add.update(cx, |this, cx| this.submit_model_add(cx))
                                 }),
@@ -1765,9 +1769,9 @@ impl ProvidersPanel {
             let view = view.clone();
             xs("model-copy-from", Variant::GhostMuted, editable, cx)
                 .child(if editor.copy_open {
-                    "Close"
+                    tr("Close")
                 } else {
-                    "Copy from…"
+                    tr("Copy from…")
                 })
                 .on_click(move |_, _, cx| view.update(cx, |this, cx| this.toggle_copy_from(cx)))
                 .into_any_element()
@@ -1899,7 +1903,11 @@ impl ProvidersPanel {
         let save = {
             let view = view.clone();
             xs("model-edit-save", Variant::Outline, editable && !busy, cx)
-                .child(if busy { "Save..." } else { "Save" })
+                .child(if busy {
+                    format!("{}…", tr("Save"))
+                } else {
+                    tr("Save")
+                })
                 .on_click(move |_, _, cx| view.update(cx, |this, cx| this.save_model_editor(cx)))
         };
         let cancel = {

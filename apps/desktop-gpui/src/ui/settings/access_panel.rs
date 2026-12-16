@@ -898,7 +898,7 @@ impl AccessPanel {
         let Some(sender) = self.sender_for(&environment.id) else {
             self.notice(
                 "Could not change the icon",
-                Some("Connect to this environment to change its icon.".into()),
+                Some(tr("Connect to this environment to change its icon.").into()),
                 true,
                 cx,
             );
@@ -916,7 +916,7 @@ impl AccessPanel {
         if !sent {
             self.notice(
                 "Could not change the icon",
-                Some("This environment is not connected.".into()),
+                Some(tr("This environment is not connected.").into()),
                 true,
                 cx,
             );
@@ -1884,16 +1884,15 @@ impl AccessPanel {
                     if self.cloud_preferences_pending.is_none() {
                         if blocked {
                             let reason = self.connect_denial(cx).unwrap_or_else(|| {
-                                "Your session does not have permission to manage T3 Connect access."
-                                    .to_owned()
+                                tr("Your session does not have permission to manage T3 Connect access.")
                             });
-                            self.notice("Could not update T3 Connect", Some(reason), true, cx);
+                            self.notice(tr("Could not update T3 Connect"), Some(reason), true, cx);
                         }
                         self.refresh_cloud_link(cx);
                     }
                 }
                 crate::status::CallEvent::Failed(message) => {
-                    self.notice("Could not update T3 Connect", Some(message), true, cx);
+                    self.notice(tr("Could not update T3 Connect"), Some(message), true, cx);
                     self.refresh_tunnel_usage();
                     self.refresh_cloud_link(cx);
                 }
@@ -1942,7 +1941,7 @@ impl AccessPanel {
                         }
                         Err(_) => {
                             self.notice(
-                                "Could not update T3 Connect",
+                                tr("Could not update T3 Connect"),
                                 Some("The environment's answer could not be read.".to_owned()),
                                 true,
                                 cx,
@@ -1952,7 +1951,7 @@ impl AccessPanel {
                     }
                 }
                 crate::status::CallEvent::Failed(message) => {
-                    self.notice("Could not update T3 Connect", Some(message), true, cx);
+                    self.notice(tr("Could not update T3 Connect"), Some(message), true, cx);
                     self.refresh_tunnel_usage();
                     self.refresh_cloud_link(cx);
                 }
@@ -2234,7 +2233,9 @@ impl AccessPanel {
         let body = if !environment.connected {
             div()
                 .text_color(theme.muted_foreground)
-                .child("Connect to this environment to view this session's permissions.")
+                .child(tr(
+                    "Connect to this environment to view this session’s permissions.",
+                ))
                 .into_any_element()
         } else {
             match environment.permission.authenticated() {
@@ -2250,11 +2251,9 @@ impl AccessPanel {
                     .into_any_element(),
                 Some(true) => v_flex()
                     .gap_3()
-                    .child(
-                        div()
-                            .text_color(theme.muted_foreground)
-                            .child("These permissions apply to this client's current connection."),
-                    )
+                    .child(div().text_color(theme.muted_foreground).child(tr(
+                        "These permissions apply to this client’s current connection.",
+                    )))
                     .child(
                         div()
                             .flex()
@@ -2275,9 +2274,9 @@ impl AccessPanel {
                                                 .flex_shrink_0()
                                                 .text_color(theme.muted_foreground)
                                                 .child(if granted {
-                                                    "Allowed"
+                                                    tr("Allowed")
                                                 } else {
-                                                    "Not granted"
+                                                    tr("Not granted")
                                                 }),
                                         )
                                 },
@@ -2475,7 +2474,7 @@ impl AccessPanel {
             .into_any_element()
         } else if can_update {
             let label = if update.is_failed() {
-                "Retry update".to_owned()
+                tr("Retry update")
             } else {
                 format!(
                     "Update to {}",
@@ -2499,18 +2498,18 @@ impl AccessPanel {
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(if managed_denial.is_some() {
-                    "Managed".to_owned()
+                    tr("Managed")
                 } else if descriptor.self_update
                     == Some(server_maintenance::SelfUpdateCapability::DesktopManaged)
                     && !descriptor.desktop_app_update
                 {
-                    "Update the desktop app on this machine".to_owned()
+                    tr("Update the desktop app on this machine")
                 } else if descriptor.self_update.is_none() {
-                    "Update on this machine".to_owned()
+                    tr("Update on this machine")
                 } else if cross_track {
-                    "Switch tracks in About".to_owned()
+                    tr("Switch tracks in About")
                 } else {
-                    "Unavailable".to_owned()
+                    tr("Unavailable")
                 })
                 .into_any_element()
         } else if descriptor.server_version.is_some() {
@@ -2600,11 +2599,11 @@ impl AccessPanel {
             )
             .debug_selector(|| "settings-access-endpoints-toggle".to_owned())
             .child(if self.endpoints_expanded {
-                "Hide".to_owned()
+                tr("Hide")
             } else if visible.len() > 1 {
                 format!("+{}", visible.len().saturating_sub(1))
             } else {
-                "Show".to_owned()
+                tr("Show")
             })
             .on_click(move |_, _, cx| {
                 view.update(cx, |this, cx| {
@@ -2617,10 +2616,17 @@ impl AccessPanel {
             div().into_any_element()
         };
         let mut rows = vec![
-            row("Advertised endpoints", description, None, control, true, cx)
-                .id("settings-access-endpoints")
-                .debug_selector(|| "settings-access-endpoints".to_owned())
-                .into_any_element(),
+            row(
+                tr("Advertised endpoints"),
+                description,
+                None,
+                control,
+                true,
+                cx,
+            )
+            .id("settings-access-endpoints")
+            .debug_selector(|| "settings-access-endpoints".to_owned())
+            .into_any_element(),
         ];
         if environment.connected && self.endpoints_expanded {
             for (index, endpoint) in visible.iter().enumerate() {
@@ -2644,7 +2650,7 @@ impl AccessPanel {
                             .py_0p5()
                             .text_size(px(10.))
                             .text_color(theme.muted_foreground)
-                            .child("Code only"),
+                            .child(tr("Code only")),
                     );
                 }
                 action = action.child(if needs_setup {
@@ -2666,9 +2672,9 @@ impl AccessPanel {
                         move || id.clone()
                     })
                     .child(if self.exposure.updating {
-                        "Saving…"
+                        tr("Saving…")
                     } else {
-                        "Setup"
+                        tr("Setup")
                     })
                     .when(enabled, |button| {
                         button.on_click(move |_, window, cx| {
@@ -2691,9 +2697,9 @@ impl AccessPanel {
                         move || id.clone()
                     })
                     .child(if self.exposure.updating {
-                        "Saving…"
+                        tr("Saving…")
                     } else {
-                        "Disable"
+                        tr("Disable")
                     })
                     .on_click(move |_, _, cx| {
                         view.update(cx, |this, cx| {
@@ -3097,7 +3103,7 @@ impl AccessPanel {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
                 view.update(cx, |this, cx| {
                     this.notice(
-                        "MCP URL copied",
+                        tr("MCP URL copied"),
                         Some("Paste it into your agent’s MCP settings.".to_owned()),
                         false,
                         cx,
@@ -3171,7 +3177,7 @@ impl AccessPanel {
         }
         let Some(sender) = self.sender_for(&environment.id) else {
             self.notice(
-                "Could not update T3 Connect",
+                tr("Could not update T3 Connect"),
                 Some("The environment's connection is unavailable.".to_owned()),
                 true,
                 cx,
@@ -3188,7 +3194,7 @@ impl AccessPanel {
             .is_err()
         {
             self.notice(
-                "Could not update T3 Connect",
+                tr("Could not update T3 Connect"),
                 Some("The environment's connection is unavailable.".to_owned()),
                 true,
                 cx,
@@ -3220,7 +3226,7 @@ impl AccessPanel {
         }
         let Some(sender) = self.sender_for(&environment.id) else {
             self.notice(
-                "Could not update T3 Connect",
+                tr("Could not update T3 Connect"),
                 Some("The environment's connection is unavailable.".to_owned()),
                 true,
                 cx,
@@ -3245,7 +3251,7 @@ impl AccessPanel {
             .is_err()
         {
             self.notice(
-                "Could not update T3 Connect",
+                tr("Could not update T3 Connect"),
                 Some("The environment's connection is unavailable.".to_owned()),
                 true,
                 cx,
@@ -3375,11 +3381,10 @@ impl AccessPanel {
         let disabled = denial.is_some() || !can_write || !data_loaded || pending || needs_configure;
         let reason = denial.clone().or_else(|| {
             if !can_write {
-                Some("Your session does not have permission to manage T3 Connect access.".to_owned())
+                Some(tr("Your session does not have permission to manage T3 Connect access."))
             } else if needs_configure {
                 Some(
-                    "This connection needs the relay configuration permission to configure T3 Connect."
-                        .to_owned(),
+                    tr("This connection needs the relay configuration permission to configure T3 Connect."),
                 )
             } else {
                 None
@@ -3396,9 +3401,9 @@ impl AccessPanel {
             )
             .debug_selector(|| "settings-access-publish-agent-activity-sign-in".to_owned())
             .child(if self.cloud.signing_in {
-                "Waiting for browser"
+                tr("Waiting for browser")
             } else {
-                "Sign in"
+                tr("Sign in")
             })
             .when(enabled, |button| {
                 button.on_click(|_, _, _| cloud::spawn_sign_in())
@@ -3466,9 +3471,8 @@ impl AccessPanel {
             || self.cloud_link_pending();
         let disabled = denial.is_some() || !can_write || pending;
         let reason = denial.clone().or_else(|| {
-            (!can_write).then(|| {
-                "Your session does not have permission to manage T3 Connect access.".to_owned()
-            })
+            (!can_write)
+                .then(|| tr("Your session does not have permission to manage T3 Connect access."))
         });
         let view = cx.entity();
         let toggle: Toggle = Rc::new({
@@ -3599,7 +3603,9 @@ impl AccessPanel {
             return Some(policy.managed_message());
         }
         if !settings_access::can_write(&environment.permission, environment.connected) {
-            return Some("Your session does not have permission to manage access.".to_owned());
+            return Some(tr(
+                "Your session does not have permission to manage access.",
+            ));
         }
         self.environment_pending
             .values()
@@ -3607,7 +3613,7 @@ impl AccessPanel {
                 pending.environment == environment.id
                     && matches!(pending.action, EnvironmentAction::PreviewTunnel(_))
             })
-            .then(|| "Saving…".to_owned())
+            .then(|| tr("Saving…"))
     }
 
     fn toggle_preview_tunnel(&mut self, cx: &mut Context<Self>) {
@@ -3798,7 +3804,11 @@ impl AccessPanel {
                     cx,
                 )
                 .debug_selector(move || share_id.clone())
-                .child(if shareable { "Share" } else { "Show code" })
+                .child(if shareable {
+                    tr("Share")
+                } else {
+                    tr("Show code")
+                })
                 .on_click({
                     let view = view.clone();
                     move |_, _, cx| {
@@ -3838,7 +3848,11 @@ impl AccessPanel {
                     cx,
                 )
                 .debug_selector(move || revoke_id.clone())
-                .child(if revoking { "Revoking…" } else { "Revoke" })
+                .child(if revoking {
+                    tr("Revoking…")
+                } else {
+                    tr("Revoke")
+                })
                 .on_click({
                     let view = cx.entity();
                     move |_, _, cx| {
@@ -3964,7 +3978,11 @@ impl AccessPanel {
                     cx,
                 )
                 .debug_selector(move || revoke_id.clone())
-                .child(if revoking { "Revoking…" } else { "Revoke" })
+                .child(if revoking {
+                    tr("Revoking…")
+                } else {
+                    tr("Revoke")
+                })
                 .on_click({
                     let view = cx.entity();
                     move |_, _, cx| {
@@ -4144,9 +4162,9 @@ impl AccessPanel {
                 )
                 .debug_selector(|| "settings-access-create-link".to_owned())
                 .child(if creating {
-                    "Creating…"
+                    tr("Creating…")
                 } else {
-                    "Create link"
+                    tr("Create link")
                 })
                 .on_click({
                     let view = cx.entity();
@@ -4165,9 +4183,9 @@ impl AccessPanel {
                 )
                 .debug_selector(|| "settings-access-revoke-others".to_owned())
                 .child(if revoking {
-                    "Revoking…"
+                    tr("Revoking…")
                 } else {
-                    "Revoke others"
+                    tr("Revoke others")
                 })
                 .on_click({
                     let view = cx.entity();

@@ -567,7 +567,11 @@ impl<Effects: McpSignInEffects> McpSignInDialog<Effects> {
                                             })
                                             .size(px(14.)),
                                         )
-                                        .child(if copied { "Copied" } else { "Copy link" }),
+                                        .child(if copied {
+                                            tr("Copied")
+                                        } else {
+                                            tr("Copy link")
+                                        }),
                                 )
                                 .on_click(move |_, _, cx| {
                                     copy.update(cx, |this, cx| this.copy_authorization_url(cx));
@@ -592,7 +596,7 @@ impl<Effects: McpSignInEffects> McpSignInDialog<Effects> {
                                 div()
                                     .text_sm()
                                     .text_color(Tokens::of(cx).muted_foreground)
-                                    .child("Finishing the sign-in…"),
+                                    .child(tr("Finishing the sign-in…")),
                             )
                             .into_any_element(),
                     );

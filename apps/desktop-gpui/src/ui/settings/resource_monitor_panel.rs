@@ -461,7 +461,7 @@ impl ResourceMonitorPanel {
         self.snapshot_loaded_environment = Some(environment.clone());
         self.snapshot_error = None;
         let Some(sender) = self.sender(&environment) else {
-            self.snapshot_error = Some("This environment is not connected.".to_owned());
+            self.snapshot_error = Some(tr("This environment is not connected."));
             self.refreshing_snapshot = false;
             cx.notify();
             return;
@@ -486,7 +486,7 @@ impl ResourceMonitorPanel {
         self.history_loaded_environment = Some(environment.clone());
         self.history_error = None;
         let Some(sender) = self.sender(&environment) else {
-            self.history_error = Some("This environment is not connected.".to_owned());
+            self.history_error = Some(tr("This environment is not connected."));
             cx.notify();
             return;
         };
@@ -560,7 +560,7 @@ impl ResourceMonitorPanel {
             return;
         };
         let Some(sender) = self.sender(&environment) else {
-            self.retry_error = Some("This environment is not connected.".to_owned());
+            self.retry_error = Some(tr("This environment is not connected."));
             cx.notify();
             return;
         };
@@ -639,7 +639,7 @@ impl ResourceMonitorPanel {
             return;
         };
         let Some(sender) = self.sender(&environment) else {
-            self.signal_error = Some("This environment is not connected.".to_owned());
+            self.signal_error = Some(tr("This environment is not connected."));
             cx.notify();
             return;
         };
@@ -690,7 +690,7 @@ impl ResourceMonitorPanel {
 
     fn last_sample_label(&self) -> String {
         let Some(snapshot) = self.current_snapshot() else {
-            return "Waiting for sample".to_owned();
+            return tr("Waiting for sample");
         };
         if crate::usage::parse_timestamp(&snapshot.read_at).is_none() {
             return "Sample time unavailable".to_owned();
@@ -775,7 +775,7 @@ impl ResourceMonitorPanel {
                                 .text_size(px(9.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.muted_foreground.opacity(0.7))
-                                .child("T3 SYSTEM FOOTPRINT"),
+                                .child(tr("T3 system footprint").to_uppercase()),
                         )
                         .child(
                             div()
@@ -805,7 +805,7 @@ impl ResourceMonitorPanel {
                                 }),
                         )
                         .child(snapshot.map_or_else(
-                            || "Sampling every ...".to_owned(),
+                            || tr("Sampling every ..."),
                             |snapshot| model::format_sampling_status(snapshot.sample_interval_ms),
                         )),
                 )
@@ -900,9 +900,9 @@ impl ResourceMonitorPanel {
                     Icons::Gauge,
                     "CPU speed limit",
                     match snapshot {
-                        Some(_) if native_unavailable => "Unavailable".to_owned(),
+                        Some(_) if native_unavailable => tr("Unavailable"),
                         Some(snapshot) => snapshot.speed_limit_percent.map_or_else(
-                            || "Unknown".to_owned(),
+                            || tr("Unknown"),
                             |limit| format!("{limit:.0}%"),
                         ),
                         None => placeholder.to_owned(),
@@ -974,7 +974,7 @@ impl ResourceMonitorPanel {
                 cx,
             )
             .debug_selector(|| "resource-monitor-retry".to_owned())
-            .tooltip(tooltip("Retry the native resource monitor"))
+            .tooltip(tooltip(tr("Retry the native resource monitor")))
             .child(Icon::new(Icons::RefreshCw).size(px(12.)))
             .child(tr("Retry monitor"));
             if can_maintain && !retrying {
@@ -1005,7 +1005,7 @@ impl ResourceMonitorPanel {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.muted_foreground.opacity(0.7))
                                 .child(Icon::new(Icons::Laptop).size(px(12.)))
-                                .child("HOST STATE"),
+                                .child(tr("Host state").to_uppercase()),
                         )
                         .child(host_state),
                 )
@@ -1025,7 +1025,7 @@ impl ResourceMonitorPanel {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.muted_foreground.opacity(0.7))
                                 .child(Icon::new(Icons::Gauge).size(px(12.)))
-                                .child("COLLECTION HEALTH"),
+                                .child(tr("Collection health").to_uppercase()),
                         )
                         .child(collection),
                 )
@@ -1082,7 +1082,7 @@ impl ResourceMonitorPanel {
         let boolean_state = |value: &str, true_label: &str, false_label: &str| match value {
             "true" => true_label.to_owned(),
             "false" => false_label.to_owned(),
-            _ => "Unknown".to_owned(),
+            _ => tr("Unknown"),
         };
         let idle = format!(
             "{}{}",
@@ -1094,7 +1094,7 @@ impl ResourceMonitorPanel {
                 .unwrap_or_default()
         );
         let session = if snapshot.power.suspended {
-            "Suspended".to_owned()
+            tr("Suspended")
         } else {
             boolean_state(&snapshot.power.locked, "Locked", "Unlocked")
         };
@@ -1143,12 +1143,12 @@ impl ResourceMonitorPanel {
                     .as_deref()
                     .is_some_and(|error| error.contains("'web' mode"));
             let detail = if expected_in_browser {
-                "Available when this page runs inside the desktop app.".to_owned()
+                tr("Available when this page runs inside the desktop app.")
             } else {
                 health
                     .last_error
                     .clone()
-                    .unwrap_or_else(|| "No reported errors".to_owned())
+                    .unwrap_or_else(|| tr("No reported errors"))
             };
             h_flex()
                 .items_start()
@@ -1211,7 +1211,7 @@ impl ResourceMonitorPanel {
             .child(detail_row(
                 "Sidecar",
                 snapshot.health.sidecar_version.clone().map_or_else(
-                    || "Unavailable".to_owned(),
+                    || tr("Unavailable"),
                     |version| {
                         snapshot
                             .health
@@ -1523,8 +1523,8 @@ impl ResourceMonitorPanel {
                 .gap_1()
                 .text_size(px(10.))
                 .text_color(theme.muted_foreground.opacity(0.55))
-                .child("Identity:")
-                .child(div().font_family("monospace").child("PID + start time"))
+                .child(format!("{}:", tr("Identity")))
+                .child(div().font_family("monospace").child(tr("PID + start time")))
                 .into_any_element()
         });
         section_with_action(
@@ -1681,7 +1681,7 @@ impl ResourceMonitorPanel {
                     let id = format!("resource-process-int-{}", process.identity.pid);
                     move || id.clone()
                 })
-                .tooltip(tooltip("Send SIGINT"))
+                .tooltip(tooltip(tr("Send SIGINT")))
                 .child("INT");
                 let kill = xs_button(
                     format!("resource-process-kill-{}", process.identity.pid),
@@ -1693,7 +1693,7 @@ impl ResourceMonitorPanel {
                     let id = format!("resource-process-kill-{}", process.identity.pid);
                     move || id.clone()
                 })
-                .tooltip(tooltip("Send SIGKILL"))
+                .tooltip(tooltip(tr("Send SIGKILL")))
                 .child("KILL");
                 if can_maintain && !signaling {
                     let int = {
@@ -2007,7 +2007,7 @@ impl ResourceMonitorPanel {
                 ),
             )
             .destructive()
-            .confirm_label("Send SIGKILL"),
+            .confirm_label(tr("Send SIGKILL")),
             confirm,
             cancel,
             window,
@@ -2716,7 +2716,7 @@ mod tests {
 
 fn nonempty(message: String) -> String {
     if message.is_empty() {
-        "The environment request failed.".to_owned()
+        tr("The environment request failed.")
     } else {
         message
     }

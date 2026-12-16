@@ -491,13 +491,13 @@ fn format_bundles(bundles: &[String]) -> String {
         .iter()
         .map(|bundle| match bundle.as_str() {
             "android" => "Android".to_owned(),
-            "assets" => "Assets".to_owned(),
-            "desktop" => "Desktop".to_owned(),
-            "device-tools" => "Device tools".to_owned(),
+            "assets" => tr("Assets"),
+            "desktop" => tr("Desktop"),
+            "device-tools" => tr("Device tools"),
             "ios" => "iOS".to_owned(),
-            "mobile" => "Mobile".to_owned(),
-            "server" => "Server".to_owned(),
-            "web" => "Web".to_owned(),
+            "mobile" => tr("Mobile"),
+            "server" => tr("Server"),
+            "web" => tr("Web"),
             other => other.to_owned(),
         })
         .collect::<Vec<_>>()
@@ -523,8 +523,7 @@ fn filter_entries(entries: &[LicenseEntry], query: &str) -> Vec<usize> {
 }
 
 fn decode_manifest(value: Value) -> Result<LicenseManifest, String> {
-    let invalid_format =
-        || "The open-source license manifest has an unsupported format.".to_owned();
+    let invalid_format = || tr("The open-source license manifest has an unsupported format.");
     let object = value.as_object().ok_or_else(invalid_format)?;
     if object.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
         return Err(invalid_format());
@@ -665,7 +664,7 @@ async fn fetch_manifest(base: String) -> Result<LicenseManifest, String> {
         .await
         .map_err(|error| {
             if error.is_timeout() {
-                "The license manifest took too long to load.".to_owned()
+                tr("The license manifest took too long to load.")
             } else {
                 "The license manifest could not be loaded.".to_owned()
             }

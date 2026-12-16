@@ -553,11 +553,15 @@ impl ConnectionsPanel {
         let view = view.clone();
         Some(
             xs_button("update-all-environments", Variant::GhostMuted, true, cx)
-                .child(if count == 1 {
-                    "Update 1 machine".to_owned()
-                } else {
-                    format!("Update all {count}")
-                })
+                .child(
+                    crate::localization::format_count(
+                        "fde0b8ee0bfb8838",
+                        "count",
+                        count as u64,
+                        &[],
+                    )
+                    .unwrap_or_else(|| tr("Update all")),
+                )
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| {
                         this.confirm = Some(Confirm::UpdateAll(updates.clone()));
@@ -719,7 +723,12 @@ impl ConnectionsPanel {
         let Some(sender) = crate::environments::sender(&env.id) else {
             self.notice(
                 "Could not change the icon",
-                Some("Connect to this environment to change its icon.".into()),
+                Some(
+                    crate::localization::settings_text(
+                        "Connect to this environment to change its icon.",
+                    )
+                    .into(),
+                ),
                 true,
                 cx,
             );
@@ -734,7 +743,9 @@ impl ConnectionsPanel {
         if sender.try_send(action).is_err() {
             self.notice(
                 "Could not change the icon",
-                Some("This environment is not connected.".into()),
+                Some(
+                    crate::localization::settings_text("This environment is not connected.").into(),
+                ),
                 true,
                 cx,
             );
@@ -803,7 +814,7 @@ impl ConnectionsPanel {
         }
         let Some(sender) = crate::environments::sender(&env.id) else {
             self.notice(
-                "Could not pair directly",
+                crate::localization::settings_text("Could not pair directly"),
                 Some("Connect to this environment through T3 Connect first.".into()),
                 true,
                 cx,
@@ -822,7 +833,7 @@ impl ConnectionsPanel {
             self.pending.remove(&token);
             self.pairing_route = None;
             self.notice(
-                "Could not pair directly",
+                crate::localization::settings_text("Could not pair directly"),
                 Some("The environment's connection is unavailable.".into()),
                 true,
                 cx,
@@ -866,7 +877,12 @@ impl ConnectionsPanel {
             }
             (Pending::PairDirect, crate::status::CallEvent::Failed(message)) => {
                 self.pairing_route = None;
-                self.notice("Could not pair directly", Some(message.clone()), true, cx);
+                self.notice(
+                    crate::localization::settings_text("Could not pair directly"),
+                    Some(message.clone()),
+                    true,
+                    cx,
+                );
             }
             (_, crate::status::CallEvent::Progress(_)) => {}
             _ => {}
@@ -2219,7 +2235,7 @@ impl ConnectionsPanel {
                     let id = format!("route-pair-direct-{}-{}", env.id, route.id);
                     move || id.clone()
                 })
-                .child(if busy { "Pairing\u{2026}" } else { "Pair directly" })
+                .child(if busy { crate::localization::settings_text("Pairing…") } else { crate::localization::settings_text("Pair directly") })
                 .when(enabled, |button| {
                     button.on_click(move |_, _, cx| {
                         view.update(cx, |this, cx| {
@@ -2357,7 +2373,11 @@ impl ConnectionsPanel {
                                             })
                                             .flex_shrink_0()
                                             .text_color(theme.muted_foreground)
-                                            .child(if granted { "Allowed" } else { "Not granted" }),
+                                            .child(if granted {
+                                                crate::localization::settings_text("Allowed")
+                                            } else {
+                                                crate::localization::settings_text("Not granted")
+                                            }),
                                     )
                             })),
                     )
@@ -2558,7 +2578,7 @@ impl ConnectionsPanel {
                             panel.update(cx, |this, cx| {
                                 this.copy(url.clone(), cx);
                                 this.notice(
-                                    "MCP URL copied",
+                                    crate::localization::settings_text("MCP URL copied"),
                                     Some(format!("Add it to an agent, e.g. claude mcp add --transport http t3 {url}")),
                                     false,
                                     cx,
@@ -2891,7 +2911,7 @@ impl ConnectionsPanel {
         let summary = if enabled {
             summarize(&self.balancing, &named).unwrap_or_default()
         } else {
-            "Off".to_owned()
+            crate::localization::settings_text("Off")
         };
         let toggle = {
             let panel = view.clone();
@@ -2976,7 +2996,8 @@ impl ConnectionsPanel {
             .iter()
             .map(|env| (env.label.clone(), self.prefs.sharing_of(&env.id)))
             .collect();
-        let summary = presentation::summarize_sharing(&entries).unwrap_or_else(|| "Off".into());
+        let summary = presentation::summarize_sharing(&entries)
+            .unwrap_or_else(|| crate::localization::settings_text("Off").into());
         let mut rows: Vec<AnyElement> = vec![
             note(
                 tr("Machines you trust here can read PR data through each other's source control access. Enable both machines. Read and act may use broader permissions than the machine that owns them. This applies only to this device."),
@@ -3042,9 +3063,9 @@ impl ConnectionsPanel {
                 cx,
             )
             .child(if state.signing_in {
-                "Waiting for browser"
+                crate::localization::settings_text("Waiting for browser")
             } else {
-                "Sign in"
+                crate::localization::settings_text("Sign in")
             })
             .when(!state.signing_in, |sign_in| {
                 sign_in.on_click(|_, _, _| cloud::spawn_sign_in())
@@ -3283,7 +3304,7 @@ impl ConnectionsPanel {
                 .text_sm()
                 .text_color(Tokens::of(cx).destructive)
                 .child(if message.is_empty() {
-                    "Couldn't change this setting.".to_owned()
+                    crate::localization::settings_text("Couldn't change this setting.")
                 } else {
                     message
                 })
@@ -3338,7 +3359,9 @@ impl ConnectionsPanel {
                 .text_sm()
                 .text_color(Tokens::of(cx).destructive)
                 .child(if message.is_empty() {
-                    "Could not change client storage. Your current mode remains active.".to_owned()
+                    crate::localization::settings_text(
+                        "Could not change client storage. Your current mode remains active.",
+                    )
                 } else {
                     message
                 })

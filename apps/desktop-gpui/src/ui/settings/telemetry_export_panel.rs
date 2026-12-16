@@ -398,7 +398,7 @@ impl TelemetryExportPanel {
         };
         let Some(sender) = self.sender(&environment) else {
             self.config_attempted = true;
-            self.config_error = Some("This environment is not connected.".to_owned());
+            self.config_error = Some(tr("This environment is not connected."));
             return;
         };
         let token = telemetry::next_token();
@@ -723,7 +723,7 @@ impl TelemetryExportPanel {
             });
         }
         Some(if running_url.is_empty() {
-            "Running: Disabled".to_owned()
+            tr("Running: Disabled")
         } else {
             format!("Running: {running_url}")
         })
@@ -771,7 +771,7 @@ impl TelemetryExportPanel {
             .debug_selector(|| "telemetry-discard".to_owned());
         let save_enabled = enabled;
         let save = widgets::xs_button("telemetry-save", Variant::Primary, save_enabled, cx)
-            .child(if saving { "Saving…" } else { "Save" })
+            .child(if saving { tr("Saving…") } else { tr("Save") })
             .debug_selector(|| "telemetry-save".to_owned());
         let controls = h_flex()
             .flex_shrink_0()

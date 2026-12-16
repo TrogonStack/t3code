@@ -360,8 +360,7 @@ impl BrokerSandboxesPanel {
             return;
         }
         let Some(load) = self.loads.get(&dialog.environment_id) else {
-            dialog.page =
-                ConversationPageState::Failed("The environment is not connected.".to_owned());
+            dialog.page = ConversationPageState::Failed(tr("The environment is not connected."));
             cx.notify();
             return;
         };
@@ -379,8 +378,7 @@ impl BrokerSandboxesPanel {
             .cloned()
             .or_else(|| (dialog.environment_id == "primary").then(|| self.actions.clone()))
         else {
-            dialog.page =
-                ConversationPageState::Failed("The environment is not connected.".to_owned());
+            dialog.page = ConversationPageState::Failed(tr("The environment is not connected."));
             cx.notify();
             return;
         };
@@ -405,8 +403,7 @@ impl BrokerSandboxesPanel {
         {
             dialog.request = Some(token);
         } else {
-            dialog.page =
-                ConversationPageState::Failed("The environment is not connected.".to_owned());
+            dialog.page = ConversationPageState::Failed(tr("The environment is not connected."));
         }
         cx.notify();
     }
@@ -479,7 +476,7 @@ impl BrokerSandboxesPanel {
             return;
         }
         let Some(sender) = sender else {
-            action.error = Some("The environment is not connected.".to_owned());
+            action.error = Some(tr("The environment is not connected."));
             cx.notify();
             return;
         };
@@ -499,7 +496,7 @@ impl BrokerSandboxesPanel {
         {
             action.request = Some(token);
         } else {
-            action.error = Some("The environment is not connected.".to_owned());
+            action.error = Some(tr("The environment is not connected."));
         }
         cx.notify();
     }
@@ -768,7 +765,7 @@ impl BrokerSandboxesPanel {
                         .debug_selector(move || selector.clone())
                         .child(row(
                             tr("Checking access…"),
-                            "Reading this environment's sandbox capability.",
+                            tr("Reading this environment's sandbox capability."),
                             None,
                             div().into_any_element(),
                             wide,
@@ -800,7 +797,7 @@ impl BrokerSandboxesPanel {
                         .debug_selector(move || selector.clone())
                         .child(row(
                             tr("Loading sandboxes…"),
-                            "Reading broker-managed sandbox resources.",
+                            tr("Reading broker-managed sandbox resources."),
                             None,
                             div().into_any_element(),
                             wide,
@@ -1552,7 +1549,7 @@ impl BrokerSandboxesPanel {
             .or_else(|| (environment_id == "primary").then(|| self.actions.clone()));
         let Some(sender) = sender else {
             if let Some(dialog) = &mut self.create {
-                dialog.error = Some("The environment is not connected.".to_owned());
+                dialog.error = Some(tr("The environment is not connected."));
             }
             cx.notify();
             return;
@@ -1573,7 +1570,7 @@ impl BrokerSandboxesPanel {
                 dialog.error = None;
             }
         } else if let Some(dialog) = &mut self.create {
-            dialog.error = Some("The environment is not connected.".to_owned());
+            dialog.error = Some(tr("The environment is not connected."));
         }
         cx.notify();
     }
@@ -1594,7 +1591,7 @@ impl BrokerSandboxesPanel {
             .cloned()
             .or_else(|| (environment == "primary").then(|| self.actions.clone()));
         let Some(sender) = sender else {
-            load.inventory = InventoryState::Failed("The environment is not connected.".to_owned());
+            load.inventory = InventoryState::Failed(tr("The environment is not connected."));
             cx.notify();
             return;
         };
@@ -1612,7 +1609,7 @@ impl BrokerSandboxesPanel {
         {
             load.list_request = Some(token);
         } else {
-            load.inventory = InventoryState::Failed("The environment is not connected.".to_owned());
+            load.inventory = InventoryState::Failed(tr("The environment is not connected."));
         }
         cx.notify();
     }

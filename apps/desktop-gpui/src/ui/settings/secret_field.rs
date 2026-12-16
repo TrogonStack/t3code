@@ -371,7 +371,7 @@ impl SecretField {
             if self.plain {
                 "value".to_owned()
             } else if self.configured {
-                "Stored secret, enter a new value to replace".to_owned()
+                crate::localization::settings_text("Stored secret, enter a new value to replace")
             } else {
                 "Not set".to_owned()
             }
@@ -653,10 +653,12 @@ impl SecretField {
         let can_check = !self.disabled && self.check_allowed;
         let enabled = can_check && self.check != Check::Checking;
         let tip = match &self.check {
-            _ if !can_check => "You cannot check secrets on this environment".to_owned(),
-            Check::Idle => "Check that the secret resolves".to_owned(),
-            Check::Checking => "Checking the secret".to_owned(),
-            Check::Resolved => "Secret resolved".to_owned(),
+            _ if !can_check => {
+                crate::localization::settings_text("You cannot check secrets on this environment")
+            }
+            Check::Idle => crate::localization::settings_text("Check that the secret resolves"),
+            Check::Checking => crate::localization::settings_text("Checking the secret"),
+            Check::Resolved => crate::localization::settings_text("Secret resolved"),
             Check::Failed(detail) => detail.clone(),
         };
         let glyph: AnyElement = match &self.check {

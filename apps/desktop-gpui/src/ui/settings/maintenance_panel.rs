@@ -832,7 +832,7 @@ impl MaintenancePanel {
         cx.emit(Notice {
             title: format!("Could not run cleanup on {label}"),
             description: Some(if message.is_empty() {
-                "An error occurred.".to_owned()
+                tr("An error occurred.")
             } else {
                 message
             }),
@@ -845,7 +845,7 @@ impl MaintenancePanel {
         cx.emit(Notice {
             title: format!("Could not reclaim space on {label}"),
             description: Some(if message.is_empty() {
-                "An error occurred.".to_owned()
+                tr("An error occurred.")
             } else {
                 message
             }),
@@ -881,7 +881,7 @@ impl MaintenancePanel {
             .map(|candidate| candidate.label.clone())
             .unwrap_or_else(|| environment.to_owned());
         let detail = if message.is_empty() {
-            "An error occurred.".to_owned()
+            tr("An error occurred.")
         } else {
             message
         };
@@ -925,8 +925,9 @@ impl MaintenancePanel {
             .collect();
         if ids.is_empty() {
             return Err(if in_project {
-                "Connect the selected checkouts, or update their environments, to save a project override."
-                    .to_owned()
+                tr(
+                    "Connect the selected checkouts, or update their environments, to save a project override.",
+                )
             } else {
                 "Loading server settings…".to_owned()
             });
@@ -1582,7 +1583,7 @@ impl MaintenancePanel {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("days"),
+                        .child(crate::localization::key("fa0ad46087381b40")),
                 )
                 .child(self.retention_step(field, 1, block.is_some(), cx))
                 .into_any_element()
@@ -1660,8 +1661,9 @@ impl MaintenancePanel {
             .collect();
         if ids.is_empty() {
             return Err(if in_project {
-                "Connect the selected checkouts, or update their environments, to save a project override."
-                    .to_owned()
+                tr(
+                    "Connect the selected checkouts, or update their environments, to save a project override.",
+                )
             } else {
                 "Loading server settings…".to_owned()
             });
@@ -1801,9 +1803,9 @@ impl MaintenancePanel {
 
     fn background_trigger_label(&self, cx: &App) -> String {
         if self.background_mixed(cx) {
-            "Mixed".to_owned()
+            tr("Mixed")
         } else {
-            profile_option_label(&self.background_profile_option(cx)).to_owned()
+            tr(profile_option_label(&self.background_profile_option(cx)))
         }
     }
 
@@ -1815,20 +1817,18 @@ impl MaintenancePanel {
             })
             .unwrap_or_else(|| BackgroundActivity::resolve(&json!({})));
         if option == "advanced" {
-            return format!(
-                "Uses custom intervals. Shared policy: {}.",
-                profile_label(&resolved.profile)
-            );
+            let profile = tr(profile_label(&resolved.profile));
+            return crate::localization::format("e593fe77f4223f91", &[("profile", &profile)])
+                .unwrap_or(profile);
         }
         match option {
             "performance" => {
-                "Allows scoped background probes while any subscribed client remains connected."
-                    .to_owned()
+                tr("Allows scoped background probes while any subscribed client remains connected.")
             }
             "battery-saver" => {
-                "Also pauses background probes when the host or client is on battery.".to_owned()
+                tr("Also pauses background probes when the host or client is on battery.")
             }
-            _ => "Pauses probes for idle clients, locked hosts, or low power mode.".to_owned(),
+            _ => tr("Pauses probes for idle clients, locked hosts, or low power mode."),
         }
     }
 
@@ -2166,10 +2166,10 @@ impl MaintenancePanel {
             "Advanced (one environment)"
         };
         let labels = vec![
-            "Balanced".into(),
-            "Performance".into(),
-            "Battery saver".into(),
-            advanced_label.into(),
+            tr("Balanced").into(),
+            tr("Performance").into(),
+            tr("Battery saver").into(),
+            tr(advanced_label).into(),
         ];
         let on_pick: PickHandler = {
             let view = view.clone();
@@ -2310,7 +2310,7 @@ impl MaintenancePanel {
         let id = "settings-background-shared-policy";
         let view = cx.entity();
         let handle = tab_stop(&ElementId::from(id), window, cx);
-        let label = profile_label(&resolved.profile);
+        let label = tr(profile_label(&resolved.profile));
         let selected = profile_index(&resolved.profile);
         let on_key =
             Self::background_select_keys(BackgroundMenu::SharedPolicy, selected, view.clone());
@@ -2351,9 +2351,9 @@ impl MaintenancePanel {
         let menu = Menu {
             id: "maintenance-background-policy-menu",
             labels: vec![
-                "Balanced".into(),
-                "Performance".into(),
-                "Battery saver".into(),
+                tr("Balanced").into(),
+                tr("Performance").into(),
+                tr("Battery saver").into(),
             ],
             icons: vec![None; 3],
             headings: Vec::new(),
@@ -2754,11 +2754,11 @@ impl MaintenancePanel {
         let report = match self.cleanup_reports.get(environment) {
             Some(CleanupReportState::Loaded(Some(report))) => report,
             Some(CleanupReportState::Loaded(None)) | None => {
-                return "Cleanup hasn't run yet.".to_owned();
+                return tr("Cleanup hasn't run yet.");
             }
-            Some(CleanupReportState::Loading) => return "Loading last run…".to_owned(),
+            Some(CleanupReportState::Loading) => return tr("Loading last run…"),
             Some(CleanupReportState::Failed) => {
-                return "Could not load the last run.".to_owned();
+                return tr("Could not load the last run.");
             }
         };
         let when = crate::settings_scheduled_tasks::relative_label(
@@ -2839,10 +2839,10 @@ impl MaintenancePanel {
                 } else {
                     entry.path.clone()
                 };
-                name.unwrap_or_else(|| "Worktrees".to_owned())
+                name.unwrap_or_else(|| tr("Worktrees"))
             }
-            "logs" => "Rotated logs".to_owned(),
-            _ => "Browser artifacts".to_owned(),
+            "logs" => tr("Rotated logs"),
+            _ => tr("Browser artifacts"),
         };
         let reason = div()
             .text_color(if entry.outcome == "failed" {
@@ -2997,7 +2997,11 @@ impl MaintenancePanel {
         let enabled = !pending && has_rules && any_allowed;
         let mut delete = button("settings-storage-delete-now", Variant::Outline, enabled, cx)
             .debug_selector(|| "settings-storage-delete-now".to_owned())
-            .child(if pending { "Deleting…" } else { "Delete now" });
+            .child(if pending {
+                tr("Deleting…")
+            } else {
+                tr("Delete now")
+            });
         if enabled {
             delete = delete.on_click(cx.listener(|this, _, _, cx| this.run_cleanup(cx)));
         }
@@ -3172,9 +3176,9 @@ impl MaintenancePanel {
         let mut reclaim = xs_button(id, Variant::Outline, !restarting, cx)
             .debug_selector(move || selector.clone())
             .child(if restarting {
-                "Restarting…"
+                tr("Restarting…")
             } else {
-                "Reclaim"
+                tr("Reclaim")
             });
         if !restarting {
             reclaim = reclaim.on_click(cx.listener(move |this, _, _, cx| {
@@ -3461,7 +3465,7 @@ impl MaintenancePanel {
         for field in RetentionField::ALL {
             let status = self
                 .retention_mixed(field, cx)
-                .then(|| SharedString::new_static("Mixed across selected machines"));
+                .then(|| SharedString::from(tr("Mixed across selected machines")));
             rows.push(
                 row_with_status_reset(
                     field.title(),
@@ -4085,6 +4089,13 @@ mod tests {
         });
         assert!(mixed);
         assert_eq!(label, "Mixed");
+        {
+            let _german = crate::localization::test_locale("de");
+            assert_eq!(
+                cx.update(|_, cx| panel.read(cx).background_trigger_label(cx)),
+                "Gemischt"
+            );
+        }
 
         let denied = data(vec![environment("primary", PermissionState::denied())]);
         let (panel, calls, cx) = open_panel(
