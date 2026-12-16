@@ -277,6 +277,27 @@ mod tests {
         assert!(reads.lock().unwrap().is_empty());
     }
 
+    #[test]
+    fn browser_controls_follow_the_selected_locale_and_preserve_brand_names() {
+        let _language = crate::localization::test_locale("pl");
+        assert_eq!(
+            ScopedPanel::browser_labels(Pick::LinkTarget),
+            ["Twoja domyślna przeglądarka", "T3 Code"]
+        );
+        let engines = ScopedPanel::browser_labels(Pick::SearchEngine);
+        assert_eq!(engines[0], "DuckDuckGo");
+        assert_eq!(engines.last().unwrap(), "Niestandardowy");
+        let _language = crate::localization::test_locale("ja");
+        assert_eq!(
+            &ScopedPanel::browser_labels(Pick::Viewport)[..2],
+            ["パネルに合わせる", "レスポンシブ"]
+        );
+        assert_eq!(
+            ScopedPanel::browser_labels(Pick::Appearance),
+            ["システム", "ライト", "ダーク"]
+        );
+    }
+
     #[gpui::test]
     fn add_profile_shows_detection_and_managed_policy_states(cx: &mut gpui::TestAppContext) {
         let (harness, cx) = open_panel(

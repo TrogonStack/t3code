@@ -1125,6 +1125,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn device_preview_uses_hub_png_frames_and_stops_on_denial() {
+        use crate::connection::tests::{read_http_request, write_http_response};
+        use tokio::io::AsyncWriteExt;
+        for (platform, vendor, refusal) in [
+            ("android", "serve-emu", None),
+            ("ios", "serve-sim", Some(409)),
+            ("ios", "serve-sim", Some(403)),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (feed, mut receiver) = Feed::channel();
+            let viewer = device(
+                format!("http://{}", listener.local_addr().unwrap()),
+                ConnectionAuth::Bearer("fixture".into()),
+                "remote".into(),
+                "device 1".into(),
+                platform.into(),
+                feed,
+            );
+            let serve = async {
+                let next = || async {
+                    let (mut http, _) = listener.accept().await.unwrap();
+                    assert!(
+                        read_http_request(&mut http)
+                            .await
+                            .starts_with("POST /api/auth/websocket-ticket/media ")
+                    );
+                    write_http_response(&mut http, 200, r#"{"ticket":"fixture"}"#).await;
+                    drop(http);
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let request = read_http_request(&mut socket).await;
+                    assert!(request.contains("hostId=remote"));
+                    (socket, request)
+                };
+                if let Some(status) = refusal {
+                    let (mut socket, request) = next().await;
+                    assert!(request.contains("/serve-sim/helper/device%201/stream.mjpeg?"));
+                    write_http_response(&mut socket, status, "").await;
+                    if status == 403 {
+                        receiver
+                            .wait_for(|v| {
+                                matches!(v, View::Ended("Device video access was denied."))
+                            })
+                            .await
+                            .unwrap();
+                        return;
+                    }
+                }
+                let (mut socket, request) = next().await;
+                assert!(
+                    request.contains(&format!("/vendor/{vendor}/api/screenshot?device=device+1&"))
+                );
+                let mut png = Cursor::new(Vec::new());
+                image::RgbaImage::from_pixel(2, 2, image::Rgba([190, 20, 15, 255]))
+                    .write_to(&mut png, image::ImageFormat::Png)
+                    .unwrap();
+                let bytes = png.into_inner();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len()).as_bytes()).await.unwrap();
+                socket.write_all(&bytes).await.unwrap();
+                let frame = receiver
+                    .wait_for(|v| matches!(v, View::Frame(_) | View::Ended(_)))
+                    .await
+                    .unwrap();
+                let View::Frame(frame) = &*frame else {
+                    panic!("expected a decoded PNG frame")
+                };
+                assert_eq!(&frame.as_bytes(0).unwrap()[..4], &[15, 20, 190, 255]);
+            };
+            tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::pin!(viewer, serve);
+                tokio::select! {
+                    () = &mut viewer => serve.await,
+                    () = &mut serve => {}
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn loopback_viewer_obeys_control_changes_without_replacing_frames() {
         use crate::connection::tests::{read_http_request, write_http_response};
         use serde_json::json;
