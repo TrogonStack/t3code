@@ -1,8 +1,8 @@
 # T3 Code desktop (GPUI)
 
-Native desktop client written in Rust with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). It is meant to replace `apps/desktop` (Electron) over time and never embeds Node or Chromium. It starts the T3 server as a child process, authenticates without pairing, and opens the RPC WebSocket.
+This native desktop client uses Rust and [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). It can manage a local T3 server or attach to a running one. The native UI communicates with the server over the RPC WebSocket.
 
-Status: connection shell. The window shows the connection state ("Starting server...", "Connecting...", "Connected to <environment> · N projects · M threads", or the error). The counts come from a live `orchestration.subscribeShell` subscription. Once connected, it draws a static skeleton of the main screen with [gpui-component](https://github.com/longbridge/gpui-component): a thread list laid out like the web sidebar (pinned and active threads, then collapsible Working, Snoozed and Settled shelves) and an empty composer. Clicking a thread opens its read-only transcript (user and assistant messages, tool work as muted lines) from a live `orchestration.subscribeThread` subscription; the composer is still static.
+On the primary environment you can start and continue conversations, attach files, run project actions and inspect changes. Some workflows still require Electron. For example, the main composer cannot send to a linked conversation, and the native transcript omits pending agent approvals and questions.
 
 ## Browser profiles
 
@@ -18,7 +18,7 @@ vp run dev:desktop-gpui
 
 This works like `vp run dev:desktop`: one command. The dev runner derives the server port and the per-worktree `.t3` home (never `~/.t3`), then runs `cargo run` here. No Vite or web server starts. Pass `--home-dir` to use another T3 home.
 
-The app reads these variables, which the dev runner sets. Without them it shows "Not connected" and starts nothing.
+The dev runner supplies the following launch settings. A standalone app bundle also needs the port, home and command to start a local server. Bundling the CLI alone leaves the app disconnected on a fresh launch. To use an existing server instead, set `T3CODE_GPUI_SERVER_URL`.
 
 | Variable                     | Meaning                                                             |
 | ---------------------------- | ------------------------------------------------------------------- |
@@ -27,14 +27,16 @@ The app reads these variables, which the dev runner sets. Without them it shows 
 | `T3CODE_GPUI_SERVER_COMMAND` | Program that starts the server (`node` in dev, `t3` once packaged). |
 | `T3CODE_GPUI_SERVER_ENTRY`   | Optional first argument, the server entry script in dev.            |
 
-To see real data, attach to a server that is already running (for example your `vp run dev:desktop`) instead of starting one. That server keeps sole ownership of its database. The app pairs once and stays paired across launches.
+When attaching to a running server, such as one started by `vp run dev:desktop`, that server keeps sole ownership of its database.
 
-| Variable                    | Meaning                                                                                                |
-| --------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `T3CODE_GPUI_SERVER_URL`    | HTTP origin of the running server. Takes precedence.                                                   |
-| `T3CODE_GPUI_PAIRING_TOKEN` | Only for the first launch: the `Token:` value or `/pair#token=...` link from `t3 pair`. It works once. |
+| Variable                    | Meaning                                                                             |
+| --------------------------- | ----------------------------------------------------------------------------------- |
+| `T3CODE_GPUI_SERVER_URL`    | HTTP origin of the running server. Takes precedence.                                |
+| `T3CODE_GPUI_PAIRING_TOKEN` | Single-use pairing token or link from `t3 pair` when no saved session is available. |
 
-Mint a token with `node apps/server/src/bin.ts pair --base-dir <its T3 home>` and launch with both variables. The server answers with a bearer session (30 days), which the app keeps in the macOS Keychain (service `T3 Code (GPUI) Environment Sessions`, one item per environment id). Later launches need only `T3CODE_GPUI_SERVER_URL`. When the server rejects the saved session (revoked in Settings or expired), the app deletes it and shows how to pair again. To forget a pairing yourself, launch once with `--unpair` (for example `cargo run -- --unpair`) against that server. Nothing is read from the Electron app.
+Mint a token with `node apps/server/src/bin.ts pair --base-dir <its T3 home>` and launch with both variables. macOS release builds store saved sessions in the Keychain. Debug builds use an owner-only plaintext file, so use a disposable development environment. Memory-only mode discards sessions on exit. See [session storage](./src/secret_store.rs) for platform support.
+
+With a saved session, later launches need only `T3CODE_GPUI_SERVER_URL`. When the server rejects the saved session, the app deletes it and shows how to pair again. To forget a pairing yourself, launch once with `--unpair` against that server.
 
 When attached, the project picker also shows an environment badge ("Also on <environment>") for projects that exist on the other environments this app is paired with. Pairing with several servers over time (one launch each) is what fills that list.
 
