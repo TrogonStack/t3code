@@ -200,9 +200,27 @@ impl Pick {
             Self::Time => TimeFormat::ALL.iter().map(|m| tr(m.label())).collect(),
             Self::SendShortcut => SendShortcut::ALL
                 .iter()
-                .map(|m| tr(m.menu_label(MAC)))
+                .map(|mode| match mode {
+                    SendShortcut::Enter => tr("Enter"),
+                    SendShortcut::ModEnterMultiline => crate::localization::format(
+                        "76fe26bbd888a7eb",
+                        &[("modifierLabel", crate::settings::mod_label(MAC))],
+                    )
+                    .unwrap_or_else(|| mode.menu_label(MAC).to_owned()),
+                    SendShortcut::ModEnter => crate::localization::format(
+                        "1c1ab7ec5097e10c",
+                        &[("modifierLabel", crate::settings::mod_label(MAC))],
+                    )
+                    .unwrap_or_else(|| mode.menu_label(MAC).to_owned()),
+                })
                 .collect(),
-            Self::FollowUp => FollowUp::ALL.iter().map(|m| tr(m.label())).collect(),
+            Self::FollowUp => FollowUp::ALL
+                .iter()
+                .map(|mode| match mode {
+                    FollowUp::Steer => crate::localization::key_or_text("e8b66ff2206124b3", "Steer"),
+                    _ => tr(mode.label()),
+                })
+                .collect(),
             Self::SideThreadOpenTarget => model::SideThreadOpenTarget::ALL
                 .iter()
                 .map(|m| tr(m.label()))
@@ -3790,6 +3808,13 @@ mod tests {
 
         let _german = crate::localization::test_locale("de");
         cx.update(|_, cx| dialog.update(cx, |_, cx| cx.notify()));
+        assert!(
+            Pick::SendShortcut
+                .labels()
+                .iter()
+                .any(|label| label.contains("für mehrzeilige Prompts"))
+        );
+        assert!(Pick::FollowUp.labels().iter().any(|label| label == "Umlenken"));
         assert!(
             cx.debug_bounds("settings-advanced-label-Erweitert")
                 .is_some()
