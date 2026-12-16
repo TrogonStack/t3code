@@ -366,15 +366,12 @@ mod tests {
             ws_base: None,
             connection_method: "relay",
         };
-        let mutation = crate::settings_access::AccessMutation::ApproveConnectDevice {
-            pairing_link_id: "link-1".to_owned(),
-        };
         let request = post_request(
             &reqwest::Client::new(),
             "https://env.example/",
             &session,
-            mutation.path(),
-            mutation.payload().as_ref(),
+            "/api/auth/connect-devices/approve",
+            Some(&serde_json::json!({"pairingLinkId": "link-1"})),
         )
         .unwrap()
         .build()

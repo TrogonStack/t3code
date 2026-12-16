@@ -4,21 +4,15 @@ mod auth;
 #[path = "../../desktop-gpui/src/auth_dpop.rs"]
 #[allow(dead_code)]
 mod auth_dpop;
-#[path = "../../desktop-gpui/src/config.rs"]
-#[allow(dead_code)]
-mod config;
-#[path = "../../desktop-gpui/src/credentials.rs"]
-#[allow(dead_code)]
-mod credentials;
 #[path = "../../desktop-gpui/src/dpop.rs"]
 #[allow(dead_code)]
 mod dpop;
+#[path = "../../desktop-gpui/src/html_artifact/reference.rs"]
+#[allow(dead_code)]
+mod html_artifact;
 #[path = "../../desktop-gpui/src/rpc.rs"]
 #[allow(dead_code)]
 mod rpc;
-#[path = "../../desktop-gpui/src/secret_store.rs"]
-#[allow(dead_code)]
-mod secret_store;
 #[path = "../../desktop-gpui/src/slow_request_tracker.rs"]
 #[allow(dead_code)]
 mod slow_request_tracker;
@@ -26,7 +20,7 @@ mod slow_request_tracker;
 #[allow(dead_code)]
 mod thread;
 #[path = "../../desktop-gpui/src/wire/mod.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 mod wire;
 
 mod app;

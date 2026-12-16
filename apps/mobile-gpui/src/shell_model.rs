@@ -17,9 +17,14 @@ pub struct ThreadRow {
 
 pub fn matching_threads<'a>(
     rows: &'a [ThreadRow],
-    _query: &str,
+    query: &str,
 ) -> impl Iterator<Item = &'a ThreadRow> {
-    rows.iter()
+    let query = query.trim().to_lowercase();
+    rows.iter().filter(move |row| {
+        query.is_empty()
+            || row.title.to_lowercase().contains(&query)
+            || row.project.to_lowercase().contains(&query)
+    })
 }
 
 fn present(thread: &Value, key: &str) -> bool {

@@ -2,20 +2,24 @@
 //! talks to the UI through `Command` and `Update` channels.
 
 use crate::auth::{self, AuthError, Credential};
-use crate::credentials::{CredentialStore, Keychain, StoredCredential};
 use crate::rpc::{Event, PING_FRAME, Session, SubscribeShell, SubscribeThread};
 use crate::shell_model::{Shell, ThreadRow};
 use crate::thread::{Entry, ThreadState};
 use crate::wire::{SubscribeShellPayload, SubscribeThreadPayload};
 use async_channel::{Receiver, Sender};
 use futures_util::{SinkExt, StreamExt};
-use std::sync::Arc;
+#[cfg(target_os = "ios")]
+use security_framework::passwords::{
+    delete_generic_password, get_generic_password, set_generic_password,
+};
 use std::time::Duration;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 const PING_INTERVAL: Duration = Duration::from_secs(5);
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(target_os = "ios")]
+const SESSION_SERVICE: &str = "dev.t3code.mobile-gpui.poc.session";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -82,7 +86,6 @@ pub async fn run(cmds: Receiver<Command>, updates: Sender<Update>) {
         updates,
         selected: None,
     };
-    let store: Arc<dyn CredentialStore> = Arc::new(Keychain);
     let mut target = loop {
         match link.cmds.recv().await {
             Ok(Command::Connect(target)) => break target,
@@ -91,7 +94,7 @@ pub async fn run(cmds: Receiver<Command>, updates: Sender<Update>) {
         }
     };
     loop {
-        match session(&store, &target, &mut link).await {
+        match session(&target, &mut link).await {
             Ended::Retarget(next) => target = next,
             Ended::Closed => return,
             Ended::Stop(message) => {
@@ -117,16 +120,11 @@ enum Obtain {
     Transient(String),
 }
 
-/// The saved session for this server, else one exchanged from the pairing token (then saved).
 async fn obtain(
     client: &reqwest::Client,
-    store: &Arc<dyn CredentialStore>,
     target: &Target,
     pairing: &mut Option<String>,
 ) -> Result<String, Obtain> {
-    if let Ok(Some(saved)) = store.load(&target.base) {
-        return Ok(saved.token);
-    }
     let Some(token) = pairing.clone() else {
         return Err(Obtain::Fatal(
             "Not paired with this server. Enter a pairing token from `t3 pair`.".to_owned(),
@@ -136,17 +134,9 @@ async fn obtain(
     match auth::exchange_session(client, &target.base, &credential).await {
         Ok(session) => {
             *pairing = None;
-            let now = auth::now_ms();
-            let saved = StoredCredential {
-                environment_id: target.base.clone(),
-                label: target.base.clone(),
-                http_base: target.base.clone(),
-                token: session.token.clone(),
-                saved_at_ms: now,
-                expires_at_ms: session.expires_in_secs.map(|s| now + s * 1000),
-            };
-            if let Err(error) = store.save(&saved) {
-                eprintln!("[pairing] paired, but could not save the session: {error}");
+            #[cfg(target_os = "ios")]
+            if set_generic_password(SESSION_SERVICE, &target.base, session.token.as_bytes()).is_err() {
+                eprintln!("[pairing] could not save the session to Keychain");
             }
             Ok(session.token)
         }
@@ -208,9 +198,17 @@ async fn connect(
     Ok(socket)
 }
 
-async fn session(store: &Arc<dyn CredentialStore>, target: &Target, link: &mut Link) -> Ended {
+async fn session(target: &Target, link: &mut Link) -> Ended {
     let client = auth::http_client();
     let mut pairing = target.token.clone();
+    #[cfg(target_os = "ios")]
+    let mut bearer = match get_generic_password(SESSION_SERVICE, &target.base) {
+        Ok(bytes) => String::from_utf8(bytes).ok(),
+        Err(error) if error.code() == -25300 => None, // errSecItemNotFound
+        Err(_) if pairing.is_some() => None,
+        Err(_) => return Ended::Stop("Could not read the saved session from Keychain.".into()),
+    };
+    #[cfg(not(target_os = "ios"))]
     let mut bearer: Option<String> = None;
     let mut attempt = 0u32;
     link.selected = None;
@@ -219,7 +217,7 @@ async fn session(store: &Arc<dyn CredentialStore>, target: &Target, link: &mut L
         let failure: String = 'attempt: {
             let token = match bearer.clone() {
                 Some(token) => token,
-                None => match obtain(&client, store, target, &mut pairing).await {
+                None => match obtain(&client, target, &mut pairing).await {
                     Ok(token) => token,
                     Err(Obtain::Fatal(message)) => return Ended::Stop(message),
                     Err(Obtain::Transient(message)) => break 'attempt message,
@@ -237,8 +235,9 @@ async fn session(store: &Arc<dyn CredentialStore>, target: &Target, link: &mut L
                 }
                 Err(ConnectError::Rejected) => {
                     bearer = None;
-                    if let Err(error) = store.delete(&target.base) {
-                        eprintln!("[pairing] could not delete the rejected session: {error}");
+                    #[cfg(target_os = "ios")]
+                    if delete_generic_password(SESSION_SERVICE, &target.base).is_err() {
+                        eprintln!("[pairing] could not delete the rejected session from Keychain");
                     }
                     if pairing.is_none() {
                         return Ended::Stop(
@@ -298,9 +297,13 @@ async fn serve(socket: Socket, link: &mut Link) -> Ended {
                 let payload = SubscribeThreadPayload {
                     accept_bounded_snapshot: None,
                     accept_compact_ids: None,
+                    accept_compact_item_bodies: None,
                     accept_compact_turn_items: None,
                     accept_deduped_bodies: None,
+                    accept_deferred_turns: None,
                     accept_deferred_work: None,
+                    accept_pruned_off_window_messages: None,
+                    accept_text_deltas: None,
                     after_sequence: None,
                     request_completion_marker: None,
                     thread_id: id.clone(),
@@ -367,10 +370,10 @@ async fn serve(socket: Socket, link: &mut Link) -> Ended {
                                     link.emit(Update::Transcript(thread.id.clone(), thread.state.entries())).await;
                                 }
                             }
-                            Event::Failed { request_id, message } if request_id == shell_request => {
+                            Event::Failed { request_id, message, .. } if request_id == shell_request => {
                                 return Ended::Stop(message);
                             }
-                            Event::Failed { request_id, message } => {
+                            Event::Failed { request_id, message, .. } => {
                                 if let Some(thread) = open.as_ref().filter(|t| t.request_id == request_id) {
                                     link.emit(Update::ThreadFailed(thread.id.clone(), message)).await;
                                 }
