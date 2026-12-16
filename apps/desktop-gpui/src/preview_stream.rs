@@ -1499,7 +1499,11 @@ mod tests {
                     {
                         let (mut socket, request) = next().await;
                         assert!(request.contains("/serve-sim/helper/device%201/stream.avcc?"));
-                        write_http_response(&mut socket, 404, "").await;
+                        if status == 409 {
+                            write_http_response(&mut socket, 409, r#"{"error":"busy"}"#).await;
+                        } else {
+                            write_http_response(&mut socket, 404, "").await;
+                        }
                     }
                     let (mut socket, request) = next().await;
                     assert!(request.contains("/serve-sim/helper/device%201/stream.mjpeg?"));
