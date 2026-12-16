@@ -58,6 +58,7 @@ enum Part {
     Literal(String),
     Variable(String),
     Slot(usize),
+    Group(Vec<Part>),
     Select(Choice),
     Plural(Choice),
 }
@@ -203,6 +204,9 @@ fn parse_part(value: &Value) -> Option<Part> {
             return Some(Part::Literal(literal.to_owned()));
         }
         if let Some(content) = object.get("c") {
+            if let Some(children) = content.as_array() {
+                return parse_parts(children).map(Part::Group);
+            }
             return parse_part(content);
         }
         if let (Some(index), Some(_)) = (
@@ -256,6 +260,9 @@ fn render_parts(
                 }
             }
             Part::Slot(index) => rendered.push_str(slots.get(index.checked_sub(1)?)?),
+            Part::Group(parts) => rendered.push_str(&render_parts(
+                parts, locale, variables, slots, counts, selections,
+            )?),
             Part::Select(choice) => {
                 let selected = selections
                     .iter()

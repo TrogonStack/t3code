@@ -899,21 +899,20 @@ pub fn environment_choices(search: &ScopeSearch, data: &ScopeData) -> Vec<Choice
 /// The project picker's trigger label.
 pub fn project_label(search: &ScopeSearch, data: &ScopeData) -> String {
     match &search.project {
-        None => "All projects".to_owned(),
-        Some(key) => data
-            .projects
-            .iter()
-            .find(|p| &p.key == key)
-            .map_or_else(|| "Unavailable project".to_owned(), |p| p.name.clone()),
+        None => crate::localization::key_or_text("b80b9f86f2172c46", "All projects"),
+        Some(key) => data.projects.iter().find(|p| &p.key == key).map_or_else(
+            || crate::localization::key_or_text("3a062e698b951ddc", "Unavailable project"),
+            |p| p.name.clone(),
+        ),
     }
 }
 
 /// The environment picker's trigger label.
 pub fn environment_trigger_label(search: &ScopeSearch, data: &ScopeData) -> String {
     match &search.machine {
-        None => "All environments".to_owned(),
+        None => crate::localization::key_or_text("51bac5d7ec223674", "All environments"),
         Some(id) => data.environments.iter().find(|e| &e.id == id).map_or_else(
-            || "Unavailable environment".to_owned(),
+            || crate::localization::text("Unavailable environment"),
             |e| environment_label(e, &data.environments),
         ),
     }

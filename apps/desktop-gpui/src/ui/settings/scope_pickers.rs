@@ -6,6 +6,7 @@
 use super::components::{KeyHandler, SelectTrigger, tab_stop};
 use super::tokens::Tokens;
 use super::*;
+use crate::localization::{format_slots, key_or_text};
 use crate::settings_labs::{self as labs, ALL, Choice, ChoiceIcon, ScopeData, ScopeSearch};
 use gpui::{BoxShadow, ElementId, FocusHandle, KeyDownEvent, point};
 use std::rc::Rc;
@@ -493,9 +494,9 @@ pub(super) struct ScopeBar {
 impl ScopeBar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let project_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search projects"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search projects")));
         let environment_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search environments"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search environments")));
         let subscriptions = [&project_search, &environment_search]
             .into_iter()
             .map(|input| {
@@ -614,7 +615,14 @@ impl ScopeBar {
         let input = self.input(axis).clone();
         if opened {
             self.open = Some(axis);
-            input.update(cx, |input, cx| input.set_value("", window, cx));
+            let placeholder = match axis {
+                Axis::Project => tr("Search projects"),
+                Axis::Environment => tr("Search environments"),
+            };
+            input.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx);
+                input.set_value("", window, cx);
+            });
             let handle = input.focus_handle(cx);
             window.focus(&handle, cx);
         } else if self.open == Some(axis) {
@@ -661,7 +669,7 @@ impl ScopeBar {
             icon: selected.map(|p| ChoiceIcon::Project(p.icon.clone())),
             all: Some(Choice {
                 value: ALL.to_owned(),
-                label: "All projects".to_owned(),
+                label: key_or_text("b80b9f86f2172c46", "All projects"),
                 secondary: String::new(),
                 offline: false,
                 icon: ChoiceIcon::None,
@@ -704,7 +712,7 @@ impl ScopeBar {
             icon: selected.map(|e| ChoiceIcon::Machine(e.machine)),
             all: Some(Choice {
                 value: ALL.to_owned(),
-                label: "All environments".to_owned(),
+                label: key_or_text("51bac5d7ec223674", "All environments"),
                 secondary: String::new(),
                 offline: false,
                 icon: ChoiceIcon::Layers,
@@ -734,12 +742,56 @@ impl ScopeBar {
     }
 }
 
+const PROJECT_SLOT: char = '\u{e000}';
+const ENVIRONMENT_SLOT: char = '\u{e001}';
+
+fn scope_sentence(search: &ScopeSearch) -> String {
+    let key = if search.machine.is_some() {
+        "351f6930c132a3fc"
+    } else {
+        "f657b90c8abb7649"
+    };
+    let project = PROJECT_SLOT.to_string();
+    let environment = ENVIRONMENT_SLOT.to_string();
+    format_slots(key, &["", "", &project, "", "", &environment])
+        .filter(|text| {
+            text.matches(PROJECT_SLOT).count() == 1 && text.matches(ENVIRONMENT_SLOT).count() == 1
+        })
+        .unwrap_or_else(|| {
+            format!(
+                "Applying settings for{PROJECT_SLOT}{}{ENVIRONMENT_SLOT}",
+                search.joiner()
+            )
+        })
+}
+
 impl Render for ScopeBar {
     /// `SettingsScopeSentence`: `px-3 text-sm text-muted-foreground`, the two halves `gap-1.5`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = Tokens::of(cx).muted_foreground;
-        let project = self.project_picker(window, cx);
-        let environment = self.environment_picker(window, cx);
+        let sentence = scope_sentence(&self.search);
+        let mut project = Some(self.project_picker(window, cx));
+        let mut environment = Some(self.environment_picker(window, cx));
+        let groups = sentence
+            .split_inclusive([PROJECT_SLOT, ENVIRONMENT_SLOT])
+            .map(|part| {
+                let (text, menu) = if let Some(text) = part.strip_suffix(PROJECT_SLOT) {
+                    (text, project.take())
+                } else if let Some(text) = part.strip_suffix(ENVIRONMENT_SLOT) {
+                    (text, environment.take())
+                } else {
+                    (part, None)
+                };
+                let text = text.trim();
+                h_flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(!text.is_empty(), |group| {
+                        group.child(div().flex_shrink_0().child(text.to_owned()))
+                    })
+                    .children(menu)
+            });
         h_flex()
             .min_w_0()
             .flex_wrap()
@@ -749,21 +801,30 @@ impl Render for ScopeBar {
             .px_3()
             .text_sm()
             .text_color(muted)
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(div().flex_shrink_0().child("Applying settings for"))
-                    .child(project),
-            )
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(div().flex_shrink_0().child(self.search.joiner()))
-                    .child(environment),
-            )
+            .children(groups)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scope_sentence_preserves_interactive_slots_across_languages() {
+        let search = ScopeSearch::default();
+        {
+            let _german = crate::localization::test_locale("de");
+            assert_eq!(
+                scope_sentence(&search),
+                "Einstellungen gelten für\u{e000}auf\u{e001}"
+            );
+        }
+        let _japanese = crate::localization::test_locale("ja");
+        assert_eq!(
+            scope_sentence(&search),
+            "\u{e000}の設定を\u{e001}全体に適用中"
+        );
+        let machine = search.select_environment("test-machine");
+        assert_eq!(scope_sentence(&machine), "\u{e000}の設定を\u{e001}に適用中");
     }
 }
