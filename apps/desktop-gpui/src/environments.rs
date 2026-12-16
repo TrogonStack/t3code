@@ -1249,7 +1249,13 @@ async fn follow_with(
                 environment_state::update(&id, |state| {
                     state.phase = environment_state::pending_phase(state.attempt, &state.failure);
                 });
-                match open(route, &mut target, &client, &access, &store).await {
+                // Removal can race socket loss or arrive while the next route is dialing.
+                let opened = tokio::select! {
+                    biased;
+                    () = stopped(&id) => break,
+                    result = open(route, &mut target, &client, &access, &store) => result,
+                };
+                match opened {
                     Ok((ready, described)) => {
                         backoff.reset();
                         last_error = None;
