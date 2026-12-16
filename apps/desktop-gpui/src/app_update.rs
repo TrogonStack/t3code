@@ -1371,8 +1371,8 @@ mod tests {
         assert!(UpdateConfig::parse(&config.replace("stable.json", "stable.json\"}")).is_err());
     }
 
-    #[test]
-    fn update_states_choose_the_visible_action() {
+    #[tokio::test]
+    async fn update_states_choose_the_visible_action() {
         let mut state = State::new(UpdateChannel::Latest);
         assert_eq!(state.action(), Some(UpdateAction::Check));
         assert_eq!(state.button_label(), "Check for Updates");
@@ -1386,6 +1386,26 @@ mod tests {
         state.download_percent = Some(42);
         assert_eq!(state.button_label(), "Downloading… 42%");
         assert!(state.button_disabled());
+
+        // A policy notification can arrive before About consumes the relaunch request.
+        state.status = UpdateStatus::Downloaded;
+        state.restart_required = true;
+        let (sender, receiver) = watch::channel(state);
+        let worker = Worker {
+            config: None,
+            policy: UpdatePolicy::default(),
+            state: sender,
+            release: None,
+            download: None,
+        };
+        let (commands, queue) = mpsc::unbounded_channel();
+        commands.send(Command::SetPolicy(None)).unwrap();
+        drop(commands);
+        worker.run(queue).await;
+        let state = receiver.borrow();
+        assert!(state.restart_required);
+        assert!(state.button_disabled());
+        assert_eq!(state.button_label(), "Restarting…");
     }
 
     #[test]
