@@ -12,7 +12,10 @@ pub(in crate::ui) fn owns(token: u64) -> bool {
 enum Route {
     #[cfg(target_os = "macos")]
     Local,
-    Server,
+    Remote {
+        server: bool,
+        tunnel: bool,
+    },
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -29,6 +32,7 @@ pub(super) struct DesktopView {
 enum State {
     Pending(u64),
     Failed,
+    Tunneled,
     #[cfg(target_os = "macos")]
     Local(LocalPage),
 }
@@ -37,6 +41,23 @@ enum State {
 use super::webkit::LocalPage;
 #[cfg(all(target_os = "macos", test))]
 struct LocalPage;
+
+impl DesktopView {
+    pub(super) fn tunneled(&self) -> bool {
+        matches!(self.state, State::Tunneled)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn tunnel_action(&self, target: &BrowserTarget, feed: Feed) -> Action {
+        Action::ViewTunneledPreview {
+            environment_id: target.thread.environment.clone(),
+            thread_id: target.thread.id.clone(),
+            tab_id: target.tab.clone(),
+            page: crate::preview::PageUrl::from_url(&self.page.url),
+            feed,
+        }
+    }
+}
 
 impl MainView {
     fn desktop_page(&self, target: &BrowserTarget) -> Result<Page, &'static str> {
@@ -71,20 +92,35 @@ impl MainView {
         } else {
             self.providers.as_ref()
         };
-        if catalog.is_some_and(Catalog::server_browser) {
+        let server = catalog.is_some_and(Catalog::server_browser);
+        #[cfg(unix)]
+        let tunnel = crate::preview_chrome::supported()
+            && catalog.is_some_and(Catalog::preview_tunnel)
+            && self
+                .session_permissions
+                .get(owner)
+                .is_some_and(|state| state.grants_named("terminal:operate"));
+        #[cfg(not(unix))]
+        let tunnel = false;
+        if server || tunnel {
             Ok(Page {
                 url,
-                route: Route::Server,
+                route: Route::Remote { server, tunnel },
             })
         } else {
-            Err("This machine has no server browser for desktop tabs.")
+            Err("No server browser or permitted preview tunnel is available.")
         }
     }
 
-    pub(super) fn sync_desktop_pages(&mut self, wanted: &HashSet<BrowserTarget>) {
+    pub(super) fn sync_desktop_pages(&mut self, wanted: Option<&HashSet<BrowserTarget>>) {
         let mut views = std::mem::take(&mut self.browser_views.desktop);
         views.retain(|target, view| {
-            wanted.contains(target) && self.desktop_page(target).as_ref() == Ok(&view.page)
+            let valid = wanted.is_none_or(|set| set.contains(target))
+                && self.desktop_page(target).as_ref() == Ok(&view.page);
+            if !valid && view.tunneled() {
+                self.browser_views.visible.remove(target);
+            }
+            valid
         });
         self.browser_views.desktop = views;
     }
@@ -93,18 +129,24 @@ impl MainView {
         &mut self,
         target: &BrowserTarget,
         page: &Page,
+        use_tunnel: bool,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.desktop_page(target).as_ref() != Ok(page)
-            || self
-                .browser_views
-                .desktop
-                .get(target)
-                .is_some_and(|view| !matches!(view.state, State::Failed))
+            || self.browser_views.desktop.get(target).is_some_and(|view| {
+                !matches!(view.state, State::Failed)
+                    && !(view.tunneled()
+                        && self
+                            .browser_views
+                            .visible
+                            .get(target)
+                            .is_some_and(|v| matches!(v.sampled, View::Ended(_))))
+            })
         {
             return;
         }
+        self.browser_views.visible.remove(target);
         let state = match page.route {
             #[cfg(all(target_os = "macos", not(test)))]
             Route::Local => LocalPage::open(&page.url, _window, cx)
@@ -112,7 +154,8 @@ impl MainView {
                 .unwrap_or(State::Failed),
             #[cfg(all(target_os = "macos", test))]
             Route::Local => State::Local(LocalPage),
-            Route::Server => {
+            Route::Remote { tunnel: true, .. } if use_tunnel => State::Tunneled,
+            Route::Remote { server: true, .. } if !use_tunnel => {
                 let sender = if self.linked_thread.is_some() {
                     crate::environments::sender(&target.thread.environment)
                 } else {
@@ -136,6 +179,7 @@ impl MainView {
                     State::Failed
                 }
             }
+            Route::Remote { .. } => return,
         };
         self.browser_views.desktop.insert(
             target.clone(),
@@ -229,10 +273,10 @@ impl MainView {
             Some(State::Pending(_)) => return container.child("Opening on this environment…"),
             _ => {}
         }
-        let label = match page.route {
+        let (label, tunnel) = match page.route {
             #[cfg(target_os = "macos")]
-            Route::Local => "Open private preview",
-            Route::Server => "Open on environment",
+            Route::Local => (Some("Open private preview"), false),
+            Route::Remote { server, tunnel } => (server.then_some("Open on environment"), tunnel),
         };
         let selector = if floating {
             "floating-desktop-open"
@@ -248,16 +292,39 @@ impl MainView {
             .when(matches!(state, Some(State::Failed)), |row| {
                 row.child("Could not open the page. Try again.")
             })
-            .child(
-                div().debug_selector(move || selector.to_owned()).child(
-                    Button::new(selector)
-                        .small()
-                        .outline()
-                        .label(label)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_desktop_page(&target, &page, window, cx);
-                        })),
-                ),
-            )
+            .when(tunnel, |row| {
+                let selector = if floating {
+                    "floating-desktop-tunnel"
+                } else {
+                    "docked-desktop-tunnel"
+                };
+                let page = page.clone();
+                let target = target.clone();
+                row.child("First use downloads Chromium. This private session ends when closed.")
+                    .child(
+                        div().debug_selector(move || selector.to_owned()).child(
+                            Button::new(selector)
+                                .small()
+                                .outline()
+                                .label("Open locally via tunnel")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_desktop_page(&target, &page, true, window, cx)
+                                })),
+                        ),
+                    )
+            })
+            .when_some(label, |row, label| {
+                row.child(
+                    div().debug_selector(move || selector.to_owned()).child(
+                        Button::new(selector)
+                            .small()
+                            .outline()
+                            .label(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_desktop_page(&target, &page, false, window, cx);
+                            })),
+                    ),
+                )
+            })
     }
 }

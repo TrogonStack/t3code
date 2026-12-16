@@ -12705,9 +12705,43 @@ mod tests {
         assert!(cx.debug_bounds("floating-desktop-tunnel").is_some());
         click(cx, "floating-desktop-tunnel");
         assert!(primary.try_recv().is_err());
-        assert!(linked.try_recv().is_ok());
+        let Action::ViewTunneledPreview {
+            environment_id,
+            thread_id,
+            tab_id,
+            page,
+            feed,
+        } = linked.try_recv().unwrap()
+        else {
+            panic!("expected the linked tunnel")
+        };
+        assert_eq!(environment_id, owner);
+        assert_eq!(thread_id, "first");
+        assert_eq!(tab_id, "desktop-tab");
+        assert_eq!(
+            page.validated().unwrap().as_str(),
+            "http://localhost:4132/start"
+        );
+        feed.publish(crate::preview_stream::synthetic_frame());
+        draw(cx);
+        assert!(cx.debug_bounds("floating-browser-frame").is_some());
+        click(cx, "dock-floating-preview");
+        assert!(cx.debug_bounds("docked-browser-frame").is_some());
+        assert!(linked.try_recv().is_err());
+        feed.publish(crate::preview_stream::View::Ended("Tunnel unavailable."));
+        draw(cx);
+        click(cx, "docked-desktop-tunnel");
+        let Action::ViewTunneledPreview { feed: retry, .. } = linked.try_recv().unwrap() else {
+            panic!("expected retry")
+        };
+        retry.publish(crate::preview_stream::synthetic_frame());
+        draw(cx);
+        assert!(cx.debug_bounds("docked-browser-frame").is_some());
         configure(true, false, cx);
-        assert!(cx.debug_bounds("floating-desktop-tunnel").is_none());
+        assert!(cx.debug_bounds("docked-browser-frame").is_none());
+        assert!(cx.debug_bounds("docked-desktop-tunnel").is_none());
+        assert!(futures_util::FutureExt::now_or_never(retry.closed()).is_some());
+        assert!(primary.try_recv().is_err());
         crate::environments::set_sender_for_test(owner, None);
     }
 
