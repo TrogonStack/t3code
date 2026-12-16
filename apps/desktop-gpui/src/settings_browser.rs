@@ -663,8 +663,12 @@ impl BrowserSettings {
             .map_or_else(|| DEFAULT_PROFILE_ID.to_owned(), |profile| profile.id)
     }
 
+    pub fn remaining_profile_slots(&self) -> usize {
+        PROFILE_MAX_COUNT.saturating_sub(self.profiles.len())
+    }
+
     pub fn at_profile_limit(&self) -> bool {
-        self.profiles.len() >= PROFILE_MAX_COUNT
+        self.remaining_profile_slots() == 0
     }
 
     /// `createProfile`: "New profile", then "New profile 2" and on while a name is taken.
