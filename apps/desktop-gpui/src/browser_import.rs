@@ -322,10 +322,16 @@ impl ImportError {
 
 pub type ImportOutcome = Result<ImportResult, ImportError>;
 
+#[derive(Clone, Debug, Default)]
+pub struct ProfileDiscovery {
+    pub sources: Vec<ImportSource>,
+    pub read_failed: bool,
+}
+
 pub trait CookieSource: Send + Sync {
     fn discover(&self) -> Vec<ImportSource>;
-    fn profile_names(&self) -> Vec<ImportSource> {
-        Vec::new()
+    fn profile_names(&self) -> ProfileDiscovery {
+        ProfileDiscovery::default()
     }
     fn source(&self, id: &str) -> Option<ImportSource>;
     fn read_cookies(
@@ -474,7 +480,9 @@ pub enum Check {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WizardStep {
-    ProfileName,
+    ProfileName {
+        selected: std::collections::BTreeSet<usize>,
+    },
     Quit,
     FullDiskAccess {
         resume: FullDiskResume,

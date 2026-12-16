@@ -5,10 +5,12 @@
 //! platform permission. Tests use a synthetic home directory and never the user's browsers.
 
 use crate::browser_import::{
-    BrowserEngine, CookieBatch, CookieSource, FailureReason, ImportSource, Platform, SourceProfile,
-    UnavailableReason,
+    BrowserEngine, CookieBatch, CookieSource, FailureReason, ImportSource, Platform,
+    ProfileDiscovery, SourceProfile, UnavailableReason,
 };
-use serde_json::Value;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy)]
@@ -130,8 +132,33 @@ const SOURCES: &[Definition] = &[
     },
 ];
 
+#[derive(Clone, Debug, Default)]
+struct ProfileDirectories {
+    linux_config: Option<PathBuf>,
+    linux_chrome: Option<PathBuf>,
+    roaming: Option<PathBuf>,
+    local: Option<PathBuf>,
+}
+
+impl ProfileDirectories {
+    fn system() -> Self {
+        let directory = |key: &str| {
+            std::env::var_os(key)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        Self {
+            linux_config: directory("XDG_CONFIG_HOME"),
+            linux_chrome: directory("CHROME_CONFIG_HOME"),
+            roaming: directory("APPDATA"),
+            local: directory("LOCALAPPDATA"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BrowserImportPlatform {
+    directories: ProfileDirectories,
     home: PathBuf,
     applications: Vec<PathBuf>,
     platform: Platform,
@@ -150,6 +177,7 @@ impl BrowserImportPlatform {
         Self {
             home,
             applications,
+            directories: ProfileDirectories::system(),
             platform: Platform::current(),
             process_names_running,
         }
@@ -161,6 +189,7 @@ impl BrowserImportPlatform {
             home,
             applications,
             platform,
+            directories: ProfileDirectories::default(),
             process_names_running: |_| false,
         }
     }
@@ -247,38 +276,105 @@ impl BrowserImportPlatform {
         }
     }
 
-    fn declared_chromium_profiles(root: &Path) -> Vec<SourceProfile> {
-        std::fs::read_to_string(root.join("Local State"))
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .and_then(|value| {
-                value
-                    .get("profile")?
-                    .get("info_cache")?
-                    .as_object()
-                    .map(|profiles| {
-                        profiles
-                            .iter()
-                            .filter(|(directory, _)| safe_profile_directory(directory))
-                            .map(|(directory, info)| SourceProfile {
-                                directory: directory.clone(),
-                                name: info
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .map(str::trim)
-                                    .filter(|name| !name.is_empty())
-                                    .unwrap_or_default()
-                                    .to_owned(),
-                                cookie_count: None,
-                            })
-                            .collect::<Vec<_>>()
-                    })
+    fn declared_chromium_profiles(root: &Path) -> io::Result<Vec<SourceProfile>> {
+        #[derive(Deserialize)]
+        struct LocalState {
+            #[serde(default)]
+            profile: ProfileMetadata,
+        }
+        #[derive(Default, Deserialize)]
+        struct ProfileMetadata {
+            #[serde(default)]
+            info_cache: BTreeMap<String, Label>,
+        }
+        #[derive(Deserialize)]
+        struct Label {
+            name: Option<String>,
+        }
+        let file = metadata_file(&root.join("Local State"))?;
+        let state: LocalState = serde_json::from_reader(BufReader::new(file))?;
+        Ok(state
+            .profile
+            .info_cache
+            .into_iter()
+            .filter(|(directory, _)| safe_profile_directory(directory))
+            .map(|(directory, label)| SourceProfile {
+                directory,
+                name: label.name.unwrap_or_default().trim().to_owned(),
+                cookie_count: None,
             })
-            .unwrap_or_default()
+            .collect())
+    }
+
+    // Keep metadata locations aligned with desktop's BrowserImport/Sources.ts.
+    fn profile_roots(&self, definition: &Definition) -> Vec<PathBuf> {
+        let dirs = &self.directories;
+        match self.platform {
+            Platform::MacOs if self.home.is_absolute() && self.app_installed(definition) => {
+                self.data_root(definition).into_iter().collect()
+            }
+            Platform::Linux if self.home.is_absolute() && !definition.linux_data.is_empty() => {
+                let config = dirs
+                    .linux_config
+                    .clone()
+                    .unwrap_or_else(|| self.home.join(".config"));
+                let base = match definition.id {
+                    "firefox" => self.home.clone(),
+                    "chrome" | "chromium" => dirs.linux_chrome.clone().unwrap_or(config),
+                    _ => config,
+                };
+                let mut roots = vec![base.join(definition.linux_data.iter().collect::<PathBuf>())];
+                match definition.id {
+                    "firefox" => roots.push(self.home.join("snap/firefox/common/.mozilla/firefox")),
+                    "zen" => roots.extend([
+                        self.home.join(".zen"),
+                        self.home.join(".var/app/app.zen_browser.zen/zen"),
+                    ]),
+                    _ => {}
+                }
+                roots
+            }
+            Platform::Windows => match definition.id {
+                "firefox" => dirs
+                    .roaming
+                    .as_ref()
+                    .map(|base| base.join("Mozilla/Firefox")),
+                "zen" => dirs.roaming.as_ref().map(|base| base.join("zen")),
+                "helium" => dirs
+                    .local
+                    .as_ref()
+                    .map(|base| base.join("imput/Helium/User Data")),
+                _ => None,
+            }
+            .into_iter()
+            .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn declared_profiles(engine: BrowserEngine, root: &Path) -> io::Result<Vec<SourceProfile>> {
+        match engine {
+            BrowserEngine::Chromium => Self::declared_chromium_profiles(root),
+            BrowserEngine::Firefox => {
+                let mut ini = String::new();
+                metadata_file(&root.join("profiles.ini"))?.read_to_string(&mut ini)?;
+                let ini = ini.trim_start_matches('\u{feff}');
+                if !ini.trim().is_empty()
+                    && !ini.lines().any(|line| {
+                        let line = line.trim();
+                        line.starts_with('[') && line.ends_with(']')
+                    })
+                {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                Ok(parse_firefox_profiles(ini, root))
+            }
+            BrowserEngine::Safari => Ok(Vec::new()),
+        }
     }
 
     fn chromium_profiles(&self, root: &Path) -> Vec<SourceProfile> {
-        let mut declared = Self::declared_chromium_profiles(root);
+        let mut declared = Self::declared_chromium_profiles(root).unwrap_or_default();
         for profile in &mut declared {
             if profile.name.is_empty() {
                 profile.name.clone_from(&profile.directory);
@@ -452,50 +548,40 @@ impl BrowserImportPlatform {
 }
 
 impl CookieSource for BrowserImportPlatform {
-    fn profile_names(&self) -> Vec<ImportSource> {
-        if self.home.as_os_str().is_empty()
-            || !matches!(self.platform, Platform::MacOs | Platform::Linux)
-        {
-            return Vec::new();
-        }
-        SOURCES
+    fn profile_names(&self) -> ProfileDiscovery {
+        let mut result = ProfileDiscovery::default();
+        for definition in SOURCES
             .iter()
-            .filter_map(|definition| {
-                if definition.engine == BrowserEngine::Safari
-                    || (self.platform == Platform::MacOs && !self.app_installed(definition))
-                {
-                    return None;
+            .filter(|source| source.engine != BrowserEngine::Safari)
+        {
+            let mut profiles = Vec::new();
+            for root in self.profile_roots(definition) {
+                match Self::declared_profiles(definition.engine, &root) {
+                    Ok(found) => profiles.extend(found),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => result.read_failed = true,
                 }
-                let root = if self.platform == Platform::Linux && definition.id == "firefox" {
-                    self.home.join(".mozilla/firefox")
-                } else {
-                    self.data_root(definition)?
-                };
-                let mut profiles = match definition.engine {
-                    BrowserEngine::Chromium => Self::declared_chromium_profiles(&root),
-                    BrowserEngine::Firefox => {
-                        let ini = std::fs::read_to_string(root.join("profiles.ini")).ok()?;
-                        parse_firefox_profiles(&ini, &root)
-                    }
-                    BrowserEngine::Safari => return None,
-                };
-                profiles.retain(|p| {
-                    !p.name.trim().is_empty()
-                        && !p.name.chars().any(char::is_control)
-                        && !Path::new(&p.name).is_absolute()
-                });
-                // This picker only needs a label and a selection index. Keep browser paths out of it.
-                for (index, profile) in profiles.iter_mut().enumerate() {
-                    profile.directory = index.to_string();
-                }
-                (!profiles.is_empty()).then(|| ImportSource {
-                    id: definition.id.into(),
-                    name: definition.name.into(),
-                    profiles,
-                    unavailable: None,
-                })
-            })
-            .collect()
+            }
+            profiles.retain(|p| {
+                !p.name.trim().is_empty()
+                    && !p.name.chars().any(char::is_control)
+                    && !Path::new(&p.name).is_absolute()
+            });
+            if profiles.is_empty() {
+                continue;
+            }
+            // The picker only needs a label and a selection index. Keep browser paths out of it.
+            for (index, profile) in profiles.iter_mut().enumerate() {
+                profile.directory = index.to_string();
+            }
+            result.sources.push(ImportSource {
+                id: definition.id.into(),
+                name: definition.name.into(),
+                profiles,
+                unavailable: None,
+            });
+        }
+        result
     }
 
     fn discover(&self) -> Vec<ImportSource> {
@@ -531,6 +617,20 @@ impl CookieSource for BrowserImportPlatform {
         (self.platform == Platform::MacOs)
             .then_some("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
     }
+}
+
+fn metadata_file(path: &Path) -> io::Result<std::fs::File> {
+    if !path.symlink_metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    options.open(path)
 }
 
 fn safe_profile_directory(directory: &str) -> bool {
@@ -717,7 +817,7 @@ mod tests {
         std::fs::create_dir_all(applications.join("Google Chrome.app")).unwrap();
         let mut platform =
             BrowserImportPlatform::synthetic(home.clone(), vec![applications], Platform::MacOs);
-        let names = platform.profile_names();
+        let names = platform.profile_names().sources;
         assert_eq!(names.len(), 1);
         assert_eq!(names[0].profiles[0].name, "Personal");
         assert_eq!(names[0].profiles[1].name, "Work");
@@ -761,7 +861,7 @@ mod tests {
             &home.join("Library/Application Support/Firefox/profiles.ini"),
             "[Profile0]\nName=Personal\nPath=Profiles/local\n",
         );
-        let names = platform.profile_names();
+        let names = platform.profile_names().sources;
         assert_eq!(names.len(), 1);
         assert_eq!(names[0].profiles[0].name, "Personal");
         assert_eq!(names[0].profiles[0].directory, "0");
@@ -770,7 +870,7 @@ mod tests {
             "[Profile0]\nName=Local\nPath=Profiles/local\n[Profile1]\nPath=Profiles/unnamed\n",
         );
         let linux = BrowserImportPlatform::synthetic(home.clone(), vec![], Platform::Linux);
-        let linux_names = linux.profile_names();
+        let linux_names = linux.profile_names().sources;
         assert_eq!(linux_names.len(), 1);
         assert_eq!(linux_names[0].profiles.len(), 1);
         assert_eq!(linux_names[0].profiles[0].name, "Local");
@@ -781,6 +881,76 @@ mod tests {
                 .filter(ImportSource::importable)
                 .collect::<Vec<_>>()
                 .is_empty()
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn profile_names_use_declared_metadata_and_keep_partial_results() {
+        let home = std::env::temp_dir().join(format!(
+            "t3-gpui-profile-names-{}",
+            crate::settings_voice::uuid()
+        ));
+        let mut platform = BrowserImportPlatform::synthetic(home.clone(), vec![], Platform::Linux);
+        platform.directories = ProfileDirectories {
+            linux_config: Some(home.join("xdg")),
+            linux_chrome: Some(home.join("chrome-config")),
+            roaming: Some(home.join("roaming")),
+            local: Some(home.join("local")),
+        };
+        let missing = platform.profile_names();
+        assert!(!missing.read_failed);
+        assert!(missing.sources.is_empty());
+        let ini = "[Profile0]\nName=日本語\nPath=Profiles/local\n[Profile1]\nPath=private\n";
+        let chromium = r#"{"other":42,"profile":{"info_cache":{"Default":{"name":"Travel"},"Profile 1":{},"../escape":{"name":"bad"}}}}"#;
+        for path in [
+            "snap/firefox/common/.mozilla/firefox",
+            ".zen",
+            ".var/app/app.zen_browser.zen/zen",
+            "roaming/Mozilla/Firefox",
+            "roaming/zen",
+        ] {
+            write(&home.join(path).join("profiles.ini"), ini);
+        }
+        for path in [
+            "xdg/net.imput.helium",
+            "chrome-config/google-chrome",
+            "local/imput/Helium/User Data",
+        ] {
+            write(&home.join(path).join("Local State"), chromium);
+        }
+        write(&home.join("xdg/zen/profiles.ini"), "invalid");
+        write(&home.join("xdg/microsoft-edge/Local State"), "{");
+        let linux = platform.profile_names();
+        assert!(linux.read_failed);
+        assert_eq!(
+            linux
+                .sources
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            ["chrome", "helium", "firefox", "zen"]
+        );
+        assert_eq!(linux.sources[3].profiles.len(), 2);
+        assert_eq!(linux.sources[3].profiles[1].directory, "1");
+        assert_eq!(linux.sources[3].profiles[1].name, "日本語");
+        platform.platform = Platform::Windows;
+        let windows = platform.profile_names();
+        assert!(!windows.read_failed);
+        assert_eq!(
+            windows
+                .sources
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            ["helium", "firefox", "zen"]
+        );
+        assert_eq!(windows.sources[0].profiles[0].name, "Travel");
+        assert!(
+            windows
+                .sources
+                .iter()
+                .all(|s| s.profiles.len() == 1 && s.profiles[0].directory == "0")
         );
         std::fs::remove_dir_all(home).unwrap();
     }

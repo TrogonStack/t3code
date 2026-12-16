@@ -5,6 +5,8 @@
 //! shows that and the clear results as toasts; the toast host is not reachable from a panel, so
 //! they appear in a notice at the top of the tab, as on the Devices tab.
 
+mod profile_labels;
+
 use super::super::components::{disclosure, row, row_with_preview, row_with_status};
 use super::super::confirm_dialog::{ConfirmSpec, confirm_dialog};
 use super::super::devices_panel::widgets::{
@@ -15,8 +17,8 @@ use super::super::wizard::{wizard_footer, wizard_panel, wizard_popup_with_close}
 use super::*;
 use crate::browser_import::{
     Check, CookieSource, CookieTarget, FailureReason, FullDiskResume, ImportCoordinator,
-    ImportPolicy, ImportRequest, ImportStage, ImportTarget, ImportWizard, TargetProfile,
-    TargetSelection, WizardStep,
+    ImportPolicy, ImportRequest, ImportStage, ImportTarget, ImportWizard, ProfileDiscovery,
+    TargetProfile, TargetSelection, WizardStep,
 };
 use crate::browser_import_platform::BrowserImportPlatform;
 use crate::settings_browser::{self as web, BrowserSettings, Profile};
@@ -78,8 +80,11 @@ mod tests {
     }
 
     impl CookieSource for FakeSource {
-        fn profile_names(&self) -> Vec<ImportSource> {
-            vec![self.source.clone()]
+        fn profile_names(&self) -> ProfileDiscovery {
+            ProfileDiscovery {
+                sources: vec![self.source.clone()],
+                read_failed: false,
+            }
         }
 
         fn discover(&self) -> Vec<ImportSource> {
@@ -278,8 +283,10 @@ mod tests {
             let browser = &panel.read(cx).browser;
             assert!(browser.settings.profiles.is_empty());
             assert_eq!(
-                browser.wizard.as_ref().unwrap().source_profile_directory,
-                "Profile 2"
+                browser.wizard.as_ref().unwrap().step,
+                WizardStep::ProfileName {
+                    selected: [1].into()
+                }
             );
             assert!(browser.notice.as_ref().unwrap().error);
         });
@@ -307,9 +314,76 @@ mod tests {
         assert!(reads.lock().unwrap().is_empty());
     }
 
+    #[gpui::test]
+    fn profile_name_rescan_and_batch_confirmation_respect_capacity_and_policy(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let home =
+            std::env::temp_dir().join(format!("gpui-profiles-{}", crate::settings_voice::uuid()));
+        let metadata = home.join(".zen/profiles.ini");
+        std::fs::create_dir_all(metadata.parent().unwrap()).unwrap();
+        let (harness, cx) = open_panel(
+            cx,
+            Arc::new(BrowserImportPlatform::synthetic(
+                home.clone(),
+                vec![],
+                crate::browser_import::Platform::Linux,
+            )),
+            Arc::new(crate::browser_import::UnavailableCookieTarget),
+        );
+        let panel = panel(&harness, cx);
+        click(cx, "settings-browser-add-profile");
+        assert!(cx.debug_bounds("settings-browser-no-sources").is_some());
+        std::fs::write(&metadata, "invalid").unwrap();
+        click(cx, "settings-browser-rescan");
+        assert!(cx.debug_bounds("settings-browser-read-failed").is_some());
+        std::fs::write(&metadata,
+            "[Profile0]\nName=Work\nPath=first\n[Profile1]\nName=Work\nPath=second\n[Profile2]\nName=Skip\nPath=third\n",
+        ).unwrap();
+        click(cx, "settings-browser-rescan");
+        click(cx, "settings-browser-import-0");
+        click(cx, "profile-name-source-1");
+        click(cx, "profile-name-source-0");
+        click(cx, "profile-name-source-2");
+        click(cx, "profile-name-source-2");
+        let path = home.join("settings.json");
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.browser.settings_path = Some(path.clone());
+                for _ in 1..web::PROFILE_MAX_COUNT {
+                    panel.browser.settings.add_profile("Work").unwrap();
+                }
+            })
+        });
+        click(cx, "create-empty-profile");
+        assert!(!path.exists());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                assert_eq!(panel.browser.settings.remaining_profile_slots(), 1);
+                panel.browser.settings = BrowserSettings::default();
+                panel.browser.import_policy.denial = Some("Blocked".into());
+            })
+        });
+        click(cx, "create-empty-profile");
+        assert!(!path.exists());
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, _| {
+                panel.browser.import_policy = ImportPolicy::allowed();
+            })
+        });
+        click(cx, "create-empty-profile");
+        let saved = BrowserSettings::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.profiles.len(), 2);
+        assert_eq!(saved.profiles[0].name, "Work");
+        assert_eq!(saved.profiles[1].name, "Work 2");
+        assert_ne!(saved.profiles[0].id, saved.profiles[1].id);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn browser_controls_follow_the_selected_locale_and_preserve_brand_names() {
         let _language = crate::localization::test_locale("pl");
+        assert_eq!(profile_labels::labels().create, "Utwórz puste profile");
         assert_eq!(
             ScopedPanel::browser_labels(Pick::LinkTarget),
             ["Twoja domyślna przeglądarka", "T3 Code"]
@@ -318,6 +392,10 @@ mod tests {
         assert_eq!(engines[0], "DuckDuckGo");
         assert_eq!(engines.last().unwrap(), "Niestandardowy");
         let _language = crate::localization::test_locale("ja");
+        assert_eq!(
+            profile_labels::labels().empty,
+            "プロファイル名が見つかりません"
+        );
         assert_eq!(
             &ScopedPanel::browser_labels(Pick::Viewport)[..2],
             ["パネルに合わせる", "レスポンシブ"]
@@ -482,7 +560,7 @@ pub(super) struct State {
     pub settings: BrowserSettings,
     settings_path: Option<std::path::PathBuf>,
     server_browser: bool,
-    sources: Option<Vec<crate::browser_import::ImportSource>>,
+    sources: Option<ProfileDiscovery>,
     detecting_sources: bool,
     wizard: Option<ImportWizard>,
     import_policy: ImportPolicy,
@@ -649,7 +727,10 @@ impl ScopedPanel {
                     if names_only {
                         source.profile_names()
                     } else {
-                        source.discover()
+                        ProfileDiscovery {
+                            sources: source.discover(),
+                            read_failed: false,
+                        }
                     }
                 })
                 .await;
@@ -684,7 +765,12 @@ impl ScopedPanel {
         if self.browser.cookie_target.capability()
             == crate::browser_import::TargetCapability::Unavailable
         {
-            wizard.step = WizardStep::ProfileName;
+            wizard.step = WizardStep::ProfileName {
+                selected: (wizard.source.profiles.len() == 1)
+                    .then_some(0)
+                    .into_iter()
+                    .collect(),
+            };
         }
         let needs_permission = matches!(wizard.step, WizardStep::FullDiskAccess { .. });
         if needs_permission {
@@ -699,34 +785,32 @@ impl ScopedPanel {
         cx.notify();
     }
 
-    fn can_copy_profile_name(&self, cx: &App) -> bool {
-        !self.ctx(cx).in_project
+    fn can_copy_profile_names(&self, count: usize, cx: &App) -> bool {
+        count > 0
+            && count <= self.browser.settings.remaining_profile_slots()
+            && !self.ctx(cx).in_project
             && self.browser.import_policy.readable
             && self.browser.import_policy.denial.is_none()
-            && !self.browser.settings.at_profile_limit()
     }
 
-    fn copy_profile_name(&mut self, cx: &mut Context<Self>) {
+    fn copy_profile_names(&mut self, cx: &mut Context<Self>) {
         let Some(wizard) = self.browser.wizard.as_ref() else {
             return;
         };
-        if wizard.step != WizardStep::ProfileName || !self.can_copy_profile_name(cx) {
-            return;
-        }
-        let Some(profile) = wizard
-            .source
-            .profiles
-            .iter()
-            .find(|profile| profile.directory == wizard.source_profile_directory)
-        else {
+        let WizardStep::ProfileName { selected } = &wizard.step else {
             return;
         };
-        let mut next = self.browser.settings.clone();
-        if next
-            .add_imported_profile(&wizard.new_profile_id, &profile.name)
-            .is_none()
-        {
+        if !self.can_copy_profile_names(selected.len(), cx) {
             return;
+        }
+        let mut next = self.browser.settings.clone();
+        for &index in selected {
+            let Some(profile) = wizard.source.profiles.get(index) else {
+                return;
+            };
+            if next.add_profile(&profile.name).is_none() {
+                return;
+            }
         }
         if self.browser.commit(next) {
             self.browser.wizard = None;
@@ -1669,11 +1753,10 @@ impl ScopedPanel {
         let connected = ctx.connected;
         let names_only = self.browser.cookie_target.capability()
             == crate::browser_import::TargetCapability::Unavailable;
-        let sources: Vec<_> = self
-            .browser
+        let discovery = self.browser.sources.clone().unwrap_or_default();
+        let read_failed = discovery.read_failed;
+        let sources: Vec<_> = discovery
             .sources
-            .clone()
-            .unwrap_or_default()
             .into_iter()
             .filter(crate::browser_import::ImportSource::importable)
             .collect();
@@ -1750,11 +1833,17 @@ impl ScopedPanel {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted_foreground)
-                            .child(if names_only {
-                                crate::localization::profile_name_copy().title
-                            } else {
-                                "Import from"
-                            }),
+                            .child(
+                                if names_only
+                                    && sources.iter().any(|source| source.profiles.len() > 1)
+                                {
+                                    profile_labels::labels().title
+                                } else if names_only {
+                                    crate::localization::profile_name_copy().title
+                                } else {
+                                    "Import from"
+                                },
+                            ),
                     );
                     if let Some(denial) = &import_denial {
                         menu = menu.child(Self::dead_item_debug(
@@ -1768,13 +1857,45 @@ impl ScopedPanel {
                             &tr("Looking for browsers…"),
                             cx,
                         ));
-                    } else if sources.is_empty() {
-                        menu = menu.child(Self::dead_item(
-                            "settings-browser-no-sources",
-                            &tr("No supported browsers found"),
-                            cx,
-                        ));
                     } else {
+                        if read_failed || sources.is_empty() {
+                            let message = if read_failed {
+                                profile_labels::labels().unreadable.to_owned()
+                            } else if names_only {
+                                profile_labels::labels().empty.to_owned()
+                            } else {
+                                tr("No supported browsers found")
+                            };
+                            menu = menu.child(Self::dead_item_debug(
+                                if read_failed {
+                                    "settings-browser-read-failed"
+                                } else {
+                                    "settings-browser-no-sources"
+                                },
+                                &message,
+                                cx,
+                            ));
+                            if names_only {
+                                let view = content_view.clone();
+                                menu = menu.child(
+                                    menu_item(
+                                        "settings-browser-rescan",
+                                        tr("Try again"),
+                                        false,
+                                        cx,
+                                    )
+                                    .debug_selector(|| "settings-browser-rescan".into())
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            view.update(cx, |this, cx| {
+                                                this.refresh_import_sources(cx);
+                                                cx.notify();
+                                            })
+                                        },
+                                    ),
+                                );
+                            }
+                        }
                         for (index, source) in sources.iter().enumerate() {
                             if !source.importable() {
                                 continue;
@@ -2139,22 +2260,43 @@ impl ScopedPanel {
             })
         };
         let (title, description, body, actions) = match &wizard.step {
-            WizardStep::ProfileName => {
+            WizardStep::ProfileName { selected } => {
                 let mut profiles = v_flex().gap_2();
+                let labels = profile_labels::labels();
+                let copy = crate::localization::profile_name_copy();
+                let multiple = wizard.source.profiles.len() > 1;
+                let remaining = self.browser.settings.remaining_profile_slots();
+                let allowed = self.can_copy_profile_names(selected.len(), cx);
+                let failure = self.browser.notice.as_ref().filter(|notice| notice.error);
+                let policy = &self.browser.import_policy;
+                let error = if let Some(denial) = &policy.denial {
+                    Some(denial.clone())
+                } else if !policy.readable {
+                    Some(tr("Unavailable"))
+                } else if self.ctx(cx).in_project {
+                    Some(tr(REFUSED))
+                } else if selected.len() > remaining {
+                    Some(format!("{} {remaining}", labels.limit))
+                } else {
+                    failure.map(|notice| notice.title.clone())
+                };
                 for (index, profile) in wizard.source.profiles.iter().enumerate() {
-                    let selected = wizard.source_profile_directory == profile.directory;
-                    let directory = profile.directory.clone();
                     let view = view.clone();
                     profiles = profiles.child(Self::wizard_tile(
                         ("profile-name-source", index),
                         format!("profile-name-source-{index}"),
                         profile.name.clone(),
                         None,
-                        selected,
+                        selected.contains(&index),
                         move |_, cx| {
                             view.update(cx, |this, cx| {
-                                if let Some(wizard) = this.browser.wizard.as_mut() {
-                                    wizard.source_profile_directory.clone_from(&directory);
+                                if let Some(WizardStep::ProfileName { selected }) =
+                                    this.browser.wizard.as_mut().map(|wizard| &mut wizard.step)
+                                {
+                                    if !selected.remove(&index) {
+                                        selected.insert(index);
+                                    }
+                                    this.browser.notice = None;
                                     cx.notify();
                                 }
                             })
@@ -2162,15 +2304,34 @@ impl ScopedPanel {
                         cx,
                     ));
                 }
-                if let Some(notice) = self.browser.notice.as_ref().filter(|notice| notice.error) {
-                    profiles = profiles.child(problem(notice.title.clone(), cx));
-                }
-                let allowed = self.can_copy_profile_name(cx) && !wizard.source.profiles.is_empty();
-                let copy = crate::localization::profile_name_copy();
+                let (title, description) = if multiple {
+                    (labels.title, labels.description)
+                } else {
+                    (copy.title, copy.description)
+                };
+                let confirm = if failure.is_some() {
+                    tr("Try again")
+                } else if multiple {
+                    format!("{} ({})", labels.create, selected.len())
+                } else {
+                    copy.confirm.to_owned()
+                };
                 (
-                    format!("{} · {}", copy.title, wizard.source.name),
-                    Some(copy.description.to_owned()),
-                    profiles.into_any_element(),
+                    format!("{title} · {}", wizard.source.name),
+                    Some(description.to_owned()),
+                    v_flex()
+                        .min_h_0()
+                        .gap_2()
+                        .children(error.map(|message| problem(message, cx).flex_shrink_0()))
+                        .child(
+                            div()
+                                .id("profile-name-list")
+                                .min_h_0()
+                                .max_h(px(384.))
+                                .overflow_y_scroll()
+                                .child(profiles),
+                        )
+                        .into_any_element(),
                     vec![
                         Self::cookie_button("profile-name-cancel", Variant::Outline, true, cx)
                             .child(tr("Cancel"))
@@ -2180,9 +2341,9 @@ impl ScopedPanel {
                             })
                             .into_any_element(),
                         Self::cookie_button("create-empty-profile", Variant::Primary, allowed, cx)
-                            .child(copy.confirm)
+                            .child(confirm)
                             .on_click(move |_, _, cx| {
-                                view.update(cx, |this, cx| this.copy_profile_name(cx))
+                                view.update(cx, |this, cx| this.copy_profile_names(cx))
                             })
                             .into_any_element(),
                     ],
@@ -2667,8 +2828,16 @@ impl ScopedPanel {
             }
         };
         let header = Self::wizard_header_text(title, description, cx);
-        let panel = wizard_panel(body, cx);
         let footer = wizard_footer(None, actions);
+        if matches!(wizard.step, WizardStep::ProfileName { .. }) {
+            return Some(super::super::wizard::wizard_popup_with_scroll_body(
+                "profile-name-wizard",
+                [header, body, footer],
+                dismiss,
+                cx,
+            ));
+        }
+        let panel = wizard_panel(body, cx);
         Some(wizard_popup_with_close(
             "cookie-import-wizard",
             [header, panel, footer],

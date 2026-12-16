@@ -407,7 +407,7 @@ impl Drop for TestLocaleGuard {
     }
 }
 
-fn selected_locale() -> String {
+pub(crate) fn selected_locale() -> String {
     #[cfg(test)]
     if let Some(locale) = TEST_LOCALE.with(|current| current.get()) {
         return locale.to_owned();
