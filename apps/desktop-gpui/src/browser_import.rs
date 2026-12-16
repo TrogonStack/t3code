@@ -324,6 +324,9 @@ pub type ImportOutcome = Result<ImportResult, ImportError>;
 
 pub trait CookieSource: Send + Sync {
     fn discover(&self) -> Vec<ImportSource>;
+    fn profile_names(&self) -> Vec<ImportSource> {
+        Vec::new()
+    }
     fn source(&self, id: &str) -> Option<ImportSource>;
     fn read_cookies(
         &self,
@@ -471,6 +474,7 @@ pub enum Check {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WizardStep {
+    ProfileName,
     Quit,
     FullDiskAccess {
         resume: FullDiskResume,

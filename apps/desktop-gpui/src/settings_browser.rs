@@ -677,27 +677,10 @@ impl BrowserSettings {
 
     /// `createProfile`: "New profile", then "New profile 2" and on while a name is taken.
     pub fn add_profile(&mut self, base: &str) -> Option<Profile> {
-        if self.at_profile_limit() {
-            return None;
-        }
-        let taken: Vec<String> = self.resolved().into_iter().map(|p| p.name).collect();
-        let mut name = base.to_owned();
-        let mut index = 2;
-        while taken.contains(&name) {
-            name = format!("{base} {index}");
-            index += 1;
-        }
-        let profile = Profile {
-            id: format!("profile-{}", crate::settings_voice::uuid()),
-            name,
-            incognito: false,
-        };
-        self.profiles.push(profile.clone());
-        Some(profile)
+        self.add_imported_profile(&format!("profile-{}", crate::settings_voice::uuid()), base)
     }
 
-    /// Registers a profile after an import wrote cookies into that exact id. The id must be the
-    /// one the destination used, so a later settings save cannot leave an orphan cookie jar.
+    /// Retain the supplied destination ID and keep duplicate names valid after a settings reload.
     pub fn add_imported_profile(&mut self, id: &str, base: &str) -> Option<Profile> {
         if self.at_profile_limit()
             || id.is_empty()
@@ -715,7 +698,9 @@ impl BrowserSettings {
         let base = name.clone();
         let mut index = 2;
         while taken.contains(&name) {
-            name = format!("{base} {index}");
+            let suffix = format!(" {index}");
+            name = base.chars().take(PROFILE_NAME_MAX - suffix.len()).collect();
+            name.push_str(&suffix);
             index += 1;
         }
         let profile = Profile {
@@ -984,6 +969,7 @@ mod tests {
         let copy = settings.add_imported_profile("copy", &long_name).unwrap();
         assert_eq!(copy.name.chars().count(), PROFILE_NAME_MAX);
         assert!(copy.name.ends_with(" 2"));
+        assert_eq!(Profile::decode(&copy.encode()), Some(copy));
         assert!(
             settings
                 .add_imported_profile("profile-imported", "Other")

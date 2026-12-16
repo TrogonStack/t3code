@@ -78,6 +78,10 @@ mod tests {
     }
 
     impl CookieSource for FakeSource {
+        fn profile_names(&self) -> Vec<ImportSource> {
+            vec![self.source.clone()]
+        }
+
         fn discover(&self) -> Vec<ImportSource> {
             vec![self.source.clone()]
         }
@@ -553,15 +557,26 @@ impl ScopedPanel {
     }
 
     fn refresh_import_sources(&mut self, cx: &mut Context<Self>) {
-        if self.browser.detecting_sources || self.browser.import_policy.denial.is_some() {
+        if self.browser.detecting_sources
+            || self.browser.import_policy.denial.is_some()
+            || !self.browser.import_policy.readable
+        {
             return;
         }
         self.browser.detecting_sources = true;
         let source = self.browser.cookie_source.clone();
+        let names_only = self.browser.cookie_target.capability()
+            == crate::browser_import::TargetCapability::Unavailable;
         cx.spawn(async move |this, cx| {
             let sources = cx
                 .background_executor()
-                .spawn(async move { source.discover() })
+                .spawn(async move {
+                    if names_only {
+                        source.profile_names()
+                    } else {
+                        source.discover()
+                    }
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.browser.sources = Some(sources);
@@ -591,6 +606,11 @@ impl ScopedPanel {
         let can_create = !self.browser.settings.at_profile_limit();
         let new_profile_id = format!("profile-{}", crate::settings_voice::uuid());
         let mut wizard = ImportWizard::new(source, target_profiles, can_create, new_profile_id);
+        if self.browser.cookie_target.capability()
+            == crate::browser_import::TargetCapability::Unavailable
+        {
+            wizard.step = WizardStep::ProfileName;
+        }
         let needs_permission = matches!(wizard.step, WizardStep::FullDiskAccess { .. });
         if needs_permission {
             wizard.begin_full_disk_access_check();
@@ -600,6 +620,41 @@ impl ScopedPanel {
         if needs_permission {
             self.check_full_disk_access(cx);
         }
+        cx.notify();
+    }
+
+    fn can_copy_profile_name(&self, cx: &App) -> bool {
+        !self.ctx(cx).in_project
+            && self.browser.import_policy.readable
+            && self.browser.import_policy.denial.is_none()
+            && !self.browser.settings.at_profile_limit()
+    }
+
+    fn copy_profile_name(&mut self, cx: &mut Context<Self>) {
+        let Some(wizard) = self.browser.wizard.as_ref() else {
+            return;
+        };
+        if wizard.step != WizardStep::ProfileName || !self.can_copy_profile_name(cx) {
+            return;
+        }
+        let Some(profile) = wizard
+            .source
+            .profiles
+            .iter()
+            .find(|profile| profile.directory == wizard.source_profile_directory)
+        else {
+            return;
+        };
+        if self
+            .browser
+            .settings
+            .add_imported_profile(&wizard.new_profile_id, &profile.name)
+            .is_none()
+        {
+            return;
+        }
+        self.browser.settings.save();
+        self.browser.wizard = None;
         cx.notify();
     }
 
@@ -1508,6 +1563,8 @@ impl ScopedPanel {
         let removal = self.removal_available(ctx);
         let at_limit = self.browser.settings.at_profile_limit();
         let connected = ctx.connected;
+        let names_only = self.browser.cookie_target.capability()
+            == crate::browser_import::TargetCapability::Unavailable;
         let sources: Vec<_> = self
             .browser
             .sources
@@ -1517,7 +1574,12 @@ impl ScopedPanel {
             .filter(crate::browser_import::ImportSource::importable)
             .collect();
         let detecting_sources = self.browser.detecting_sources || self.browser.sources.is_none();
-        let import_denial = self.browser.import_policy.denial.clone();
+        let import_denial = self
+            .browser
+            .import_policy
+            .denial
+            .clone()
+            .or_else(|| (!self.browser.import_policy.readable).then(|| tr("Unavailable")));
         let view = cx.entity();
 
         let trigger = button(
@@ -1527,7 +1589,7 @@ impl ScopedPanel {
             cx,
         )
         .child(Icon::new(Icons::Plus).size(px(14.)))
-        .child("Add profile")
+        .child(tr("Add profile"))
         .debug_selector(|| "settings-browser-add-profile".to_owned());
         let add = if disabled {
             trigger.into_any_element()
@@ -1579,7 +1641,11 @@ impl ScopedPanel {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted_foreground)
-                            .child("Import from"),
+                            .child(if names_only {
+                                crate::localization::profile_name_copy().title
+                            } else {
+                                "Import from"
+                            }),
                     );
                     if let Some(denial) = &import_denial {
                         menu = menu.child(Self::dead_item_debug(
@@ -1605,23 +1671,25 @@ impl ScopedPanel {
                                 continue;
                             }
                             let id = ("settings-browser-import", index);
-                            menu = menu.child(if connected {
-                                let (view, source) = (content_view.clone(), source.clone());
-                                menu_item(id, source.name.clone(), false, cx)
-                                    .debug_selector(move || {
-                                        format!("settings-browser-import-{index}")
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.open_import_wizard(source.clone(), cx)
+                            menu = menu.child(
+                                if (names_only && !at_limit) || (!names_only && connected) {
+                                    let (view, source) = (content_view.clone(), source.clone());
+                                    menu_item(id, source.name.clone(), false, cx)
+                                        .debug_selector(move || {
+                                            format!("settings-browser-import-{index}")
                                         })
-                                    })
-                                    .into_any_element()
-                            } else {
-                                Self::dead_item(id, &source.name, cx)
-                            });
+                                        .on_click(move |_, _, cx| {
+                                            view.update(cx, |this, cx| {
+                                                this.open_import_wizard(source.clone(), cx)
+                                            })
+                                        })
+                                        .into_any_element()
+                                } else {
+                                    Self::dead_item(id, &source.name, cx)
+                                },
+                            );
                         }
-                        if !connected {
+                        if !connected && !names_only {
                             menu = menu.child(Self::dead_item(
                                 "settings-browser-import-connect",
                                 "Connect to an environment to import cookies",
@@ -1962,6 +2030,52 @@ impl ScopedPanel {
             })
         };
         let (title, description, body, actions) = match &wizard.step {
+            WizardStep::ProfileName => {
+                let mut profiles = v_flex().gap_2();
+                for (index, profile) in wizard.source.profiles.iter().enumerate() {
+                    let selected = wizard.source_profile_directory == profile.directory;
+                    let directory = profile.directory.clone();
+                    let view = view.clone();
+                    profiles = profiles.child(Self::wizard_tile(
+                        ("profile-name-source", index),
+                        format!("profile-name-source-{index}"),
+                        profile.name.clone(),
+                        None,
+                        selected,
+                        move |_, cx| {
+                            view.update(cx, |this, cx| {
+                                if let Some(wizard) = this.browser.wizard.as_mut() {
+                                    wizard.source_profile_directory.clone_from(&directory);
+                                    cx.notify();
+                                }
+                            })
+                        },
+                        cx,
+                    ));
+                }
+                let allowed = self.can_copy_profile_name(cx) && !wizard.source.profiles.is_empty();
+                let copy = crate::localization::profile_name_copy();
+                (
+                    format!("{} · {}", copy.title, wizard.source.name),
+                    Some(copy.description.to_owned()),
+                    profiles.into_any_element(),
+                    vec![
+                        Self::cookie_button("profile-name-cancel", Variant::Outline, true, cx)
+                            .child(tr("Cancel"))
+                            .on_click({
+                                let dismiss = dismiss.clone();
+                                move |_, window, cx| dismiss(window, cx)
+                            })
+                            .into_any_element(),
+                        Self::cookie_button("create-empty-profile", Variant::Primary, allowed, cx)
+                            .child(copy.confirm)
+                            .on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| this.copy_profile_name(cx))
+                            })
+                            .into_any_element(),
+                    ],
+                )
+            }
             WizardStep::Quit => {
                 let view = view.clone();
                 (

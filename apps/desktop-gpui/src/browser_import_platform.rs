@@ -247,8 +247,8 @@ impl BrowserImportPlatform {
         }
     }
 
-    fn chromium_profiles(&self, root: &Path) -> Vec<SourceProfile> {
-        let declared = std::fs::read_to_string(root.join("Local State"))
+    fn declared_chromium_profiles(root: &Path) -> Vec<SourceProfile> {
+        std::fs::read_to_string(root.join("Local State"))
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .and_then(|value| {
@@ -267,14 +267,23 @@ impl BrowserImportPlatform {
                                     .and_then(Value::as_str)
                                     .map(str::trim)
                                     .filter(|name| !name.is_empty())
-                                    .unwrap_or(directory)
+                                    .unwrap_or_default()
                                     .to_owned(),
                                 cookie_count: None,
                             })
                             .collect::<Vec<_>>()
                     })
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    fn chromium_profiles(&self, root: &Path) -> Vec<SourceProfile> {
+        let mut declared = Self::declared_chromium_profiles(root);
+        for profile in &mut declared {
+            if profile.name.is_empty() {
+                profile.name.clone_from(&profile.directory);
+            }
+        }
         if !declared.is_empty() {
             return declared;
         }
@@ -298,6 +307,11 @@ impl BrowserImportPlatform {
     fn firefox_profiles(&self, root: &Path) -> Vec<SourceProfile> {
         let ini = std::fs::read_to_string(root.join("profiles.ini")).unwrap_or_default();
         let mut profiles = parse_firefox_profiles(&ini, root);
+        for profile in &mut profiles {
+            if profile.name.is_empty() {
+                profile.name.clone_from(&profile.directory);
+            }
+        }
         if profiles.is_empty() {
             for base in [root.to_path_buf(), root.join("Profiles")] {
                 let Ok(entries) = std::fs::read_dir(&base) else {
@@ -438,6 +452,52 @@ impl BrowserImportPlatform {
 }
 
 impl CookieSource for BrowserImportPlatform {
+    fn profile_names(&self) -> Vec<ImportSource> {
+        if self.home.as_os_str().is_empty()
+            || !matches!(self.platform, Platform::MacOs | Platform::Linux)
+        {
+            return Vec::new();
+        }
+        SOURCES
+            .iter()
+            .filter_map(|definition| {
+                if definition.engine == BrowserEngine::Safari
+                    || (self.platform == Platform::MacOs && !self.app_installed(definition))
+                {
+                    return None;
+                }
+                let root = if self.platform == Platform::Linux && definition.id == "firefox" {
+                    self.home.join(".mozilla/firefox")
+                } else {
+                    self.data_root(definition)?
+                };
+                let mut profiles = match definition.engine {
+                    BrowserEngine::Chromium => Self::declared_chromium_profiles(&root),
+                    BrowserEngine::Firefox => {
+                        let ini = std::fs::read_to_string(root.join("profiles.ini")).ok()?;
+                        parse_firefox_profiles(&ini, &root)
+                    }
+                    BrowserEngine::Safari => return None,
+                };
+                profiles.retain(|p| {
+                    !p.name.trim().is_empty()
+                        && !p.name.chars().any(char::is_control)
+                        && !Path::new(&p.name).is_absolute()
+                });
+                // This picker only needs a label and a selection index. Keep browser paths out of it.
+                for (index, profile) in profiles.iter_mut().enumerate() {
+                    profile.directory = index.to_string();
+                }
+                (!profiles.is_empty()).then(|| ImportSource {
+                    id: definition.id.into(),
+                    name: definition.name.into(),
+                    profiles,
+                    unavailable: None,
+                })
+            })
+            .collect()
+    }
+
     fn discover(&self) -> Vec<ImportSource> {
         BrowserImportPlatform::discover(self)
     }
@@ -534,7 +594,7 @@ fn parse_firefox_profiles(ini: &str, root: &Path) -> Vec<SourceProfile> {
             .take()
             .map(|name| name.trim().to_owned())
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| directory.clone());
+            .unwrap_or_default();
         profiles.push(SourceProfile {
             directory,
             name,
@@ -657,6 +717,11 @@ mod tests {
         std::fs::create_dir_all(applications.join("Google Chrome.app")).unwrap();
         let mut platform =
             BrowserImportPlatform::synthetic(home.clone(), vec![applications], Platform::MacOs);
+        let names = platform.profile_names();
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].profiles[0].name, "Personal");
+        assert_eq!(names[0].profiles[1].name, "Work");
+        assert_eq!(names[0].profiles[1].directory, "1");
         let sources: Vec<_> = platform
             .discover()
             .into_iter()
@@ -692,6 +757,23 @@ mod tests {
         std::fs::create_dir_all(applications.join("Firefox.app")).unwrap();
         let platform =
             BrowserImportPlatform::synthetic(home.clone(), vec![applications], Platform::MacOs);
+        write(
+            &home.join("Library/Application Support/Firefox/profiles.ini"),
+            "[Profile0]\nName=Personal\nPath=Profiles/local\n",
+        );
+        let names = platform.profile_names();
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].profiles[0].name, "Personal");
+        assert_eq!(names[0].profiles[0].directory, "0");
+        write(
+            &home.join(".mozilla/firefox/profiles.ini"),
+            "[Profile0]\nName=Local\nPath=Profiles/local\n[Profile1]\nPath=Profiles/unnamed\n",
+        );
+        let linux = BrowserImportPlatform::synthetic(home.clone(), vec![], Platform::Linux);
+        let linux_names = linux.profile_names();
+        assert_eq!(linux_names.len(), 1);
+        assert_eq!(linux_names[0].profiles.len(), 1);
+        assert_eq!(linux_names[0].profiles[0].name, "Local");
         assert!(
             platform
                 .discover()
