@@ -163,8 +163,8 @@ impl KeybindingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search keybindings"));
-        let when_input = cx.new(|cx| InputState::new(window, cx).placeholder("Always"));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        let when_input = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
             cx.observe(&scope, |_, _, cx| cx.notify()),
             cx.subscribe_in(&search, window, |_, _, event: &InputEvent, _, cx| {
@@ -1861,6 +1861,8 @@ impl KeybindingsPanel {
 impl Render for KeybindingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Tokens::of(cx);
+        sync_placeholder(&self.search, "Search keybindings", window, cx);
+        sync_placeholder(&self.when_input, "Always", window, cx);
         let editable = self.editable(cx);
         let all = rules::build_rows(&self.merged, is_mac());
         let query = self.search.read(cx).value().to_string();

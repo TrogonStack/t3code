@@ -92,6 +92,23 @@ use tokens::Tokens;
 use tools_panel::{ToolsEvent, ToolsPanel};
 
 const CONTEXT: &str = "SettingsPage";
+
+fn sync_placeholder(input: &Entity<InputState>, source: &str, window: &mut Window, cx: &mut App) {
+    let translated = tr(source);
+    if input.read(cx).presentation().placeholder().as_ref() != translated.as_str() {
+        input.update(cx, |state, cx| {
+            state.set_placeholder(translated, window, cx)
+        });
+    }
+}
+
+fn enabled_count(enabled: usize, total: usize) -> String {
+    crate::localization::format_slots(
+        "7d79f3ae32610465",
+        &[&enabled.to_string(), &total.to_string()],
+    )
+    .unwrap_or_else(|| format!("{enabled} of {total} on"))
+}
 /// `SettingsSidebarNav`'s `w-60`.
 const NAV_WIDTH: f32 = 240.;
 /// `SettingsRow` switches to two columns from a `32rem` container.
@@ -665,7 +682,7 @@ impl SettingsDialog {
             this.source_control
                 .update(cx, |panel, cx| panel.set_text_targets(targets, cx));
         });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let search = cx.new(|cx| InputState::new(window, cx));
         let events = cx.subscribe_in(
             &search,
             window,
@@ -2147,6 +2164,7 @@ impl Render for SettingsDialog {
         if !self.open {
             return gpui::Empty.into_any_element();
         }
+        sync_placeholder(&self.search, "Search", window, cx);
         let viewport = window.viewport_size();
         let (vw, vh) = (f32::from(viewport.width), f32::from(viewport.height));
         let pad = if vw >= 1024. {
@@ -2998,7 +3016,7 @@ impl SettingsDialog {
         };
         let trigger = SelectTrigger::new(
             Pick::Navigation.id(),
-            format!("{visible} of {} on", entries.len()),
+            enabled_count(visible, entries.len()),
             Pick::Navigation.width(),
             self.triggers[slot].clone(),
             on_key,
@@ -3064,7 +3082,7 @@ impl SettingsDialog {
                             .child(div().size(px(14.)).flex_shrink_0().when(shown, |slot| {
                                 slot.child(Icon::new(Icons::Check).size(px(14.)))
                             }))
-                            .child(entry.label()),
+                            .child(tr(entry.label())),
                     );
                 }
                 menu
@@ -3177,7 +3195,7 @@ impl SettingsDialog {
             vec![
                 chat_row(
                     "Open subagents and side chats in",
-                    tr("Where a click opens a subagent, a side chat, or a thread on a linked environment."),
+                    crate::localization::side_thread_help().to_owned(),
                     self.reset(
                         "settings-reset-side-thread-open-target",
                         s.side_thread_open_target != d.side_thread_open_target,
@@ -3864,6 +3882,17 @@ mod tests {
             });
         });
         draw(cx);
+        assert_eq!(enabled_count(2, 3), "3 個中 2 個がオン");
+        assert_eq!(
+            cx.update(|_, cx| dialog
+                .read(cx)
+                .search
+                .read(cx)
+                .presentation()
+                .placeholder()
+                .to_string()),
+            "検索"
+        );
         assert!(
             cx.debug_bounds("settings-advanced-label-詳細設定")
                 .is_some()
