@@ -6,16 +6,6 @@
 use crate::settings::{SearchItem, Section, fields};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-#[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
-
-#[cfg(test)]
-static SUPPRESS_SAVES: AtomicBool = AtomicBool::new(false);
-
-#[cfg(test)]
-pub fn suppress_saves_for_test() {
-    SUPPRESS_SAVES.store(true, Ordering::Relaxed);
-}
 
 /// Call tokens of the Browser tab's requests start here.
 pub const TOKEN_BASE: u64 = 1 << 58;
@@ -639,15 +629,17 @@ impl BrowserSettings {
             .unwrap_or_default()
     }
 
-    pub fn save(&self) {
-        #[cfg(test)]
-        if SUPPRESS_SAVES.load(Ordering::Relaxed) {
-            return;
-        }
-        if let Some(path) = Self::path() {
-            let existing = std::fs::read_to_string(&path).ok();
-            let _ = std::fs::write(path, self.to_json(existing.as_deref()));
-        }
+    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        crate::desktop_settings::update_file(path, |existing| {
+            if let Some(text) = existing {
+                let document = serde_json::from_str::<Value>(text)?;
+                if !document.is_object() || document.get("settings").is_some_and(|s| !s.is_object())
+                {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+            }
+            Ok(self.to_json(existing))
+        })
     }
 
     /// Every profile, built-ins first.
