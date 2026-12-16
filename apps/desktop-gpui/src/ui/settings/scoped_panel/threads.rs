@@ -130,7 +130,7 @@ impl ScopedPanel {
         let row = self.setting(
             ids!("add-project-starts-in"),
             "Add project starts in",
-            "Leave empty to use \"~/\" when the Add Project browser opens.",
+            tr("Leave empty to use \"~/\" when the Add Project browser opens."),
             field,
             self.reset(
                 "settings-base-directory-reset",
@@ -150,7 +150,7 @@ impl ScopedPanel {
         let clone_layout = self.setting(
             ids!("ghq-clone-layout"),
             "Clone into host folders",
-            "Clones go to github.com/owner/repo under the folder above, like ghq.",
+            tr("Clones go to github.com/owner/repo under the folder above, like ghq."),
             layout,
             self.reset(
                 "settings-ghq-clone-layout-reset",
@@ -208,7 +208,7 @@ impl ScopedPanel {
             rows.push(self.setting(
                 ids!("fallback-model"),
                 "Fallback model",
-                "Used for new threads when the default model's provider is out of usage.",
+                tr("Used for new threads when the default model's provider is out of usage."),
                 Field::FallbackModel,
                 self.reset(
                     "settings-fallback-model-reset",
@@ -296,7 +296,7 @@ impl ScopedPanel {
             self.setting(
                 ids!("auto-resume-limited-threads"),
                 "Resume after usage limits",
-                "Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread.",
+                tr("Automatically resume threads when their usage limits reset. You can cancel auto-resume in each thread."),
                 Field::ResumeLimited,
                 None,
                 self.flag(
@@ -314,7 +314,7 @@ impl ScopedPanel {
             self.setting(
                 ids!("snooze-limited-threads"),
                 "Snooze until limits reset",
-                "Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset.",
+                tr("Snooze threads until their usage limits reset. Enable auto-resume to continue the agent after the reset."),
                 Field::SnoozeLimited,
                 None,
                 self.flag(
@@ -340,7 +340,7 @@ impl ScopedPanel {
             self.setting(
                 ids!("auto-settle-merged-threads"),
                 "Auto-settle merged threads",
-                "Settle a thread when its pull request merges. Closed pull requests still settle automatically.",
+                tr("Settle a thread when its pull request merges. Closed pull requests still settle automatically."),
                 Field::SettleOnMerge,
                 self.reset(
                     "settings-auto-settle-merged-reset",
@@ -365,7 +365,7 @@ impl ScopedPanel {
             self.setting(
                 ids!("auto-settle-inactive-threads"),
                 "Auto-settle inactive threads",
-                "Sidebar threads with no activity for this long settle automatically.",
+                tr("Sidebar threads with no activity for this long settle automatically."),
                 Field::SettleDays,
                 self.reset(
                     "settings-auto-settle-inactive-reset",
@@ -394,7 +394,7 @@ impl ScopedPanel {
             rows.push(self.setting(
                 ids!("days-before-auto-settle"),
                 "Days of inactivity before auto-settle",
-                "Any new activity un-settles a thread automatically.",
+                tr("Any new activity un-settles a thread automatically."),
                 Field::SettleDays,
                 None,
                 self.line(
@@ -413,7 +413,7 @@ impl ScopedPanel {
                 rows.push(self.setting(
                     ids!("keep-threads-with-pull-requests"),
                     "Keep threads with a PR",
-                    "Inactivity does not settle threads with a pull request. Merge and close still do.",
+                    tr("Inactivity does not settle threads with a pull request. Merge and close still do."),
                     Field::SettleKeepPr,
                     None,
                     self.flag(
@@ -443,7 +443,7 @@ impl ScopedPanel {
         let mut rows = vec![self.setting(
             ids!("text-generation-model"),
             "Text generation model",
-            "For thread titles and other generated text. Source control has its own setting. Text generators from Providers also appear here.",
+            tr("For thread titles and other generated text. Source control has its own setting. Text generators from Providers also appear here."),
             Field::TextModel,
             if ctx.connected {
                 self.reset(
@@ -476,7 +476,7 @@ impl ScopedPanel {
             self.setting(
                 ids!("thread-title-instructions"),
                 "Thread title instructions",
-                "Appended to the prompt for new and regenerated thread titles.",
+                tr("Appended to the prompt for new and regenerated thread titles."),
                 Field::TitleInstructions,
                 self.reset(
                     "settings-thread-title-instructions-reset",

@@ -289,8 +289,8 @@ impl ProjectsPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let (chips, _) = Chips::new(window, cx);
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Project name"));
-        let script_name = cx.new(|cx| InputState::new(window, cx).placeholder("Test"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Project name")));
+        let script_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Test")));
         let script_preview =
             cx.new(|cx| InputState::new(window, cx).placeholder("http://localhost:5173"));
         let script_command = cx.new(|cx| {
@@ -301,12 +301,12 @@ impl ProjectsPanel {
         let folder_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/repository"));
         let file_query =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search image files…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search image files…")));
         let icon_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search all Lucide icons"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search all Lucide icons")));
         let icon_letters = cx.new(|cx| InputState::new(window, cx));
         let icon_custom_emoji =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Paste an emoji"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Paste an emoji")));
         let subscriptions =
             vec![
                 cx.observe(&scope, |this, _, cx| {

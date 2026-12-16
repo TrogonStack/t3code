@@ -992,7 +992,7 @@ pub(super) fn close_button(id: &'static str, cx: &App) -> gpui::Stateful<gpui::D
     ghost_button(id, true, cx)
         .size(px(28.))
         .flex_shrink_0()
-        .tooltip(tooltip("Close (Esc)"))
+        .tooltip(tooltip(tr("Close (Esc)")))
         .child(
             div()
                 .text_color(muted)

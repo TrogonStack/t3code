@@ -675,7 +675,7 @@ impl McpServerDialog {
             let (command, url) = (cx.entity(), cx.entity());
             body.push(
                 labeled(
-                    "How T3 Code reaches it",
+                    tr("How T3 Code reaches it"),
                     h_flex()
                         .gap_1()
                         .child(Self::segment(
@@ -746,7 +746,7 @@ impl McpServerDialog {
                         .appearance(false)
                         .bordered(false),
                 );
-            body.push(labeled("Arguments, one per line", args).into_any_element());
+            body.push(labeled(tr("Arguments, one per line"), args).into_any_element());
         }
         body.push(self.variables_section(http, problem, window, cx));
         if http {

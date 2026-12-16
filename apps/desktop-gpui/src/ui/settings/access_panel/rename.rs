@@ -33,7 +33,7 @@ impl AccessPanel {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(label)
-                .placeholder("Machine name")
+                .placeholder(tr("Machine name"))
         });
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(&input, window, {

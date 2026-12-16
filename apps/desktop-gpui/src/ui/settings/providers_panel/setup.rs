@@ -1506,7 +1506,7 @@ impl ProvidersPanel {
                     cx,
                 )
                 .size(px(24.))
-                .tooltip(tooltip("Remove downloaded runtime".to_owned()))
+                .tooltip(tooltip(tr("Remove downloaded runtime")))
                 .child(Icon::new(Icons::Trash).size(px(12.)))
                 .debug_selector({
                     let id = instance.id.clone();
@@ -1900,7 +1900,7 @@ impl ProvidersPanel {
                     cx,
                 )
                 .size(px(24.))
-                .tooltip(tooltip("Copy sign-in link".to_owned()))
+                .tooltip(tooltip(tr("Copy sign-in link")))
                 .child(Icon::new(Icons::Copy).size(px(12.)))
                 .debug_selector({
                     let id = instance.id.clone();

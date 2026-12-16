@@ -523,7 +523,7 @@ impl ToolsPanel {
                 "This server will be removed from T3 Code. Your agents' own settings stay as they are.",
             )
             .destructive()
-            .confirm_label("Remove")
+            .confirm_label(crate::localization::settings_text("Remove"))
             .busy(self.mutation.is_some()),
             move |_, cx| confirm.update(cx, |this, cx| this.remove_server(cx)),
             move |_, cx| cancel.update(cx, |this, cx| { this.close_overlay(cx); }),

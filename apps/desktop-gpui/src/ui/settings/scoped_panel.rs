@@ -679,9 +679,9 @@ impl ScopedPanel {
         }
         let editors = Dictionary::ALL.map(|which| {
             let draft = cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Add words, separated by commas")
+                InputState::new(window, cx).placeholder(tr("Add words, separated by commas"))
             });
-            let alias = cx.new(|cx| InputState::new(window, cx).placeholder("Misspelling"));
+            let alias = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Misspelling")));
             subscriptions.push(cx.subscribe_in(
                 &draft,
                 window,
@@ -717,13 +717,15 @@ impl ScopedPanel {
             },
         ));
         let correction = cx.new(|cx| InputState::new(window, cx).placeholder("sorry"));
-        let voice_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
+        let voice_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search models")));
         let voice_link_path = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Already downloaded elsewhere? Paste the model file or folder path")
+            InputState::new(window, cx).placeholder(tr(
+                "Already downloaded elsewhere? Paste the model file or folder path",
+            ))
         });
         let read_aloud_voice =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Default voice"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Default voice")));
         if page == Page::Voice {
             subscriptions.push(cx.subscribe_in(
                 &voice_search,

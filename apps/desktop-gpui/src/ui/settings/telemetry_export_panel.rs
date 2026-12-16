@@ -850,7 +850,7 @@ impl Render for TelemetryExportPanel {
         } else {
             rows.push(
                 note_row(
-                    "Send traces, metrics, and logs to an OTLP HTTP receiver. Restart the server to apply. Environment variables override these settings.",
+                    tr("Send traces, metrics, and logs to an OTLP HTTP receiver. Restart the server to apply. Environment variables override these settings."),
                     true,
                     cx,
                 )

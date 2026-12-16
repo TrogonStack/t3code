@@ -180,25 +180,29 @@ impl SourceControlPanel {
         let custom = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(
-                    "Keep commit subjects under 60 characters. Keep pull request descriptions short and plain.",
+                    tr("Keep commit subjects under 60 characters. Keep pull request descriptions short and plain."),
                 )
                 .auto_grow(4, 4)
         });
         let review = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(
-                    "Show service interfaces before implementations. Skip test files unless they change behavior. Keep summaries to two sentences.",
+                    tr("Show service interfaces before implementations. Skip test files unless they change behavior. Keep summaries to two sentences."),
                 )
                 .auto_grow(4, 4)
         });
         let review_mixed = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Mixed. Enter instructions to apply to all selected targets.")
+                .placeholder(tr(
+                    "Mixed. Enter instructions to apply to all selected targets.",
+                ))
                 .auto_grow(4, 4)
         });
         let all_instructions = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Write the instructions each selected environment should use.")
+                .placeholder(tr(
+                    "Write the instructions each selected environment should use.",
+                ))
                 .auto_grow(4, 4)
         });
         let (chips, _) = Chips::new(window, cx);

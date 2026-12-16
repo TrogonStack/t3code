@@ -839,7 +839,7 @@ impl SandboxesPanel {
                 }
                 rows.push(
                     note_row(
-                        "The sandbox service has not reported an execution host. States reflect recorded lease operations; refresh does not check worker health.",
+                        tr("The sandbox service has not reported an execution host. States reflect recorded lease operations; refresh does not check worker health."),
                         true,
                         cx,
                     )
@@ -902,7 +902,7 @@ impl SandboxesPanel {
                 div()
                     .debug_selector(move || selector.clone())
                     .child(note_row(
-                        "Managed workspaces are unavailable on this host",
+                        tr("Managed workspaces are unavailable on this host"),
                         false,
                         cx,
                     ))
@@ -913,7 +913,7 @@ impl SandboxesPanel {
             rows.push(
                 div()
                     .debug_selector(move || selector.clone())
-                    .child(note_row("No workspace pools configured", false, cx))
+                    .child(note_row(tr("No workspace pools configured"), false, cx))
                     .into_any_element(),
             );
         } else {
@@ -1195,7 +1195,7 @@ impl Render for SandboxesPanel {
         let environments = data.environments;
         let mut content = vec![
             note_row(
-                "Each T3 environment manages its own workspace pools and thread sandboxes. Connecting to a remote environment shows the sandboxes it manages.",
+                tr("Each T3 environment manages its own workspace pools and thread sandboxes. Connecting to a remote environment shows the sandboxes it manages."),
                 true,
                 cx,
             )

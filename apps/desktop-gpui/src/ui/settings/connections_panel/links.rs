@@ -600,7 +600,7 @@ impl ConnectionsPanel {
                             .child(tr("No linked environments")),
                     )
                     .child(note(
-                        "Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there.",
+                        tr("Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there."),
                         cx,
                     ))
                     .into_any_element(),
@@ -866,7 +866,7 @@ impl ConnectionsPanel {
         }
         let address =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://box.example.ts.net"));
-        let pairing_code = cx.new(|cx| InputState::new(window, cx).placeholder("Pairing code"));
+        let pairing_code = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Pairing code")));
         let mut subscriptions = Vec::new();
         for input in [&address, &pairing_code] {
             subscriptions.push(cx.subscribe_in(
@@ -1798,7 +1798,7 @@ impl ConnectionsPanel {
         if target.as_ref().is_some_and(|target| target.linked) {
             body.push(
                 note(
-                    "Already linked. Linking again renews it with the access you pick.",
+                    tr("Already linked. Linking again renews it with the access you pick."),
                     cx,
                 )
                 .into_any_element(),
@@ -1856,7 +1856,7 @@ impl ConnectionsPanel {
                                 .child(tr("Check this address")),
                         )
                         .child(note(
-                            "This app cannot confirm it is one of your machines. The pairing code you paste is sent there.",
+                            tr("This app cannot confirm it is one of your machines. The pairing code you paste is sent there."),
                             cx,
                         ))
                         .child(note(link_destination(&address), cx))
@@ -2057,7 +2057,7 @@ impl ConnectionsPanel {
                     .children(rows),
             )
             .child(note(
-                "An agent never gets more access there than its own mode here. Below full access, it can change only threads this link started, not that machine's own threads, projects or settings.",
+                tr("An agent never gets more access there than its own mode here. Below full access, it can change only threads this link started, not that machine's own threads, projects or settings."),
                 cx,
             ))
             .into_any_element()
@@ -2120,7 +2120,7 @@ impl ConnectionsPanel {
         if candidates.is_empty() {
             body.push(
                 note(
-                    "This app knows no other machines. Add them under Environments first.",
+                    tr("This app knows no other machines. Add them under Environments first."),
                     cx,
                 )
                 .into_any_element(),
@@ -2281,7 +2281,7 @@ impl ConnectionsPanel {
                     )
                     .when(links_state != LinkListState::Loaded, |column| {
                         column.child(match links_state {
-                            LinkListState::Loading => note("Checking which machines are already linked…", cx)
+                            LinkListState::Loading => note(tr("Checking which machines are already linked…"), cx)
                                 .into_any_element(),
                             _ => h_flex()
                                 .items_center()

@@ -730,7 +730,7 @@ impl ResourceMonitorPanel {
             cx,
         )
         .debug_selector(|| "resource-monitor-refresh".to_owned())
-        .tooltip(tooltip("Refresh telemetry snapshot"))
+        .tooltip(tooltip(tr("Refresh telemetry snapshot")))
         .child(Icon::new(Icons::RefreshCw).size(px(14.)));
         let refresh = if refresh_enabled {
             let view = view.clone();
@@ -1134,7 +1134,7 @@ impl ResourceMonitorPanel {
     ) -> AnyElement {
         let theme = Tokens::of(cx);
         let Some(snapshot) = snapshot else {
-            return note_row("Waiting for collector health.", true, cx).into_any_element();
+            return note_row(tr("Waiting for collector health."), true, cx).into_any_element();
         };
         let health_source = |label: &str, health: &ResourceTelemetrySourceHealth| {
             let expected_in_browser = health.status == "unavailable"
@@ -1264,7 +1264,7 @@ impl ResourceMonitorPanel {
             cx,
         )
         .debug_selector(|| "resource-history-refresh".to_owned())
-        .tooltip(tooltip("Refresh resource history"))
+        .tooltip(tooltip(tr("Refresh resource history")))
         .child(Icon::new(Icons::RefreshCw).size(px(14.)));
         let refresh = if loading {
             refresh
@@ -1400,7 +1400,7 @@ impl ResourceMonitorPanel {
                 div()
                     .w(px(widths.iter().sum::<f32>()))
                     .child(note_row(
-                        "No retained process samples in this window.",
+                        tr("No retained process samples in this window."),
                         true,
                         cx,
                     ))
@@ -1867,7 +1867,7 @@ impl ResourceMonitorPanel {
                 div()
                     .w(px(widths.iter().sum::<f32>()))
                     .child(note_row(
-                        "No instrumented application I/O has been recorded yet.",
+                        tr("No instrumented application I/O has been recorded yet."),
                         true,
                         cx,
                     ))
@@ -2809,7 +2809,7 @@ fn detail_row(label: &str, value: String, value_color: Option<gpui::Hsla>, cx: &
             div()
                 .text_size(px(10.))
                 .text_color(theme.muted_foreground.opacity(0.75))
-                .child(label.to_owned()),
+                .child(tr(label)),
         )
         .child(
             div()

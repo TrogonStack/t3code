@@ -796,7 +796,7 @@ impl Editor {
                 !self.saving,
                 cx,
             )
-            .tooltip(tooltip("Clear access token"))
+            .tooltip(tooltip(tr("Clear access token")))
             .on_click(move |_, window, cx| {
                 let input = input.clone();
                 view.update(cx, |this, cx| {
@@ -840,7 +840,7 @@ impl Editor {
                 !self.saving,
                 cx,
             )
-            .tooltip(tooltip("Clear agent token"))
+            .tooltip(tooltip(tr("Clear agent token")))
             .on_click(move |_, window, cx| {
                 let environment = clear_environment.clone();
                 view.update(cx, |this, cx| {
@@ -1120,14 +1120,14 @@ impl Editor {
             ),
         };
         body.push(
-            labeled("Name", field(&self.fields[0], self.saving, window, cx)).into_any_element(),
+            labeled(tr("Name"), field(&self.fields[0], self.saving, window, cx)).into_any_element(),
         );
         let mut problem_text: Option<String> = self.error.clone();
         match self.kind {
             AddKind::Ssh => {
                 body.push(
                     labeled(
-                        "SSH target",
+                        tr("SSH target"),
                         field(&self.fields[1], self.saving, window, cx),
                     )
                     .into_any_element(),
@@ -1137,13 +1137,14 @@ impl Editor {
             }
             AddKind::Eas => {
                 body.push(
-                    labeled("Expo access token", self.secret(view, window, cx)).into_any_element(),
+                    labeled(tr("Expo access token"), self.secret(view, window, cx))
+                        .into_any_element(),
                 );
                 body.push(self.account_box(view, cx));
                 body.push(labeled("EAS project", self.project_select(view, cx)).into_any_element());
                 body.push(
                     note(
-                        "Sessions bill the project's Expo account. \"From the thread's project\" reads extra.eas.projectId from the project's app config.",
+                        tr("Sessions bill the project's Expo account. \"From the thread's project\" reads extra.eas.projectId from the project's app config."),
                         cx,
                     )
                     .into_any_element(),
@@ -1170,7 +1171,7 @@ impl Editor {
             AddKind::Simlock => {
                 body.push(
                     labeled(
-                        "Gateway URL",
+                        tr("Gateway URL"),
                         field(&self.fields[1], self.saving, window, cx),
                     )
                     .into_any_element(),
@@ -1295,16 +1296,16 @@ impl Editor {
                         h_flex()
                             .gap_3()
                             .child(div().flex_1().child(labeled(
-                                "Identity file",
+                                tr("Identity file"),
                                 field(&self.fields[2], self.saving, window, cx),
                             )))
                             .child(div().w(px(112.)).child(labeled(
-                                "Port",
+                                tr("Port"),
                                 field(&self.fields[3], self.saving, window, cx),
                             ))),
                     )
                     .child(note(
-                        "Optional. Resolved separately on each environment.",
+                        tr("Optional. Resolved separately on each environment."),
                         cx,
                     ))
             })

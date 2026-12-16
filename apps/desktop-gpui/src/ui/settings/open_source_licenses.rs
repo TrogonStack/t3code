@@ -82,7 +82,7 @@ impl OpenSourceLicenses {
     }
 
     fn with_source(source: ManifestSource, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search licenses"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search licenses")));
         let search_events =
             cx.subscribe(&search, |this, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
@@ -206,7 +206,7 @@ impl OpenSourceLicenses {
         if !self.search_open {
             let search = icon_button("about-license-search", Variant::GhostMuted, true, cx)
                 .debug_selector(|| "about-license-search".to_owned())
-                .tooltip(tooltip("Search licenses"))
+                .tooltip(tooltip(tr("Search licenses")))
                 .child(Icon::new(IconName::Search).size(px(14.)))
                 .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)));
             return Some(
@@ -437,7 +437,7 @@ impl OpenSourceLicenses {
             .size(px(24.))
             .mr_2()
             .flex_shrink_0()
-            .tooltip(tooltip("Project source"))
+            .tooltip(tooltip(tr("Project source")))
             .child(Icon::new(Icons::ExternalLink).size(px(12.)))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();

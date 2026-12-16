@@ -1382,7 +1382,7 @@ impl ToolsPanel {
                     .gap_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .tooltip(tooltip("Already in T3 Code."))
+                    .tooltip(tooltip(tr("Already in T3 Code.")))
                     .child(
                         Icon::new(Icons::Check)
                             .size(px(14.))
@@ -1399,7 +1399,7 @@ impl ToolsPanel {
                     .gap(px(6.))
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .tooltip(tooltip("Uses SSE, which T3 Code doesn't support."))
+                    .tooltip(tooltip(tr("Uses SSE, which T3 Code doesn't support.")))
                     .child(div().size_2().rounded_full().bg(warning(&theme)))
                     .child(tr("Unsupported"))
                     .into_any_element(),
@@ -1470,7 +1470,7 @@ impl ToolsPanel {
         let theme = Tokens::of(cx);
         let mut rows: Vec<AnyElement> = vec![
             note_row(
-                "Servers from your agents' own configs. Adding one copies it to T3 Code without changing their files.",
+                tr("Servers from your agents' own configs. Adding one copies it to T3 Code without changing their files."),
                 true,
                 cx,
             )

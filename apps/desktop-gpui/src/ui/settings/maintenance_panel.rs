@@ -886,7 +886,7 @@ impl MaintenancePanel {
             message
         };
         cx.emit(Notice {
-            title: "Setting not saved".to_owned(),
+            title: tr("Setting not saved"),
             description: Some(format!("Could not save on {label}: {detail}")),
             error: true,
         });
@@ -3353,7 +3353,7 @@ impl MaintenancePanel {
         let confirm_environment = environment.clone();
         let dialog = confirm_dialog(
             ConfirmSpec::titled("settings-reclaim-confirm", title, description)
-                .confirm_label("Restart and reclaim"),
+                .confirm_label(tr("Restart and reclaim")),
             move |_, cx| {
                 let environment = confirm_environment.clone();
                 view.update(cx, |this, cx| this.start_reclaim(&environment, cx));
@@ -3404,7 +3404,7 @@ impl MaintenancePanel {
                 cx,
             )
             .debug_selector(|| "settings-background-activity-advanced".to_owned())
-            .tooltip(tooltip("Configure background activity"))
+            .tooltip(tooltip(tr("Configure background activity")))
             .child(Icon::new(Icons::Settings2).size(px(14.)));
             if enabled {
                 button = button.on_click(move |_, _, cx| {
@@ -3445,7 +3445,7 @@ impl MaintenancePanel {
                     group(
                         vec![
                             note_row(
-                                "Update the selected environments to use storage cleanup, or choose a machine that supports it.",
+                                tr("Update the selected environments to use storage cleanup, or choose a machine that supports it."),
                                 true,
                                 cx,
                             )

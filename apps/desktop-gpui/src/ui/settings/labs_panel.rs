@@ -85,7 +85,7 @@ impl LabsPanel {
         });
         let skipped_runs_scope = scope.read(cx).search().clone();
         let skipped_runs_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Skipped runs kept"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Skipped runs kept")));
         let skipped_runs_focus = skipped_runs_input.read(cx).focus_handle(cx);
         let skipped_runs_blur =
             cx.on_focus_out(&skipped_runs_focus, window, |this, _, window, cx| {

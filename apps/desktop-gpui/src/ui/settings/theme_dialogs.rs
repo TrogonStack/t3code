@@ -92,7 +92,7 @@ impl ThemeEditor {
                 .placeholder("e.g. Rosewood")
                 .default_value(name)
         });
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter colors"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Filter colors")));
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(
             &name_input,
@@ -379,9 +379,9 @@ impl ThemeEditor {
     pub(crate) fn dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let editing = self.editing.is_some();
         let mut body = vec![
-            labeled("Theme name", field(&self.name, false, window, cx)).into_any_element(),
+            labeled(tr("Theme name"), field(&self.name, false, window, cx)).into_any_element(),
             labeled(
-                "Appearance",
+                tr("Appearance"),
                 h_flex()
                     .gap_2()
                     .child(self.appearance_button(ThemeAppearance::Light, cx))
@@ -393,7 +393,8 @@ impl ThemeEditor {
         ];
         if self.advanced {
             body.push(
-                labeled("Filter colors", field(&self.filter, false, window, cx)).into_any_element(),
+                labeled(tr("Filter colors"), field(&self.filter, false, window, cx))
+                    .into_any_element(),
             );
         }
         let query = self.filter.read(cx).value().trim().to_lowercase();

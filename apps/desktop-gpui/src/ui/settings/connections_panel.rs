@@ -2911,7 +2911,7 @@ impl ConnectionsPanel {
         };
         let mut rows: Vec<AnyElement> = vec![
             note(
-                "New threads in shared projects start on the machine with the most free CPU and memory, weighted by each machine's preference.",
+                tr("New threads in shared projects start on the machine with the most free CPU and memory, weighted by each machine's preference."),
                 cx,
             )
             .px_3()
@@ -2979,7 +2979,7 @@ impl ConnectionsPanel {
         let summary = presentation::summarize_sharing(&entries).unwrap_or_else(|| "Off".into());
         let mut rows: Vec<AnyElement> = vec![
             note(
-                "Machines you trust here can read PR data through each other's source control access. Enable both machines. Read and act may use broader permissions than the machine that owns them. This applies only to this device.",
+                tr("Machines you trust here can read PR data through each other's source control access. Enable both machines. Read and act may use broader permissions than the machine that owns them. This applies only to this device."),
                 cx,
             )
             .px_3()
@@ -3114,7 +3114,7 @@ impl ConnectionsPanel {
                             },
                             "Each server restarts and reconnects. Running threads may be interrupted.",
                         )
-                        .confirm_label("Update")
+                        .confirm_label(tr("Update"))
                         .extra(vec![rows.into_any_element()]),
                         move |_, cx| {
                             let updates = updates.clone();
@@ -3148,7 +3148,7 @@ impl ConnectionsPanel {
                             ),
                         )
                         .destructive()
-                        .confirm_label("Confirm")
+                        .confirm_label(tr("Confirm"))
                         .busy(busy),
                         move |_, cx| accept.update(cx, |this, cx| this.remove(id.clone(), cx)),
                         move |_, cx| {
@@ -3176,7 +3176,7 @@ impl ConnectionsPanel {
                     confirm_dialog(
                         ConfirmSpec::from_message("remove-route", &message)
                             .destructive()
-                            .confirm_label("Confirm"),
+                            .confirm_label(tr("Confirm")),
                         move |_, cx| {
                             accept.update(cx, |this, cx| {
                                 this.remove_route(&environment, &route, cx);
@@ -3208,7 +3208,7 @@ impl ConnectionsPanel {
                             ),
                         )
                         .destructive()
-                        .confirm_label("Forget")
+                        .confirm_label(tr("Forget"))
                         .busy(
                             self.forgetting.contains(&format!("{source}\u{1f}{environment}")),
                         ),

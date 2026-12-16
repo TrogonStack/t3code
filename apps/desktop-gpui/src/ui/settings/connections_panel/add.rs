@@ -181,7 +181,7 @@ impl ConnectionsPanel {
         };
         let ssh_host_value = ssh_value(ssh_target.as_ref().map(|target| target.alias.clone()));
         let ssh_host = cx.new(|cx| {
-            let state = InputState::new(window, cx).placeholder("Search hosts or type devbox");
+            let state = InputState::new(window, cx).placeholder(tr("Search hosts or type devbox"));
             match ssh_host_value {
                 Some(value) => state.default_value(value),
                 None => state,
@@ -632,7 +632,7 @@ impl ConnectionsPanel {
                         .into_any_element()
                 });
                 let helper = note(
-                    "Paste a full pairing URL here to fill both fields automatically.",
+                    tr("Paste a full pairing URL here to fill both fields automatically."),
                     cx,
                 )
                 .text_size(px(11.))
@@ -749,7 +749,7 @@ impl ConnectionsPanel {
             return div().into_any_element();
         };
         let Some(hosts) = &add.hosts else {
-            return note("Loading hosts\u{2026}", cx).into_any_element();
+            return note(tr("Loading hosts\u{2026}"), cx).into_any_element();
         };
         let matches = add_environment::filter_ssh_hosts(hosts, text);
         if matches.is_empty() {

@@ -949,7 +949,7 @@ impl ScopedPanel {
     fn browser_write(&mut self, change: impl FnOnce(&mut BrowserSettings), cx: &mut Context<Self>) {
         if self.ctx(cx).in_project {
             self.browser.notice = Some(Notice {
-                title: "Setting not saved".to_owned(),
+                title: crate::localization::settings_text("Setting not saved"),
                 description: Some(REFUSED.to_owned()),
                 error: true,
             });
@@ -1151,7 +1151,9 @@ impl ScopedPanel {
             self.browser.confirm = None;
             self.browser.notice = Some(Notice {
                 title: format!("Could not clear {}'s data", confirm.name),
-                description: Some("You're not connected to a server yet.".to_owned()),
+                description: Some(crate::localization::settings_text(
+                    "You're not connected to a server yet.",
+                )),
                 error: true,
             });
         }
@@ -1467,7 +1469,7 @@ impl ScopedPanel {
         let rotate = {
             let view = view.clone();
             icon_button("settings-browser-rotate", Variant::GhostMuted, true, cx)
-                .tooltip(tooltip("Rotate"))
+                .tooltip(tooltip(crate::localization::settings_text("Rotate")))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| {
                         this.browser_write(|s| s.viewport = s.viewport.rotated(), cx)
@@ -2701,7 +2703,9 @@ impl ScopedPanel {
         if confirm.remove && !removal {
             body.push(
                 note(
-                    "Connect to an environment to remove this profile and its data.",
+                    crate::localization::settings_text(
+                        "Connect to an environment to remove this profile and its data.",
+                    ),
                     cx,
                 )
                 .into_any_element(),

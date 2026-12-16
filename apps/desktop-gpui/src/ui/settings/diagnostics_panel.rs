@@ -978,7 +978,7 @@ impl DiagnosticsPanel {
             cx,
         )
         .debug_selector(|| "diagnostics-refresh-trace".to_owned())
-        .tooltip(tooltip("Refresh trace diagnostics"))
+        .tooltip(tooltip(tr("Refresh trace diagnostics")))
         .child(Icon::new(Icons::RefreshCw).size(px(14.)));
         let refresh = if loading {
             refresh
@@ -991,7 +991,7 @@ impl DiagnosticsPanel {
         let can_open = self.can_open_logs(cx);
         let open = icon_button("diagnostics-open-logs", Variant::GhostMuted, can_open, cx)
             .debug_selector(|| "diagnostics-open-logs".to_owned())
-            .tooltip(tooltip("Open logs folder"))
+            .tooltip(tooltip(tr("Open logs folder")))
             .child(Icon::new(Icons::FolderOpen).size(px(14.)));
         let open = if can_open {
             open.on_click(move |_, _, cx| {
@@ -1244,7 +1244,7 @@ impl DiagnosticsPanel {
         let copy = icon_button(id.clone(), Variant::GhostMuted, true, cx)
             .size(px(20.))
             .debug_selector(move || id.clone())
-            .tooltip(tooltip("Copy full trace ID"))
+            .tooltip(tooltip(tr("Copy full trace ID")))
             .child(Icon::new(Icons::Copy).size(px(12.)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.access(cx) != Access::Allowed || this.target_environment(cx) != environment
@@ -1253,7 +1253,7 @@ impl DiagnosticsPanel {
                 }
                 cx.write_to_clipboard(ClipboardItem::new_string(trace.clone()));
                 cx.emit(Notice {
-                    title: "Copied trace ID".to_owned(),
+                    title: tr("Copied trace ID"),
                     description: None,
                     error: false,
                 });
@@ -1627,7 +1627,7 @@ impl DiagnosticsPanel {
             cx,
         )
         .debug_selector(|| "diagnostics-refresh-processes".to_owned())
-        .tooltip(tooltip("Refresh process diagnostics"))
+        .tooltip(tooltip(tr("Refresh process diagnostics")))
         .child(Icon::new(Icons::RefreshCw).size(px(14.)));
         let refresh = if loading {
             refresh
@@ -1993,7 +1993,7 @@ impl DiagnosticsPanel {
             cx,
         )
         .debug_selector(|| "diagnostics-refresh-resources".to_owned())
-        .tooltip(tooltip("Refresh resource history"))
+        .tooltip(tooltip(tr("Refresh resource history")))
         .child(Icon::new(Icons::RefreshCw).size(px(14.)));
         let refresh = if loading {
             refresh
@@ -2431,7 +2431,7 @@ fn table_section(
     cx: &mut Context<DiagnosticsPanel>,
 ) -> AnyElement {
     let table = table_block(id, headers, widths, rows, empty, cx);
-    section(title, group(vec![table], cx)).into_any_element()
+    section(tr(title), group(vec![table], cx)).into_any_element()
 }
 
 fn table_block(
@@ -2458,7 +2458,7 @@ fn table_block(
                 .text_size(px(10.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.muted_foreground.opacity(0.7))
-                .child(header.to_uppercase())
+                .child(tr(header).to_uppercase())
                 .into_any_element()
         }));
     let body = if rows.is_empty() {
