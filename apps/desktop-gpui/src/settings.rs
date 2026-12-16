@@ -221,15 +221,17 @@ choice! {
 
 /// `SUPPORTED_LOCALES` (apps/web gt.config.json) with `NATIVE_LANGUAGE_NAMES`
 /// (client-runtime locales.ts), in the web's order.
-pub const LANGUAGES: [(&str, &str); 9] = [
+pub const LANGUAGES: [(&str, &str); 11] = [
     ("en", "English"),
     ("de", "Deutsch"),
     ("es", "Espa\u{f1}ol"),
     ("fr", "Fran\u{e7}ais"),
     ("ja", "\u{65e5}\u{672c}\u{8a9e}"),
     ("ko", "\u{d55c}\u{ad6d}\u{c5b4}"),
+    ("pl", "Polski"),
     ("pt-BR", "Portugu\u{ea}s (Brasil)"),
     ("ru", "\u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}"),
+    ("sv", "Svenska"),
     ("zh", "\u{4e2d}\u{6587}\u{ff08}\u{7b80}\u{4f53}\u{ff09}"),
 ];
 
@@ -1340,7 +1342,11 @@ mod tests {
     fn language_is_an_open_string_that_survives_when_unknown() {
         let read = |text: &str| DeviceSettings::parse(text).unwrap().language;
         assert_eq!(read("{}"), Language::Locale(0));
-        assert_eq!(read(r#"{"language":"pt-BR"}"#), Language::Locale(6));
+        for (index, (locale, _)) in LANGUAGES.iter().enumerate() {
+            let saved = read(&format!(r#"{{"language":"{locale}"}}"#));
+            assert_eq!(saved, Language::Locale(index));
+            assert_eq!(saved.wire(), Some(*locale));
+        }
         assert_eq!(read(r#"{"language":"system"}"#), Language::System);
         assert_eq!(read(r#"{"language":"tlh"}"#), Language::Other);
         let existing = r#"{"settings":{"language":"tlh"}}"#;

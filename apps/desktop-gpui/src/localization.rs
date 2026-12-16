@@ -40,12 +40,20 @@ const CATALOGS: &[(&str, &str)] = &[
         include_str!("../../web/src/i18n/translations/ko.json"),
     ),
     (
+        "pl",
+        include_str!("../../web/src/i18n/translations/pl.json"),
+    ),
+    (
         "pt-BR",
         include_str!("../../web/src/i18n/translations/pt-BR.json"),
     ),
     (
         "ru",
         include_str!("../../web/src/i18n/translations/ru.json"),
+    ),
+    (
+        "sv",
+        include_str!("../../web/src/i18n/translations/sv.json"),
     ),
     (
         "zh",
@@ -328,10 +336,10 @@ fn plural_category(locale: &str, count: u64) -> &'static str {
                 "other"
             }
         }
-        "ru" => {
+        language @ ("ru" | "pl") => {
             let last_two = count % 100;
             let last = count % 10;
-            if last == 1 && last_two != 11 {
+            if count == 1 || (language == "ru" && last == 1 && last_two != 11) {
                 "one"
             } else if (2..=4).contains(&last) && !(12..=14).contains(&last_two) {
                 "few"
@@ -410,6 +418,39 @@ pub fn current_locale() -> String {
         .read()
         .map(|active| active.catalog_locale.clone())
         .unwrap_or_else(|_| DEFAULT_LOCALE.to_owned())
+}
+
+// The web description also advertises modifier and middle clicks that GPUI doesn't handle.
+pub fn side_thread_help() -> &'static str {
+    match selected_locale().as_str() {
+        "de" => {
+            "Wo ein Klick einen Subagenten, einen Nebenchat oder einen Thread in einer verknüpften Umgebung öffnet."
+        }
+        "es" => {
+            "Dónde se abre un subagente, un chat lateral o un hilo de un entorno vinculado al hacer clic."
+        }
+        "fr" => {
+            "Où ouvrir un sous-agent, une discussion secondaire ou un fil d’un environnement lié lors d’un clic."
+        }
+        "ja" => {
+            "クリックでサブエージェント、サイドチャット、リンクされた環境のスレッドを開く場所です。"
+        }
+        "ko" => {
+            "하위 에이전트, 사이드 채팅 또는 연결된 환경의 스레드를 클릭할 때 열리는 위치입니다."
+        }
+        "pl" => {
+            "Gdzie po kliknięciu otwiera się podagent, czat boczny lub wątek w połączonym środowisku."
+        }
+        "pt-BR" => {
+            "Onde abrir um subagente, uma conversa lateral ou uma conversa de um ambiente vinculado ao clicar."
+        }
+        "ru" => "Где при нажатии открывается субагент, боковой чат или ветка из связанной среды.",
+        "sv" => {
+            "Var en underagent, en sidokonversation eller en tråd i en länkad miljö öppnas när du klickar."
+        }
+        "zh" => "点击时打开子代理、侧边聊天或关联环境中会话的位置。",
+        _ => "Where a click opens a subagent, a side chat, or a thread on a linked environment.",
+    }
 }
 
 /// Resolves a native English literal in the active catalog. Missing translations stay English.

@@ -769,6 +769,8 @@ impl Render for ScopeBar {
     /// `SettingsScopeSentence`: `px-3 text-sm text-muted-foreground`, the two halves `gap-1.5`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = Tokens::of(cx).muted_foreground;
+        sync_placeholder(&self.project_search, "Search projects", window, cx);
+        sync_placeholder(&self.environment_search, "Search environments", window, cx);
         let sentence = scope_sentence(&self.search);
         let mut project = Some(self.project_picker(window, cx));
         let mut environment = Some(self.environment_picker(window, cx));

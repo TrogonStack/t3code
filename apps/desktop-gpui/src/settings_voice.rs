@@ -355,9 +355,9 @@ impl Mic {
     /// The row's name: "System default", else the label, else "Saved microphone".
     pub fn name(&self) -> String {
         match self {
-            Self::Default => "System default".to_owned(),
+            Self::Default => crate::localization::key_or_text("2d305326dda2e5da", "System default"),
             Self::Device { label, .. } if !label.trim().is_empty() => label.clone(),
-            Self::Device { .. } => "Saved microphone".to_owned(),
+            Self::Device { .. } => crate::localization::text("Saved microphone"),
         }
     }
 

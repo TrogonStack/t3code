@@ -160,7 +160,7 @@ impl Choice {
             Self::Environment => tr(settings
                 .environment_identification
                 .label_for(Stage::current())),
-            Self::Details => format!("{} of {} on", settings.items_on(), THREAD_ITEMS.len()),
+            Self::Details => enabled_count(settings.items_on(), THREAD_ITEMS.len()),
         }
     }
 

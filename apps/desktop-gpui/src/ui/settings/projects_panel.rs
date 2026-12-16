@@ -2600,6 +2600,14 @@ impl ProjectsPanel {
 
 impl Render for ProjectsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for (input, label) in [
+            (&self.name, "Project name"),
+            (&self.file_query, "Search image files…"),
+            (&self.icon_search, "Search all Lucide icons"),
+            (&self.icon_custom_emoji, "Paste an emoji"),
+        ] {
+            sync_placeholder(input, label, window, cx);
+        }
         let scope = self.scope.read(cx);
         if let Scope::Unavailable(message) = resolve(scope.search(), scope.data()) {
             self.project_file = None;

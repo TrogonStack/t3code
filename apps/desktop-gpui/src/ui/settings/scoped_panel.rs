@@ -2246,6 +2246,18 @@ impl Render for ScopedPanel {
             Page::Threads => page.children(self.threads(&ctx, window, cx)),
             Page::Worktrees => page.children(self.worktrees(&ctx, window, cx)),
             Page::Voice => {
+                sync_placeholder(&self.voice_search, "Search models", window, cx);
+                sync_placeholder(
+                    &self.voice_link_path,
+                    "Already downloaded elsewhere? Paste the model file or folder path",
+                    window,
+                    cx,
+                );
+                sync_placeholder(&self.voice_read_aloud_voice, "Default voice", window, cx);
+                for editor in &self.editors {
+                    sync_placeholder(&editor.draft, "Add words, separated by commas", window, cx);
+                    sync_placeholder(&editor.alias, "Misspelling", window, cx);
+                }
                 self.sync_voice(window, cx);
                 page.children(self.voice(&ctx, window, cx))
             }

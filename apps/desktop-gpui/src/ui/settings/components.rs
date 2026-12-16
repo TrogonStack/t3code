@@ -1072,7 +1072,7 @@ pub(super) fn disclosure(
 }
 
 fn localized_advanced_label() -> gpui::Div {
-    let label = crate::localization::text("Advanced");
+    let label = crate::localization::key_or_text("caba0d2991f8a230", "Advanced");
     let selector = format!("settings-advanced-label-{label}");
     div().debug_selector(move || selector.clone()).child(label)
 }
