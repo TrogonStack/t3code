@@ -453,6 +453,78 @@ pub fn side_thread_help() -> &'static str {
     }
 }
 
+// This native action creates an empty profile and has no equivalent in the web import wizard.
+pub struct ProfileNameCopy {
+    pub title: &'static str,
+    pub description: &'static str,
+    pub confirm: &'static str,
+}
+
+pub fn profile_name_copy() -> ProfileNameCopy {
+    let (title, description, confirm) = match selected_locale().as_str() {
+        "de" => (
+            "Profilnamen kopieren",
+            "Nur der Name wird kopiert. Melde dich im neuen Profil erneut bei Websites an.",
+            "Leeres Profil erstellen",
+        ),
+        "es" => (
+            "Copiar nombre del perfil",
+            "Solo se copia el nombre. Vuelve a iniciar sesión en los sitios desde el nuevo perfil.",
+            "Crear perfil vacío",
+        ),
+        "fr" => (
+            "Copier le nom du profil",
+            "Seul le nom est copié. Reconnectez-vous aux sites dans le nouveau profil.",
+            "Créer un profil vide",
+        ),
+        "ja" => (
+            "プロファイル名をコピー",
+            "名前だけがコピーされます。新しいプロファイルで各サイトに再度ログインしてください。",
+            "空のプロファイルを作成",
+        ),
+        "ko" => (
+            "프로필 이름 복사",
+            "이름만 복사됩니다. 새 프로필에서 사이트에 다시 로그인하세요.",
+            "빈 프로필 만들기",
+        ),
+        "pl" => (
+            "Kopiuj nazwę profilu",
+            "Skopiowana zostanie tylko nazwa. Zaloguj się ponownie w witrynach w nowym profilu.",
+            "Utwórz pusty profil",
+        ),
+        "pt-BR" => (
+            "Copiar nome do perfil",
+            "Só o nome será copiado. Entre novamente nos sites no novo perfil.",
+            "Criar perfil vazio",
+        ),
+        "ru" => (
+            "Копировать имя профиля",
+            "Копируется только имя. В новом профиле заново войдите на сайты.",
+            "Создать пустой профиль",
+        ),
+        "sv" => (
+            "Kopiera profilnamn",
+            "Bara namnet kopieras. Logga in på webbplatserna igen i den nya profilen.",
+            "Skapa tom profil",
+        ),
+        "zh" => (
+            "复制个人资料名称",
+            "只会复制名称。请在新的个人资料中重新登录各个网站。",
+            "创建空白个人资料",
+        ),
+        _ => (
+            "Copy profile name",
+            "Only the name is copied. Sign in to sites again in the new profile.",
+            "Create empty profile",
+        ),
+    };
+    ProfileNameCopy {
+        title,
+        description,
+        confirm,
+    }
+}
+
 /// Resolves a native English literal in the active catalog. Missing translations stay English.
 pub fn text(source: &str) -> String {
     text_in(&selected_locale(), source)
