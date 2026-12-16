@@ -1338,6 +1338,96 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(all(target_os = "macos", debug_assertions))]
+    async fn device_webrtc_releases_the_capture_on_cancellation_and_denial() {
+        use crate::connection::tests::{read_http_request, write_http_response};
+        for platform in ["ios", "android"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (feed, mut frames) = Feed::channel();
+            let viewer = tokio::spawn(device(
+                format!("http://{}", listener.local_addr().unwrap()),
+                ConnectionAuth::Bearer("fixture".into()),
+                "remote".into(),
+                "device 1".into(),
+                platform.into(),
+                feed,
+            ));
+            let next = || async {
+                let (mut ticket, _) = listener.accept().await.unwrap();
+                assert!(
+                    read_http_request(&mut ticket)
+                        .await
+                        .starts_with("POST /api/auth/websocket-ticket/media ")
+                );
+                write_http_response(&mut ticket, 200, r#"{"ticket":"fixture"}"#).await;
+                drop(ticket);
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                assert!(request.contains("hostId=remote"));
+                (socket, request)
+            };
+            tokio::time::timeout(Duration::from_secs(30), async {
+                let ios = platform == "ios";
+                if ios {
+                    let (mut socket, request) = next().await;
+                    assert!(request.contains("/stream.avcc?"));
+                    write_http_response(
+                        &mut socket,
+                        409,
+                        r#"{"error":"stream_transport_locked","transport":"webrtc"}"#,
+                    )
+                    .await;
+                }
+                let (mut socket, request) = next().await;
+                assert!(request.contains("/api?device=device+1&"));
+                write_http_response(
+                    &mut socket,
+                    200,
+                    r#"{"streamSettings":{"transport":"webrtc"}}"#,
+                )
+                .await;
+                let path = if ios {
+                    "serve-sim/helper/device%201/webrtc"
+                } else {
+                    "serve-emu/webrtc"
+                };
+                let (mut offer, request) = next().await;
+                assert!(request.starts_with(&format!("POST /api/device-hub/vendor/{path}/offer?")));
+                assert_eq!(request.contains("device=device+1"), !ios);
+                let data: serde_json::Value =
+                    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                assert_eq!(data["codec"], "h264");
+                let sdp = data["sdp"].as_str().unwrap();
+                assert!(
+                    sdp.contains("m=video")
+                        && sdp.contains("a=recvonly")
+                        && !sdp.contains("m=audio")
+                );
+                let id = data["sessionId"].as_str().unwrap();
+                assert!(id.len() == 36 && id.as_bytes()[14] == b'4');
+                if ios {
+                    drop(frames);
+                } else {
+                    write_http_response(&mut offer, 403, "").await;
+                    frames
+                        .wait_for(|v| matches!(v, View::Ended("Device video access was denied.")))
+                        .await
+                        .unwrap();
+                }
+                viewer.await.unwrap();
+                let (mut close, request) = next().await;
+                assert!(request.starts_with(&format!("POST /api/device-hub/vendor/{path}/close?")));
+                let close_body: serde_json::Value =
+                    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+                assert!(close_body["sessionId"] == id);
+                write_http_response(&mut close, 200, "{}").await;
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn device_preview_uses_hub_png_frames_and_stops_on_denial() {
         use crate::connection::tests::{read_http_request, write_http_response};
         use tokio::io::AsyncWriteExt;
