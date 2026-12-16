@@ -112,7 +112,7 @@ impl State {
     }
 
     pub fn action(&self) -> Option<UpdateAction> {
-        if !self.enabled {
+        if !self.enabled || self.restart_required {
             return None;
         }
         match self.status {
@@ -131,6 +131,9 @@ impl State {
     }
 
     pub fn button_label(&self) -> String {
+        if self.restart_required {
+            return "Restarting…".to_owned();
+        }
         match self.status {
             UpdateStatus::Checking => "Checking…".to_owned(),
             UpdateStatus::Downloading => match self.download_percent {
@@ -173,7 +176,6 @@ impl State {
         self.message = None;
         self.error_context = None;
         self.download_percent = None;
-        self.restart_required = false;
     }
 
     fn fail(&mut self, action: UpdateAction, message: String) {
@@ -788,6 +790,9 @@ struct Worker {
 impl Worker {
     async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
         while let Some(command) = commands.recv().await {
+            if self.state.borrow().restart_required {
+                break;
+            }
             match command {
                 Command::SetChannel(channel) => {
                     if self.policy.denial(channel).is_some() {
@@ -799,7 +804,6 @@ impl Worker {
                     state.available_version = None;
                     state.downloaded_version = None;
                     state.download_percent = None;
-                    state.restart_required = false;
                     state.status = UpdateStatus::Idle;
                     state.message = None;
                     self.release = None;
