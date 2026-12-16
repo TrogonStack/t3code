@@ -1559,7 +1559,7 @@ mod tests {
                 r#"{"access_token":"renewed","expires_in":3600}"#,
             )
             .await;
-            let _direct_socket =
+            let mut direct_socket =
                 accept_session(&direct, &events, "authorization: DPoP renewed").await;
             assert_eq!(environment_state::get(ID).unwrap().via, Some(Via::Direct));
             let renewed = store.load(ID).unwrap().unwrap();
@@ -1572,7 +1572,14 @@ mod tests {
             let session = renewed.dpop.as_ref().unwrap();
             assert_eq!(session.expires_at_ms, renewed.expires_at_ms);
             assert!(session.access_token == "renewed");
+            // Removing the environment must also cancel a fallback that is still opening.
+            direct_socket.close(None).await.unwrap();
+            let (mut pending, _) = tunnel.accept().await.unwrap();
+            assert!(read_http_request(&mut pending).await.starts_with("POST "));
             environment_state::remove(ID);
+            use tokio::io::AsyncReadExt;
+            let mut byte = [0];
+            assert_eq!(pending.read(&mut byte).await.unwrap(), 0);
         };
         tokio::time::timeout(std::time::Duration::from_secs(15), async {
             tokio::join!(follower, exercise);
