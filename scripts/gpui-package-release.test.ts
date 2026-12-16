@@ -71,7 +71,7 @@ it.each([
     NodeFS.cpSync(NodePath.join(gpui, "resources"), NodePath.join(crate, "resources"), {
       recursive: true,
     });
-    for (const file of ["bundle.sh", "package-release.sh"]) {
+    for (const file of ["bundle.sh", "package-release.sh", "device-webrtc.m"]) {
       NodeFS.copyFileSync(NodePath.join(gpui, "scripts", file), NodePath.join(scripts, file));
     }
     NodeFS.writeFileSync(NodePath.join(speech, "build-apple-speech.mjs"), "");

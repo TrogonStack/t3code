@@ -76,6 +76,15 @@ fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$here/target/$profile/$binary" "$app/Contents/MacOS/$binary"
+receiver="$app/Contents/MacOS/t3-device-webrtc"
+build_receiver() {
+  for arch in $(lipo -archs "$app/Contents/MacOS/$binary"); do
+    set -- "$@" -arch "$arch"
+  done
+  xcrun clang -fobjc-arc -O2 -framework Foundation -framework WebKit -framework AppKit \
+    "$@" "$here/scripts/device-webrtc.m" -o "$receiver"
+}
+build_receiver
 if [ -n "$cli_root" ]; then
   mkdir "$app/Contents/Resources/cli"
   cp -pR "$cli_root/." "$app/Contents/Resources/cli/"
@@ -142,8 +151,10 @@ PLIST
 if [ "$profile" = "release" ]; then
   identity="${T3CODE_GPUI_MAC_SIGN_IDENTITY:--}"
   if [ "$identity" = "-" ]; then
+    codesign --force --sign - "$receiver" >/dev/null
     codesign --force --deep --sign - --identifier "$identifier" "$app" >/dev/null
   else
+    codesign --force --options runtime --timestamp --sign "$identity" "$receiver" >/dev/null
     codesign --force --deep --options runtime --timestamp --sign "$identity" "$app" >/dev/null
   fi
 fi
@@ -176,8 +187,10 @@ CNF
     security import "$work/cert.p12" -P "$pass" -T /usr/bin/codesign >/dev/null
     rm -rf "$work"
   fi
+  codesign --force --sign "$cert" "$receiver" >/dev/null 2>&1
   codesign --force --sign "$cert" --identifier "$identifier" "$app" >/dev/null 2>&1
 fi
+codesign --verify --strict "$receiver"
 
 if [ -n "$cli_root" ]; then
   codesign --verify --strict "$app/Contents/Resources/cli/t3"

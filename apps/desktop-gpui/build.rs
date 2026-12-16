@@ -27,5 +27,28 @@ fn main() {
         for framework in ["VideoToolbox", "CoreMedia", "CoreVideo", "CoreFoundation"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
+        if std::env::var("PROFILE").as_deref() == Ok("debug") {
+            let source = "scripts/device-webrtc.m";
+            println!("cargo:rerun-if-changed={source}");
+            let status = std::process::Command::new("xcrun")
+                .args([
+                    "clang",
+                    "-arch",
+                    arch,
+                    "-fobjc-arc",
+                    "-framework",
+                    "Foundation",
+                    "-framework",
+                    "WebKit",
+                    "-framework",
+                    "AppKit",
+                    source,
+                    "-o",
+                ])
+                .arg(object.with_file_name("t3-device-webrtc"))
+                .status()
+                .expect("compile device WebRTC receiver");
+            assert!(status.success(), "device WebRTC receiver failed to compile");
+        }
     }
 }
