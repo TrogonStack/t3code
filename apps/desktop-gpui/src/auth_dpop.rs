@@ -53,7 +53,7 @@ struct TicketResult {
     ticket: String,
 }
 
-fn proof(
+pub(crate) fn proof(
     key: &DpopKey,
     method: &str,
     url: &str,
