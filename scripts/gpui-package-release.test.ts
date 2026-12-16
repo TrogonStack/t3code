@@ -99,7 +99,8 @@ cp "$T3CODE_GPUI_CLI_RUNTIME_DIR/t3" target/release/t3-desktop-gpui
       T3CODE_GPUI_UPDATE_SIGNING_KEY_FILE: key,
       PATH: `${root}:/usr/bin:/bin:/usr/sbin:/sbin`,
       T3CODE_GPUI_MAC_SIGN_IDENTITY: "-",
-      T3CODE_GPUI_NIGHTLY_FEED_URL: "https://updates.example.test/gpui-nightly.json",
+      T3CODE_GPUI_NIGHTLY_FEED_URL:
+        channel === "nightly" ? "" : "https://updates.example.test/gpui-nightly.json",
     };
     const result = run("/bin/bash", [NodePath.join(scripts, "package-release.sh")], env);
     assert.equal(result.status, 0, result.stderr);
@@ -154,6 +155,10 @@ cp "$T3CODE_GPUI_CLI_RUNTIME_DIR/t3" target/release/t3-desktop-gpui
       config.feeds.stable,
       "https://github.com/TrogonStack/t3code/releases/latest/download/gpui-stable.json",
     );
-    assert.equal(config.feeds.nightly, "https://updates.example.test/gpui-nightly.json");
+    assert.equal(
+      config.feeds.nightly,
+      env.T3CODE_GPUI_NIGHTLY_FEED_URL ||
+        "https://github.com/TrogonStack/t3code/releases/download/update-feed/gpui-nightly.json",
+    );
   },
 );
