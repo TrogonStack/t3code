@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing published desktop release tag (trogonai-code-desktop@vYYYY.MDD.N)
+        description: Existing published desktop tag (trogonai-code-desktop@vYYYY.MDD.N with optional -nightly.YYYYMMDD.N)
         required: true
         type: string
 
@@ -21,7 +21,9 @@ jobs:
   resolve:
     if: |
       github.repository == 'TrogonStack/t3code' &&
-      ((github.event_name == 'release' && !github.event.release.prerelease) ||
+      ((github.event_name == 'release' && !github.event.release.draft &&
+        startsWith(github.event.release.tag_name, 'trogonai-code-desktop@v') &&
+        github.event.release.prerelease == contains(github.event.release.tag_name, '-nightly.')) ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
     outputs:
@@ -67,6 +69,9 @@ jobs:
 
   attach:
     needs: [resolve, package]
+    concurrency:
+      group: fork-desktop-attach-${{ contains(needs.resolve.outputs.version, '-nightly.') && 'nightly' || needs.resolve.outputs.version }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -85,6 +90,7 @@ jobs:
           install: false
           cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: "!contains(needs.resolve.outputs.version, '-nightly.')"
         with:
           name: fork-desktop-macos-arm64
           path: desktop-dmg
