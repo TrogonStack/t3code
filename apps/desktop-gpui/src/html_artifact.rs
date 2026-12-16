@@ -301,6 +301,9 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::ArtifactWebView;
 
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) use macos::restricted_ui_delegate;
+
 #[cfg(test)]
 mod tests {
     use super::*;

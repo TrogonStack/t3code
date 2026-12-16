@@ -498,6 +498,12 @@ impl Supervisor {
 
 static SUPERVISOR: OnceLock<Arc<Supervisor>> = OnceLock::new();
 
+/// An attached URL can point through a tunnel, even when its host is loopback.
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn manages_primary() -> bool {
+    SUPERVISOR.get().is_some()
+}
+
 /// The desktop-managed backend, installed only when this app spawned it.
 pub fn install(supervisor: Arc<Supervisor>) {
     let _ = SUPERVISOR.set(supervisor);

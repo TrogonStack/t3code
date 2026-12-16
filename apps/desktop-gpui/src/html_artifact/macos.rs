@@ -72,7 +72,7 @@ impl ArtifactWebView {
             web_view.setAllowsLinkPreview(false);
         }
         let navigation = ProtocolObject::from_retained(NavigationDelegateObject::new(mtm));
-        let ui = ProtocolObject::from_retained(UiDelegateObject::new(mtm));
+        let ui = restricted_ui_delegate(mtm);
         unsafe {
             web_view.setNavigationDelegate(Some(&navigation));
             web_view.setUIDelegate(Some(&ui));
@@ -214,6 +214,12 @@ define_class!(
 );
 
 struct UiIvars;
+
+pub(crate) fn restricted_ui_delegate(
+    mtm: objc2::MainThreadMarker,
+) -> Retained<ProtocolObject<dyn WKUIDelegate>> {
+    ProtocolObject::from_retained(UiDelegateObject::new(mtm))
+}
 
 impl UiDelegateObject {
     fn new(mtm: objc2::MainThreadMarker) -> Retained<Self> {

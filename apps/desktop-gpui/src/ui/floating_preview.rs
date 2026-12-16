@@ -13,6 +13,11 @@ use std::sync::Arc;
 
 use super::preview_input;
 
+mod desktop;
+pub(super) use desktop::owns;
+#[cfg(all(target_os = "macos", not(test)))]
+mod webkit;
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct BrowserTarget {
     thread: Thread,
@@ -62,7 +67,7 @@ pub(super) struct BrowserViews {
     #[cfg(test)]
     pub(super) managed_primary: bool,
     visible: HashMap<BrowserTarget, BrowserView>,
-    unavailable: HashMap<BrowserTarget, &'static str>,
+    desktop: HashMap<BrowserTarget, desktop::DesktopView>,
     painted: Vec<Arc<RenderImage>>,
 }
 
@@ -149,6 +154,9 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         if matches!(&update, Update::BrowserReset) {
+            self.browser_views
+                .desktop
+                .retain(|target, _| target.thread.environment != environment);
             self.browser_views
                 .visible
                 .retain(|target, _| target.thread.environment != environment);
@@ -256,6 +264,21 @@ impl MainView {
     /// Permission changes take effect immediately for already-mounted previews; the stream itself
     /// reconnects with the new `interactive` value on the next render.
     pub(super) fn sync_preview_input_gates(&mut self) {
+        self.browser_views.desktop.retain(|target, _| {
+            self.session_permissions
+                .get(&target.thread.environment)
+                .is_some_and(|state| state.grants_named("preview:operate"))
+        });
+        // The Android video socket also admits input. Drop it on a scope change, then
+        // let the next render choose the read-only feed or a fresh socket.
+        self.device_views.visible.retain(|target, view| {
+            view.interactive
+                == (target.platform == "android"
+                    && self
+                        .session_permissions
+                        .get(&target.thread.environment)
+                        .is_some_and(|state| state.grants_named("orchestration:operate")))
+        });
         let permissions: HashMap<String, bool> = self
             .browser_views
             .visible
@@ -319,9 +342,8 @@ impl MainView {
                         let runtime = self
                             .previews
                             .thread(&thread)
-                            .and_then(|previews| previews.browser_runtime(source))
-                            .unwrap_or("server");
-                        if runtime == "server" {
+                            .and_then(|previews| previews.browser_runtime(source));
+                        if runtime == Some("server") {
                             wanted_browser.insert(target);
                         } else {
                             wanted_desktop.insert(target);
@@ -373,15 +395,7 @@ impl MainView {
         for target in reconnect {
             self.browser_views.visible.remove(&target);
         }
-        self.browser_views
-            .unavailable
-            .retain(|target, _| wanted_desktop.contains(target));
-        for target in &wanted_desktop {
-            self.browser_views.unavailable.insert(
-                target.clone(),
-                "Desktop browser tabs are not available in this GPUI build.",
-            );
-        }
+        self.sync_desktop_pages(&wanted_desktop);
         for target in wanted_browser {
             if self.browser_views.visible.contains_key(&target) {
                 continue;
@@ -445,6 +459,12 @@ impl MainView {
                 crate::environments::sender(&target.thread.environment)
             };
             let (feed, mut receiver) = Feed::channel();
+            let interactive = target.platform == "android"
+                && self
+                    .session_permissions
+                    .get(&target.thread.environment)
+                    .is_some_and(|state| state.grants_named("orchestration:operate"));
+            feed.set_permission(interactive);
             let state = receiver.clone();
             let input = feed.input_handle();
             let observe = cx.spawn(async move |this, cx| {
@@ -473,7 +493,7 @@ impl MainView {
                 BrowserView {
                     state,
                     feed: input,
-                    interactive: false,
+                    interactive,
                     input: preview_input::State::new(cx.focus_handle()),
                     sampled: View::Connecting,
                     _observe: observe,
@@ -547,6 +567,14 @@ impl MainView {
                     .child(status),
             );
         let browser_target = self.browser_target(&thread, source);
+        if let Some(target) = &browser_target
+            && self
+                .current_previews()
+                .and_then(|tabs| tabs.browser_runtime(source))
+                == Some("desktop")
+        {
+            return info.child(self.desktop_info(target.clone(), floating, cx));
+        }
         let browser_view = browser_target
             .as_ref()
             .and_then(|target| self.browser_views.visible.get(target));
@@ -599,9 +627,6 @@ impl MainView {
             Source::Browser(_) => browser_view.map(|viewer| &viewer.sampled),
             Source::Device { .. } => device_view.map(|viewer| &viewer.sampled),
         };
-        let unavailable = self
-            .browser_target(&thread, source)
-            .and_then(|target| self.browser_views.unavailable.get(&target).copied());
         let message = match view {
             Some(View::Frame(frame)) => {
                 let selector = match (source, floating) {
@@ -710,7 +735,6 @@ impl MainView {
             Some(View::Connecting) => "Connecting to browser preview…",
             Some(View::Waiting) => "Waiting for browser frames…",
             Some(View::Ended(message)) => *message,
-            None if unavailable.is_some() => unavailable.unwrap(),
             None if matches!(source, Source::Device { .. }) => {
                 "Live device viewing is unavailable in this app."
             }
