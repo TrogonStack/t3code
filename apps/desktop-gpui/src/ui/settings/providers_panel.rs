@@ -4447,6 +4447,8 @@ impl ProvidersPanel {
 
 impl Render for ProvidersPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::settings::sync_placeholder(&self.add_id, "Instance ID", window, cx);
+        crate::ui::settings::sync_placeholder(&self.display_name, "Instance label", window, cx);
         let ctx = self.ctx(cx);
         let note_line = |text: &'static str| div().px_4().child(note(text, cx));
         if !ctx.connected {

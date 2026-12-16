@@ -377,6 +377,7 @@ impl ThemeEditor {
     }
 
     pub(crate) fn dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        crate::ui::settings::sync_placeholder(&self.filter, "Filter colors", window, cx);
         let editing = self.editing.is_some();
         let mut body = vec![
             labeled(tr("Theme name"), field(&self.name, false, window, cx)).into_any_element(),
@@ -1069,6 +1070,7 @@ impl ThemeImportDialog {
     }
 
     pub(crate) fn dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        crate::ui::settings::sync_placeholder(&self.search, "Search themes", window, cx);
         let mut body = Vec::new();
         if let Some(extension) = &self.pending_update {
             let view = cx.entity();

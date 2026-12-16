@@ -479,6 +479,7 @@ impl OpenSourceLicenses {
 
 impl Render for OpenSourceLicenses {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::settings::sync_placeholder(&self.search, "Search licenses", window, cx);
         let action = self.header_action(window, cx);
         let body = self.status_content(window, cx);
         section_with_action(tr("Third-party notices"), action, card(cx).child(body))

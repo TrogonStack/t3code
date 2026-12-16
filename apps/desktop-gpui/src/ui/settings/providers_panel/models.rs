@@ -1221,6 +1221,7 @@ impl ProvidersPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        crate::ui::settings::sync_placeholder(&self.models.filter, "Filter models", window, cx);
         let theme = Tokens::of(cx);
         let view = cx.entity();
         let can_write_preferences = self.can_write_model_preferences_for(environment, cx);

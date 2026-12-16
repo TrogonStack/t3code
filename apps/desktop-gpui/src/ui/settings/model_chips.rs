@@ -424,6 +424,7 @@ pub(super) trait ChipHost: Render + Sized + 'static {
                 cx.stop_propagation();
             }
         }));
+        crate::ui::settings::sync_placeholder(&self.chips().search, "Search models...", window, cx);
         let search = self.chips_mut().search.clone();
         search.update(cx, |state, cx| state.set_value("", window, cx));
         window.focus(&search.focus_handle(cx), cx);

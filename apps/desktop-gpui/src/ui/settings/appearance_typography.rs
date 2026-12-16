@@ -895,6 +895,7 @@ impl AppearanceTypography {
 
 impl Render for AppearanceTypography {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::settings::sync_placeholder(&self.search, "Search fonts…", window, cx);
         let s = self.settings.clone();
         let d = TypographySettings::default();
         let wide = self.wide;
