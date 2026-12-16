@@ -4,6 +4,10 @@ Native desktop client written in Rust with [GPUI](https://github.com/zed-industr
 
 Status: connection shell. The window shows the connection state ("Starting server...", "Connecting...", "Connected to <environment> · N projects · M threads", or the error). The counts come from a live `orchestration.subscribeShell` subscription. Once connected, it draws a static skeleton of the main screen with [gpui-component](https://github.com/longbridge/gpui-component): a thread list laid out like the web sidebar (pinned and active threads, then collapsible Working, Snoozed and Settled shelves) and an empty composer. Clicking a thread opens its read-only transcript (user and assistant messages, tool work as muted lines) from a live `orchestration.subscribeThread` subscription; the composer is still static.
 
+## Browser profiles
+
+Copying a profile name creates an empty profile. See [browser profile support](./browser-profiles.md) for what each preview saves, where GPUI differs from Electron, and how to verify the remaining gaps.
+
 ## Run
 
 From the repo root:
