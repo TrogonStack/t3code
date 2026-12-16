@@ -7,6 +7,7 @@ use super::super::components::{KeyHandler, SelectTrigger, popup_shell, row, swit
 use super::super::scope_inheritance::PopTrigger;
 use super::super::secret_field::{Check, SecretEvent, SecretField, sm_field};
 use super::*;
+use crate::localization::{format, format_slots, key_or_text, text as tr};
 use crate::secret_source as secret;
 use crate::settings_source_control::HostAccountGroup;
 use gpui::{Anchor, ElementId};
@@ -138,6 +139,46 @@ fn prose(parts: Vec<Part>, trailing: Option<AnyElement>, cx: &App) -> gpui::Div 
     line.children(trailing)
 }
 
+fn localized_prose(
+    key: &str,
+    slots: &[&str],
+    codes: &[&str],
+    fallback: Vec<Part>,
+    trailing: Option<AnyElement>,
+    cx: &App,
+) -> gpui::Div {
+    let Some(text) = format_slots(key, slots) else {
+        return prose(fallback, trailing, cx);
+    };
+    let mut parts = Vec::new();
+    let mut offset = 0;
+    let mut remaining = codes.to_vec();
+    while !remaining.is_empty() {
+        let next = remaining
+            .iter()
+            .enumerate()
+            .filter_map(|(index, code)| {
+                text[offset..]
+                    .find(code)
+                    .map(|found| (index, *code, offset + found))
+            })
+            .min_by_key(|(_, _, start)| *start);
+        let Some((index, code, start)) = next else {
+            return prose(fallback, trailing, cx);
+        };
+        if start > offset {
+            parts.push(Part::Text(&text[offset..start]));
+        }
+        parts.push(Part::Code(code));
+        offset = start + code.len();
+        remaining.remove(index);
+    }
+    if offset < text.len() {
+        parts.push(Part::Text(&text[offset..]));
+    }
+    prose(parts, trailing, cx)
+}
+
 /// `<code className="rounded bg-muted px-1 py-px text-2xs">`.
 fn code(text: &str, cx: &App) -> gpui::Div {
     div()
@@ -155,7 +196,7 @@ fn xs_button(
     id: impl Into<ElementId>,
     variant: Variant,
     enabled: bool,
-    label: &'static str,
+    label: impl Into<SharedString>,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     button(id, variant, enabled, cx)
@@ -163,7 +204,7 @@ fn xs_button(
         .px(px(7.))
         .text_size(px(12.))
         .line_height(px(16.))
-        .child(label)
+        .child(label.into())
 }
 
 /// `RedactedLogin`: the login in mono at 10px, or its placeholder under the web's `blur-xs`.
@@ -474,7 +515,10 @@ impl SourceControlPanel {
             )
             .debug_selector(move || selector.clone())
             .size(px(24.))
-            .tooltip(tooltip(format!("Toggle {} details", item.label)))
+            .tooltip(tooltip(
+                format("00d2c8feec6306fc", &[("label", &item.label)])
+                    .unwrap_or_else(|| format!("Toggle {} details", item.label)),
+            ))
             .on_click(move |_, _, cx| {
                 let kind = kind.clone();
                 view.update(cx, |this, cx| {
@@ -518,9 +562,9 @@ impl SourceControlPanel {
         {
             panel = panel
                 .child(row)
-                .child(note("Or use your own credentials", cx));
+                .child(note(tr("Or use your own credentials"), cx));
         }
-        panel = panel.child(self.token_form(window, cx));
+        panel = panel.child(self.token_form(item, window, cx));
         if item.available {
             panel = panel.child(self.accounts(item, window, cx));
         }
@@ -528,7 +572,7 @@ impl SourceControlPanel {
     }
 
     /// `SourceControlTokenSettings`.
-    fn token_form(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+    fn token_form(&self, item: &Item, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let theme = Tokens::of(cx);
         let saving = self.host_form_disabled(cx);
         let host = self.github_host(cx);
@@ -568,10 +612,25 @@ impl SourceControlPanel {
                 let _ = &view;
                 cx.open_url(&url)
             })
-            .child("Create a token")
+            .child(
+                div()
+                    .debug_selector(|| format!("create-token-label-{}", tr("Create a token")))
+                    .child(tr("Create a token")),
+            )
             .child(Icon::new(Icons::ExternalLink).size(px(12.)))
             .into_any_element();
-        let intro = prose(
+        let intro = localized_prose(
+            "915b8067988c0cf0",
+            &[
+                "",
+                TOKEN_ENV,
+                "",
+                CLI_NAME,
+                &item.label,
+                CLI_LABEL,
+                TOKEN_ACCESS,
+            ],
+            &[TOKEN_ENV, CLI_NAME],
             vec![
                 Part::Text("A token saved here is used before"),
                 Part::Code(TOKEN_ENV),
@@ -587,7 +646,7 @@ impl SourceControlPanel {
             Some(link),
             cx,
         );
-        let label = |text: &'static str| {
+        let label = |text: String| {
             div()
                 .text_sm()
                 .line_height(px(16.))
@@ -598,7 +657,7 @@ impl SourceControlPanel {
         let host_column = v_flex()
             .gap(px(6.))
             .when(self.wide, |column| column.w(px(192.)).flex_shrink_0())
-            .child(label("Host"))
+            .child(label(key_or_text("e147ee6a5a38e6cd", "Host")))
             .child(sm_field(
                 &self.hosts.github_host,
                 false,
@@ -611,7 +670,7 @@ impl SourceControlPanel {
             .gap(px(6.))
             .min_w_0()
             .flex_1()
-            .child(label("Token"))
+            .child(label(tr("Token")))
             .child(self.hosts.github_token.clone());
         let columns = if self.wide {
             h_flex()
@@ -623,9 +682,17 @@ impl SourceControlPanel {
             v_flex().gap_3().child(host_column).child(token_column)
         };
         let status = if saved_hosts.is_empty() {
-            format!("No token saved; the server uses {TOKEN_ENV} or the {CLI_NAME} login.")
+            format(
+                "e35363e1e444e3b5",
+                &[("envVar", TOKEN_ENV), ("cliName", CLI_NAME)],
+            )
+            .unwrap_or_else(|| {
+                format!("No token saved; the server uses {TOKEN_ENV} or the {CLI_NAME} login.")
+            })
         } else {
-            format!("Saved for {}.", saved_hosts.join(", "))
+            let hosts = saved_hosts.join(", ");
+            format("5b477f9fe68cfe61", &[("hosts", &hosts)])
+                .unwrap_or_else(|| format!("Saved for {hosts}."))
         };
         let remove = {
             let view = cx.entity();
@@ -724,7 +791,10 @@ impl SourceControlPanel {
         let kind: &'static str = "github";
         let groups = self.account_groups(&item.kind);
         if groups.is_empty() {
-            return prose(
+            return localized_prose(
+                "b3951900097e0820",
+                &["", LOGIN_COMMAND],
+                &[LOGIN_COMMAND],
                 vec![
                     Part::Text("Sign in with"),
                     Part::Code(LOGIN_COMMAND),
@@ -753,9 +823,9 @@ impl SourceControlPanel {
             )
             .size(px(24.))
             .tooltip(tooltip(if revealed {
-                "Hide GitHub accounts"
+                "Hide GitHub accounts".to_owned()
             } else {
-                "Reveal GitHub accounts"
+                "Reveal GitHub accounts".to_owned()
             }))
             .on_click(move |_, _, cx| {
                 let name = name.clone();
@@ -773,7 +843,10 @@ impl SourceControlPanel {
                 .items_center()
                 .justify_between()
                 .gap_3()
-                .child(prose(
+                .child(localized_prose(
+                    "420e82a6bb74e4f0",
+                    &["", CLI_NAME, "GitHub"],
+                    &[CLI_NAME],
                     vec![
                         Part::Text("Choose which"),
                         Part::Code(CLI_NAME),
@@ -847,7 +920,7 @@ impl SourceControlPanel {
                                         .gap_1()
                                         .text_xs()
                                         .text_color(muted)
-                                        .child("Signed in as")
+                                        .child(tr("Signed in as"))
                                         .child(redacted_login(only, revealed, cx)),
                                 ),
                                 _ => None,
@@ -861,7 +934,7 @@ impl SourceControlPanel {
                         .items_center()
                         .justify_between()
                         .gap_3()
-                        .child(div().text_xs().text_color(muted).child("Account"))
+                        .child(div().text_xs().text_color(muted).child(tr("Account")))
                         .child(self.account_select(
                             index,
                             group,
@@ -884,14 +957,14 @@ impl SourceControlPanel {
                             div()
                                 .text_xs()
                                 .text_color(warning(&theme))
-                                .child("The chosen login is no longer signed in, so the active gh login is used."),
+                                .child(format_slots("a39c8877c3a33fbc", &[CLI_NAME]).unwrap_or_else(|| "The chosen login is no longer signed in, so the active gh login is used.".to_owned())),
                         )
                         .child(
                             xs_button(
                                 SharedString::from(format!("settings-source-control-github-active-{index}")),
                                 Variant::Outline,
                                 !saving,
-                                "Use active login",
+                                tr("Use active login"),
                                 cx,
                             )
                             .when(!saving, |button| {
@@ -915,18 +988,22 @@ impl SourceControlPanel {
                         .text_xs()
                         .text_color(muted.opacity(0.7))
                         .child(redacted_login(&entry.account, revealed, cx))
-                        .child(format!(
-                            "can't be used: {}",
-                            entry.error.clone().unwrap_or_else(|| format!(
-                                "{CLI_NAME} reports this login as invalid."
-                            ))
-                        )),
+                        .child(match &entry.error {
+                            Some(detail) => format_slots("5698a24295f0b108", &["", "", detail])
+                                .unwrap_or_else(|| format!("can't be used: {detail}")),
+                            None => format_slots("2eebd695249c75c9", &["", "", CLI_NAME])
+                                .unwrap_or_else(|| {
+                                    format!("{CLI_NAME} reports this login as invalid.")
+                                }),
+                        }),
                 );
             }
             if let Some(variable) = &group.environment_variable {
-                block = block.child(div().text_xs().text_color(warning(&theme)).child(format!(
-                    "{variable} is set on the server, so it overrides the account chosen here until it is unset."
-                )));
+                block = block.child(div().text_xs().text_color(warning(&theme)).child(
+                    format_slots("745025392ac984d3", &[variable]).unwrap_or_else(|| {
+                        format!("{variable} is set on the server, so it overrides the account chosen here until it is unset.")
+                    }),
+                ));
             }
             panel = panel.child(block);
         }
@@ -959,7 +1036,10 @@ impl SourceControlPanel {
                 .min_w_0()
                 .items_center()
                 .gap_1()
-                .child(format!("Active {CLI_NAME} account"))
+                .child(
+                    format_slots("91e5a2ee6062eb33", &[CLI_NAME])
+                        .unwrap_or_else(|| format!("Active {CLI_NAME} account")),
+                )
                 .children(group.active_account.as_deref().map(|account| {
                     h_flex()
                         .items_center()
@@ -1042,7 +1122,10 @@ impl SourceControlPanel {
                         .min_w_0()
                         .items_center()
                         .gap_1()
-                        .child(format!("Active {CLI_NAME} account"))
+                        .child(
+                            format_slots("91e5a2ee6062eb33", &[CLI_NAME])
+                                .unwrap_or_else(|| format!("Active {CLI_NAME} account")),
+                        )
                         .children(active_account.as_deref().map(|account| {
                             h_flex()
                                 .items_center()
@@ -1160,7 +1243,10 @@ impl SourceControlPanel {
             !saving,
             cx,
         )
-        .tooltip(tooltip(format!("Clear {label}")))
+        .tooltip(tooltip(
+            format("e02e5f476042e71b", &[("field", label)])
+                .unwrap_or_else(|| format!("Clear {label}")),
+        ))
         .when(!saving, |button| {
             button.on_click(move |_, _, cx| {
                 view.update(cx, |this, cx| {
@@ -1202,7 +1288,7 @@ impl SourceControlPanel {
                         SharedString::from(format!("settings-source-control-{kind}-remove")),
                         Variant::Outline,
                         !saving,
-                        "Remove",
+                        tr("Remove"),
                         cx,
                     )
                     .debug_selector(move || selector.clone())
@@ -1264,24 +1350,24 @@ impl SourceControlPanel {
             .into_any_element();
         let rows = v_flex()
             .child(row(
-                "Access token",
-                "Scoped to one repository, project, or workspace. Create it in that item's Bitbucket settings.",
+                tr("Access token"),
+                tr("Scoped to one repository, project, or workspace. Create it in that item's Bitbucket settings."),
                 None,
                 access,
                 self.wide,
                 cx,
             ))
             .child(row(
-                "Atlassian account email",
-                "With an API token instead of an access token.",
+                tr("Atlassian account email"),
+                tr("With an API token instead of an access token."),
                 None,
                 email,
                 self.wide,
                 cx,
             ))
             .child(row(
-                "API token",
-                "Reaches every repository your Atlassian account can. Give it read and write access to repositories and pull requests, plus read:user:bitbucket and read:workspace:bitbucket.",
+                tr("API token"),
+                tr("Reaches every repository your Atlassian account can. Give it read and write access to repositories and pull requests, plus read:user:bitbucket and read:workspace:bitbucket."),
                 None,
                 api,
                 self.wide,
@@ -1297,8 +1383,8 @@ impl SourceControlPanel {
         let token = self.secret_control("gitcafe", "token", "Token", &self.hosts.gitcafe_token, cx);
         v_flex()
             .child(row(
-                "Token",
-                "A git.cafe token, used before CAFE_TOKEN and the cafe login, so GitCafe works without the CLI signed in.",
+                tr("Token"),
+                tr("A git.cafe token, used before CAFE_TOKEN and the cafe login, so GitCafe works without the CLI signed in."),
                 None,
                 token,
                 self.wide,

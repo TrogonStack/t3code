@@ -224,6 +224,44 @@ fn github_app_sign_in_copies_cancels_retries_and_preserves_manual_credentials(
 }
 
 #[gpui::test]
+fn github_and_host_labels_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
+    let _english = crate::localization::test_locale("en");
+    let (panel, primary, cx) = open(
+        cx,
+        scope(
+            vec![environment(PRIMARY, "Primary", read_write())],
+            Vec::new(),
+        ),
+        config(json!({})),
+        HashMap::new(),
+    );
+    let (scan, _) = expect_call(&primary, Call::DiscoverSourceControl);
+    answer(&panel, cx, scan, discovery(true));
+    answer_empty_trackers(&panel, cx, &primary);
+    click(cx, DETAILS);
+    assert!(
+        cx.debug_bounds("github-app-sign-in-label-Sign in with GitHub")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("create-token-label-Create a token")
+            .is_some()
+    );
+
+    let _german = crate::localization::test_locale("de");
+    cx.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+    draw(cx);
+    assert!(
+        cx.debug_bounds("github-app-sign-in-label-Mit GitHub anmelden")
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds("create-token-label-Token erstellen")
+            .is_some()
+    );
+}
+
+#[gpui::test]
 fn github_app_sign_in_requires_permission_and_discards_a_revoked_attempt(
     cx: &mut gpui::TestAppContext,
 ) {

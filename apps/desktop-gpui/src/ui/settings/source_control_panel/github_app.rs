@@ -1,4 +1,5 @@
 use super::*;
+use crate::localization::{format_slots, key_or_text, text as tr};
 
 const GITHUB: &str = "github";
 const HOST: &str = "github.com";
@@ -93,7 +94,8 @@ impl Prompt {
                 format == TimeFormat::Hour12,
             ),
         };
-        format!("Waiting for approval · code expires at {time}")
+        format_slots("31afa371004d5c12", &[&time])
+            .unwrap_or_else(|| format!("Waiting for approval · code expires at {time}"))
     }
 }
 
@@ -430,14 +432,15 @@ impl SourceControlPanel {
                 let token = request.token;
                 let environment = environment.clone();
                 (
-                    note("Approve the app on GitHub to finish signing in.", cx).into_any_element(),
+                    note(tr("Approve the app on GitHub to finish signing in."), cx)
+                        .into_any_element(),
                     app_button(
                         "github-app-cancel",
                         Variant::Ghost,
                         self.github_app_can_write(&environment, cx),
                         cx,
                     )
-                    .child("Cancel")
+                    .child(key_or_text("c4a614427d045f96", "Cancel"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.cancel_github_sign_in(&environment, token, cx);
                     }))
@@ -454,7 +457,7 @@ impl SourceControlPanel {
                 let account = item.auth.as_ref().and_then(|auth| auth.account.as_deref());
                 let subtitle = if token_overrides {
                     note(
-                        "Signed in, but the token saved below is used while it can be read.",
+                        tr("Signed in, but the token saved below is used while it can be read."),
                         cx,
                     )
                     .into_any_element()
@@ -463,7 +466,7 @@ impl SourceControlPanel {
                         .id("github-app-account")
                         .gap_1()
                         .cursor_pointer()
-                        .child(note("Signed in as", cx))
+                        .child(note(tr("Signed in as"), cx))
                         .child(hosts::redacted_login(
                             account,
                             self.reveal_accounts.contains("github-app"),
@@ -477,13 +480,13 @@ impl SourceControlPanel {
                         }))
                         .into_any_element()
                 } else {
-                    note("Signed in", cx).into_any_element()
+                    note(key_or_text("2c5ad3233c3687d6", "Signed in"), cx).into_any_element()
                 };
                 let environment = environment.clone();
                 (
                     subtitle,
                     app_button("github-app-sign-out", Variant::Outline, writable, cx)
-                        .child("Sign out")
+                        .child(tr("Sign out"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.sign_out_github_app(&environment, cx);
                         }))
@@ -492,9 +495,9 @@ impl SourceControlPanel {
             }
             _ => {
                 let label = if matches!(attempt, Some(Attempt::Failed(_))) {
-                    "Try again"
+                    tr("Try again")
                 } else {
-                    "Sign in with GitHub"
+                    tr("Sign in with GitHub")
                 };
                 let environment = environment.clone();
                 (
@@ -504,7 +507,16 @@ impl SourceControlPanel {
                     )
                     .into_any_element(),
                     app_button("github-app-sign-in", Variant::Primary, writable, cx)
-                        .child(label)
+                        .child(
+                            div()
+                                .debug_selector(|| {
+                                    format!(
+                                        "github-app-sign-in-label-{}",
+                                        tr("Sign in with GitHub")
+                                    )
+                                })
+                                .child(label),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.start_github_sign_in(&environment, cx);
                         }))
@@ -585,14 +597,18 @@ impl SourceControlPanel {
                             )
                             .child(code_button(
                                 "github-app-copy",
-                                if *copied { "Copied" } else { "Copy code" },
+                                if *copied {
+                                    tr("Copied")
+                                } else {
+                                    key_or_text("be77eeb30301c795", "Copy code")
+                                },
                                 Variant::Outline,
                                 false,
                                 cx,
                             ))
                             .child(code_button(
                                 "github-app-copy-open",
-                                "Copy code & open GitHub",
+                                tr("Copy code & open GitHub"),
                                 Variant::Primary,
                                 true,
                                 cx,
@@ -620,13 +636,18 @@ impl SourceControlPanel {
             body = if signed_in {
                 body.child(
                     v_flex().gap_1()
-                        .child(note("Reaches repositories in accounts and organizations that installed the app.", cx))
+                        .child(note(tr("Reaches repositories in accounts and organizations that installed the app."), cx))
                         .child(h_flex().flex_wrap().gap_2()
-                            .child(link("github-app-install", "Install on an organization", INSTALL_URL, cx))
-                            .child(link("github-app-manage", "Manage on GitHub", MANAGE_URL, cx))),
+                            .child(link("github-app-install", tr("Install on an organization"), INSTALL_URL, cx))
+                            .child(link("github-app-manage", tr("Manage on GitHub"), MANAGE_URL, cx))),
                 )
             } else {
-                body.child(h_flex().child(link("github-app-add", "Add to GitHub", INSTALL_URL, cx)))
+                body.child(h_flex().child(link(
+                    "github-app-add",
+                    "Add to GitHub".to_owned(),
+                    INSTALL_URL,
+                    cx,
+                )))
             };
         }
         if let Some(Attempt::Failed(message)) = attempt {

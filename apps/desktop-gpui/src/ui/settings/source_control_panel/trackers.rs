@@ -6,6 +6,7 @@ use super::super::components::{popup_shell, tab_stop};
 use super::super::devices_panel::widgets::xs_button;
 use super::super::secret_field::sm_field;
 use super::*;
+use crate::localization::{format, format_count, text as tr};
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::wire::generated::{
     AccountBindings, IssueTrackersConnectSuccess, IssueTrackersListSuccess,
@@ -189,16 +190,20 @@ fn credential_sentence(label: &str) -> String {
 
 fn summary(connection: &Connection, bindings: &HashMap<String, Binding>) -> String {
     if !connection.connected {
-        return format!(
-            "Not connected. Add your {} to list its issues.",
-            credential_sentence(&connection.credential.label)
-        );
+        let credential = credential_sentence(&connection.credential.label);
+        return match credential.as_str() {
+            "personal API key" => {
+                tr("Not connected. Add your personal API key to list its issues.")
+            }
+            "API token" => tr("Not connected. Add your API token to list its issues."),
+            _ => format!("Not connected. Add your {credential} to list its issues."),
+        };
     }
     let Some(account) = &connection.account else {
         return connection
             .detail
             .clone()
-            .unwrap_or_else(|| "The saved credential was rejected.".to_owned());
+            .unwrap_or_else(|| tr("The saved credential was rejected."));
     };
     let key = AccountKey {
         environment: String::new(),
@@ -210,15 +215,39 @@ fn summary(connection: &Connection, bindings: &HashMap<String, Binding>) -> Stri
         .filter(|binding| binding_is_for(binding, &key))
         .count();
     if linked == 0 {
-        return format!(
-            "Connected as {account} · no projects linked yet. Link one to a {} {} to list its issues.",
-            connection.display_name, connection.scope_noun
-        );
+        return match connection.tracker.as_str() {
+            "linear" => format("d1b3f4aa69283c36", &[("account", account)])
+                .unwrap_or_else(|| {
+                    format!(
+                        "Connected as {account} · no projects linked yet. Link one to a {} {} to list its issues.",
+                        connection.display_name, connection.scope_noun
+                    )
+                }),
+            "jira" => format("020ad88a80ac8aa5", &[("account", account)])
+                .unwrap_or_else(|| {
+                    format!(
+                        "Connected as {account} · no projects linked yet. Link one to a {} {} to list its issues.",
+                        connection.display_name, connection.scope_noun
+                    )
+                }),
+            _ => format!(
+                "Connected as {account} · no projects linked yet. Link one to a {} {} to list its issues.",
+                connection.display_name, connection.scope_noun
+            ),
+        };
     }
-    format!(
-        "Connected as {account} · {linked} project{} linked",
-        if linked == 1 { "" } else { "s" }
+    format_count(
+        "38eeb45ad3f80152",
+        "count",
+        linked as u64,
+        &[("account", account)],
     )
+    .unwrap_or_else(|| {
+        format!(
+            "Connected as {account} · {linked} project{} linked",
+            if linked == 1 { "" } else { "s" }
+        )
+    })
 }
 
 #[derive(Clone)]
@@ -374,10 +403,12 @@ impl SourceControlPanel {
             .iter()
             .find(|entry| entry.id == environment)
         else {
-            return Some("This environment is no longer available.".to_owned());
+            return Some(tr("This environment is no longer available."));
         };
         if !entry.connected {
-            return Some("Reconnect the selected environment to change this setting.".to_owned());
+            return Some(tr(
+                "Reconnect the selected environment to change this setting.",
+            ));
         }
         if let Some(message) = self.trackers.managed.get(environment) {
             return Some(message.clone());
@@ -386,12 +417,18 @@ impl SourceControlPanel {
             return Some("This connection lacks permission to read issue trackers.".to_owned());
         }
         match &entry.permission {
-            PermissionState::Unknown => return Some("Checking permissions…".to_owned()),
+            PermissionState::Unknown => return Some(tr("Checking permissions…")),
             PermissionState::Known(grants) if !grants.grants(ScopeRequirement::SettingsWrite) => {
-                return Some(format!(
-                    "This connection lacks permission to change settings on {}.",
-                    entry.label
-                ));
+                return Some(
+                    format("9025be40db4cc87f", &[("environment", &entry.label)]).unwrap_or_else(
+                        || {
+                            format!(
+                                "This connection lacks permission to change settings on {}.",
+                                entry.label
+                            )
+                        },
+                    ),
+                );
             }
             PermissionState::Known(_) => {}
         }
@@ -423,11 +460,11 @@ impl SourceControlPanel {
             return;
         }
         let placeholder = if key.adding {
-            "Not set"
+            tr("Not set")
         } else if connection.connected {
-            "Stored secret, enter a new value to replace"
+            tr("Stored secret, enter a new value to replace")
         } else {
-            "Not set"
+            tr("Not set")
         };
         let secret = cx.new(|cx| {
             InputState::new(window, cx)
@@ -513,9 +550,11 @@ impl SourceControlPanel {
                     .get(&field.key)
                     .is_none_or(|value| value.trim().is_empty())
                 {
+                    let field_label = field.label.to_lowercase();
                     self.trackers.failures.insert(
                         form,
-                        format!("Enter the {} first.", field.label.to_lowercase()),
+                        format("81166a3a6d78cf1e", &[("field", &field_label)])
+                            .unwrap_or_else(|| format!("Enter the {field_label} first.")),
                     );
                     cx.notify();
                     return;
@@ -844,7 +883,11 @@ impl SourceControlPanel {
                 ));
             }
         }
-        Some(section("Issue trackers", group(rows, cx)).into_any_element())
+        Some(
+            section(tr("Issue trackers"), group(rows, cx))
+                .debug_selector(|| format!("issue-trackers-section-{}", tr("Issue trackers")))
+                .into_any_element(),
+        )
     }
 
     fn tracker_loading_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -858,7 +901,7 @@ impl SourceControlPanel {
                 .into_any_element()
         };
         section(
-            "Issue trackers",
+            tr("Issue trackers"),
             group(
                 vec![
                     v_flex()
@@ -883,7 +926,7 @@ impl SourceControlPanel {
     ) -> AnyElement {
         let view = cx.entity();
         let retry = xs_button("issue-trackers-retry", Variant::Outline, true, cx)
-            .child("Retry")
+            .child(tr("Retry"))
             .debug_selector(|| "issue-trackers-retry".to_owned())
             .on_click(move |_, _, cx| {
                 view.update(cx, |this, cx| {
@@ -892,11 +935,11 @@ impl SourceControlPanel {
             })
             .into_any_element();
         section(
-            "Issue trackers",
+            tr("Issue trackers"),
             group(
                 vec![
                     row(
-                        "Could not load issue trackers",
+                        tr("Could not load issue trackers"),
                         error,
                         None,
                         retry,
@@ -988,7 +1031,16 @@ impl SourceControlPanel {
                     .text_size(px(10.))
                     .line_height(px(16.))
                     .text_color(theme.destructive)
-                    .child("Credential rejected")
+                    .child(
+                        div()
+                            .debug_selector(|| {
+                                format!(
+                                    "issue-tracker-rejected-label-{}",
+                                    tr("Credential rejected")
+                                )
+                            })
+                            .child(tr("Credential rejected")),
+                    )
                     .debug_selector({
                         let id = format!(
                             "issue-tracker-rejected-{}-{}",
@@ -1106,7 +1158,12 @@ impl SourceControlPanel {
                     .text_xs()
                     .line_height(px(18.))
                     .text_color(theme.muted_foreground)
-                    .child(format!("For the new {} account.", account.display_name)),
+                    .child(
+                        format("88800e359e197493", &[("tracker", &account.display_name)])
+                            .unwrap_or_else(|| {
+                                format!("For the new {} account.", account.display_name)
+                            }),
+                    ),
             );
         } else {
             description = description.child(
@@ -1114,7 +1171,7 @@ impl SourceControlPanel {
                     .text_xs()
                     .line_height(px(18.))
                     .text_color(theme.muted_foreground)
-                    .child("Stored on the server."),
+                    .child(tr("Stored on the server.")),
             );
         }
         if let Some(url) = account.credential.help_url.as_deref()
@@ -1136,7 +1193,7 @@ impl SourceControlPanel {
                 xs_button(id.clone(), Variant::Ghost, true, cx)
                     .w(px(96.))
                     .debug_selector(move || id.clone())
-                    .child("Create one")
+                    .child(tr("Create one"))
                     .child(Icon::new(Icons::ExternalLink).size(px(12.)))
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             );
@@ -1227,7 +1284,7 @@ impl SourceControlPanel {
             let add_key = key.clone();
             let add = xs_button("issue-tracker-add-account", Variant::Outline, can_edit, cx)
                 .child(Icon::new(Icons::Plus).size(px(14.)))
-                .child("Add account")
+                .child(tr("Add account"))
                 .debug_selector(|| "issue-tracker-add-account".to_owned());
             let add = if can_edit {
                 add.on_click(move |_, _, cx| {
@@ -1242,11 +1299,14 @@ impl SourceControlPanel {
             };
             return vec![
                 row(
-                    "Another account",
-                    format!(
-                        "Connect a second {} workspace or user.",
-                        account.display_name
-                    ),
+                    tr("Another account"),
+                    format("27bc969b35a90c51", &[("tracker", &account.display_name)])
+                        .unwrap_or_else(|| {
+                            format!(
+                                "Connect a second {} workspace or user.",
+                                account.display_name
+                            )
+                        }),
                     None,
                     add,
                     self.wide,
@@ -1290,13 +1350,22 @@ impl SourceControlPanel {
         if projects.is_empty() {
             return Vec::new();
         }
-        let description = format!(
-            "Pick one or more {} {}s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another.",
-            account.display_name, account.scope_noun
-        );
+        let description = format(
+            "0aa4351f9b03a0f4",
+            &[
+                ("tracker", &account.display_name),
+                ("scope", &account.scope_noun),
+            ],
+        )
+        .unwrap_or_else(|| {
+            format!(
+                "Pick one or more {} {}s for each project. Their issues list beside the repository's own, and agents file new issues in the first one unless asked for another.",
+                account.display_name, account.scope_noun
+            )
+        });
         let mut rows = vec![
             row(
-                "Projects",
+                tr("Projects"),
                 description,
                 None,
                 div().into_any_element(),
@@ -1342,7 +1411,7 @@ impl SourceControlPanel {
     ) -> AnyElement {
         let bound = self.tracker_bound_scopes(key, project, project_ids);
         let label = if bound.is_empty() {
-            "Not bound".to_owned()
+            tr("Not bound")
         } else {
             bound
                 .iter()
@@ -2177,5 +2246,43 @@ mod tests {
             serde_json::from_value(json!({"projectId": "p1", "binding": null}))
                 .expect("bind payload");
         assert!(bind.binding.is_none());
+    }
+
+    #[gpui::test]
+    fn issue_tracker_labels_follow_a_runtime_language_switch(cx: &mut TestAppContext) {
+        let _english = crate::localization::test_locale("en");
+        let (panel, calls, cx) = open_panel(cx, tracker_writer());
+        let (list_token, _) = take_call(&calls, Call::IssueTrackersList);
+        let jira = tracker("jira", None, true, None, &[]);
+        cx.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.on_tracker_call(
+                    list_token,
+                    CallEvent::Done(list(vec![jira], Vec::new(), json!({}))),
+                    cx,
+                );
+            });
+        });
+        draw(cx);
+        assert!(
+            cx.debug_bounds("issue-trackers-section-Issue trackers")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("issue-tracker-rejected-label-Credential rejected")
+                .is_some()
+        );
+
+        let _german = crate::localization::test_locale("de");
+        cx.update(|_, cx| panel.update(cx, |_, cx| cx.notify()));
+        draw(cx);
+        assert!(
+            cx.debug_bounds("issue-trackers-section-Issue-Tracker")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("issue-tracker-rejected-label-Anmeldedaten abgelehnt")
+                .is_some()
+        );
     }
 }
