@@ -17896,7 +17896,9 @@ mod tests {
     fn linked_environment_snapshots_feed_notifications(cx: &mut gpui::TestAppContext) {
         let platform =
             std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
-        let (view, _calls, cx) = notification_view(cx, platform.clone());
+        let (view, primary, cx) = notification_view(cx, platform.clone());
+        let (sender, linked) = async_channel::unbounded();
+        crate::environments::set_sender_for_test("linked-snapshot", Some(sender));
         synthetic_linked(
             &view,
             cx,
@@ -17924,6 +17926,22 @@ mod tests {
         let deliveries = platform.deliveries();
         assert_eq!(deliveries.len(), 1);
         assert_eq!(deliveries[0].id, "linked-snapshot:same");
+        assert_eq!(platform.badges().last(), Some(&1));
+        drain(&primary);
+        drain(&linked);
+        platform.activate(&deliveries[0].id);
+        cx.run_until_parked();
+        assert_eq!(
+            linked.try_recv().unwrap(),
+            Action::SelectThread(Some("same".into()))
+        );
+        assert!(
+            !std::iter::from_fn(|| primary.try_recv().ok())
+                .any(|action| matches!(action, Action::SelectThread(Some(_))))
+        );
+        assert_eq!(platform.badges().last(), Some(&0));
+        assert!(cx.opened_url().is_none());
+        crate::environments::set_sender_for_test("linked-snapshot", None);
     }
 
     #[test]
