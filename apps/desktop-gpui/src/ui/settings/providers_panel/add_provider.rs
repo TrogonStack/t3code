@@ -5,7 +5,7 @@ use super::secret_field::{Check, SecretEvent, SecretField, sm_field};
 use super::tokens::Tokens;
 use super::wizard::{wizard_footer, wizard_header, wizard_popup_with_scroll_body, wizard_steps};
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::providers::Mark;
 use crate::settings_providers::{
     ACP_REGISTRY_DRIVER, AuthInteraction, AuthState, FIRST_CLASS_ACP_AGENTS,

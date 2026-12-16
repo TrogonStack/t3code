@@ -5,7 +5,7 @@
 use super::super::devices_panel::widgets::{dialog_of, field};
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::permissions::ScopeRequirement;
 use crate::settings_links::{
     LINK_BATCH_CONCURRENCY, LinkAttemptOutcome, LinkBackOffer, LinkBackSource, LinkBackTarget,

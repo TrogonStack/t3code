@@ -2,7 +2,7 @@
 //! checkout on that checkout's own connection. Choosing a file stays with its own control.
 
 use super::*;
-use crate::localization::{key_or_text, text as tr};
+use crate::localization::{key_or_text, settings_text as tr};
 use crate::projects::{IconKind, ProjectIcon, palette_hex};
 use crate::ui::project_icon::project_icon;
 

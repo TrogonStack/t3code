@@ -7,7 +7,7 @@ use super::tokens::Tokens;
 use super::*;
 use crate::app_update::{self, UpdateAction, UpdateStatus};
 use crate::connection::ActionSender;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::server_maintenance::{
     self, NpmRelease, PlannedUpdate, ReleaseLookup, UpdateChannel, UpdatePlan,
 };

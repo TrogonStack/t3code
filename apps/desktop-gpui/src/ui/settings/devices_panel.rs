@@ -12,7 +12,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_devices::{
     self as devices, AddKind, DeviceConfig, DeviceState, Key, Row, SimlockHost, Source,
     StatusAction, Tone, Tool,

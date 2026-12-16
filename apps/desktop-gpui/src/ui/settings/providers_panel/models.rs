@@ -4,7 +4,7 @@
 
 use super::devices_panel::widgets::warning;
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_models::{self as logic, CustomModel, ProviderModel};
 use gpui::Subscription;
 use gpui_component::input::{InputEvent, InputState};

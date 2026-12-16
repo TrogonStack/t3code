@@ -2,7 +2,7 @@
 //! and its fix text, tunnel account links, and relay scope notices.
 
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_access::{
     ConnectInput, T3_CONNECT_ACCOUNT_URL, T3CHAT_SUBSCRIPTION_URL, connect_view,
 };

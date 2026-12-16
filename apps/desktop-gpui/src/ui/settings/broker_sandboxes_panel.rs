@@ -9,7 +9,7 @@ use super::devices_panel::widgets::{
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call, command_id};
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_broker_sandboxes::{
     Access, BrokerSandboxConversation, BrokerSandboxConversationPage, BrokerSandboxList,
     BrokerSandboxResource, BrokerSandboxStartConversation, CreateDraft, EnvironmentSummary,

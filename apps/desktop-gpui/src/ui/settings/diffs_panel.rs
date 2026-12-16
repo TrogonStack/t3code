@@ -9,7 +9,7 @@ use super::components::{
 };
 use super::tokens::Tokens;
 use super::*;
-use crate::localization::{key_or_text, text as tr};
+use crate::localization::{key_or_text, settings_text as tr};
 use crate::settings_diffs::{DiffColors, DiffLayout, DiffSettings, FileState};
 use gpui::{FocusHandle, KeyDownEvent, rgb};
 use std::rc::Rc;

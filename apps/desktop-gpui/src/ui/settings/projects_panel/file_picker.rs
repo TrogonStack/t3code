@@ -6,7 +6,7 @@
 use super::*;
 use crate::connection::command_id;
 use crate::favicon::MAX_IMAGE_BYTES;
-use crate::localization::{format_slots, key_or_text, text as tr};
+use crate::localization::{format_slots, key_or_text, settings_text as tr};
 
 const SEARCH_LIMIT: u64 = 200;
 const METADATA_PATH_MAX: usize = 4096;

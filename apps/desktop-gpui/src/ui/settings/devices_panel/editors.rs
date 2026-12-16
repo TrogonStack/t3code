@@ -10,7 +10,7 @@ use super::widgets::{
     Variant, button, dialog, field, icon_button, labeled, menu_item, note, problem, spinner,
     warning,
 };
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::secret_source::SecretSource;
 use crate::settings_devices::{
     self as devices, AddKind, Availability, DeviceConfig, EasHost, SimlockHost, Source, SshHost,

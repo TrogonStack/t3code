@@ -1943,7 +1943,7 @@ impl ScopedPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title = title.into();
-        let title = crate::localization::text(title.as_ref());
+        let title = crate::localization::settings_text(title.as_ref());
         marker_row_with(
             ids.row,
             title,
@@ -1975,7 +1975,7 @@ impl ScopedPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title = title.into();
-        let title = crate::localization::text(title.as_ref());
+        let title = crate::localization::settings_text(title.as_ref());
         super::scope_inheritance::marker_row_with_status(
             ids.row,
             title,

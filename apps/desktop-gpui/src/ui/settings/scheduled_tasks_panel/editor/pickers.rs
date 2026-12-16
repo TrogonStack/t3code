@@ -2,7 +2,7 @@
 //! the base branch refs popover (`BranchPicker`) and the thread combobox of the destination.
 
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::model_picker::{self, Focus, Origin, State, Tab};
 use crate::providers::{Controls, Mark, PickerInstance, Trigger};
 use crate::refs::Page;

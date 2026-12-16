@@ -12,7 +12,7 @@ use crate::codex_accounts::{
     self, CHATGPT_CHANGE_ACCOUNT_METHOD_ID, CHATGPT_METHOD_ID, ChatGptHandoffState,
     ChatGptReconnectProfile, ChatGptTransferredProfile,
 };
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_providers::{AuthInteraction, AuthMethod, AuthState, InstallState};
 use gpui::{Entity, Subscription};
 use gpui_component::input::{InputEvent, InputState};

@@ -13,7 +13,7 @@ use super::components::{
 use super::scope_pickers::{Picker, PickerStyle, picker};
 use super::tokens::Tokens;
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_labs::{Choice, ChoiceIcon};
 use crate::settings_typography::{
     MAX_FAMILY, Slot, TypographySettings, default_family_label, installed_families, resolve_family,

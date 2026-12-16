@@ -2367,7 +2367,10 @@ impl ScopedPanel {
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(Tokens::of(cx).muted_foreground)
-                                            .child(tr("From")),
+                                            .child(crate::localization::key_or_text(
+                                                "85ad4f28189b521f",
+                                                "From",
+                                            )),
                                     )
                                     .child(source_tiles),
                             )

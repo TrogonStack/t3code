@@ -6,7 +6,7 @@ use super::devices_panel::widgets::{Variant, button, dialog_of, problem, xs_butt
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::permissions::ScopeRequirement;
 use crate::projects::MachineKind;
 use crate::providers::ManagedPolicy;

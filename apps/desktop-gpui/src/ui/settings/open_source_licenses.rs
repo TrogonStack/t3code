@@ -5,7 +5,7 @@ use super::components::{card, section_with_action, tab_stop};
 use super::devices_panel::widgets::{Variant, icon_button, xs_button};
 use super::tokens::Tokens;
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use gpui::ElementId;
 use serde_json::Value;
 use std::collections::HashSet;

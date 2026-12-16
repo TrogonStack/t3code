@@ -163,11 +163,12 @@ pub fn managed_runtime_mode_denial(
             .unwrap_or(0)
     };
     (rank(mode) > rank(ceiling)).then(|| {
-        format!(
-            "{} limits threads to {}.",
-            policy.organization,
-            ceiling.label()
+        let mode = crate::localization::settings_text(&ceiling.label());
+        crate::localization::format(
+            "f3e628efe079a3fc",
+            &[("organization", &policy.organization), ("mode", &mode)],
         )
+        .unwrap_or_else(|| format!("{} limits threads to {}.", policy.organization, mode))
     })
 }
 

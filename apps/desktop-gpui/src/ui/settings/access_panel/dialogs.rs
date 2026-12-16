@@ -4,7 +4,7 @@ use super::super::wizard::{
     StepHandler, wizard_footer, wizard_header, wizard_panel, wizard_popup, wizard_steps,
 };
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use gpui::{ImageSource, RenderImage, img};
 use gpui_component::Disableable as _;
 use gpui_component::checkbox::Checkbox;

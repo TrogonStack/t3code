@@ -3,7 +3,7 @@ use super::devices_panel::widgets::field;
 use super::scope_inheritance::{PopTrigger, popup_shell};
 use super::tokens::Tokens;
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::providers::normalize_accent;
 use gpui::{Anchor, Entity, Subscription};
 use gpui_component::input::{InputEvent, InputState};

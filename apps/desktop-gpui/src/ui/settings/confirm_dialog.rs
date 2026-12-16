@@ -10,7 +10,7 @@ use super::devices_panel::widgets::{Variant, button};
 use super::tokens::Tokens;
 use super::*;
 use crate::confirm::split_message;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use gpui::{ElementId, KeyDownEvent};
 use std::rc::Rc;
 

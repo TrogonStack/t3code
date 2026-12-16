@@ -5,7 +5,7 @@ mod pickers;
 mod widgets;
 
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_labs::{Choice, ChoiceIcon};
 use crate::settings_scheduled_task_editor::{
     self as ed, Draft, EditorData, Encoding, Failure, FilterOp, Mode, Model, ProjectChoice,

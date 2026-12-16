@@ -12,7 +12,7 @@ use super::super::wizard::{
     StepHandler, wizard_footer, wizard_header, wizard_panel, wizard_popup, wizard_steps,
 };
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::providers::PickerInstance;
 use crate::settings_provider_extras::{
     self as ext, Brand, IdleMode, Model, ModelList as Models, PRESETS, TASKS, TextGenerator,

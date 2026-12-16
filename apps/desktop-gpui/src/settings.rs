@@ -949,6 +949,19 @@ pub struct SearchItem {
     pub desktop_only: bool,
 }
 
+impl SearchItem {
+    pub fn localized_title(&self) -> String {
+        let (key, host) = match self.id {
+            "source-control-host-github" => ("b9ffed6cd6a28aed", "GitHub"),
+            "source-control-host-gitcafe" => ("867dca6444e71536", "GitCafe"),
+            "source-control-host-bitbucket" => ("867dca6444e71536", "Bitbucket"),
+            _ => return crate::localization::settings_text(self.title),
+        };
+        crate::localization::format(key, &[("label", host)])
+            .unwrap_or_else(|| self.title.to_owned())
+    }
+}
+
 const fn item(
     id: &'static str,
     title: &'static str,
@@ -1056,7 +1069,7 @@ pub const GENERAL_ITEMS: &[SearchItem] = &[
     item(
         "language",
         "Language",
-        "locale translation english deutsch german espa\u{f1}ol spanish fran\u{e7}ais french portugu\u{ea}s portuguese brasil brazilian chinese \u{4e2d}\u{6587} japanese \u{65e5}\u{672c}\u{8a9e} korean \u{d55c}\u{ad6d}\u{c5b4} russian \u{440}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439} sprache idioma langue \u{8bed}\u{8a00} \u{8a00}\u{8a9e} \u{c5b8}\u{c5b4} \u{44f}\u{437}\u{44b}\u{43a}",
+        "locale translation english deutsch german polish polski język swedish svenska språk espa\u{f1}ol spanish fran\u{e7}ais french portugu\u{ea}s portuguese brasil brazilian chinese \u{4e2d}\u{6587} japanese \u{65e5}\u{672c}\u{8a9e} korean \u{d55c}\u{ad6d}\u{c5b4} russian \u{440}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439} sprache idioma langue \u{8bed}\u{8a00} \u{8a00}\u{8a9e} \u{c5b8}\u{c5b4} \u{44f}\u{437}\u{44b}\u{43a}",
         false,
     ),
     item(
@@ -1127,6 +1140,13 @@ fn decompose(ch: char) -> impl Iterator<Item = char> {
         'ù'..='ü' => 'u',
         'Ù'..='Ü' => 'U',
         'ý' | 'ÿ' => 'y',
+        'ą' | 'Ą' => 'a',
+        'ć' | 'Ć' => 'c',
+        'ę' | 'Ę' => 'e',
+        'ł' | 'Ł' => 'l',
+        'ń' | 'Ń' => 'n',
+        'ś' | 'Ś' => 's',
+        'ź' | 'ż' | 'Ź' | 'Ż' => 'z',
         other => other,
     };
     std::iter::once(base)
@@ -1148,7 +1168,6 @@ pub fn searchable() -> &'static [SearchItem] {
             .chain(crate::settings_appearance::APPEARANCE_ITEMS)
             .chain(crate::settings_typography::TYPOGRAPHY_ITEMS)
             .chain(CHAT_ITEMS)
-            .chain(crate::settings_typography::TYPOGRAPHY_ITEMS)
             .chain(crate::settings_devices::DEVICE_ITEMS)
             .chain(crate::settings_source_control::SOURCE_CONTROL_ITEMS)
             .chain(crate::settings_threads::THREADS_ITEMS)
@@ -1181,11 +1200,15 @@ pub fn search<'a>(
         .into_iter()
         .enumerate()
         .filter_map(|(index, item)| {
-            let title = normalize(item.title);
+            let title = normalize(&item.localized_title());
+            let source = normalize(item.title);
             let fields = [
-                title.clone(),
-                normalize(item.section.label()),
-                normalize(item.terms),
+                title.as_str(),
+                source.as_str(),
+                &normalize(&crate::localization::settings_text(item.section.label())),
+                &normalize(&crate::localization::settings_text(item.terms)),
+                &normalize(item.section.label()),
+                &normalize(item.terms),
             ];
             if !tokens
                 .iter()
@@ -1193,13 +1216,16 @@ pub fn search<'a>(
             {
                 return None;
             }
-            let rank = if title == query {
+            let rank = if title == query || source == query {
                 5
-            } else if title.starts_with(&query) {
+            } else if title.starts_with(&query) || source.starts_with(&query) {
                 4
-            } else if title.contains(&query) {
+            } else if title.contains(&query) || source.contains(&query) {
                 3
-            } else if tokens.iter().all(|token| title.contains(token)) {
+            } else if tokens
+                .iter()
+                .all(|token| title.contains(token) || source.contains(token))
+            {
                 2
             } else if fields.iter().any(|field| field.contains(&query)) {
                 1

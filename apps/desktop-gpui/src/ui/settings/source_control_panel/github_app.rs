@@ -1,5 +1,5 @@
 use super::*;
-use crate::localization::{format_slots, key_or_text, text as tr};
+use crate::localization::{format_slots, key_or_text, settings_text as tr};
 
 const GITHUB: &str = "github";
 const HOST: &str = "github.com";

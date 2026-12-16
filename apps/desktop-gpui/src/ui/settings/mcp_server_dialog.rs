@@ -6,7 +6,7 @@ use super::devices_panel::widgets::{
 };
 use super::tokens::Tokens;
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_tools::mcp_server_form::{
     McpServerDraft, McpServerFormMode, McpServerFormProblem, McpServerKind, McpServerSave,
     McpVariableDraft,

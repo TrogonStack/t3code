@@ -1,7 +1,7 @@
 //! `RenameEnvironmentDialog.tsx`: rename the environment on its server, so every device sees it.
 
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::ui::settings::devices_panel::widgets::{dialog_of, field};
 use gpui::Subscription;
 use gpui_component::input::{InputEvent, InputState};

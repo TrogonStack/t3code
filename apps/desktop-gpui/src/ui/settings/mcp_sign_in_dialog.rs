@@ -7,7 +7,7 @@
 use super::devices_panel::widgets::{Variant, button, dialog_of, field, labeled, problem, spinner};
 use super::*;
 use crate::connection::McpGatewayRpc;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::rpc::{McpGatewaySignInStartResult, ProviderMcpSignInCompleteResult};
 use crate::status::CallEvent;
 use gpui::{AnyElement, ClipboardItem, Entity, EventEmitter, Subscription};

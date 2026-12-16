@@ -5,7 +5,7 @@
 use super::super::devices_panel::widgets::{button, dialog_of, field, labeled, problem};
 use super::*;
 use crate::desktop_settings::{DesktopSettings, ServerExposureMode};
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_access::{
     is_server_network_accessible, missing_tailscale_description, network_access_description,
     parse_port, tailscale_serve_base_url,

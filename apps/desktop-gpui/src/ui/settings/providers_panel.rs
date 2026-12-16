@@ -14,7 +14,7 @@ use super::secret_field::{Check, SecretEvent, SecretField, sm_field};
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::providers::{
     Advisory, Catalog, InstanceRow, ManagedInstanceLocks, ManagedPolicy, UpdateAction,

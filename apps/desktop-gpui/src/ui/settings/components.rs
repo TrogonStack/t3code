@@ -464,7 +464,7 @@ pub(super) fn reset_button_labeled(
     let theme = Tokens::of(cx);
     let (muted, hover, foreground) = (theme.muted_foreground, theme.accent, theme.foreground);
     let ring = focus_ring(4., cx);
-    let label = crate::localization::text(label);
+    let label = crate::localization::settings_text(label);
     let popup = shown.then(|| gpui::deferred(tip_popup(label, cx)));
     let (hovered_tip, clicked_tip) = (tip.clone(), tip.clone());
     div()

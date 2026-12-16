@@ -7,7 +7,7 @@
 //! environment's own transport and `providers:manage` grant.
 
 use super::*;
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::settings_providers::{AuthInteraction, AuthState, InstallState};
 use std::collections::VecDeque;
 

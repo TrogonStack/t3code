@@ -9,7 +9,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
-use crate::localization::{format, key_or_text, text as tr};
+use crate::localization::{format, key_or_text, settings_text as tr};
 use crate::permissions::ScopeRequirement;
 use crate::settings_labs::{
     self as labs, AgentFeedbackMode, DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT, GUEST_LINKS,

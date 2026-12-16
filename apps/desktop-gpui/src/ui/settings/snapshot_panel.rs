@@ -12,7 +12,7 @@ use super::*;
 use crate::assets::{MAC_ACCESSIBILITY, MAC_SCREEN_RECORDING};
 use crate::keybinding_rules::{command_label, is_mac, parse_shortcut};
 use crate::keybindings::{Keybindings, Rule};
-use crate::localization::text as tr;
+use crate::localization::settings_text as tr;
 use crate::mac_permissions::{self, MacPermissions};
 use crate::settings_snapshot::{
     self as snap, Requested, Shortcut, SnapShotSettings, Sound, SoundSelection, State, Step,
