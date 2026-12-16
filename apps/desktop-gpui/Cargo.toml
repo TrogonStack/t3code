@@ -24,7 +24,7 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features =
 hex = "0.4.3"
 hmac = "0.13.0"
 http-body = "1"
-image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 libc = "0.2.191"
 markdown = "1.0.0"
 p256 = { version = "0.14.0", features = ["ecdsa"] }

@@ -634,10 +634,16 @@ pub async fn device(
     platform: String,
     feed: Feed,
 ) {
-    if platform == "ios" {
-        device_mjpeg(base, auth, host_id, device_id, feed).await;
-    } else {
-        device_screenshots(base, auth, host_id, device_id, feed).await;
+    let stream = async {
+        if platform == "ios" {
+            device_mjpeg(base, auth, host_id, device_id, &feed).await;
+        } else {
+            device_screenshots(&base, &auth, &host_id, &device_id, "serve-emu", &feed).await;
+        }
+    };
+    tokio::select! {
+        _ = feed.closed() => {}
+        _ = stream => {}
     }
 }
 
@@ -646,7 +652,7 @@ async fn device_mjpeg(
     auth: ConnectionAuth,
     host_id: String,
     device_id: String,
-    feed: Feed,
+    feed: &Feed,
 ) {
     let path = [
         "api",
@@ -673,9 +679,21 @@ async fn device_mjpeg(
                         let status = response.status();
                         if matches!(status.as_u16(), 401 | 403) {
                             End::Unauthorized
+                        } else if status == reqwest::StatusCode::CONFLICT {
+                            // WebRTC-only hosts refuse MJPEG but still expose the hub screenshot route.
+                            drop(response);
+                            return device_screenshots(
+                                &base,
+                                &auth,
+                                &host_id,
+                                &device_id,
+                                "serve-sim",
+                                feed,
+                            )
+                            .await;
                         } else if status.is_success() {
                             feed.publish(View::Waiting);
-                            receive_mjpeg(response, &feed, &mut received_frame).await
+                            receive_mjpeg(response, feed, &mut received_frame).await
                         } else if status.is_server_error() {
                             End::Disconnected
                         } else {
@@ -744,32 +762,31 @@ fn take_jpeg(buffer: &mut Vec<u8>) -> Option<Vec<u8>> {
 }
 
 async fn device_screenshots(
-    base: String,
-    auth: ConnectionAuth,
-    host_id: String,
-    device_id: String,
-    feed: Feed,
+    base: &str,
+    auth: &ConnectionAuth,
+    host_id: &str,
+    device_id: &str,
+    vendor: &str,
+    feed: &Feed,
 ) {
-    let path = [
-        "api",
-        "device-hub",
-        "vendor",
-        "serve-emu",
-        "api",
-        "screenshot",
-    ];
+    let path = ["api", "device-hub", "vendor", vendor, "api", "screenshot"];
     let mut first = true;
     loop {
         let result = async {
-            let ticket = media_ticket(&base, &auth).await?;
+            let ticket = media_ticket(base, auth).await?;
             let url = media_url(
-                &base,
-                &auth,
+                base,
+                auth,
                 &path,
-                &[("device", device_id.as_str()), ("hostId", host_id.as_str())],
+                &[("device", device_id), ("hostId", host_id)],
                 &ticket,
             )?;
-            let response = HTTP.get(url).send().await.map_err(|_| End::Disconnected)?;
+            let mut response = HTTP
+                .post(url)
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await
+                .map_err(|_| End::Disconnected)?;
             let status = response.status();
             if matches!(status.as_u16(), 401 | 403) {
                 return Err(End::Unauthorized);
@@ -781,8 +798,25 @@ async fn device_screenshots(
                     End::Unavailable
                 });
             }
-            let bytes = response.bytes().await.map_err(|_| End::Disconnected)?;
-            decode(&bytes).map(View::Frame).ok_or(End::Disconnected)
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| End::Disconnected)? {
+                if bytes.len() + chunk.len() > 32 * 1024 * 1024 {
+                    return Err(End::Unavailable);
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            tokio::task::spawn_blocking(move || {
+                let format = match image::guess_format(&bytes).ok()? {
+                    format @ (image::ImageFormat::Png | image::ImageFormat::Jpeg) => format,
+                    _ => return None,
+                };
+                decode_image(&bytes, format)
+            })
+            .await
+            .ok()
+            .flatten()
+            .map(View::Frame)
+            .ok_or(End::Disconnected)
         }
         .await;
         match result {
@@ -964,7 +998,11 @@ async fn receive_frames(
 }
 
 fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg);
+    decode_image(bytes, image::ImageFormat::Jpeg)
+}
+
+fn decode_image(bytes: &[u8], format: image::ImageFormat) -> Option<Arc<RenderImage>> {
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
@@ -1173,6 +1211,7 @@ mod tests {
                     }
                 }
                 let (mut socket, request) = next().await;
+                assert!(request.starts_with("POST "));
                 assert!(
                     request.contains(&format!("/vendor/{vendor}/api/screenshot?device=device+1&"))
                 );
