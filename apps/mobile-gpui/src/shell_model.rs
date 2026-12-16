@@ -15,6 +15,13 @@ pub struct ThreadRow {
     pub state: Option<&'static str>,
 }
 
+pub fn matching_threads<'a>(
+    rows: &'a [ThreadRow],
+    _query: &str,
+) -> impl Iterator<Item = &'a ThreadRow> {
+    rows.iter()
+}
+
 fn present(thread: &Value, key: &str) -> bool {
     thread.get(key).is_some_and(|v| !v.is_null())
 }
@@ -214,6 +221,30 @@ mod tests {
         assert!(shell.apply(&item(THREAD_UPDATED)));
         assert_eq!(shell.rows().len(), 2);
         assert!(!shell.apply(&item(THREAD_UPDATED)), "stale sequence is ignored");
+    }
+
+    #[test]
+    fn find_tracks_project_renames_and_preserves_thread_identity_and_order() {
+        let mut shell = Shell::default();
+        shell.apply(&serde_json::json!({"kind":"snapshot","snapshot":{
+            "threads":[
+                {"id":"a","projectId":"p","title":"Schedule"},
+                {"id":"b","projectId":"q","title":"CAFÉ menu","updatedAt":"2026-06-20T00:00:00Z"},
+                {"id":"c","projectId":"q","title":"Schedule"}
+            ],
+            "projects":[{"id":"p","title":"Café"}]
+        }}));
+        let ids = |shell: &Shell, query: &str| {
+            matching_threads(&shell.rows(), query)
+                .map(|row| row.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&shell, "  café "), ["b", "a"]);
+        shell.apply(&serde_json::json!({"kind":"project.updated","sequence":1,
+            "project":{"id":"p","title":"Bakery"}}));
+        assert_eq!(ids(&shell, "café"), ["b"]);
+        assert!(ids(&shell, "missing").is_empty());
+        assert_eq!(ids(&shell, "  "), ["b", "a", "c"]);
     }
 
     #[test]
