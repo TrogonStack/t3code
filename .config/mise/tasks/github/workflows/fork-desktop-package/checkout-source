@@ -4,7 +4,7 @@ set -euo pipefail
 
 cd "$MISE_PROJECT_ROOT"
 component=$(jq -r '.packages["."].component' "$MISE_PROJECT_ROOT/.github/release-please-config.json")
-node "$MISE_PROJECT_ROOT/.config/mise/lib/fork-desktop-calver.mjs" validate "$VERSION"
+node "$MISE_PROJECT_ROOT/.config/mise/lib/fork-desktop-calver.mjs" track "$VERSION"
 if ! [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
   echo "::error::Expected a full release commit SHA."
   exit 1
