@@ -259,5 +259,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cached, path);
+
+        std::fs::write(path.with_file_name("leftover"), b"stale").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(install(home.path(), release, fetch()).await.unwrap(), path);
+        assert!(!path.with_file_name("leftover").exists());
     }
 }
