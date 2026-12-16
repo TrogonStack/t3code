@@ -1163,6 +1163,135 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg(target_os = "macos")]
+    async fn device_video_decodes_hub_avcc_and_semu_frames() {
+        use crate::connection::tests::{read_http_request, write_http_response};
+        use tokio::io::AsyncWriteExt;
+        // Two 64 x 64 baseline frames, a red IDR followed by a blue P-slice.
+        let sps = hex::decode("6742c00ada109b011000000300100000030048f1226a").unwrap();
+        let pps = hex::decode("68ce0fc8").unwrap();
+        let red =
+            hex::decode("6588843a118a000218f1c00040f63800087949c9c9d75d75d75d75d75d75e0").unwrap();
+        let blue = hex::decode(concat!(
+            "419a2015af0a4500011698a00022d31400045a6280008b4c500011698a00022d314000",
+            "45a6280008b4c500011698a00022d31400045a6280008b4c500011698a00022d314000",
+            "45a6280008b4c70001b5e8e00033af89f13e27cfe7f3f9fcfe7f3f9fcfe7f3f9fc"
+        )).unwrap();
+        for platform in ["ios", "android"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (feed, mut receiver) = Feed::channel();
+            feed.set_permission(true);
+            let viewer = device(
+                format!("http://{}", listener.local_addr().unwrap()),
+                ConnectionAuth::Bearer("fixture".into()),
+                "remote".into(),
+                "device 1".into(),
+                platform.into(),
+                feed,
+            );
+            let serve = async {
+                let (mut ticket, _) = listener.accept().await.unwrap();
+                assert!(
+                    read_http_request(&mut ticket)
+                        .await
+                        .starts_with("POST /api/auth/websocket-ticket/media ")
+                );
+                write_http_response(&mut ticket, 200, r#"{"ticket":"fixture"}"#).await;
+                drop(ticket);
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut expect_pixel = async |channel: usize| {
+                    let frame = receiver.wait_for(|v| matches!(v,View::Frame(frame) if frame.as_bytes(0).unwrap()[channel] > 230)).await.unwrap();
+                    let View::Frame(frame) = &*frame else {
+                        unreachable!()
+                    };
+                    let pixel = &frame.as_bytes(0).unwrap()[..4];
+                    assert!(pixel[2 - channel] < 30 && pixel[1] < 30 && pixel[3] == 255);
+                };
+                if platform == "ios" {
+                    let request = read_http_request(&mut socket).await;
+                    assert!(request.starts_with("GET /api/device-hub/vendor/serve-sim/helper/device%201/stream.avcc?hostId=remote&"));
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                        .await
+                        .unwrap();
+                    let chunk = |tag, bytes: &[u8]| {
+                        [
+                            ((bytes.len() + 1) as u32).to_be_bytes().as_slice(),
+                            &[tag],
+                            bytes,
+                        ]
+                        .concat()
+                    };
+                    let config = [
+                        &[1, 66, 192, 10, 255, 225, 0, 22][..],
+                        &sps,
+                        &[1, 0, 4],
+                        &pps,
+                    ]
+                    .concat();
+                    let encoded = |tag, bytes: &[u8]| {
+                        chunk(
+                            tag,
+                            &[&(bytes.len() as u32).to_be_bytes()[..], bytes].concat(),
+                        )
+                    };
+                    let key = [chunk(1, &config), encoded(3, &blue), encoded(2, &red)].concat();
+                    for fragment in key.chunks(3) {
+                        socket.write_all(fragment).await.unwrap();
+                    }
+                    expect_pixel(2).await;
+                    socket.write_all(&encoded(3, &blue)).await.unwrap();
+                    expect_pixel(0).await;
+                    socket.write_all(&chunk(7, b"{}")).await.unwrap();
+                    receiver
+                        .wait_for(|v| matches!(v, View::Ended("Device video closed.")))
+                        .await
+                        .unwrap();
+                } else {
+                    use tokio_tungstenite::tungstenite::handshake::server::Request;
+                    let mut ws =
+                        tokio_tungstenite::accept_hdr_async(socket, |req: &Request, response| {
+                            let uri = req.uri();
+                            assert_eq!(uri.path(), "/api/device-hub/vendor/serve-emu/ws");
+                            for value in ["device=device+1", "hostId=remote", "frame-meta=1"] {
+                                assert!(uri.query().unwrap().split('&').any(|part| part == value));
+                            }
+                            Ok(response)
+                        })
+                        .await
+                        .unwrap();
+                    let key = [
+                        &b"SEMU\x01\x01"[..],
+                        &[0; 10],
+                        &[0, 0, 0, 1],
+                        &sps,
+                        &[0, 0, 0, 1],
+                        &pps,
+                        &[0, 0, 1],
+                        &red,
+                    ]
+                    .concat();
+                    ws.send(Message::binary(key)).await.unwrap();
+                    expect_pixel(2).await;
+                    ws.send(Message::binary([&[0, 0, 1][..], &blue].concat()))
+                        .await
+                        .unwrap();
+                    expect_pixel(0).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(8), async {
+                tokio::pin!(viewer, serve);
+                tokio::select! {
+                    () = &mut viewer => serve.await,
+                    () = &mut serve => {}
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn device_preview_uses_hub_png_frames_and_stops_on_denial() {
         use crate::connection::tests::{read_http_request, write_http_response};
         use tokio::io::AsyncWriteExt;
