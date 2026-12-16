@@ -79,7 +79,18 @@ const DESKTOP_LAUNCH = [
   /^scripts\/(smoke-desktop-app\.ts|fixtures\/desktop-launch\/)/,
 ];
 
-const OWN_TEST_JOB = new Set(["t3", "@t3tools/web", "@t3tools/monorepo"]);
+// The native client embeds files outside its Cargo package at compile time.
+const DESKTOP_GPUI = [
+  /^apps\/desktop-gpui\/(?!.*\.md$)/,
+  /^apps\/(server|web)\/package\.json$/,
+  /^apps\/web\/src\/(i18n\/translations\/.*\.json|assets\/.*\.mp3)$/,
+  /^packages\/(shared\/src\/themePalettes|contracts\/schema\/rpc\.schema)\.json$/,
+  /^third-party-licenses(\.config\.json$|\/spdx\/)/,
+  /^(\.cargo\/|rust-toolchain(\.toml)?$)/,
+  /^\.github\/(workflows\/ci\.yml$|scripts\/ci-changes\.(cjs|d\.cts)$|actions\/ci-changes\/)/,
+];
+
+const OWN_TEST_JOB = new Set(["t3", "@t3tools/web", "@t3tools/monorepo", "@t3tools/desktop-gpui"]);
 
 function readWorkspace() {
   const patterns = [];
@@ -198,6 +209,8 @@ function decide(files, packages, full) {
       test_web: has("@t3tools/web"),
       test_server: has("t3"),
       rust: everything || rust,
+      desktop_gpui:
+        files === null || files.some((file) => DESKTOP_GPUI.some((pattern) => pattern.test(file))),
       release_smoke: scriptsChanged,
       mobile_native: files === null || files.some((file) => MOBILE_NATIVE.test(file)),
     },
