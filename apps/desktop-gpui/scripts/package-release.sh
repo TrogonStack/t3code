@@ -13,9 +13,16 @@ repo="$(cd "$here/../.." && pwd)"
 : "${REPOSITORY:?Set REPOSITORY to owner/name.}"
 : "${RELEASE_TAG:?Set RELEASE_TAG to the published release tag.}"
 
-case "$VERSION" in
-  *[!0-9A-Za-z.-]*|'') echo "VERSION is invalid." >&2; exit 1 ;;
-esac
+if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+$ ]]; then
+  channel=nightly
+  feed_name="gpui-nightly.json"
+elif [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  channel=latest
+  feed_name="gpui-stable.json"
+else
+  echo "VERSION must be a Stable or Nightly release version." >&2
+  exit 1
+fi
 if [ "$VERSION" != "${T3CODE_GPUI_CLI_VERSION:-$VERSION}" ]; then
   echo "The GPUI app and its bundled t3 must use the same release version." >&2
   exit 1
@@ -45,9 +52,8 @@ if [ "$cli_version" != "$VERSION" ]; then
 fi
 
 asset_name="TrogonAi-Code-GPUI-$VERSION-arm64.zip"
-feed_name="gpui-stable.json"
 release_base="${T3CODE_GPUI_RELEASE_ASSET_BASE_URL:-https://github.com/$REPOSITORY/releases/download/$RELEASE_TAG}"
-feed_url="${T3CODE_GPUI_STABLE_FEED_URL:-https://github.com/$REPOSITORY/releases/latest/download/$feed_name}"
+feed_url="${T3CODE_GPUI_STABLE_FEED_URL:-https://github.com/$REPOSITORY/releases/latest/download/gpui-stable.json}"
 asset_url="$release_base/$asset_name"
 mkdir -p "$OUTPUT_DIR"
 
@@ -101,7 +107,7 @@ assets=("$asset_name")
 if [ -n "${T3CODE_GPUI_UPDATE_SIGNING_KEY_FILE:-}" ]; then
   archive_sha="$(shasum -a 256 "$archive" | awk '{print $1}')"
   archive_size="$(stat -f%z "$archive")"
-  VERSION="$VERSION" ASSET_URL="$asset_url" ASSET_SHA256="$archive_sha" \
+  VERSION="$VERSION" CHANNEL="$channel" ASSET_URL="$asset_url" ASSET_SHA256="$archive_sha" \
     ASSET_SIZE="$archive_size" RELEASE_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
     node -e '
       const fs = require("fs");
@@ -109,7 +115,7 @@ if [ -n "${T3CODE_GPUI_UPDATE_SIGNING_KEY_FILE:-}" ]; then
       fs.writeFileSync(process.argv[1], JSON.stringify({
         schema: 1,
         product: "t3-code-gpui",
-        channel: "latest",
+        channel: env.CHANNEL,
         version: env.VERSION,
         releaseDate: env.RELEASE_DATE,
         assets: [{
