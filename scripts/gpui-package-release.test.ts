@@ -9,7 +9,7 @@ import { assert, it } from "@effect/vitest";
 import { onTestFinished } from "vitest";
 
 const repoRoot = NodePath.resolve(import.meta.dirname, "..");
-const packageScript = NodePath.resolve(repoRoot, "apps/desktop-gpui/scripts/package-release.sh");
+const gpui = NodePath.resolve(repoRoot, "apps/desktop-gpui");
 const feedScript = NodePath.resolve(repoRoot, "scripts/gpui-update-feed.ts");
 
 function run(command: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv) {
@@ -58,33 +58,35 @@ it.each([
     const key = NodePath.join(root, "update-key.pem");
     NodeFS.writeFileSync(key, privateKey.export({ format: "pem", type: "pkcs8" }));
 
-    const fakeBundle = NodePath.join(root, "bundle.sh");
+    // Exercise the same bundle script CI runs from the repository root. Only replace the
+    // compiler output and the unrelated speech helper so the fixture never starts a GUI.
+    const crate = NodePath.join(root, "apps/desktop-gpui");
+    const scripts = NodePath.join(crate, "scripts");
+    const speech = NodePath.join(root, "apps/desktop/scripts");
+    NodeFS.mkdirSync(scripts, { recursive: true });
+    NodeFS.mkdirSync(speech, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(root, "scripts"));
+    NodeFS.copyFileSync(feedScript, NodePath.join(root, "scripts/gpui-update-feed.ts"));
+    NodeFS.copyFileSync(NodePath.join(gpui, "Cargo.toml"), NodePath.join(crate, "Cargo.toml"));
+    NodeFS.cpSync(NodePath.join(gpui, "resources"), NodePath.join(crate, "resources"), {
+      recursive: true,
+    });
+    for (const file of ["bundle.sh", "package-release.sh"]) {
+      NodeFS.copyFileSync(NodePath.join(gpui, "scripts", file), NodePath.join(scripts, file));
+    }
+    NodeFS.writeFileSync(NodePath.join(speech, "build-apple-speech.mjs"), "");
+    const compiler = NodePath.join(root, "cargo");
     NodeFS.writeFileSync(
-      fakeBundle,
+      compiler,
       `#!/bin/sh
 set -eu
-: "\${FAKE_APP_ROOT:?}"
-app="$FAKE_APP_ROOT/T3 Code (GPUI).app"
-rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp -pR "$T3CODE_GPUI_CLI_RUNTIME_DIR" "$app/Contents/Resources/cli"
-cp /bin/echo "$app/Contents/MacOS/t3-desktop-gpui"
-cat > "$app/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.t3tools.t3code.gpui</string>
-<key>CFBundleShortVersionString</key><string>$T3CODE_GPUI_VERSION</string>
-</dict></plist>
-PLIST
-if [ -n "\${T3CODE_GPUI_UPDATE_CONFIG:-}" ]; then
-  cp "$T3CODE_GPUI_UPDATE_CONFIG" "$app/Contents/Resources/gpui-update.json"
-fi
-codesign --force --deep --sign - "$app" >/dev/null
-echo "$app"
+[ "$*" = 'build --locked --release' ]
+[ -f Cargo.toml ] || { echo 'Missing GPUI manifest' >&2; exit 1; }
+mkdir -p target/release
+cp "$T3CODE_GPUI_CLI_RUNTIME_DIR/t3" target/release/t3-desktop-gpui
 `,
     );
-    NodeFS.chmodSync(fakeBundle, 0o755);
+    NodeFS.chmodSync(compiler, 0o755);
     const output = NodePath.join(root, "out");
     const env = {
       VERSION: version,
@@ -94,11 +96,11 @@ echo "$app"
       REPOSITORY: "TrogonStack/t3code",
       RELEASE_TAG: `trogonai-code-desktop@v${version}`,
       T3CODE_GPUI_UPDATE_SIGNING_KEY_FILE: key,
-      T3CODE_GPUI_BUNDLE_SCRIPT: fakeBundle,
+      PATH: `${root}:${process.env.PATH}`,
+      T3CODE_GPUI_MAC_SIGN_IDENTITY: "-",
       T3CODE_GPUI_NIGHTLY_FEED_URL: "https://updates.example.test/gpui-nightly.json",
-      FAKE_APP_ROOT: root,
     };
-    const result = run("bash", [packageScript], env);
+    const result = run("bash", [NodePath.join(scripts, "package-release.sh")], env);
     assert.equal(result.status, 0, result.stderr);
 
     const archive = NodePath.join(output, `TrogonAi-Code-GPUI-${version}-arm64.zip`);
@@ -138,6 +140,8 @@ echo "$app"
     );
     const expanded = NodePath.join(root, "expanded");
     assert.equal(run("ditto", ["-x", "-k", archive, expanded], env).status, 0);
+    const executable = NodePath.join(expanded, "T3 Code (GPUI).app/Contents/MacOS/t3-desktop-gpui");
+    assert.equal(run(executable, [], env).stdout.trim(), version);
     const config = JSON.parse(
       NodeFS.readFileSync(
         NodePath.join(expanded, "T3 Code (GPUI).app/Contents/Resources/gpui-update.json"),
