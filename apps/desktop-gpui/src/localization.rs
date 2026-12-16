@@ -585,6 +585,11 @@ mod tests {
 
     #[test]
     fn explicit_and_system_locales_follow_the_web_matcher() {
+        for (region, locale, search) in [("pl-PL", "pl", "Szukaj"), ("sv-SE", "sv", "Sök")] {
+            let active = resolve_catalog_locale(Language::System, &[region.to_owned()]);
+            assert_eq!(active, locale);
+            assert_eq!(key_in(&active, "37f93cf8a394f529"), search);
+        }
         assert_eq!(
             resolve_catalog_locale(Language::Locale(1), &[]),
             "de".to_owned()
@@ -689,6 +694,15 @@ mod tests {
 
     #[test]
     fn plural_and_select_messages_use_the_active_catalog_forms() {
+        for (number, category) in [
+            (1, "one"),
+            (2, "few"),
+            (12, "many"),
+            (21, "many"),
+            (22, "few"),
+        ] {
+            assert_eq!(plural_category("pl", number), category);
+        }
         let cpu_count =
             |locale| render_in(locale, "9086c514bf648d6b", &[], &[], &[("count", 0)], &[]);
         assert_eq!(cpu_count("fr").as_deref(), Some("0 processeur"));
