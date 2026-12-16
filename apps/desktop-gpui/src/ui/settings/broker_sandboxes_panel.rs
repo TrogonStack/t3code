@@ -9,6 +9,7 @@ use super::devices_panel::widgets::{
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call, command_id};
+use crate::localization::text as tr;
 use crate::settings_broker_sandboxes::{
     Access, BrokerSandboxConversation, BrokerSandboxConversationPage, BrokerSandboxList,
     BrokerSandboxResource, BrokerSandboxStartConversation, CreateDraft, EnvironmentSummary,
@@ -697,7 +698,7 @@ impl BrokerSandboxesPanel {
                 } else {
                     Icon::new(Icons::RefreshCw).size_3p5().into_any_element()
                 })
-                .child("Refresh")
+                .child(tr("Refresh"))
                 .debug_selector(move || refresh_id.clone())
                 .when(!pending, |button| {
                     button.on_click(move |_, _, cx| {
@@ -723,7 +724,7 @@ impl BrokerSandboxesPanel {
                         cx,
                     )
                     .child(Icon::new(Icons::Plus).size_3p5())
-                    .child("Create sandbox")
+                    .child(tr("Create sandbox"))
                     .debug_selector(move || create_id.clone())
                     .on_click(move |_, window, cx| {
                         view.update(cx, |this, cx| {
@@ -750,8 +751,8 @@ impl BrokerSandboxesPanel {
                     div()
                         .debug_selector(move || selector.clone())
                         .child(row(
-                            "Environment offline",
-                            "Connect this environment to view its sandboxes.",
+                            tr("Environment offline"),
+                            tr("Connect this environment to view its sandboxes."),
                             None,
                             div().into_any_element(),
                             wide,
@@ -766,7 +767,7 @@ impl BrokerSandboxesPanel {
                     div()
                         .debug_selector(move || selector.clone())
                         .child(row(
-                            "Checking access…",
+                            tr("Checking access…"),
                             "Reading this environment's sandbox capability.",
                             None,
                             div().into_any_element(),
@@ -782,8 +783,8 @@ impl BrokerSandboxesPanel {
                     div()
                         .debug_selector(move || selector.clone())
                         .child(row(
-                            "Permission required",
-                            "This connection needs permission to view threads to read sandbox resources.",
+                            tr("Permission required"),
+                            tr("This connection needs permission to view threads to read sandbox resources."),
                             None,
                             div().into_any_element(),
                             wide,
@@ -798,7 +799,7 @@ impl BrokerSandboxesPanel {
                     div()
                         .debug_selector(move || selector.clone())
                         .child(row(
-                            "Loading sandboxes…",
+                            tr("Loading sandboxes…"),
                             "Reading broker-managed sandbox resources.",
                             None,
                             div().into_any_element(),
@@ -814,7 +815,7 @@ impl BrokerSandboxesPanel {
                     div()
                         .debug_selector(move || selector.clone())
                         .child(row(
-                            "Could not load sandboxes",
+                            tr("Could not load sandboxes"),
                             message.to_owned(),
                             None,
                             div().into_any_element(),
@@ -846,8 +847,8 @@ impl BrokerSandboxesPanel {
                         div()
                             .debug_selector(move || selector.clone())
                             .child(row(
-                                "E2B is not configured on this environment",
-                                "Configure a sandbox connection on the managing environment to create resources.",
+                                tr("E2B is not configured on this environment"),
+                                tr("Configure a sandbox connection on the managing environment to create resources."),
                                 None,
                                 div().into_any_element(),
                                 wide,
@@ -867,7 +868,7 @@ impl BrokerSandboxesPanel {
                         div()
                             .debug_selector(move || selector.clone())
                             .child(row(
-                                "No E2B sandboxes yet",
+                                tr("No E2B sandboxes yet"),
                                 description,
                                 None,
                                 div().into_any_element(),
@@ -966,7 +967,7 @@ impl BrokerSandboxesPanel {
         let dismiss = view;
         let footer = vec![
             button("broker-create-cancel", Variant::Outline, !busy, cx)
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .debug_selector(|| "broker-create-cancel".to_owned())
                 .when(!busy, |button| {
                     button.on_click(move |_, _, cx| {
@@ -983,7 +984,7 @@ impl BrokerSandboxesPanel {
                 } else {
                     Icon::new(Icons::Plus).size_3p5().into_any_element()
                 })
-                .child("Create sandbox")
+                .child(tr("Create sandbox"))
                 .debug_selector(|| "broker-create-submit".to_owned())
                 .on_click(move |_, _, cx| {
                     submit.update(cx, |this, cx| this.submit_create(cx));
@@ -1036,7 +1037,7 @@ impl BrokerSandboxesPanel {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Newest first"),
+                        .child(tr("Newest first")),
                 )
                 .child(
                     xs_button(
@@ -1050,7 +1051,7 @@ impl BrokerSandboxesPanel {
                     } else {
                         Icon::new(Icons::RefreshCw).size_3p5().into_any_element()
                     })
-                    .child("Refresh")
+                    .child(tr("Refresh"))
                     .debug_selector(|| "broker-conversations-refresh".to_owned())
                     .when(!pending, |button| {
                         button.on_click(move |_, _, cx| {
@@ -1068,7 +1069,7 @@ impl BrokerSandboxesPanel {
                         .debug_selector(|| "broker-conversations-loading".to_owned())
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Loading conversations…")
+                        .child(tr("Loading conversations…"))
                         .into_any_element(),
                 );
             }
@@ -1086,7 +1087,7 @@ impl BrokerSandboxesPanel {
                         .debug_selector(|| "broker-conversations-empty".to_owned())
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("No conversations on this page.")
+                        .child(tr("No conversations on this page."))
                         .into_any_element(),
                 );
             }
@@ -1124,7 +1125,7 @@ impl BrokerSandboxesPanel {
                         previous_enabled,
                         cx,
                     )
-                    .child("Previous")
+                    .child(tr("Previous"))
                     .debug_selector(|| "broker-conversations-previous".to_owned())
                     .when(previous_enabled, |button| {
                         button.on_click(move |_, _, cx| {
@@ -1140,7 +1141,7 @@ impl BrokerSandboxesPanel {
                         next_enabled,
                         cx,
                     )
-                    .child("Next")
+                    .child(tr("Next"))
                     .debug_selector(|| "broker-conversations-next".to_owned())
                     .when(next_enabled, |button| {
                         button.on_click(move |_, _, cx| {
@@ -1151,7 +1152,7 @@ impl BrokerSandboxesPanel {
                 )
                 .into_any_element(),
             button("broker-conversations-close", Variant::Outline, true, cx)
-                .child("Close")
+                .child(tr("Close"))
                 .debug_selector(|| "broker-conversations-close".to_owned())
                 .on_click(move |_, _, cx| {
                     close.update(cx, |this, cx| {
@@ -1423,7 +1424,7 @@ impl BrokerSandboxesPanel {
                 } else {
                     Icon::new(Icons::Plus).size_3p5().into_any_element()
                 })
-                .child("New conversation")
+                .child(tr("New conversation"))
                 .debug_selector(move || selector.clone())
                 .when(!busy && usable, |button| {
                     button.on_click(move |_, _, cx| {

@@ -13,6 +13,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::localization::text as tr;
 use crate::permissions::ScopeRequirement;
 use crate::projects::ThreadTitles;
 use crate::settings_labs::{Environment, Scope, resolve};
@@ -1273,7 +1274,7 @@ impl ScheduledTasksPanel {
                     row.child(
                         div()
                             .text_color(theme.muted_foreground)
-                            .child("Signature verified"),
+                            .child(tr("Signature verified")),
                     )
                 }),
         );
@@ -1363,7 +1364,7 @@ impl ScheduledTasksPanel {
                     div()
                         .text_sm()
                         .text_color(Tokens::of(cx).muted_foreground)
-                        .child("Loading delivery\u{2026}")
+                        .child(tr("Loading delivery\u{2026}"))
                         .into_any_element(),
                 );
             }
@@ -1426,14 +1427,14 @@ impl ScheduledTasksPanel {
                 div()
                     .text_sm()
                     .text_color(Tokens::of(cx).muted_foreground)
-                    .child("No requests yet.")
+                    .child(tr("No requests yet."))
                     .into_any_element(),
             ),
             None if deliveries.list_loading => body.push(
                 div()
                     .text_sm()
                     .text_color(Tokens::of(cx).muted_foreground)
-                    .child("Loading deliveries\u{2026}")
+                    .child(tr("Loading deliveries\u{2026}"))
                     .into_any_element(),
             ),
             None => {}
@@ -1456,7 +1457,7 @@ impl ScheduledTasksPanel {
         if deliveries.selected.is_some() {
             footer.push(
                 button("scheduled-deliveries-back", Variant::Outline, true, cx)
-                    .child("Back")
+                    .child(tr("Back"))
                     .debug_selector(|| "scheduled-deliveries-back".to_owned())
                     .on_click(move |_, _, cx| {
                         back.update(cx, |this, cx| this.back_to_deliveries(cx))
@@ -1471,7 +1472,7 @@ impl ScheduledTasksPanel {
                     !deliveries.list_loading,
                     cx,
                 )
-                .child("Refresh")
+                .child(tr("Refresh"))
                 .debug_selector(|| "scheduled-deliveries-refresh".to_owned())
                 .on_click(move |_, _, cx| {
                     refresh.update(cx, |this, cx| this.request_deliveries(cx))
@@ -1481,7 +1482,7 @@ impl ScheduledTasksPanel {
         }
         footer.push(
             button("scheduled-deliveries-done", Variant::Primary, true, cx)
-                .child("Done")
+                .child(tr("Done"))
                 .debug_selector(|| "scheduled-deliveries-done".to_owned())
                 .on_click(move |_, _, cx| done.update(cx, |this, cx| this.close_deliveries(cx)))
                 .into_any_element(),
@@ -1591,10 +1592,10 @@ impl Render for ScheduledTasksPanel {
             self.can_create(cx),
             cx,
         )
-        .child("New task")
+        .child(tr("New task"))
         .on_click(move |_, window, cx| view.update(cx, |this, cx| this.open_new(window, cx)))
         .into_any_element();
-        section_with_action("Scheduled tasks", Some(add), group(rows, cx))
+        section_with_action(tr("Scheduled tasks"), Some(add), group(rows, cx))
     }
 }
 

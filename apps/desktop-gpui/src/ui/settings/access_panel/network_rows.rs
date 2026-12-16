@@ -5,6 +5,7 @@
 use super::super::devices_panel::widgets::{button, dialog_of, field, labeled, problem};
 use super::*;
 use crate::desktop_settings::{DesktopSettings, ServerExposureMode};
+use crate::localization::text as tr;
 use crate::settings_access::{
     is_server_network_accessible, missing_tailscale_description, network_access_description,
     parse_port, tailscale_serve_base_url,
@@ -97,8 +98,14 @@ impl AccessPanel {
             ))
             .into_any_element();
         let theme = Tokens::of(cx);
-        let mut container =
-            v_flex().child(row("Network access", description, None, control, true, cx));
+        let mut container = v_flex().child(row(
+            tr("Network access"),
+            description,
+            None,
+            control,
+            true,
+            cx,
+        ));
         if let Some(error) = self.exposure.error.clone().or(denial) {
             container = container.child(
                 div()
@@ -164,7 +171,7 @@ impl AccessPanel {
         } else {
             div().into_any_element()
         };
-        row("Network access", description, None, control, true, cx)
+        row(tr("Network access"), description, None, control, true, cx)
             .id("settings-access-network-access-readonly")
             .debug_selector(|| "settings-access-network-access-readonly".to_owned())
             .into_any_element()
@@ -346,8 +353,14 @@ impl AccessPanel {
             })
             .unwrap_or_else(|| div().into_any_element());
         let theme = Tokens::of(cx);
-        let mut container =
-            v_flex().child(row("Tailscale HTTPS", description, None, control, true, cx));
+        let mut container = v_flex().child(row(
+            tr("Tailscale HTTPS"),
+            description,
+            None,
+            control,
+            true,
+            cx,
+        ));
         if !available
             && let Some(denial) = facts
                 .managed_policy
@@ -444,7 +457,7 @@ impl AccessPanel {
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
-                    .child("HTTPS endpoint"),
+                    .child(tr("HTTPS endpoint")),
             )
             .child(
                 div()
@@ -483,7 +496,7 @@ impl AccessPanel {
                 cx,
             )
             .debug_selector(|| "settings-access-tailscale-setup-cancel".to_owned())
-            .child("Cancel")
+            .child(tr("Cancel"))
             .on_click(move |_, _, cx| {
                 dismiss.update(cx, |this, cx| {
                     if !this.exposure.updating {

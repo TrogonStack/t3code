@@ -5,6 +5,7 @@
 use super::devices_panel::widgets::{Variant, button, dialog_of, field, labeled, note, problem};
 use super::tokens::Tokens;
 use super::*;
+use crate::localization::text as tr;
 use crate::open_vsx_themes::{self, Extension, Sort};
 use crate::settings_themes::{
     self, MAX_THEME_FILE_BYTES, THEME_COLOR_ROLES, ThemeAppearance, ThemeDefinition,
@@ -424,7 +425,7 @@ impl ThemeEditor {
         let footer = vec![
             button("settings-theme-editor-cancel", Variant::Outline, true, cx)
                 .debug_selector(|| "settings-theme-editor-cancel".to_owned())
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .on_click(move |_, window, cx| cancel_click(window, cx))
                 .into_any_element(),
             button("settings-theme-editor-save", Variant::Primary, true, cx)
@@ -833,7 +834,7 @@ impl ThemeImportDialog {
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(tokens.foreground)
-                            .child("Theme file"),
+                            .child(tr("Theme file")),
                     )
                     .child(
                         div()
@@ -998,7 +999,7 @@ impl ThemeImportDialog {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Search community themes"),
+                    .child(tr("Search community themes")),
             )
             .child(note("Find color themes from Open VSX.", cx))
             .child(field(&self.search, false, window, cx));
@@ -1084,7 +1085,7 @@ impl ThemeImportDialog {
                 Vec::new(),
                 vec![
                     button("settings-theme-collection-back", Variant::Outline, true, cx)
-                        .child("Back")
+                        .child(tr("Back"))
                         .on_click(move |_, _, cx| {
                             cancel.update(cx, |this, cx| {
                                 this.pending_update = None;
@@ -1098,7 +1099,7 @@ impl ThemeImportDialog {
                         true,
                         cx,
                     )
-                    .child("Update")
+                    .child(tr("Update"))
                     .on_click(move |_, window, cx| {
                         view.update(cx, |this, cx| {
                             this.install_community(extension.clone(), true, window, cx);
@@ -1137,7 +1138,7 @@ impl ThemeImportDialog {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Already installed"),
+                            .child(tr("Already installed")),
                     )
                     .child(
                         div()
@@ -1156,7 +1157,7 @@ impl ThemeImportDialog {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Theme JSON"),
+                            .child(tr("Theme JSON")),
                     )
                     .child(
                         div()
@@ -1183,7 +1184,7 @@ impl ThemeImportDialog {
         let mut footer = vec![
             button("settings-theme-import-cancel", Variant::Outline, true, cx)
                 .debug_selector(|| "settings-theme-import-cancel".to_owned())
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .on_click(move |_, window, cx| cancel_click(window, cx))
                 .into_any_element(),
         ];
@@ -1194,7 +1195,7 @@ impl ThemeImportDialog {
             footer.push(
                 button("settings-theme-import-back", Variant::Ghost, true, cx)
                     .debug_selector(|| "settings-theme-import-back".to_owned())
-                    .child("Back")
+                    .child(tr("Back"))
                     .on_click(move |_, _, cx| {
                         back.update(cx, |this, cx| {
                             this.conflict.clear();
@@ -1206,7 +1207,7 @@ impl ThemeImportDialog {
             footer.push(
                 button("settings-theme-import-update", Variant::Outline, true, cx)
                     .debug_selector(|| "settings-theme-import-update".to_owned())
-                    .child("Update existing")
+                    .child(tr("Update existing"))
                     .on_click(move |_, window, cx| {
                         update.update(cx, |this, cx| this.update_existing(window, cx))
                     })
@@ -1215,7 +1216,7 @@ impl ThemeImportDialog {
             footer.push(
                 button("settings-theme-import-copy", Variant::Primary, true, cx)
                     .debug_selector(|| "settings-theme-import-copy".to_owned())
-                    .child("Keep both")
+                    .child(tr("Keep both"))
                     .on_click(move |_, window, cx| {
                         keep.update(cx, |this, cx| this.keep_copies(window, cx))
                     })
@@ -1227,7 +1228,7 @@ impl ThemeImportDialog {
             footer.push(
                 button("settings-theme-import-add", Variant::Primary, !reading, cx)
                     .debug_selector(|| "settings-theme-import-add".to_owned())
-                    .child("Add theme")
+                    .child(tr("Add theme"))
                     .on_click(move |_, window, cx| {
                         add.update(cx, |this, cx| this.import(window, cx))
                     })

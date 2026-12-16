@@ -6,6 +6,7 @@ use super::devices_panel::widgets::{
 };
 use super::tokens::Tokens;
 use super::*;
+use crate::localization::text as tr;
 use crate::settings_tools::mcp_server_form::{
     McpServerDraft, McpServerFormMode, McpServerFormProblem, McpServerKind, McpServerSave,
     McpVariableDraft,
@@ -590,7 +591,7 @@ impl McpServerDialog {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Client registration"))
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(tr("Client registration")))
                     .child(registration),
             )
             .child(note(
@@ -773,7 +774,7 @@ impl McpServerDialog {
         let footer = vec![
             button("mcp-server-cancel", Variant::Outline, !self.saving, cx)
                 .debug_selector(|| "mcp-server-cancel".to_owned())
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .on_click(move |_, _, cx| cancel.update(cx, |this, cx| this.cancel(cx)))
                 .into_any_element(),
             button("mcp-server-save", Variant::Primary, !self.saving, cx)

@@ -834,14 +834,26 @@ impl ScopedPanel {
         match pick {
             Pick::LinkTarget => web::LINK_TARGETS
                 .iter()
-                .map(|(_, l)| (*l).to_owned())
+                .map(|(id, label)| {
+                    if *id == "system" {
+                        tr(label)
+                    } else {
+                        (*label).to_owned()
+                    }
+                })
                 .collect(),
             Pick::SearchEngine => web::SEARCH_ENGINES
                 .iter()
-                .map(|(_, l)| (*l).to_owned())
+                .map(|(id, label)| {
+                    if *id == "custom" {
+                        crate::localization::key_or_text("351355c7f6227ad5", label)
+                    } else {
+                        (*label).to_owned()
+                    }
+                })
                 .collect(),
             Pick::Viewport => {
-                let mut labels = vec!["Fill panel".to_owned(), "Responsive".to_owned()];
+                let mut labels = vec![tr("Fill panel"), tr("Responsive")];
                 labels.extend(
                     web::PRESETS
                         .iter()
@@ -855,7 +867,13 @@ impl ScopedPanel {
                 .collect(),
             Pick::Appearance => web::APPEARANCES
                 .iter()
-                .map(|(_, l)| (*l).to_owned())
+                .map(|(id, label)| {
+                    if *id == "system" {
+                        crate::localization::key_or_text("80015361e96c9fa9", label)
+                    } else {
+                        tr(label)
+                    }
+                })
                 .collect(),
             _ => web::FRAME_RATES
                 .iter()
@@ -1287,8 +1305,8 @@ impl ScopedPanel {
         let mut rows = vec![self.profiles(ctx, window, cx)];
         rows.push(
             row(
-                "Open links in",
-                "Where links in the chat and terminal open. Hold \u{2318} or Ctrl while clicking a link to open it in your default browser either way.",
+                tr("Open links in"),
+                tr("Where links in the chat and terminal open. Hold \u{2318} or Ctrl while clicking a link to open it in your default browser either way."),
                 self.device_reset(
                     "settings-browser-link-target-reset",
                     settings.link_target != "system",
@@ -1305,7 +1323,7 @@ impl ScopedPanel {
         rows.push(
             row(
                 tr("Auto-show floating preview"),
-                "Show floating session status when an agent opens a browser or device unless the agent says otherwise.",
+                tr("Show the floating preview when an agent opens a browser or device unless the agent says otherwise, and when you close the right panel."),
                 self.device_reset(
                     "settings-browser-auto-show-reset",
                     !settings.auto_show,
@@ -1330,8 +1348,8 @@ impl ScopedPanel {
         );
         rows.push(
             row(
-                "Search engine",
-                "What the address bar searches when you type something that isn't a URL.",
+                tr("Search engine"),
+                tr("What the address bar searches when you type something that isn't a URL."),
                 self.device_reset(
                     "settings-browser-search-engine-reset",
                     settings.search_dirty(),
@@ -1356,8 +1374,8 @@ impl ScopedPanel {
             });
             rows.push(
                 row_with_status(
-                    "Custom search URL",
-                    "Use %s where the search terms go.",
+                    tr("Custom search URL"),
+                    tr("Use %s where the search terms go."),
                     status,
                     self.line(Key::Browser(Cell::CustomUrl), 256., false, window, cx),
                     self.wide,
@@ -1381,7 +1399,7 @@ impl ScopedPanel {
             window,
             cx,
         ));
-        section("Browsing", group(rows, cx)).into_any_element()
+        section(tr("Browsing"), group(rows, cx)).into_any_element()
     }
 
     fn advanced(
@@ -1442,8 +1460,8 @@ impl ScopedPanel {
             )
             .into_any_element(),
             row(
-                "Default browser zoom",
-                "Page zoom applied to new browser tabs.",
+                tr("Default browser zoom"),
+                tr("Page zoom applied to new browser tabs."),
                 self.device_reset(
                     "settings-browser-zoom-reset",
                     (settings.zoom - web::DEFAULT_ZOOM).abs() > 1e-9,
@@ -1457,8 +1475,8 @@ impl ScopedPanel {
             )
             .into_any_element(),
             row(
-                "Default browser appearance",
-                "The color scheme pages are told to prefer. System follows your OS setting.",
+                tr("Default browser appearance"),
+                tr("The color scheme pages are told to prefer. System follows your OS setting."),
                 self.device_reset(
                     "settings-browser-appearance-reset",
                     settings.appearance != "system",
@@ -1483,8 +1501,8 @@ impl ScopedPanel {
         let settings = self.browser.settings.clone();
         let rows = vec![
             row(
-                "Browser recording frame rate",
-                "Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother.",
+                tr("Browser recording frame rate"),
+                tr("Maximum recording rate. 30 fps saves CPU and storage; 60 fps is smoother."),
                 self.device_reset(
                     "settings-browser-frame-rate-reset",
                     settings.frame_rate != web::DEFAULT_FRAME_RATE,
@@ -1498,8 +1516,8 @@ impl ScopedPanel {
             )
             .into_any_element(),
             row(
-                "Show key presses in recordings",
-                "Show pressed keys and shortcuts in new recordings. Password fields are excluded.",
+                tr("Show key presses in recordings"),
+                tr("Show pressed keys and shortcuts in new recordings. Password fields are excluded."),
                 None,
                 self.device_switch(
                     "settings-browser-key-presses",
@@ -1516,8 +1534,8 @@ impl ScopedPanel {
             )
             .into_any_element(),
             row(
-                "Show mouse presses in recordings",
-                "Highlight mouse presses and held buttons in new recordings.",
+                tr("Show mouse presses in recordings"),
+                tr("Highlight mouse presses and held buttons in new recordings."),
                 None,
                 self.device_switch(
                     "settings-browser-mouse-presses",
@@ -1534,7 +1552,7 @@ impl ScopedPanel {
             )
             .into_any_element(),
         ];
-        section("Recordings", group(rows, cx)).into_any_element()
+        section(tr("Recordings"), group(rows, cx)).into_any_element()
     }
 
     /// A menu item that cannot be chosen: `data-disabled:opacity-64`.
@@ -1631,27 +1649,32 @@ impl ScopedPanel {
                     let theme = Tokens::of(cx);
                     let mut menu = popup_shell(cx).min_w(px(192.)).p_1();
                     menu = menu.child(if at_limit {
-                        Self::dead_item("settings-browser-blank-profile", "Blank profile", cx)
+                        Self::dead_item("settings-browser-blank-profile", &tr("Blank profile"), cx)
                     } else {
                         let view = content_view.clone();
-                        menu_item("settings-browser-blank-profile", "Blank profile", false, cx)
-                            .on_click(move |_, _, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.browser.add_menu = false;
-                                    this.browser_write(
-                                        |s| {
-                                            s.add_profile("New profile");
-                                        },
-                                        cx,
-                                    )
-                                })
+                        menu_item(
+                            "settings-browser-blank-profile",
+                            tr("Blank profile"),
+                            false,
+                            cx,
+                        )
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.browser.add_menu = false;
+                                this.browser_write(
+                                    |s| {
+                                        s.add_profile("New profile");
+                                    },
+                                    cx,
+                                )
                             })
-                            .into_any_element()
+                        })
+                        .into_any_element()
                     });
                     if at_limit {
                         menu = menu.child(Self::dead_item_debug(
                             "settings-browser-profile-limit",
-                            "You\u{2019}ve reached the profile limit",
+                            &tr("You’ve reached the profile limit"),
                             cx,
                         ));
                     }
@@ -1677,13 +1700,13 @@ impl ScopedPanel {
                     } else if detecting_sources {
                         menu = menu.child(Self::dead_item_debug(
                             "settings-browser-detecting",
-                            "Looking for browsers\u{2026}",
+                            &tr("Looking for browsers…"),
                             cx,
                         ));
                     } else if sources.is_empty() {
                         menu = menu.child(Self::dead_item(
                             "settings-browser-no-sources",
-                            "No supported browsers found",
+                            &tr("No supported browsers found"),
                             cx,
                         ));
                     } else {
@@ -1757,7 +1780,7 @@ impl ScopedPanel {
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(gpui::white())
-                    .child("Default")
+                    .child(tr("Default"))
             });
             let more = icon_button(
                 ("settings-browser-profile-more", index),
@@ -1816,8 +1839,8 @@ impl ScopedPanel {
             );
         }
         row_with_preview(
-            "Browser profiles",
-            "Profiles separate cookies and logins. Incognito data is cleared when the app closes.",
+            tr("Browser profiles"),
+            tr("Profiles separate cookies and logins. Incognito data is cleared when the app closes."),
             None,
             add,
             div().mt_2().mb_2().child(list).into_any_element(),
@@ -1890,7 +1913,7 @@ impl ScopedPanel {
                     .text_sm()
                     .opacity(0.64)
                     .text_color(Tokens::of(cx).destructive)
-                    .child("Remove profile and data")
+                    .child(tr("Remove profile and data"))
                     .into_any_element()
             });
         }
@@ -2108,7 +2131,7 @@ impl ScopedPanel {
                     div().into_any_element(),
                     vec![
                         Self::cookie_button("cookie-import-cancel", Variant::Outline, true, cx)
-                            .child("Cancel")
+                            .child(tr("Cancel"))
                             .on_click({
                                 let view = view.clone();
                                 move |_, _, cx| {
@@ -2159,7 +2182,7 @@ impl ScopedPanel {
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .child("Full Disk Access"),
+                                            .child(tr("Full Disk Access")),
                                     )
                                     .child(div().text_xs().text_color(Tokens::of(cx).muted_foreground).child(
                                         format!("Read {}'s cookies for this import.", wizard.source.name),
@@ -2208,7 +2231,7 @@ impl ScopedPanel {
                     permission.into_any_element(),
                     vec![
                         Self::cookie_button("cookie-import-cancel", Variant::Outline, true, cx)
-                            .child("Cancel")
+                            .child(tr("Cancel"))
                             .on_click({
                                 let view = view.clone();
                                 move |_, _, cx| {
@@ -2225,7 +2248,7 @@ impl ScopedPanel {
                             !wizard.opening_settings,
                             cx,
                         )
-                        .child("Continue")
+                        .child(tr("Continue"))
                         .on_click(move |_, _, cx| {
                             continue_view.update(cx, |this, cx| {
                                 let granted = this
@@ -2344,7 +2367,7 @@ impl ScopedPanel {
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(Tokens::of(cx).muted_foreground)
-                                            .child("From"),
+                                            .child(tr("From")),
                                     )
                                     .child(source_tiles),
                             )
@@ -2364,7 +2387,7 @@ impl ScopedPanel {
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(Tokens::of(cx).muted_foreground)
-                                            .child("Into"),
+                                            .child(tr("Into")),
                                     )
                                     .child(target_tiles),
                             ),
@@ -2382,7 +2405,7 @@ impl ScopedPanel {
                     body,
                     vec![
                         Self::cookie_button("cookie-import-cancel", Variant::Outline, true, cx)
-                            .child("Cancel")
+                            .child(tr("Cancel"))
                             .on_click({
                                 let view = view.clone();
                                 move |_, _, cx| {
@@ -2399,7 +2422,7 @@ impl ScopedPanel {
                             wizard.can_import(),
                             cx,
                         )
-                        .child("Import")
+                        .child(tr("Import"))
                         .on_click({
                             let view = view.clone();
                             move |_, _, cx| view.update(cx, |this, cx| this.start_cookie_import(cx))
@@ -2497,7 +2520,7 @@ impl ScopedPanel {
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(Tokens::of(cx).muted_foreground)
-                                .child("Skipped"),
+                                .child(tr("Skipped")),
                         )
                         .child(
                             div()
@@ -2512,7 +2535,7 @@ impl ScopedPanel {
                     body,
                     vec![
                         Self::cookie_button("cookie-import-done", Variant::Primary, true, cx)
-                            .child("Done")
+                            .child(tr("Done"))
                             .on_click({
                                 let view = view.clone();
                                 move |_, _, cx| {
@@ -2533,7 +2556,7 @@ impl ScopedPanel {
                     .unwrap_or_else(|| reason.message().to_owned());
                 let mut actions = vec![
                     Self::cookie_button("cookie-import-close", Variant::Outline, true, cx)
-                        .child("Close")
+                        .child(tr("Close"))
                         .on_click({
                             let view = view.clone();
                             move |_, _, cx| {
@@ -2548,7 +2571,7 @@ impl ScopedPanel {
                 if retryable {
                     actions.push(
                         Self::cookie_button("cookie-import-retry", Variant::Primary, true, cx)
-                            .child("Try again")
+                            .child(tr("Try again"))
                             .on_click({
                                 let view = view.clone();
                                 move |_, _, cx| {

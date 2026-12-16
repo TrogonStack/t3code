@@ -13,6 +13,7 @@ use super::components::{
 use super::scope_pickers::{Picker, PickerStyle, picker};
 use super::tokens::Tokens;
 use super::*;
+use crate::localization::text as tr;
 use crate::settings_labs::{Choice, ChoiceIcon};
 use crate::settings_typography::{
     MAX_FAMILY, Slot, TypographySettings, default_family_label, installed_families, resolve_family,
@@ -934,8 +935,8 @@ impl Render for AppearanceTypography {
         }
         rows.push(
             row(
-                "Word wrap",
-                "Wrap long lines in code blocks, diffs, and file previews by default.",
+                tr("Word wrap"),
+                tr("Wrap long lines in code blocks, diffs, and file previews by default."),
                 self.flag_reset(
                     "settings-reset-word-wrap",
                     s.word_wrap != d.word_wrap,
@@ -957,8 +958,8 @@ impl Render for AppearanceTypography {
         );
         let mut advanced = vec![
             row(
-                "Separate fonts",
-                "Set the prompt, code, and terminal fonts separately instead of one monospace font.",
+                tr("Separate fonts"),
+                tr("Set the prompt, code, and terminal fonts separately instead of one monospace font."),
                 None,
                 self.flag(
                     "settings-separate-fonts",
@@ -975,8 +976,8 @@ impl Render for AppearanceTypography {
         if cfg!(target_os = "macos") {
             advanced.push(
                 row(
-                    "Font smoothing",
-                    "Use thinner grayscale text smoothing instead of the macOS default.",
+                    tr("Font smoothing"),
+                    tr("Use thinner grayscale text smoothing instead of the macOS default."),
                     self.flag_reset(
                         "settings-reset-font-smoothing",
                         s.smoothing != d.smoothing,
@@ -1015,7 +1016,7 @@ impl Render for AppearanceTypography {
         v_flex()
             .w_full()
             .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
-            .child(section("Typography", group(rows, cx)))
+            .child(section(tr("Typography"), group(rows, cx)))
     }
 }
 

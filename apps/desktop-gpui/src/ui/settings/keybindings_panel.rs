@@ -751,7 +751,7 @@ impl KeybindingsPanel {
             .text_color(theme.foreground)
             .cursor_pointer()
             .hover(move |style| style.bg(if pressed { on } else { hover }))
-            .child("Not")
+            .child(tr("Not"))
     }
 
     fn compact_select(
@@ -1216,7 +1216,7 @@ impl KeybindingsPanel {
                 .bg(theme.background.opacity(0.75))
                 .text_size(px(12.))
                 .text_color(theme.destructive)
-                .child("Fix the expression above to continue editing visually.")
+                .child(tr("Fix the expression above to continue editing visually."))
         });
         let available =
             window.viewport_size().height - self.when_trigger.get().bottom() - px(32. + 8.);

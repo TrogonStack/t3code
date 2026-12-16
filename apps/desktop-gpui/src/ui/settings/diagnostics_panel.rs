@@ -16,6 +16,7 @@ use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
 use crate::details;
+use crate::localization::text as tr;
 use crate::permissions::{PermissionState, ScopeRequirement};
 use crate::settings_diagnostics::{
     self, ProcessDiagnostics, ProcessEntry, ProcessResourceHistory, ProcessSignal,
@@ -1171,7 +1172,7 @@ impl DiagnosticsPanel {
             content.push(error);
         }
         section_with_action(
-            "Trace Diagnostics",
+            tr("Trace Diagnostics"),
             Some(self.header_action(cx)),
             group(content, cx),
         )
@@ -1850,7 +1851,7 @@ impl DiagnosticsPanel {
         }
         content.push(self.process_table(cx));
         section_with_action(
-            "Live Processes",
+            tr("Live Processes"),
             Some(self.process_header_action(cx)),
             group(content, cx),
         )
@@ -2230,7 +2231,7 @@ impl DiagnosticsPanel {
         content.push(self.resource_chart(cx));
         content.push(self.resource_table(cx));
         section_with_action(
-            "Resource History",
+            tr("Resource History"),
             Some(self.resource_header_action(cx)),
             group(content, cx),
         )

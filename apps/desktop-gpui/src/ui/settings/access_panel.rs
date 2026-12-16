@@ -19,6 +19,7 @@ use crate::connection::{Action, ActionSender, Call};
 use crate::desktop_settings::{DesktopSettings, ExposureState, ServerExposureMode};
 use crate::environment_prefs;
 use crate::environment_state;
+use crate::localization::text as tr;
 use crate::projects::MachineKind;
 use crate::relay::TunnelUsage;
 use crate::server_maintenance::{self, UpdateRequest, UpdateState};
@@ -2216,7 +2217,7 @@ impl AccessPanel {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Permissions"),
+                    .child(tr("Permissions")),
             )
             .on_click(move |_, _, cx| {
                 view.update(cx, |this, cx| {
@@ -2238,11 +2239,13 @@ impl AccessPanel {
             match environment.permission.authenticated() {
                 None => div()
                     .text_color(theme.muted_foreground)
-                    .child("Checking permissions…")
+                    .child(tr("Checking permissions…"))
                     .into_any_element(),
                 Some(false) => div()
                     .text_color(theme.muted_foreground)
-                    .child("This environment did not accept your session. Reconnect to try again.")
+                    .child(tr(
+                        "This environment did not accept your session. Reconnect to try again.",
+                    ))
                     .into_any_element(),
                 Some(true) => v_flex()
                     .gap_3()
@@ -2425,7 +2428,7 @@ impl AccessPanel {
             };
             description = description.child(div().child(address));
         } else {
-            description = description.child(div().child("Loading\u{2026}"));
+            description = description.child(div().child(tr("Loading\u{2026}")));
         }
         if let Some(denial) = descriptor.managed.denial(None) {
             description = description.child(div().text_color(theme.muted_foreground).child(denial));
@@ -2467,7 +2470,7 @@ impl AccessPanel {
                 cx,
             )
             .debug_selector(|| "settings-access-version-updating".to_owned())
-            .child("Updating\u{2026}")
+            .child(tr("Updating\u{2026}"))
             .into_any_element()
         } else if can_update {
             let label = if update.is_failed() {
@@ -2513,13 +2516,13 @@ impl AccessPanel {
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("Up to date")
+                .child(tr("Up to date"))
                 .into_any_element()
         } else {
             div().into_any_element()
         };
         Some(
-            row("Version", description, None, control, true, cx)
+            row(tr("Version"), description, None, control, true, cx)
                 .id("settings-access-version")
                 .debug_selector(|| "settings-access-version".to_owned())
                 .into_any_element(),
@@ -2708,7 +2711,7 @@ impl AccessPanel {
                         .py_0p5()
                         .text_size(px(10.))
                         .text_color(theme.primary)
-                        .child("Default")
+                        .child(tr("Default"))
                         .into_any_element()
                 } else {
                     let environment_id = self.endpoint_preference_id(environment);
@@ -2724,7 +2727,7 @@ impl AccessPanel {
                         let id = format!("settings-access-endpoint-default-{index}");
                         move || id.clone()
                     })
-                    .child("Set as default")
+                    .child(tr("Set as default"))
                     .on_click(move |_, _, cx| {
                         view.update(cx, |_, cx| {
                             environment_prefs::set_default_advertised_endpoint(
@@ -2780,7 +2783,7 @@ impl AccessPanel {
                                                                 );
                                                                 move || id.clone()
                                                             })
-                                                            .child("Setup required"),
+                                                            .child(tr("Setup required")),
                                                     )
                                                 }),
                                         )
@@ -2882,7 +2885,7 @@ impl AccessPanel {
                     .text_xs()
                     .line_height(px(16.))
                     .text_color(theme.foreground)
-                    .child("Get help")
+                    .child(tr("Get help"))
                     .on_click(move |_, _, cx| cx.open_url(url.as_str())),
             );
         }
@@ -3088,7 +3091,7 @@ impl AccessPanel {
         let copy_url = url.clone();
         let copy = xs_button("settings-access-mcp-copy", Variant::Outline, true, cx)
             .debug_selector(|| "settings-access-mcp-copy".to_owned())
-            .child("Copy")
+            .child(tr("Copy"))
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
                 view.update(cx, |this, cx| {
@@ -3105,7 +3108,7 @@ impl AccessPanel {
             div()
                 .id("settings-access-mcp-url")
                 .debug_selector(|| "settings-access-mcp-url".to_owned())
-                .child(row("MCP URL", description, None, copy, true, cx))
+                .child(row(tr("MCP URL"), description, None, copy, true, cx))
                 .into_any_element(),
         )
     }
@@ -3431,8 +3434,8 @@ impl AccessPanel {
                 .id("settings-access-publish-agent-activity")
                 .debug_selector(|| "settings-access-publish-agent-activity".to_owned())
                 .child(row(
-                    "Publish agent activity",
-                    "Send activity to mobile notifications and Live Activities without T3 Connect.",
+                    tr("Publish agent activity"),
+                    tr("Send activity to mobile notifications and Live Activities without T3 Connect."),
                     None,
                     control,
                     true,
@@ -3487,8 +3490,8 @@ impl AccessPanel {
                 .id("settings-access-hold-webhooks")
                 .debug_selector(|| "settings-access-hold-webhooks".to_owned())
                 .child(row(
-                    "Hold webhooks while offline",
-                    "Keep webhook requests for up to 24 hours while this environment is offline, then deliver them. Off: T3 Connect only forwards requests and stores nothing.",
+                    tr("Hold webhooks while offline"),
+                    tr("Keep webhook requests for up to 24 hours while this environment is offline, then deliver them. Off: T3 Connect only forwards requests and stores nothing."),
                     None,
                     control,
                     true,
@@ -3539,8 +3542,8 @@ impl AccessPanel {
             ))
             .into_any_element();
         let mut container = v_flex().child(row(
-            "Require approval for new devices",
-            "Devices that sign in to your T3 Connect account wait until someone already connected here approves them.",
+            tr("Require approval for new devices"),
+            tr("Devices that sign in to your T3 Connect account wait until someone already connected here approves them."),
             None,
             control_el,
             true,
@@ -3553,7 +3556,7 @@ impl AccessPanel {
                     .pb_3()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Saving…"),
+                    .child(tr("Saving…")),
             );
         }
         if let Some(reason) = control.disabled_reason {
@@ -3679,8 +3682,8 @@ impl AccessPanel {
             ))
             .into_any_element();
         Some(row(
-            "Preview tunnel",
-            "Lets other devices open this machine's local servers: browser tabs loaded on the device, Open on this device, and port forwarding. Off: browser tabs stream from this machine.",
+            tr("Preview tunnel"),
+            tr("Lets other devices open this machine's local servers: browser tabs loaded on the device, Open on this device, and port forwarding. Off: browser tabs stream from this machine."),
             None,
             control,
             true,
@@ -3815,7 +3818,7 @@ impl AccessPanel {
                         cx,
                     )
                     .debug_selector(move || show_id.clone())
-                    .child("Show code")
+                    .child(tr("Show code"))
                     .on_click(move |_, _, cx| {
                         view.update(cx, |this, cx| this.open_reveal(link_id.clone(), false, cx));
                     }),
@@ -3871,7 +3874,7 @@ impl AccessPanel {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Create a new link to share from this client."),
+                    .child(tr("Create a new link to share from this client.")),
             )
         };
         v_flex()
@@ -3932,7 +3935,7 @@ impl AccessPanel {
                     .px_1()
                     .text_size(px(10.))
                     .text_color(theme.muted_foreground)
-                    .child("This device"),
+                    .child(tr("This device")),
             );
         }
         let mut details = settings_access::client_details(&session.client);
@@ -4123,7 +4126,7 @@ impl AccessPanel {
         actions = actions.child(
             xs_button("settings-access-use-mcp", Variant::Outline, true, cx)
                 .debug_selector(|| "settings-access-use-mcp".to_owned())
-                .child("Use in another app (MCP)")
+                .child(tr("Use in another app (MCP)"))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| this.open_mcp_wizard(cx));
                 }),
@@ -4174,7 +4177,7 @@ impl AccessPanel {
         }
         Some(
             section_with_action(
-                "Authorized clients",
+                tr("Authorized clients"),
                 Some(actions.into_any_element()),
                 group(rows, cx),
             )
@@ -4201,7 +4204,7 @@ impl Render for AccessPanel {
                         .px_3()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child(div().flex_shrink_0().child("Showing access for"))
+                        .child(div().flex_shrink_0().child(tr("Showing access for")))
                         .child(
                             div()
                                 .debug_selector(|| "settings-access-environment".to_owned())

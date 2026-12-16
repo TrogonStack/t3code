@@ -12,6 +12,7 @@ use crate::codex_accounts::{
     self, CHATGPT_CHANGE_ACCOUNT_METHOD_ID, CHATGPT_METHOD_ID, ChatGptHandoffState,
     ChatGptReconnectProfile, ChatGptTransferredProfile,
 };
+use crate::localization::text as tr;
 use crate::settings_providers::{AuthInteraction, AuthMethod, AuthState, InstallState};
 use gpui::{Entity, Subscription};
 use gpui_component::input::{InputEvent, InputState};
@@ -1299,7 +1300,7 @@ impl ProvidersPanel {
                                 .cursor_pointer()
                                 .text_sm()
                                 .text_color(theme.primary)
-                                .child("More info")
+                                .child(tr("More info"))
                                 .debug_selector(|| "provider-codex-multiple-accounts-more".to_owned())
                                 .on_click(|_, _, cx| {
                                     cx.open_url("https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md#can-i-add-a-bunch-of-accounts-for-one-provider");
@@ -1407,7 +1408,7 @@ impl ProvidersPanel {
                         cx.notify();
                     });
                 })
-                .child(div().text_sm().child("Use a different account")),
+                .child(div().text_sm().child(tr("Use a different account"))),
         );
         if let Some(error) = picker.error.clone() {
             body = body.child(problem(error, cx));
@@ -1434,7 +1435,7 @@ impl ProvidersPanel {
                     !picker.busy,
                     cx,
                 )
-                .child("Remove connection")
+                .child(tr("Remove connection"))
                 .debug_selector(|| "provider-codex-remove-connection".to_owned())
                 .on_click(move |_, _, cx| {
                     let method_id = method_id.clone();
@@ -1456,7 +1457,7 @@ impl ProvidersPanel {
                 cx,
             )
             .child(Icon::new(Icons::Sparkles).size(px(14.)))
-            .child("Continue with ChatGPT")
+            .child(tr("Continue with ChatGPT"))
             .debug_selector(|| "provider-codex-picker-continue".to_owned())
             .on_click(move |_, _, cx| {
                 let selected = selected.clone();
@@ -1532,8 +1533,8 @@ impl ProvidersPanel {
                 body = body.child(flat_group(rows, cx));
             } else {
                 body = body.child(row(
-                    "Codex runtime",
-                    "Preparing managed setup.",
+                    tr("Codex runtime"),
+                    tr("Preparing managed setup."),
                     None,
                     div().into_any_element(),
                     self.wide,
@@ -1542,8 +1543,8 @@ impl ProvidersPanel {
             }
         } else {
             body = body.child(row(
-                "Account name",
-                "Shown in the provider list and model picker.",
+                tr("Account name"),
+                tr("Shown in the provider list and model picker."),
                 None,
                 div()
                     .w(px(240.))
@@ -1603,7 +1604,7 @@ impl ProvidersPanel {
             let cancel = {
                 let view = cx.entity();
                 button("provider-codex-account-cancel", Variant::Outline, !busy, cx)
-                    .child("Cancel")
+                    .child(tr("Cancel"))
                     .debug_selector(|| "provider-codex-account-cancel".to_owned())
                     .on_click(move |_, _, cx| {
                         view.update(cx, |this, cx| this.close_codex_account_dialog(cx));
@@ -1854,7 +1855,7 @@ impl ProvidersPanel {
                         editable && action_allowed && !pending.is_some(),
                         cx,
                     )
-                    .child("Cancel")
+                    .child(tr("Cancel"))
                     .debug_selector({
                         let id = instance.id.clone();
                         move || format!("provider-codex-cancel-{id}")
@@ -1878,7 +1879,7 @@ impl ProvidersPanel {
                     editable && action_allowed && !pending.is_some(),
                     cx,
                 )
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .debug_selector({
                     let id = instance.id.clone();
                     move || format!("provider-codex-install-cancel-{id}")
@@ -1902,7 +1903,7 @@ impl ProvidersPanel {
                         controls_enabled,
                         cx,
                     )
-                    .child("Update Codex")
+                    .child(tr("Update Codex"))
                     .debug_selector({
                         let id = instance.id.clone();
                         move || format!("provider-codex-update-{id}")
@@ -1927,7 +1928,7 @@ impl ProvidersPanel {
                     controls_enabled,
                     cx,
                 )
-                .child("Change account")
+                .child(tr("Change account"))
                 .debug_selector({
                     let id = instance.id.clone();
                     move || format!("provider-codex-change-{id}")
@@ -1949,7 +1950,7 @@ impl ProvidersPanel {
                     controls_enabled,
                     cx,
                 )
-                .child("Disconnect")
+                .child(tr("Disconnect"))
                 .debug_selector({
                     let id = instance.id.clone();
                     move || format!("provider-codex-disconnect-{id}")
@@ -2016,7 +2017,7 @@ impl ProvidersPanel {
                         controls_enabled,
                         cx,
                     )
-                    .child("Use a different account")
+                    .child(tr("Use a different account"))
                     .debug_selector({
                         let id = instance.id.clone();
                         move || format!("provider-codex-different-{id}")
@@ -2053,7 +2054,7 @@ impl ProvidersPanel {
                     controls_enabled && !locked,
                     cx,
                 )
-                .child("Use existing CLI")
+                .child(tr("Use existing CLI"))
                 .debug_selector({
                     let id = instance.id.clone();
                     move || format!("provider-codex-existing-{id}")
@@ -2088,7 +2089,7 @@ impl ProvidersPanel {
         );
         let mut rows = vec![
             row(
-                "ChatGPT account",
+                tr("ChatGPT account"),
                 description,
                 None,
                 controls.into_any_element(),
@@ -2116,7 +2117,7 @@ impl ProvidersPanel {
                         div()
                             .text_xs()
                             .text_color(Tokens::of(cx).muted_foreground)
-                            .child("If sign-in doesn't return to T3 Code, paste the URL from the final localhost page."),
+                            .child(tr("If sign-in doesn't return to T3 Code, paste the URL from the final localhost page.")),
                     )
                     .child(field(&input, !editable || pending.is_some(), window, cx))
                     .child(
@@ -2126,7 +2127,7 @@ impl ProvidersPanel {
                             can_connect,
                             cx,
                         )
-                        .child("Connect")
+                        .child(tr("Connect"))
                         .debug_selector({
                             let id = instance.id.clone();
                             move || format!("provider-codex-connect-{id}")
@@ -2246,7 +2247,7 @@ impl ProvidersPanel {
             setup::setup_key(environment, &instance.id)
         };
         let rows = self.codex_account_rows(environment, instance, editable, window, cx, &key);
-        Some(section("Setup", flat_group(rows, cx)).into_any_element())
+        Some(section(tr("Setup"), flat_group(rows, cx)).into_any_element())
     }
 }
 

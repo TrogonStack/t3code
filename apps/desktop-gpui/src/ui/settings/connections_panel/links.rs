@@ -5,6 +5,7 @@
 use super::super::devices_panel::widgets::{dialog_of, field};
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::localization::text as tr;
 use crate::permissions::ScopeRequirement;
 use crate::settings_links::{
     LINK_BATCH_CONCURRENCY, LinkAttemptOutcome, LinkBackOffer, LinkBackSource, LinkBackTarget,
@@ -514,7 +515,7 @@ impl ConnectionsPanel {
                                 let scope = scope.clone();
                                 move || format!("link-several-{scope}")
                             })
-                            .child("Link several…")
+                            .child(tr("Link several…"))
                             .on_click(move |_, window, cx| {
                                 view.update(cx, |this, cx| {
                                     this.open_link_batch(scope.clone(), window, cx)
@@ -537,7 +538,7 @@ impl ConnectionsPanel {
                             move || format!("link-environment-{scope}")
                         })
                         .child(Icon::new(Icons::Plus).size(px(12.)))
-                        .child("Link")
+                        .child(tr("Link"))
                         .on_click(move |_, window, cx| {
                             view.update(cx, |this, cx| {
                                 this.open_link_dialog(scope.clone(), window, cx)
@@ -570,7 +571,7 @@ impl ConnectionsPanel {
                     .py(px(12.))
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Loading linked environments…")
+                    .child(tr("Loading linked environments…"))
                     .into_any_element(),
             ],
             Some(LinkList::Failed(message)) => vec![
@@ -582,7 +583,7 @@ impl ConnectionsPanel {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Could not load linked environments"),
+                            .child(tr("Could not load linked environments")),
                     )
                     .child(note(message.clone(), cx))
                     .into_any_element(),
@@ -596,7 +597,7 @@ impl ConnectionsPanel {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("No linked environments"),
+                            .child(tr("No linked environments")),
                     )
                     .child(note(
                         "Link another machine running T3 Code, such as a VPS, so agents here can launch and drive threads there.",
@@ -1755,7 +1756,7 @@ impl ConnectionsPanel {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .when(another, |row| row.bg(Tokens::of(cx).accent))
-                    .child(div().text_sm().child("Another address…"))
+                    .child(div().text_sm().child(tr("Another address…")))
                     .on_click({
                         let view = view.clone();
                         move |_, _, cx| {
@@ -1778,7 +1779,7 @@ impl ConnectionsPanel {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Machine"),
+                            .child(tr("Machine")),
                     )
                     .child(
                         v_flex()
@@ -1820,7 +1821,7 @@ impl ConnectionsPanel {
             body.push(
                 v_flex()
                     .gap_1()
-                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).child("Address"))
+                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(tr("Address")))
                     .child(
                         div()
                             .id("link-address-field")
@@ -1852,7 +1853,7 @@ impl ConnectionsPanel {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child("Check this address"),
+                                .child(tr("Check this address")),
                         )
                         .child(note(
                             "This app cannot confirm it is one of your machines. The pairing code you paste is sent there.",
@@ -1872,7 +1873,7 @@ impl ConnectionsPanel {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Pairing code"),
+                            .child(tr("Pairing code")),
                     )
                     .child(
                         div()
@@ -1936,7 +1937,7 @@ impl ConnectionsPanel {
         let cancel = {
             let view = view.clone();
             button("link-cancel", Variant::Outline, !dialog.busy, cx)
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .on_click(move |_, _, cx| {
                     view.update(cx, |this, cx| {
                         if this.link_dialog.as_ref().is_some_and(|dialog| !dialog.busy) {
@@ -2045,7 +2046,7 @@ impl ConnectionsPanel {
                 div()
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("What agents here may do there"),
+                    .child(tr("What agents here may do there")),
             )
             .child(
                 v_flex()
@@ -2275,7 +2276,7 @@ impl ConnectionsPanel {
                         h_flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child("Machines"))
+                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(tr("Machines")))
                             .child(select_all),
                     )
                     .when(links_state != LinkListState::Loaded, |column| {
@@ -2294,7 +2295,7 @@ impl ConnectionsPanel {
                                 )
                                 .child(
                                     button("batch-retry-links", Variant::Outline, true, cx)
-                                        .child("Retry")
+                                        .child(tr("Retry"))
                                         .on_click({
                                             let view = view.clone();
                                             let source = dialog.source.clone();

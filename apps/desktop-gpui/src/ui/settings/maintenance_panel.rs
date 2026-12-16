@@ -11,6 +11,7 @@ use super::devices_panel::widgets::{Variant, button, dialog_of, icon_button, xs_
 use super::scope_pickers::ScopeBar;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::localization::text as tr;
 use crate::permissions::ScopeRequirement;
 use crate::settings_labs::{Scope, ScopeData};
 use crate::settings_maintenance::{
@@ -1589,7 +1590,7 @@ impl MaintenancePanel {
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("Off")
+                .child(tr("Off"))
                 .into_any_element()
         };
         let view = cx.entity();
@@ -2490,7 +2491,7 @@ impl MaintenancePanel {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("seconds"),
+                    .child(tr("seconds")),
             )
             .into_any_element()
     }
@@ -2548,8 +2549,8 @@ impl MaintenancePanel {
         let block = self.background_block(cx);
         let mut rows = vec![
             row(
-                "Shared policy",
-                "Controls whether background work may run after a subscribed interval fires.",
+                tr("Shared policy"),
+                tr("Controls whether background work may run after a subscribed interval fires."),
                 None,
                 self.shared_policy_select(&resolved, block.clone(), window, cx),
                 true,
@@ -2621,7 +2622,7 @@ impl MaintenancePanel {
             cx,
         )
         .debug_selector(|| "settings-background-reset-all".to_owned())
-        .child("Reset all")
+        .child(tr("Reset all"))
         .when(block.is_none(), |button| {
             button.on_click(move |_, _, cx| {
                 reset_action.update(cx, |this, cx| this.reset_background_activity(cx))
@@ -2630,7 +2631,7 @@ impl MaintenancePanel {
         let done_action = done.clone();
         let done = button("settings-background-done", Variant::Primary, true, cx)
             .debug_selector(|| "settings-background-done".to_owned())
-            .child("Done")
+            .child(tr("Done"))
             .on_click(move |_, _, cx| {
                 done_action.update(cx, |this, cx| {
                     this.background_dialog = false;
@@ -2972,7 +2973,7 @@ impl MaintenancePanel {
         let pending = !self.cleanup_requests.is_empty();
         let description = if !has_rules {
             div()
-                .child("Turn on a cleanup rule to use this.")
+                .child(tr("Turn on a cleanup rule to use this."))
                 .into_any_element()
         } else {
             let mut lines = Vec::new();
@@ -3002,7 +3003,7 @@ impl MaintenancePanel {
         }
         let mut rows = vec![
             row(
-                "Delete now",
+                tr("Delete now"),
                 description,
                 None,
                 delete.into_any_element(),
@@ -3021,7 +3022,7 @@ impl MaintenancePanel {
             let results = self.cleanup_results(cx);
             rows.push(self.last_run_disclosure(summary, results, _window, cx));
         }
-        Some(section("Cleanup", group(rows, cx)).into_any_element())
+        Some(section(tr("Cleanup"), group(rows, cx)).into_any_element())
     }
 
     fn last_run_disclosure(
@@ -3061,7 +3062,7 @@ impl MaintenancePanel {
                 })
             })
             .child(div().flex_shrink_0().child(chevron))
-            .child("Last run")
+            .child(tr("Last run"))
             .child(div().flex_1())
             .child(
                 div()
@@ -3142,7 +3143,7 @@ impl MaintenancePanel {
         let environment = environment.to_owned();
         xs_button(id, Variant::Ghost, true, cx)
             .debug_selector(move || selector.clone())
-            .child("Dismiss")
+            .child(tr("Dismiss"))
             .on_click(cx.listener(move |this, _, _, cx| this.dismiss_database(&environment, cx)))
             .into_any_element()
     }
@@ -3215,7 +3216,7 @@ impl MaintenancePanel {
         let selector = id.clone();
         let copy = xs_button(id, Variant::Outline, true, cx)
             .debug_selector(move || selector.clone())
-            .child("Copy command")
+            .child(tr("Copy command"))
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
             }))
@@ -3256,7 +3257,7 @@ impl MaintenancePanel {
         };
         let mut rows = vec![
             row(
-                "Reclaim freed database space",
+                tr("Reclaim freed database space"),
                 description,
                 None,
                 div().into_any_element(),
@@ -3272,7 +3273,7 @@ impl MaintenancePanel {
                 self.compact_row(recommendation, cx)
             });
         }
-        Some(section("Database", group(rows, cx)).into_any_element())
+        Some(section(tr("Database"), group(rows, cx)).into_any_element())
     }
 
     fn reclaim_busy(&self, environment: &str, status: &DatabaseStorageStatus) -> bool {
@@ -3377,7 +3378,7 @@ impl MaintenancePanel {
         let title = h_flex()
             .items_center()
             .gap(px(6.))
-            .child("Background activity")
+            .child(tr("Background activity"))
             .child(info_tip(
                 "background-activity-tip",
                 "This shared policy gates background work such as Git refreshes and provider health probes after their individual intervals elapse.",
@@ -3440,7 +3441,7 @@ impl MaintenancePanel {
         if !self.storage_cleanup_supported(cx) {
             return Some(
                 section(
-                    "Artifacts and logs",
+                    tr("Artifacts and logs"),
                     group(
                         vec![
                             note_row(
@@ -3474,7 +3475,7 @@ impl MaintenancePanel {
                 .into_any_element(),
             );
         }
-        Some(section("Artifacts and logs", group(rows, cx)).into_any_element())
+        Some(section(tr("Artifacts and logs"), group(rows, cx)).into_any_element())
     }
 }
 
@@ -3500,8 +3501,10 @@ impl Render for MaintenancePanel {
         let updates = group(
             rows(vec![
                 row(
-                    "Check provider versions",
-                    "Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.",
+                    tr("Check provider versions"),
+                    tr(
+                        "Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.",
+                    ),
                     self.reset_button(
                         "settings-provider-update-checks-reset",
                         ServerKey::EnableProviderUpdateChecks,
@@ -3543,8 +3546,8 @@ impl Render for MaintenancePanel {
             vec![
                 self.background_row(window, cx),
                 row(
-                    "Keep awake while agents work",
-                    "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
+                    tr("Keep awake while agents work"),
+                    tr("Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep."),
                     self.reset_button(
                         "settings-keep-awake-while-agents-work-reset",
                         ServerKey::KeepAwakeWhileAgentsWork,
@@ -3567,7 +3570,7 @@ impl Render for MaintenancePanel {
         let diagnostics =
             group(
                 vec![row(
-                "Diagnostics",
+                tr("Diagnostics"),
                 if self.diagnostics_is_environment_scope(cx) {
                     "Inspect processes, resource use, and logs on this environment."
                 } else {
@@ -3576,7 +3579,7 @@ impl Render for MaintenancePanel {
                 None,
                 button("settings-view-diagnostics", Variant::Outline, true, cx)
                     .debug_selector(|| "settings-view-diagnostics".to_owned())
-                    .child("View diagnostics")
+                    .child(tr("View diagnostics"))
                     .on_click(cx.listener(|this, _, _, cx| this.show_diagnostics(cx)))
                     .into_any_element(),
                 wide,
@@ -3586,13 +3589,13 @@ impl Render for MaintenancePanel {
                 cx,
             );
         let mut sections = vec![
-            section("Updates", updates).into_any_element(),
-            section("Background activity", background).into_any_element(),
+            section(tr("Updates"), updates).into_any_element(),
+            section(tr("Background activity"), background).into_any_element(),
         ];
         sections.extend(self.artifacts_section(window, cx));
         sections.extend(self.cleanup_section(window, cx));
         sections.extend(self.database_section(cx));
-        sections.push(section("Diagnostics", diagnostics).into_any_element());
+        sections.push(section(tr("Diagnostics"), diagnostics).into_any_element());
         v_flex()
             .w_full()
             .gap_8()

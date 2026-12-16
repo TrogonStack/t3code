@@ -5,6 +5,7 @@ use super::secret_field::{Check, SecretEvent, SecretField, sm_field};
 use super::tokens::Tokens;
 use super::wizard::{wizard_footer, wizard_header, wizard_popup_with_scroll_body, wizard_steps};
 use super::*;
+use crate::localization::text as tr;
 use crate::providers::Mark;
 use crate::settings_providers::{
     ACP_REGISTRY_DRIVER, AuthInteraction, AuthState, FIRST_CLASS_ACP_AGENTS,
@@ -1672,7 +1673,7 @@ impl ProvidersPanel {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Provider"),
+                    .child(tr("Provider")),
             )
             .child(h_flex().flex_wrap().gap_2().children(featured));
         if show_more {
@@ -1698,7 +1699,7 @@ impl ProvidersPanel {
         {
             body = body.child(
                 button("provider-add-codex-account", Variant::GhostMuted, !busy, cx)
-                    .child("Connect a ChatGPT account instead")
+                    .child(tr("Connect a ChatGPT account instead"))
                     .debug_selector(|| "provider-add-codex-account".to_owned())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_codex_account_dialog(window, cx)
@@ -1741,7 +1742,7 @@ impl ProvidersPanel {
                     div()
                         .text_xs()
                         .text_color(Tokens::of(cx).muted_foreground)
-                        .child("Or choose from ACP Registry"),
+                        .child(tr("Or choose from ACP Registry")),
                 )
                 .child(div().flex_1().h(px(1.)).bg(Tokens::of(cx).border)),
         );
@@ -1771,7 +1772,7 @@ impl ProvidersPanel {
                         )
                         .child(
                             button("provider-acp-search-mode", Variant::GhostMuted, true, cx)
-                                .child("Search registry")
+                                .child(tr("Search registry"))
                                 .debug_selector(|| "provider-acp-search-mode".to_owned())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(dialog) = &mut this.dialog {
@@ -1790,13 +1791,13 @@ impl ProvidersPanel {
                 .child(div().flex_1().child(field(&query, preparing, window, cx)))
                 .child(
                     button("provider-acp-search", Variant::Outline, !preparing, cx)
-                        .child("Search")
+                        .child(tr("Search"))
                         .debug_selector(|| "provider-acp-search".to_owned())
                         .on_click(cx.listener(|this, _, _, cx| this.search_registry(cx))),
                 )
                 .child(
                     button("provider-acp-manual", Variant::GhostMuted, !preparing, cx)
-                        .child("Enter manually")
+                        .child(tr("Enter manually"))
                         .debug_selector(|| "provider-acp-manual".to_owned())
                         .on_click(
                             cx.listener(|this, _, window, cx| this.pick_manual_acp(window, cx)),
@@ -1804,7 +1805,7 @@ impl ProvidersPanel {
                 )
                 .child(
                     button("provider-acp-local", Variant::Outline, !preparing, cx)
-                        .child("Local ACP command")
+                        .child(tr("Local ACP command"))
                         .debug_selector(|| "provider-acp-local".to_owned())
                         .on_click(
                             cx.listener(|this, _, window, cx| this.pick_local_acp(window, cx)),
@@ -1826,7 +1827,7 @@ impl ProvidersPanel {
                         div()
                             .text_sm()
                             .text_color(Tokens::of(cx).muted_foreground)
-                            .child("Searching the registry..."),
+                            .child(tr("Searching the registry...")),
                     ),
             );
         } else if agents.is_empty() {
@@ -2189,8 +2190,8 @@ impl ProvidersPanel {
         body = body
             .child(
                 row(
-                    "Label",
-                    "Shown in the provider list.",
+                    tr("Label"),
+                    tr("Shown in the provider list."),
                     None,
                     h_flex()
                         .w(px(288.))
@@ -2208,7 +2209,7 @@ impl ProvidersPanel {
             )
             .child(
                 row(
-                    "Instance ID",
+                    tr("Instance ID"),
                     v_flex()
                         .gap_1()
                         .child("Letters, digits, '-' and '_'. It cannot change later.")
@@ -2236,8 +2237,8 @@ impl ProvidersPanel {
             )
             .child(
                 row(
-                    "Accent color",
-                    "Optional marker shown in the picker.",
+                    tr("Accent color"),
+                    tr("Optional marker shown in the picker."),
                     None,
                     h_flex()
                         .w(px(288.))
@@ -2301,7 +2302,7 @@ impl ProvidersPanel {
                     div()
                         .text_sm()
                         .text_color(Tokens::of(cx).muted_foreground)
-                        .child("This driver has no required configuration. You can add the instance now.")
+                        .child(tr("This driver has no required configuration. You can add the instance now."))
                         .into_any_element()
                 }
             }
@@ -2317,7 +2318,7 @@ impl ProvidersPanel {
         if step == 0 && driver == "codex" {
             actions.push(
                 button("provider-add-manual", Variant::Outline, !busy, cx)
-                    .child("Configure manually")
+                    .child(tr("Configure manually"))
                     .debug_selector(|| "provider-add-manual".to_owned())
                     .on_click({
                         let view = view.clone();
@@ -2370,7 +2371,7 @@ impl ProvidersPanel {
                     .into_any_element()
             } else {
                 button("provider-add-next", Variant::Primary, !busy, cx)
-                    .child("Next")
+                    .child(tr("Next"))
                     .debug_selector(|| "provider-add-next".to_owned())
                     .on_click({
                         let view = view.clone();
@@ -2498,7 +2499,7 @@ impl ProvidersPanel {
             "Sign in on this environment.".to_owned()
         };
         let mut body = v_flex().gap_3().child(row(
-            "Account",
+            tr("Account"),
             account_description,
             None,
             div().into_any_element(),
@@ -2575,7 +2576,7 @@ impl ProvidersPanel {
         if can_default_sign_in {
             body = body.child(
                 button("provider-auth-start-default", Variant::Outline, true, cx)
-                    .child("Sign in")
+                    .child(tr("Sign in"))
                     .debug_selector(|| "provider-auth-start-default".to_owned())
                     .on_click({
                         let view = view.clone();
@@ -2592,13 +2593,13 @@ impl ProvidersPanel {
                     .gap_2()
                     .child(
                         button("provider-auth-open", Variant::Outline, true, cx)
-                            .child("Open browser")
+                            .child(tr("Open browser"))
                             .debug_selector(|| "provider-auth-open".to_owned())
                             .on_click(cx.listener(|this, _, _, cx| this.open_auth_url(false, cx))),
                     )
                     .child(
                         button("provider-auth-copy", Variant::GhostMuted, true, cx)
-                            .child("Copy sign-in link")
+                            .child(tr("Copy sign-in link"))
                             .debug_selector(|| "provider-auth-copy".to_owned())
                             .on_click(cx.listener(|this, _, _, cx| this.open_auth_url(true, cx))),
                     ),
@@ -2636,7 +2637,7 @@ impl ProvidersPanel {
                         .child(div().flex_1().child(field(&input, false, window, cx)))
                         .child(
                             button("provider-auth-terminal-send", Variant::Outline, true, cx)
-                                .child("Send")
+                                .child(tr("Send"))
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.submit_auth_terminal(cx)),
                                 ),
@@ -2669,7 +2670,7 @@ impl ProvidersPanel {
             }
             form = form.child(
                 button("provider-auth-credentials", Variant::Outline, true, cx)
-                    .child("Connect")
+                    .child(tr("Connect"))
                     .on_click(cx.listener(|this, _, _, cx| this.submit_auth_credentials(cx))),
             );
             body = body.child(form);
@@ -2682,12 +2683,12 @@ impl ProvidersPanel {
                         div()
                             .text_xs()
                             .text_color(Tokens::of(cx).muted_foreground)
-                            .child("If the final localhost page does not load, paste its full URL here."),
+                            .child(tr("If the final localhost page does not load, paste its full URL here.")),
                     )
                     .child(field(&input, false, window, cx))
                     .child(
                         button("provider-auth-callback", Variant::Outline, true, cx)
-                            .child("Continue")
+                            .child(tr("Continue"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.complete_auth_callback(cx)
                             })),
@@ -2697,7 +2698,7 @@ impl ProvidersPanel {
         if active {
             body = body.child(
                 button("provider-auth-cancel", Variant::GhostMuted, true, cx)
-                    .child("Cancel sign-in")
+                    .child(tr("Cancel sign-in"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_auth(cx))),
             );
         }
@@ -2715,7 +2716,7 @@ impl ProvidersPanel {
         if let Some(url) = documentation {
             leading.push(
                 button("provider-auth-docs", Variant::GhostMuted, true, cx)
-                    .child("Open docs")
+                    .child(tr("Open docs"))
                     .on_click(move |_, _, cx| cx.open_url(&url))
                     .into_any_element(),
             );

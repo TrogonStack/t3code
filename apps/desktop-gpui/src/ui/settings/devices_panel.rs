@@ -12,6 +12,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::localization::text as tr;
 use crate::settings_devices::{
     self as devices, AddKind, DeviceConfig, DeviceState, Key, Row, SimlockHost, Source,
     StatusAction, Tone, Tool,
@@ -1573,7 +1574,7 @@ impl DevicesPanel {
         let foreground = theme.foreground;
         let trigger = button("settings-device-add", Variant::Outline, enabled, cx)
             .child(Icon::new(Icons::Plus).size(px(14.)))
-            .child("Add source")
+            .child(tr("Add source"))
             .child(
                 div()
                     .opacity(0.7)
@@ -1991,7 +1992,7 @@ impl DevicesPanel {
                 enabled,
                 cx,
             )
-            .child("Edit")
+            .child(tr("Edit"))
             .when(enabled, |b| {
                 b.on_click(move |_, window, cx| {
                     let kind = match &existing {
@@ -2130,7 +2131,7 @@ impl DevicesPanel {
             let mut trigger = div().child(
                 xs_button(id("trigger"), Variant::Ghost, true, cx)
                     .debug_selector(move || trigger_debug.clone())
-                    .child("Details"),
+                    .child(tr("Details")),
             );
             if first {
                 let trigger_debug = row_key.clone();
@@ -2399,7 +2400,7 @@ impl DevicesPanel {
                 div()
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Device sources"),
+                    .child(tr("Device sources")),
             )
             .child(self.add_source(locked, cx));
         v_flex()
@@ -2475,7 +2476,7 @@ impl DevicesPanel {
                             .line_height(px(16.))
                             .text_color(theme.muted_foreground)
                             .child(
-                                "Check the host connection and network access, then retry. Your device settings are saved.",
+                                tr("Check the host connection and network access, then retry. Your device settings are saved."),
                             ),
                     );
                 }
@@ -2583,7 +2584,7 @@ fn versions_body(snapshot: &VersionsView, view: &Entity<DevicesPanel>, cx: &App)
                     .mt_3()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Versions have not been checked."),
+                    .child(tr("Versions have not been checked.")),
             );
         }
     }
@@ -2595,7 +2596,7 @@ fn versions_body(snapshot: &VersionsView, view: &Entity<DevicesPanel>, cx: &App)
             .border_color(theme.border.opacity(0.5))
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child("Tools update automatically on this host when needed."),
+            .child(tr("Tools update automatically on this host when needed.")),
     );
     if let Some(error) = &snapshot.error {
         body = body.child(
@@ -2670,7 +2671,7 @@ impl Render for DevicesPanel {
             .w_full()
             .gap_8()
             .child(section(
-                "Devices",
+                tr("Devices"),
                 v_flex().gap_2().child(card).children(updates),
             ))
             .child(self.sources_section(&ctx, window, cx))

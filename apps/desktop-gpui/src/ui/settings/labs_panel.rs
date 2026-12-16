@@ -1329,7 +1329,7 @@ impl Render for LabsPanel {
                 div()
                     .debug_selector(|| "settings-thread-groups-row".to_owned())
                     .child(row(
-                        "Thread groups",
+                        tr("Thread groups"),
                         self.linked("settings-labs-thread-groups", THREAD_GROUPS, None, cx),
                         None,
                         self.server_switch(

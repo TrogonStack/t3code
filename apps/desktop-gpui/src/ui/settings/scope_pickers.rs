@@ -225,7 +225,7 @@ fn row(
                     .flex_shrink_0()
                     .text_size(px(10.))
                     .text_color(muted.opacity(0.6))
-                    .child("default"),
+                    .child(tr("default")),
             )
         })
         .when(choice.offline, |row| {
@@ -234,7 +234,7 @@ fn row(
                     .flex_shrink_0()
                     .text_xs()
                     .text_color(muted)
-                    .child("Offline"),
+                    .child(tr("Offline")),
             )
         })
         .when(picked, |row| {

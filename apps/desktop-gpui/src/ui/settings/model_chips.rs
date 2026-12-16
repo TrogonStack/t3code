@@ -7,6 +7,7 @@
 use super::components::popup_shell;
 use super::tokens::Tokens;
 use super::*;
+use crate::localization::text as tr;
 use crate::model_picker::{self, Focus, Origin, State, Tab};
 use crate::providers::{
     Catalog, Control, Controls, Mark, Pick as Choice, PickerInstance, Traits, Trigger, with_option,
@@ -828,7 +829,7 @@ fn traits_menu<T: ChipHost>(
                                         .border_color(theme.input)
                                         .text_xs()
                                         .text_color(theme.foreground)
-                                        .child("Default"),
+                                        .child(tr("Default")),
                                 )
                             }),
                     )

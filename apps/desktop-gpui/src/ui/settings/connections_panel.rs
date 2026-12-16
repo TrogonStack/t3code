@@ -1127,7 +1127,7 @@ impl Render for ConnectionsPanel {
         let local_enabled = self.local_enabled();
         let local = self.local_row(local_enabled, &view, window, cx);
         let storage = self.storage_row(&view, window, cx);
-        let this_app = section("This app", group(vec![storage, local], cx));
+        let this_app = section(tr("This app"), group(vec![storage, local], cx));
 
         let mut rows: Vec<AnyElement> = Vec::new();
         let any_pinned = envs.iter().any(|env| self.prefs.pinned(&env.id));
@@ -1155,7 +1155,7 @@ impl Render for ConnectionsPanel {
             xs_button("add-environment", Variant::GhostMuted, true, cx)
                 .debug_selector(|| "add-environment".to_owned())
                 .child(Icon::new(Icons::Plus).size(px(12.)))
-                .child("Add environment")
+                .child(tr("Add environment"))
                 .on_click(move |_, window, cx| {
                     view.update(cx, |this, cx| this.open_add(None, window, cx))
                 })
@@ -1189,7 +1189,7 @@ impl Render for ConnectionsPanel {
         let environments = if self.map_view {
             self.map_section(&view, actions, cx)
         } else {
-            section_with_action("Environments", Some(actions), group(rows, cx))
+            section_with_action(tr("Environments"), Some(actions), group(rows, cx))
         };
 
         let linked = self.linked_sections(&view, window, cx);
@@ -1410,7 +1410,7 @@ impl ConnectionsPanel {
                     .as_ref()
                     .map(|node| self.map_details(node, view, cx)),
             );
-        section_with_action("Environments", Some(actions), body)
+        section_with_action(tr("Environments"), Some(actions), body)
     }
 
     fn map_client(&self, nodes: &[crate::environment_map::MapNode], cx: &App) -> AnyElement {
@@ -1437,7 +1437,7 @@ impl ConnectionsPanel {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
-                            .child("This device"),
+                            .child(tr("This device")),
                     )
                     .child(
                         div()
@@ -1573,7 +1573,7 @@ impl ConnectionsPanel {
                 body = body.child(
                     xs_button("map-add-environment", Variant::Outline, true, cx)
                         .debug_selector(|| "map-add-environment".to_owned())
-                        .child("Add environment")
+                        .child(tr("Add environment"))
                         .on_click(move |_, window, cx| {
                             view.update(cx, |this, cx| {
                                 this.open_connect(prefill.clone(), window, cx)
@@ -1626,7 +1626,7 @@ impl ConnectionsPanel {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
-                    .child("No saved remote environments"),
+                    .child(tr("No saved remote environments")),
             )
             .child(note(description, cx))
             .into_any_element()
@@ -1811,7 +1811,7 @@ impl ConnectionsPanel {
                     let id = id.clone();
                     move || format!("connect-{id}")
                 })
-                .child("Add environment")
+                .child(tr("Add environment"))
                 .when(!removing, |button| {
                     button.on_click(move |_, window, cx| {
                         let prefill = prefill.clone();
@@ -1961,7 +1961,11 @@ impl ConnectionsPanel {
         });
         let steps = v_flex()
             .gap(px(4.))
-            .child(div().font_weight(FontWeight::MEDIUM).child("What to try"))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(tr("What to try")),
+            )
             .children(diag.steps.iter().enumerate().map(|(index, step)| {
                 h_flex()
                     .items_start()
@@ -1979,7 +1983,7 @@ impl ConnectionsPanel {
                     .id(eid("more-info", &env.id))
                     .cursor_pointer()
                     .underline()
-                    .child("More info")
+                    .child(tr("More info"))
                     .on_click(move |_, _, _| cloud::open_in_browser(&url))
             }));
         let facts = v_flex()
@@ -2006,7 +2010,7 @@ impl ConnectionsPanel {
         let copy = {
             let (view, text) = (view.clone(), diagnosis::text(host, diag));
             xs_button(eid("copy-diagnostics", &env.id), Variant::Outline, true, cx)
-                .child("Copy diagnostics")
+                .child(tr("Copy diagnostics"))
                 .on_click(move |_, _, cx| {
                     let text = text.clone();
                     view.update(cx, |this, cx| this.copy(text, cx))
@@ -2017,7 +2021,7 @@ impl ConnectionsPanel {
         let add_direct = relay_only.then(|| {
             let (view, id, label) = (view.clone(), env.id.clone(), env.label.clone());
             xs_button(eid("add-direct", &env.id), Variant::Outline, true, cx)
-                .child("Add direct route")
+                .child(tr("Add direct route"))
                 .on_click(move |_, window, cx| {
                     let target = (id.clone(), label.clone());
                     view.update(cx, |this, cx| this.open_add(Some(target), window, cx))
@@ -2045,7 +2049,7 @@ impl ConnectionsPanel {
                                 let id = env.id.clone();
                                 move || format!("retry-now-{id}")
                             })
-                            .child("Retry now")
+                            .child(tr("Retry now"))
                             .on_click(move |_, _, _| crate::environments::retry_now(&id))
                     })
                     .child(copy)
@@ -2074,7 +2078,7 @@ impl ConnectionsPanel {
                         .line_height(px(16.))
                         .bg(gpui::Hsla::from(gpui::rgb(0x22c55e)).opacity(0.12))
                         .text_color(gpui::rgb(if theme.dark { 0x4ade80 } else { 0x15803d }))
-                        .child("In use"),
+                        .child(tr("In use")),
                 );
             }
             if route.refused {
@@ -2090,7 +2094,7 @@ impl ConnectionsPanel {
                         .line_height(px(16.))
                         .bg(theme.destructive.opacity(0.08))
                         .text_color(theme.destructive)
-                        .child("Sign-in refused"),
+                        .child(tr("Sign-in refused")),
                 );
             }
             let signed_in = cloud::service().subscribe().borrow().signed_in;
@@ -2272,7 +2276,7 @@ impl ConnectionsPanel {
                                 .line_height(px(14.))
                                 .text_color(theme.muted_foreground)
                                 .child(
-                                    "The host refused this device's sign-in. Pair this address again with Add route.",
+                                    tr("The host refused this device's sign-in. Pair this address again with Add route."),
                                 )
                         })),
                 )
@@ -2294,7 +2298,7 @@ impl ConnectionsPanel {
                 .px(px(7.))
                 .text_size(px(12.))
                 .child(Icon::new(Icons::Plus).size(px(12.)))
-                .child("Add route")
+                .child(tr("Add route"))
                 .on_click(move |_, window, cx| {
                     let target = (id.clone(), label.clone());
                     view.update(cx, |this, cx| this.open_add(Some(target), window, cx))
@@ -2361,15 +2365,19 @@ impl ConnectionsPanel {
             }
             (Phase::Connected, PermissionState::Known(_)) => div()
                 .text_color(theme.muted_foreground)
-                .child("This environment did not accept your session. Reconnect to try again.")
+                .child(tr(
+                    "This environment did not accept your session. Reconnect to try again.",
+                ))
                 .into_any_element(),
             (Phase::Connected, PermissionState::Unknown) => div()
                 .text_color(theme.muted_foreground)
-                .child("Checking permissions\u{2026}")
+                .child(tr("Checking permissions\u{2026}"))
                 .into_any_element(),
             _ => div()
                 .text_color(theme.muted_foreground)
-                .child("Connect to this environment to view this session\u{2019}s permissions.")
+                .child(tr(
+                    "Connect to this environment to view this session\u{2019}s permissions.",
+                ))
                 .into_any_element(),
         };
         div()
@@ -3024,7 +3032,7 @@ impl ConnectionsPanel {
         };
         let control = if state.signed_in {
             button("t3-connect-sign-out", Variant::Outline, true, cx)
-                .child("Sign out")
+                .child(tr("Sign out"))
                 .on_click(|_, _, _| cloud::spawn_sign_out())
         } else {
             button(
@@ -3043,11 +3051,11 @@ impl ConnectionsPanel {
             })
         };
         section(
-            "T3 Connect",
+            tr("T3 Connect"),
             group(
                 vec![
                     super::components::row(
-                        "Account",
+                        tr("Account"),
                         description,
                         None,
                         control.into_any_element(),

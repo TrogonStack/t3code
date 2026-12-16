@@ -4,6 +4,7 @@
 
 use super::super::components::{disclosure, note_row};
 use super::*;
+use crate::localization::text as tr;
 use crate::settings_labs::ScopeData;
 use crate::settings_worktrees as worktrees;
 use gpui::{ElementId, SharedString};
@@ -526,7 +527,7 @@ impl ScopedPanel {
             window,
             cx,
         ));
-        section("Creation", group(rows, cx)).into_any_element()
+        section(tr("Creation"), group(rows, cx)).into_any_element()
     }
 
     fn submodules(&self, ctx: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -569,7 +570,9 @@ impl ScopedPanel {
         let semantic = mode.as_str() == Some("semantic");
         let description = v_flex()
             .gap_1()
-            .child("Choose how new worktree branches are named from your first message.")
+            .child(tr(
+                "Choose how new worktree branches are named from your first message.",
+            ))
             .when(semantic, |column| column.child(worktrees::SEMANTIC_STATUS));
         let mut rows = vec![self.setting(
             ids!("worktree-branch-naming"),
@@ -650,7 +653,7 @@ impl ScopedPanel {
             }
             _ => {}
         }
-        section("Branches", group(rows, cx)).into_any_element()
+        section(tr("Branches"), group(rows, cx)).into_any_element()
     }
 
     /// The field the cleanup rows' markers and inert state follow.
@@ -777,7 +780,7 @@ impl ScopedPanel {
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("Off")
+                .child(tr("Off"))
                 .into_any_element()
         };
         let why = self.gate(Self::rules_field(ctx), cx);
@@ -878,7 +881,7 @@ impl ScopedPanel {
         let notice = group(rows, cx);
         #[cfg(test)]
         let notice = notice.debug_selector(|| "settings-worktrees-cleanup-notice".to_owned());
-        section("Cleanup", notice).into_any_element()
+        section(tr("Cleanup"), notice).into_any_element()
     }
 
     fn project_mode_for(&self, environment: &str, ctx: &Ctx) -> &'static str {
@@ -1122,7 +1125,7 @@ impl ScopedPanel {
                 cx,
             ));
         }
-        section("Cleanup", group(rows, cx)).into_any_element()
+        section(tr("Cleanup"), group(rows, cx)).into_any_element()
     }
 }
 

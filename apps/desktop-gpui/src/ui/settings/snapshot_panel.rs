@@ -12,6 +12,7 @@ use super::*;
 use crate::assets::{MAC_ACCESSIBILITY, MAC_SCREEN_RECORDING};
 use crate::keybinding_rules::{command_label, is_mac, parse_shortcut};
 use crate::keybindings::{Keybindings, Rule};
+use crate::localization::text as tr;
 use crate::mac_permissions::{self, MacPermissions};
 use crate::settings_snapshot::{
     self as snap, Requested, Shortcut, SnapShotSettings, Sound, SoundSelection, State, Step,
@@ -813,7 +814,7 @@ impl SnapShotPanel {
         let handle = tab_stop(&id.into(), window, cx);
         let enabled = self.pending.is_none();
         let content = if self.recording {
-            div().child("Press shortcut\u{2026}").into_any_element()
+            div().child(tr("Press shortcut\u{2026}")).into_any_element()
         } else {
             self.keys(&self.display_shortcut(), cx)
         };
@@ -843,13 +844,15 @@ impl SnapShotPanel {
     fn sound_label(&self, cx: &App) -> AnyElement {
         let muted = Tokens::of(cx).muted_foreground;
         match self.settings.sound_selection() {
-            SoundSelection::Off => div().child("Off").into_any_element(),
+            SoundSelection::Off => div().child(tr("Off")).into_any_element(),
             SoundSelection::Sound(Sound::SoftPop) => h_flex()
                 .gap_1()
                 .child("Whoosh")
                 .child(div().text_color(muted).child("(Default)"))
                 .into_any_element(),
-            SoundSelection::Sound(Sound::CameraShutter) => div().child("Click").into_any_element(),
+            SoundSelection::Sound(Sound::CameraShutter) => {
+                div().child(tr("Click")).into_any_element()
+            }
         }
     }
 
@@ -924,7 +927,9 @@ impl SnapShotPanel {
                     .enumerate()
                     .map(|(index, option)| {
                         let (label, play): (AnyElement, Option<Sound>) = match option {
-                            SoundSelection::Off => (div().child("Off").into_any_element(), None),
+                            SoundSelection::Off => {
+                                (div().child(tr("Off")).into_any_element(), None)
+                            }
                             SoundSelection::Sound(Sound::SoftPop) => (
                                 h_flex()
                                     .gap_1()
@@ -934,7 +939,7 @@ impl SnapShotPanel {
                                 Some(Sound::SoftPop),
                             ),
                             SoundSelection::Sound(Sound::CameraShutter) => (
-                                div().child("Click").into_any_element(),
+                                div().child(tr("Click")).into_any_element(),
                                 Some(Sound::CameraShutter),
                             ),
                         };
@@ -1067,7 +1072,7 @@ impl Render for SnapShotPanel {
             .child(main_switch)
             .into_any_element();
         let main_row = row_with_status(
-            "SnapShots",
+            tr("SnapShots"),
             snap::DESCRIPTION,
             Some(self.status_line(&state).into()),
             h_flex()
@@ -1121,7 +1126,7 @@ impl Render for SnapShotPanel {
                                 .px(px(7.))
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child("Cancel")
+                                .child(tr("Cancel"))
                                 .debug_selector(|| "snap-shot-cancel-shortcut".to_owned())
                                 .when(!busy, |button| {
                                     button.on_click(
@@ -1151,8 +1156,8 @@ impl Render for SnapShotPanel {
             );
             rows.extend([
                 row_with_status(
-                    "Include app text",
-                    "Include text and controls when the app makes them available.",
+                    tr("Include app text"),
+                    tr("Include text and controls when the app makes them available."),
                     None,
                     accessibility,
                     wide,
@@ -1160,8 +1165,8 @@ impl Render for SnapShotPanel {
                 )
                 .into_any_element(),
                 row_with_status(
-                    "Capture shortcut",
-                    "Capture the window you're using without switching apps.",
+                    tr("Capture shortcut"),
+                    tr("Capture the window you're using without switching apps."),
                     self.shortcut_status(&state).map(Into::into),
                     shortcut_control,
                     wide,
@@ -1169,8 +1174,8 @@ impl Render for SnapShotPanel {
                 )
                 .into_any_element(),
                 row_with_status(
-                    "Capture sound",
-                    "Choose the sound played when capture starts.",
+                    tr("Capture sound"),
+                    tr("Choose the sound played when capture starts."),
                     None,
                     sound,
                     wide,
@@ -1178,8 +1183,8 @@ impl Render for SnapShotPanel {
                 )
                 .into_any_element(),
                 row_with_status(
-                    "Capture flash",
-                    "Show a gentle cue on the captured window.",
+                    tr("Capture flash"),
+                    tr("Show a gentle cue on the captured window."),
                     None,
                     flash,
                     wide,
@@ -1187,8 +1192,8 @@ impl Render for SnapShotPanel {
                 )
                 .into_any_element(),
                 row_with_status(
-                    "Capture animations",
-                    "Animate captured windows into your draft.",
+                    tr("Capture animations"),
+                    tr("Animate captured windows into your draft."),
                     None,
                     animations,
                     wide,
@@ -1201,7 +1206,7 @@ impl Render for SnapShotPanel {
             .w_full()
             .gap_8()
             .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
-            .child(section("SnapShots", group(rows, cx)))
+            .child(section(tr("SnapShots"), group(rows, cx)))
     }
 }
 
@@ -1260,7 +1265,7 @@ impl SnapShotPanel {
                     .text_xl()
                     .line_height(px(20.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Set up snapshots"),
+                    .child(tr("Set up snapshots")),
             )
             .child(self.steps(step, cx));
 
@@ -1301,7 +1306,7 @@ impl SnapShotPanel {
                                     .px(px(9.))
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child("Try again")
+                                    .child(tr("Try again"))
                                     .debug_selector(|| "snap-shot-retry".to_owned())
                                     .when(!busy, |button| {
                                         button.on_click(
@@ -1318,15 +1323,13 @@ impl SnapShotPanel {
             body = body.child(
                 div()
                     .text_color(theme.destructive)
-                    .child("Capture needs attention. Go back to check access."),
+                    .child(tr("Capture needs attention. Go back to check access.")),
             );
         }
         if failed {
-            body = body.child(
-                div()
-                    .text_color(theme.destructive)
-                    .child("Couldn't finish this step. Try again or check Advanced for help."),
-            );
+            body = body.child(div().text_color(theme.destructive).child(tr(
+                "Couldn't finish this step. Try again or check Advanced for help.",
+            )));
         }
         let details = self.advanced_details(step);
         if !details.is_empty() {
@@ -1354,7 +1357,7 @@ impl SnapShotPanel {
                 disabled_dim(
                     !busy,
                     wizard_ghost("snap-shot-back", cx)
-                        .child("Back")
+                        .child(tr("Back"))
                         .debug_selector(|| "snap-shot-back".to_owned())
                         .when(!busy, |button| {
                             button.on_click(cx.listener(|this, _, window, cx| {
@@ -1663,12 +1666,12 @@ impl SnapShotPanel {
                 .text_xs()
                 .text_color(rgb(0x10b981))
                 .child(Icon::new(Icons::CircleCheck).size(px(16.)))
-                .child("Allowed")
+                .child(tr("Allowed"))
                 .into_any_element()
         } else {
             let enabled = self.pending.is_none();
             let button = outline_button(id, cx)
-                .child("Allow")
+                .child(tr("Allow"))
                 .debug_selector(|| id.to_owned());
             let button = if enabled {
                 button.on_click(cx.listener(move |this, _, _, cx| allow(this, cx)))
@@ -1724,7 +1727,7 @@ impl SnapShotPanel {
                         icon.rotate(gpui::radians(std::f32::consts::FRAC_PI_2))
                     }),
             )
-            .child("Advanced");
+            .child(tr("Advanced"));
         v_flex()
             .text_xs()
             .text_color(muted)

@@ -10,6 +10,7 @@ use super::scope_pickers::ScopeBar;
 use super::tokens::Tokens;
 use super::*;
 use crate::connection::{Action, ActionSender, Call};
+use crate::localization::text as tr;
 use crate::settings_labs::{Scope, resolve};
 use crate::settings_secrets::{self as secrets, Account, Auth, Draft, Kind, Provider, Target};
 use crate::status::CallEvent;
@@ -538,7 +539,7 @@ impl SecretsPanel {
             .when(supported, |controls| {
                 controls.child(
                     Self::small(("secret-edit", index), Variant::Ghost, true, cx)
-                        .child("Edit")
+                        .child(tr("Edit"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open(Target::Edit(edit_id.clone()), window, cx)
                         })),
@@ -546,7 +547,7 @@ impl SecretsPanel {
             })
             .child(
                 Self::small(("secret-remove", index), Variant::Ghost, true, cx)
-                    .child("Remove")
+                    .child(tr("Remove"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.confirm = Some(remove_id.clone());
                         cx.notify();
@@ -582,7 +583,7 @@ impl SecretsPanel {
                             .text_sm()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.foreground)
-                            .child("No secret providers configured."),
+                            .child(tr("No secret providers configured.")),
                     )
                     .child(
                         div()
@@ -590,7 +591,7 @@ impl SecretsPanel {
                             .text_xs()
                             .line_height(px(18.))
                             .text_color(theme.muted_foreground)
-                            .child("Add 1Password, OpenBao, or AWS Secrets Manager, then pick it as the source of a provider variable."),
+                            .child(tr("Add 1Password, OpenBao, or AWS Secrets Manager, then pick it as the source of a provider variable.")),
                     ),
             )
             .into_any_element()
@@ -956,7 +957,7 @@ impl SecretsPanel {
         let (cancel, save, dismiss) = (view.clone(), view.clone(), view.clone());
         let footer = vec![
             button("secret-provider-cancel", Variant::Ghost, true, cx)
-                .child("Cancel")
+                .child(tr("Cancel"))
                 .on_click(move |_, _, cx| {
                     cancel.update(cx, |this, cx| {
                         this.dialog = None;
@@ -1116,10 +1117,10 @@ impl Render for SecretsPanel {
         let add = (!read_only).then(|| {
             Self::small("secret-provider-add", Variant::Outline, true, cx)
                 .child(Icon::new(Icons::Plus).size(px(12.)))
-                .child("Add provider")
+                .child(tr("Add provider"))
                 .on_click(cx.listener(|this, _, window, cx| this.open(Target::Add, window, cx)))
                 .into_any_element()
         });
-        section_with_action("Secret providers", add, group(rows, cx))
+        section_with_action(tr("Secret providers"), add, group(rows, cx))
     }
 }

@@ -2,6 +2,7 @@
 
 use super::{Menu, *};
 use crate::add_environment::{self, SshHost};
+use crate::localization::text as tr;
 use crate::ui::settings::devices_panel::widgets::{dialog_of, field};
 use gpui::Subscription;
 use gpui_component::input::{InputEvent, InputState};
@@ -615,13 +616,13 @@ impl ConnectionsPanel {
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .child(
-                                    "This machine is on your T3 Connect account. Use it as a fallback route.",
+                                    tr("This machine is on your T3 Connect account. Use it as a fallback route."),
                                 ),
                         )
                         .child(
                             button("add-route-connect", Variant::Outline, !busy, cx)
                                 .debug_selector(|| "add-route-connect".to_owned())
-                                .child("Add T3 Connect")
+                                .child(tr("Add T3 Connect"))
                                 .on_click(move |_, _, cx| {
                                     panel.update(cx, |this, cx| {
                                         this.add_relay_route(id.clone(), label.clone(), cx)
@@ -647,7 +648,7 @@ impl ConnectionsPanel {
                                 v_flex()
                                     .flex_1()
                                     .gap(px(6.))
-                                    .child(div().text_sm().child("Host"))
+                                    .child(div().text_sm().child(tr("Host")))
                                     .child(entry_field(
                                         "add-environment-host",
                                         &add.host,
@@ -660,7 +661,7 @@ impl ConnectionsPanel {
                                 v_flex()
                                     .w(px(160.))
                                     .gap(px(6.))
-                                    .child(div().text_sm().child("Pairing code"))
+                                    .child(div().text_sm().child(tr("Pairing code")))
                                     .child(entry_field(
                                         "add-environment-code",
                                         &add.code,
@@ -681,7 +682,7 @@ impl ConnectionsPanel {
                     .child(
                         v_flex()
                             .gap(px(6.))
-                            .child(div().text_sm().child("SSH host or alias"))
+                            .child(div().text_sm().child(tr("SSH host or alias")))
                             .child(field(&add.ssh_host, busy, window, cx))
                             .child(suggestions),
                     )
@@ -693,14 +694,14 @@ impl ConnectionsPanel {
                                 v_flex()
                                     .flex_1()
                                     .gap(px(6.))
-                                    .child(div().text_sm().child("Username"))
+                                    .child(div().text_sm().child(tr("Username")))
                                     .child(field(&add.ssh_user, busy, window, cx)),
                             )
                             .child(
                                 v_flex()
                                     .w(px(112.))
                                     .gap(px(6.))
-                                    .child(div().text_sm().child("Port"))
+                                    .child(div().text_sm().child(tr("Port")))
                                     .child(field(&add.ssh_port, busy, window, cx)),
                             ),
                     )
