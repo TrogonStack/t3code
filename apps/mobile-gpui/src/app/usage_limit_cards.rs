@@ -1,4 +1,5 @@
 use super::*;
+use crate::provider_limits::quotas;
 use crate::usage::format_duration;
 use crate::usage_data::{Provider, Tint};
 use crate::usage_limits::{self as limits, Member, Pool, PoolWindow};
@@ -10,6 +11,131 @@ const TEXT: u32 = 0xf5f5f5;
 const MUTED: u32 = 0x838383;
 const SUBTLE: u32 = 0x111111;
 const TERTIARY: u32 = 0x818181;
+
+#[derive(Clone, Copy)]
+pub(super) enum Display {
+    Left,
+    Used,
+}
+
+impl Display {
+    pub(super) fn percent(self, remaining: i64) -> i64 {
+        match self {
+            Self::Left => remaining,
+            Self::Used => 100 - remaining,
+        }
+    }
+
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Used => "used",
+        }
+    }
+
+    pub(super) fn summary(self, app: &App, remaining: i64) -> String {
+        match self {
+            Self::Left => app
+                .local("{remaining}% left")
+                .replace("{remaining}", &remaining.to_string()),
+            Self::Used => app
+                .local("{used}% used")
+                .replace("{used}", &self.percent(remaining).to_string()),
+        }
+    }
+}
+
+pub(super) fn web_link(raw: &str) -> bool {
+    url::Url::parse(raw).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
+}
+
+impl App {
+    pub(super) fn usage_display(&self) -> Display {
+        if self.settings.prefs.usage_limits_show_used {
+            Display::Used
+        } else {
+            Display::Left
+        }
+    }
+
+    pub(super) fn quota_card(&self, source: &quotas::Source) -> Div {
+        let mode = self.usage_display();
+        let now = now_ms();
+        column()
+            .w_full()
+            .flex_none()
+            .gap(px(10.5))
+            .rounded(px(24.))
+            .p(px(14.))
+            .bg(rgb(PANEL))
+            .text_color(rgb(TEXT))
+            .debug_selector(|| "usage-quota-card".into())
+            .child(text(source.label.clone(), 16., 23.).font_weight(FontWeight::MEDIUM))
+            .children(source.accounts.iter().map(|account| {
+                column()
+                    .gap(px(3.5))
+                    .child(text(account.label.clone(), 14., 19.).font_weight(FontWeight::MEDIUM))
+                    .children(account.windows.iter().map(|window| {
+                        let mut value = mode.summary(self, window.remaining_percent());
+                        if let Some(at) = window.resets_at {
+                            value.push_str(" · ");
+                            value.push_str(&reset_duration(at, now));
+                        }
+                        row()
+                            .gap(px(10.5))
+                            .items_start()
+                            .child(
+                                text(window.label.clone(), 14., 19.)
+                                    .flex_1()
+                                    .text_color(rgb(MUTED)),
+                            )
+                            .child(
+                                text(value, 14., 19.)
+                                    .text_right()
+                                    .max_w(gpui::relative(0.65))
+                                    .text_color(rgb(MUTED)),
+                            )
+                    }))
+            }))
+    }
+
+    pub(super) fn external_usage_card(&self, link: &limits::Link, index: usize) -> Div {
+        let url = link.url.clone();
+        let title = self.local("Manage usage");
+        column()
+            .w_full()
+            .flex_none()
+            .gap(px(10.5))
+            .p(px(14.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(rgb(usage_screen::LINE))
+            .text_color(rgb(TEXT))
+            .child(text(link.label.clone(), 16., 23.).font_weight(FontWeight::MEDIUM))
+            .child(detail(link.accounts.join(", ")))
+            .children(link.message.clone().map(detail))
+            .child(
+                row()
+                    .id(("usage-manage", index))
+                    .min_h(px(44.))
+                    .debug_selector(|| "usage-manage".into())
+                    .role(gpui::Role::Link)
+                    .aria_label(format!("{title}, {}", link.label))
+                    .active(|s| s.opacity(0.6))
+                    .child(
+                        text(title, 14., 19.)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0x409cff)),
+                    )
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+            )
+    }
+}
 
 pub(super) fn branding(driver: &str) -> (&str, &str, u32) {
     let provider = Provider::ORDER
@@ -36,7 +162,7 @@ pub(super) fn branding(driver: &str) -> (&str, &str, u32) {
     (name, mark, color)
 }
 
-pub(super) fn card(pool: &Pool, cx: &Context<App>) -> Div {
+pub(super) fn card(app: &App, pool: &Pool, cx: &Context<App>) -> Div {
     let now = now_ms();
     let (name, mark, color) = branding(&pool.driver);
     let mut windows = pool.display_windows();
@@ -63,7 +189,7 @@ pub(super) fn card(pool: &Pool, cx: &Context<App>) -> Div {
                 || (pool.driver == "cursor"
                     && windows.len() == 1
                     && window.id == "totalPercentUsed");
-            window_card(pool, window, name, color, now, single_total, cx)
+            window_card(app, pool, window, (name, color), now, single_total, cx)
         }))
 }
 
@@ -98,16 +224,20 @@ fn detail(value: impl Into<SharedString>) -> Div {
     text(value, 13., 17.).text_color(rgb(MUTED))
 }
 
+fn reset_duration(at: i64, now: i64) -> String {
+    match at - now {
+        ..=0 => "resets now".to_owned(),
+        1..=59_999 => "Resets momentarily".to_owned(),
+        delta => format_duration(delta),
+    }
+}
+
 fn reset_info(resets_at: Option<i64>, credits: i64, now: i64) -> Div {
     row()
         .flex_none()
         .gap(px(3.5))
         .when_some(resets_at, |d, at| {
-            let duration = match at - now {
-                ..=0 => "resets now".to_owned(),
-                1..=59_999 => "Resets momentarily".to_owned(),
-                delta => format_duration(delta),
-            };
+            let duration = reset_duration(at, now);
             d.child(crate::icons::symbol(
                 "arrow.clockwise",
                 12.,
@@ -133,21 +263,23 @@ fn reset_info(resets_at: Option<i64>, credits: i64, now: i64) -> Div {
 }
 
 fn window_card(
+    app: &App,
     pool: &Pool,
     window: &PoolWindow,
-    provider: &str,
-    color: u32,
+    (provider, color): (&str, u32),
     now: i64,
     single_total: bool,
     cx: &Context<App>,
 ) -> Div {
+    let mode = app.usage_display();
+    let suffix = app.local(mode.suffix());
     let details = if pool.driver == "cursor" && !single_total {
         limits::cursor_window_details(&window.id)
     } else {
         None
     };
     let label = details.map_or(window.label.as_str(), |(title, _)| title);
-    let left = window.remaining_percent.clamp(0, 100);
+    let percent = mode.percent(window.remaining_percent.clamp(0, 100));
     let next = window
         .resets
         .iter()
@@ -169,6 +301,7 @@ fn window_card(
             .and_then(|hex| u32::from_str_radix(hex, 16).ok())
             .unwrap_or(color);
         let number = (index + 1).to_string();
+        let displayed = mode.percent(member.window.remaining_percent());
         let name = account
             .display_name
             .clone()
@@ -188,10 +321,9 @@ fn window_card(
                 .debug_selector(move || id)
                 .role(gpui::Role::Button)
                 .aria_label(format!(
-                    "Segment {}, {name}, {}, {}% left",
+                    "Segment {}, {name}, {}, {displayed}% {suffix}",
                     index + 1,
                     window.label,
-                    member.window.remaining_percent()
                 ))
                 .aria_description("Show account details")
                 .active(|style| style.opacity(0.6))
@@ -199,7 +331,10 @@ fn window_card(
                     cx.listener(move |app, _, _, cx| app.open_usage_account(selection.clone(), cx)),
                 )
         };
-        bar = bar.child(target(segment(member, &number, accent, now), "segment"));
+        bar = bar.child(target(
+            segment(member, &number, accent, now, mode),
+            "segment",
+        ));
         let credits = account
             .limits
             .reset_credits
@@ -227,7 +362,7 @@ fn window_card(
                         .truncate(),
                 )
                 .child(
-                    text(format!("{}%", member.window.remaining_percent()), 14., 19.)
+                    text(format!("{displayed}%"), 14., 19.)
                         .font_weight(FontWeight::MEDIUM)
                         .flex_none(),
                 )
@@ -262,10 +397,10 @@ fn window_card(
                                 .items_baseline()
                                 .gap(px(4.))
                                 .child(
-                                    text(format!("{left}%"), 30., 36.)
+                                    text(format!("{percent}%"), 30., 36.)
                                         .font_weight(FontWeight::BOLD),
                                 )
-                                .child(text("left", 14., 19.).text_color(rgb(MUTED))),
+                                .child(text(suffix, 14., 19.).text_color(rgb(MUTED))),
                         ),
                 )
                 .children(
@@ -288,29 +423,37 @@ fn window_card(
         .child(legend)
 }
 
-fn segment(member: &Member, number: &str, color: u32, now: i64) -> Div {
-    let left = member.window.remaining_percent() as f32 / 100.;
+fn segment(member: &Member, number: &str, color: u32, now: i64, mode: Display) -> Div {
+    let remaining = member.window.remaining_percent();
+    let filled = mode.percent(remaining) as f32 / 100.;
     let refill = if member.window.resets_at.is_some() {
-        (member.refill_percent as f32 / 100.).clamp(0., 1. - left)
+        (member.refill_percent as f32).clamp(0., (100 - remaining) as f32) / 100.
     } else {
         0.
     };
-    let pace = member.window.pace_remaining_percent(now);
+    let refill_end = match mode {
+        Display::Left => 1.,
+        Display::Used => filled,
+    };
+    let pace = member
+        .window
+        .pace_remaining_percent(now)
+        .map(|p| mode.percent(p));
     let track = canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let width = bounds.size.width;
             let height = bounds.size.height;
             window.paint_quad(fill(bounds, rgb(SUBTLE)).corner_radii(px(6.)));
-            if left > 0. {
-                let area = Bounds::new(bounds.origin, size(width * left, height));
+            if filled > 0. {
+                let area = Bounds::new(bounds.origin, size(width * filled, height));
                 window.paint_quad(fill(area, rgb(color).opacity(0.35)).corner_radii(px(4.)));
             }
             if refill > 0. {
                 let stripe = std::f32::consts::SQRT_2 * window.scale_factor();
                 let hatch = pattern_slash(rgb(color).opacity(0.22), stripe, stripe * 4.);
                 let area = Bounds::new(
-                    point(bounds.right() - width * refill, bounds.top()),
+                    point(bounds.left() + width * (refill_end - refill), bounds.top()),
                     size(width * refill, height),
                 );
                 window.paint_quad(fill(area, hatch).corner_radii(px(4.)));

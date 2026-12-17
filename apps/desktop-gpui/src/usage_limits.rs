@@ -355,6 +355,7 @@ pub fn collect_notices(natives: &[Native]) -> Vec<String> {
 /// One `collectExternalUsageLinks` entry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
+    pub driver: String,
     pub label: String,
     pub url: String,
     pub message: Option<String>,
@@ -362,6 +363,19 @@ pub struct Link {
 }
 
 pub fn collect_external_links(natives: &[Native], environment: &str) -> Vec<Link> {
+    collect_external_links_by(natives, |provider| {
+        let name = provider
+            .display_name
+            .as_deref()
+            .unwrap_or(&provider.instance_id);
+        format!("{name} on {environment}")
+    })
+}
+
+pub fn collect_external_links_by(
+    natives: &[Native],
+    account_label: impl Fn(&Native) -> String,
+) -> Vec<Link> {
     let mut links: Vec<Link> = Vec::new();
     for native in natives.iter().filter(|native| native.reports_limits()) {
         let Some(limits) = &native.limits else {
@@ -373,26 +387,26 @@ pub fn collect_external_links(natives: &[Native], environment: &str) -> Vec<Link
         if !native.authenticated {
             continue;
         }
-        let account = format!(
-            "{} on {environment}",
-            native
-                .display_name
-                .as_deref()
-                .unwrap_or(&native.instance_id)
-        );
+        let account = account_label(native);
         let message = limits
             .unavailable
             .as_ref()
             .and_then(|(_, message)| message.clone());
-        match links.iter_mut().find(|link| link.url == external.url) {
+        match links
+            .iter_mut()
+            .find(|link| link.driver == native.driver && link.url == external.url)
+        {
             Some(link) => {
                 link.label = external.label.clone();
-                link.message = message;
+                if link.message.is_none() {
+                    link.message = message;
+                }
                 if !link.accounts.contains(&account) {
                     link.accounts.push(account);
                 }
             }
             None => links.push(Link {
+                driver: native.driver.clone(),
                 label: external.label.clone(),
                 url: external.url.clone(),
                 message,
@@ -1124,7 +1138,7 @@ mod tests {
     }
 
     #[test]
-    fn external_links_group_accounts_by_url() {
+    fn external_links_group_accounts_by_driver_and_url() {
         let mut shared = limits(NOW, vec![session(10., NOW + HOUR)]);
         shared.external = Some(crate::usage::External {
             label: "Usage".to_owned(),
@@ -1132,11 +1146,13 @@ mod tests {
         });
         let natives = [
             native("a", "codex", Some("a@x.io"), shared.clone()),
-            native("b", "codex", Some("b@x.io"), shared),
+            native("b", "codex", Some("b@x.io"), shared.clone()),
+            native("c", "opencode", None, shared),
         ];
         let links = collect_external_links(&natives, "Local");
-        assert_eq!(links.len(), 1);
+        assert_eq!(links.len(), 2);
         assert_eq!(links[0].accounts, ["a on Local", "b on Local"]);
+        assert_eq!(links[1].accounts, ["c on Local"]);
     }
 
     #[test]

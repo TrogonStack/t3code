@@ -45,10 +45,13 @@ impl Selection {
     }
 
     fn report<'a>(&self, state: &'a State) -> Option<Report<'a>> {
-        let Content::Limits(pools, _) = state.content.as_ref()? else {
+        let Content::Limits(cards) = state.content.as_ref()? else {
             return None;
         };
-        let pool = pools.iter().find(|pool| pool.driver == self.driver)?;
+        let pool = cards
+            .iter()
+            .filter_map(LimitCard::pool)
+            .find(|pool| pool.driver == self.driver)?;
         let window = pool
             .windows
             .iter()
@@ -105,7 +108,7 @@ fn muted(value: impl Into<SharedString>) -> Div {
     label(value).text_color(rgb(0x838383))
 }
 
-fn instance(id: &str) -> Option<(Owner, &str)> {
+pub(super) fn instance(id: &str) -> Option<(Owner, &str)> {
     let (owner, id) = id.split_once(':')?;
     Some((owner.parse().ok()?, id))
 }
@@ -235,6 +238,7 @@ impl App {
             })
             .children(account.plan.clone().map(muted));
 
+        let mode = self.usage_display();
         let allowance = group()
             .debug_selector(|| "usage-account-allowance".into())
             .child(label(window.label.clone()).font_weight(FontWeight::MEDIUM))
@@ -243,20 +247,21 @@ impl App {
                     .text_size(px(30.))
                     .line_height(px(36.))
                     .font_weight(FontWeight::BOLD)
-                    .child(
-                        self.local("{percent}% left")
-                            .replace("{percent}", &window.remaining_percent().to_string()),
-                    ),
+                    .child(mode.summary(self, window.remaining_percent())),
             )
             .children(window.resets_at.map(|at| {
                 let time = data::format_date_time_medium(at, &self.usage.zone);
                 muted(self.local("Resets {time}").replace("{time}", &time))
             }))
             .children(window.pace_remaining_percent(now_ms()).map(|pace| {
-                muted(
-                    self.local("Even pace: {evenPace}% left by now")
+                muted(match mode {
+                    usage_limit_cards::Display::Left => self
+                        .local("Even pace: {evenPace}% left by now")
                         .replace("{evenPace}", &pace.to_string()),
-                )
+                    usage_limit_cards::Display::Used => self
+                        .local("Even pace: {elapsed}% used by now")
+                        .replace("{elapsed}", &mode.percent(pace).to_string()),
+                })
             }))
             .children(restores.map(|share| {
                 muted(

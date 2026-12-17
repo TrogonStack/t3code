@@ -10,6 +10,20 @@ mod panels;
 mod threads;
 
 const BLUE: u32 = 0x3478ff;
+pub(super) const SHOW_USAGE_CONSUMED: &str = "Show usage consumed";
+pub(super) const USAGE_CONSUMED_DESCRIPTION: &str =
+    "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.";
+const USAGE_SEARCH_TERMS: &[&str] = &[
+    SHOW_USAGE_CONSUMED,
+    "usage limits",
+    "usage bars",
+    "bar direction",
+    "used",
+    "remaining",
+    "quota",
+    "percent",
+];
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Page {
     Account,
@@ -157,6 +171,7 @@ const GROUPS: &[(&str, &[MenuLink])] = &[
 #[serde(default)]
 pub(super) struct Preferences {
     pub(super) appearance: appearance::Preferences,
+    pub(super) usage_limits_show_used: bool,
     pub(super) hide_usage: bool,
     pub(super) hide_projects: bool,
     working: Option<bool>,
@@ -455,11 +470,16 @@ impl App {
             let mut any = false;
             for &(page, id, label, icon) in items {
                 let title = self.local(label);
-                if !query.is_empty()
-                    && !title.to_lowercase().contains(&query)
-                    && !label.to_lowercase().contains(&query)
-                    && !heading.to_lowercase().contains(&query)
-                {
+                let matches = query.is_empty()
+                    || title.to_lowercase().contains(&query)
+                    || label.to_lowercase().contains(&query)
+                    || heading.to_lowercase().contains(&query)
+                    || (page == Page::Appearance
+                        && USAGE_SEARCH_TERMS.iter().any(|term| {
+                            term.to_lowercase().contains(&query)
+                                || self.local(term).to_lowercase().contains(&query)
+                        }));
+                if !matches {
                     continue;
                 }
                 any = true;

@@ -7,6 +7,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
 
+pub mod quotas;
+
 pub enum Change {
     Providers(Vec<Native>),
     Sources(Sources),
@@ -16,6 +18,7 @@ pub enum Change {
 #[derive(Default, PartialEq)]
 pub struct Sources {
     pub accounts: Vec<SourceAccount>,
+    pub quotas: Vec<quotas::Source>,
     pub notices: Vec<String>,
 }
 
@@ -73,6 +76,9 @@ fn remote_hub(endpoint: &str) -> Option<String> {
 
 impl Sources {
     fn append(&mut self, owner: Owner, source: &Value) {
+        if let Some(quota) = quotas::Source::decode(owner, source) {
+            self.quotas.push(quota);
+        }
         let (Some(source_id), Some(accounts)) =
             (source["id"].as_str(), source["accounts"].as_array())
         else {
