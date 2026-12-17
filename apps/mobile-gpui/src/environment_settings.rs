@@ -1,0 +1,293 @@
+use serde_json::Value;
+use unicode_segmentation::UnicodeSegmentation;
+
+pub struct Info {
+    pub hides_tags: bool,
+    pub threads: crate::thread_controls::Values,
+    pub name: Option<String>,
+    pub machine_symbol: &'static str,
+    pub version: Option<String>,
+    pub routes: Vec<Route>,
+    pub providers: Vec<Provider>,
+}
+
+pub struct Route {
+    pub name: &'static str,
+    pub address: String,
+}
+
+pub struct Provider {
+    pub instance: String,
+    pub driver: String,
+    pub name: String,
+    pub status: &'static str,
+    pub version: Option<String>,
+    pub latest: Option<String>,
+    pub update_available: bool,
+    pub badge: Option<ProviderBadge>,
+}
+
+pub struct ProviderBadge {
+    pub initials: String,
+    pub colors: Option<(u32, u32)>,
+}
+
+fn display_name(instance: &str, driver: &str, supplied: Option<&str>) -> String {
+    let kind = match driver {
+        "codex" => "Codex",
+        "claudeAgent" => "Claude",
+        "cursor" => "Grok Build",
+        "grok" => "Grok Build (legacy ACP)",
+        "antigravity" => "Antigravity",
+        "kiro" => "Kiro",
+        "muse" => "Muse Code",
+        "acpRegistry" => "ACP Registry",
+        "pi" => "Pi",
+        "opencode" => "OpenCode",
+        _ => driver,
+    };
+    if let Some(name) = supplied.filter(|name| *name != kind) {
+        return name.to_owned();
+    }
+    if instance == driver {
+        return kind.to_owned();
+    }
+    let mut result = String::new();
+    let mut previous = ' ';
+    for ch in instance.chars() {
+        if ch == '_' || ch == '-' || ch.is_whitespace() {
+            previous = ' ';
+            continue;
+        }
+        if !result.is_empty() && (previous == ' ' || previous.is_lowercase() && ch.is_uppercase()) {
+            result.push(' ');
+        }
+        result.push(if previous.is_alphanumeric() {
+            ch
+        } else {
+            ch.to_ascii_uppercase()
+        });
+        previous = ch;
+    }
+    if result.is_empty() {
+        kind.to_owned()
+    } else {
+        result
+    }
+}
+
+fn badge_initials(name: &str) -> String {
+    static PUNCTUATION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[\p{P}&&[^'’]]+").unwrap());
+    let spaced = PUNCTUATION.replace_all(name, " ");
+    let mut words = spaced
+        .split_whitespace()
+        .map(|word| word.trim_matches(['\'', '’']))
+        .filter(|word| !word.is_empty());
+    let Some(first) = words.next() else {
+        return String::new();
+    };
+    let mut glyphs = first.graphemes(true);
+    let initial = glyphs.next().unwrap_or_default();
+    let next = if let Some(second) = words.next() {
+        second.graphemes(true).next()
+    } else {
+        let mut lower = initial.ends_with(char::is_lowercase);
+        let second = glyphs.clone().next();
+        glyphs
+            .find(|glyph| {
+                let hump = lower && glyph.starts_with(char::is_uppercase);
+                lower = glyph.ends_with(char::is_lowercase);
+                hump
+            })
+            .or(second)
+    };
+    format!("{initial}{}", next.unwrap_or_default()).to_uppercase()
+}
+
+fn badge_colors(value: &str) -> Option<(u32, u32)> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let color = u32::from_str_radix(hex, 16).ok()?;
+    let channel = |shift: u32| {
+        let c = f64::from((color >> shift) & 255) / 255.;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let l = 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
+    let ink = if (l + 0.05) / 0.05 >= 1.05 / (l + 0.05) {
+        0
+    } else {
+        0xffffff
+    };
+    Some((color, ink))
+}
+
+fn text(value: &Value) -> Option<&str> {
+    value.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+impl Info {
+    pub fn decode(config: &Value) -> Self {
+        let environment = &config["environment"];
+        let mut routes = Vec::new();
+        for endpoint in config["directEndpoints"].as_array().into_iter().flatten() {
+            let name = match endpoint["kind"].as_str() {
+                Some("tailnet") => "Tailscale",
+                Some("lan") => "LAN",
+                _ => continue,
+            };
+            // Advertised endpoints are display hints. Only the paired route carries requests.
+            let Some(url) = text(&endpoint["httpBaseUrl"]).and_then(|s| url::Url::parse(s).ok())
+            else {
+                continue;
+            };
+            if !matches!(url.scheme(), "http" | "https")
+                || url.host().is_none()
+                || url.query().is_some()
+                || url.fragment().is_some()
+                || !url.username().is_empty()
+                || url.password().is_some()
+            {
+                continue;
+            }
+            let address = url.as_str().trim_end_matches('/');
+            if !routes.iter().any(|r: &Route| r.address == address) {
+                routes.push(Route {
+                    name,
+                    address: address.to_owned(),
+                });
+            }
+        }
+        let allowed = &config["managedPolicy"]["limits"]["providers"]["allowedDrivers"];
+        let providers = config["providers"]
+            .as_array()
+            .map_or(&[][..], |v| v.as_slice());
+        let providers = providers
+            .iter()
+            .filter_map(|p| {
+                let instance = text(&p["instanceId"])?;
+                let driver = text(&p["driver"])?;
+                if !allowed.is_null() && !allowed.as_array()?.iter().any(|v| v == driver) {
+                    return None;
+                }
+                let instance_settings = &config["settings"]["providerInstances"][instance];
+                let status = if p["enabled"] == false
+                    || instance_settings["enabled"] == false
+                    || instance_settings["config"]["enabled"] == false
+                {
+                    "Turned off"
+                } else if p["installed"] == false {
+                    "Not installed"
+                } else if p["availability"] == "unavailable" {
+                    "Unavailable"
+                } else {
+                    match p["auth"]["status"].as_str() {
+                        Some("authenticated") => "Signed in",
+                        Some("unauthenticated") => "Not signed in",
+                        _ => "Sign-in status unknown",
+                    }
+                };
+                let advisory = &p["versionAdvisory"];
+                let name = display_name(instance, driver, text(&p["displayName"]));
+                let colors = text(&p["accentColor"]).and_then(badge_colors);
+                // Disabled instances still distinguish older threads, but don't
+                // force the only enabled account to carry a badge.
+                let shared = providers.iter().any(|other| {
+                    other["driver"] == driver
+                        && other["instanceId"] != instance
+                        && (p["enabled"] == false || other["enabled"] != false)
+                });
+                Some(Provider {
+                    instance: instance.to_owned(),
+                    driver: driver.to_owned(),
+                    badge: (colors.is_some() || shared).then(|| ProviderBadge {
+                        initials: badge_initials(&name),
+                        colors,
+                    }),
+                    name,
+                    status,
+                    version: text(p.get("installedVersion").unwrap_or(&p["version"]))
+                        .map(str::to_owned),
+                    latest: text(&advisory["latestVersion"]).map(str::to_owned),
+                    update_available: advisory["status"] == "behind_latest",
+                })
+            })
+            .collect();
+        Self {
+            hides_tags: crate::shell_model::hidden_tags(&config["settings"])
+                .next()
+                .is_some(),
+            threads: crate::thread_controls::Values::decode(config),
+            name: text(&environment["label"]).map(str::to_owned),
+            machine_symbol: match text(&config["settings"]["environmentIcon"])
+                .or_else(|| text(&environment["platform"]["machine"]))
+            {
+                Some("cloud") => "cloud",
+                Some("linux") => "terminal",
+                Some("desktop") => "desktopcomputer",
+                Some("laptop") => "laptopcomputer",
+                Some("mac-mini") => "macmini",
+                Some("mac-studio") => "macstudio",
+                _ => "server.rack",
+            },
+            version: text(&environment["serverVersion"]).map(str::to_owned),
+            routes,
+            providers,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn config_keeps_scoped_instances_and_only_safe_route_labels() {
+        let info = Info::decode(&json!({
+            "environment":{"label":"Studio","serverVersion":"1.0","platform":{"machine":"mac-studio"}},
+            "managedPolicy":{"limits":{"providers":{"allowedDrivers":["codex"]}}},
+            "directEndpoints":[
+                {"kind":"tailnet","httpBaseUrl":"https://one.test/"},
+                {"kind":"lan","httpBaseUrl":"https://one.test"},
+                {"kind":"lan","httpBaseUrl":"https://two.test/?unused=1"},
+                {"kind":"lan","httpBaseUrl":"file:///invalid"}
+            ],
+            "providers":[
+                {"instanceId":"one","driver":"codex","displayName":"Codex (home)","accentColor":"#112233","enabled":true,"auth":{"status":"authenticated"},"version":"1","installedVersion":"2"},
+                {"instanceId":"two","driver":"codex","displayName":"WorkPro","enabled":true,"auth":{"status":"unauthenticated"}},
+                {"instanceId":"three","driver":"other"}
+            ]
+        }));
+        assert_eq!(info.name.as_deref(), Some("Studio"));
+        assert_eq!(info.machine_symbol, "macstudio");
+        assert_eq!(info.routes.len(), 1);
+        assert_eq!(info.routes[0].name, "Tailscale");
+        assert_eq!(info.routes[0].address, "https://one.test");
+        assert_eq!(info.providers.len(), 2);
+        assert_eq!(info.providers[0].status, "Signed in");
+        assert_eq!(info.providers[0].version.as_deref(), Some("2"));
+        assert_eq!(info.providers[1].status, "Not signed in");
+        let first = info.providers[0].badge.as_ref().unwrap();
+        assert_eq!(first.initials, "CH");
+        assert_eq!(first.colors, Some((0x112233, 0xffffff)));
+        assert_eq!(info.providers[1].badge.as_ref().unwrap().initials, "WP");
+        let other = Info::decode(&json!({
+            "settings":{"environmentIcon":"cloud"},
+            "environment":{"platform":{"machine":"laptop"}},
+            "providers":[
+                {"instanceId":"one","driver":"codex","accentColor":"#xyz","enabled":true},
+                {"instanceId":"codex-old","driver":"codex","displayName":"Codex","enabled":false}
+            ]
+        }));
+        assert_eq!(other.machine_symbol, "cloud");
+        assert!(other.providers[0].badge.is_none());
+        assert_eq!(other.providers[1].badge.as_ref().unwrap().initials, "CO");
+    }
+}

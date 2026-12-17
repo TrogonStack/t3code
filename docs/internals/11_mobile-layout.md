@@ -57,3 +57,37 @@ Platform splits live in layers 1, 2 and 4, as `.ios` and `.android` files.
   and UIKit shows them over the visible pane.
 - A route opened from the inspector sheet must wait for the sheet to close, through
   `InspectorSheetContext`. Presenting over a closing sheet races its dismissal on iOS.
+
+## Scrolling in the iOS GPUI client
+
+In [mobile-gpui](../../apps/mobile-gpui/src/app.rs), clipping a long column still leaves GPUI
+laying out distant rows on every scroll. Use `gpui::list` with persistent `ListState` when the
+collection can grow with history. The app keeps the data in memory while GPUI builds rows near
+the viewport. Height hints are estimates because titles wrap and streaming replies grow.
+
+- **Threads.** Recompute search rankings and sort order when the data or filters change.
+  When new activity moves a thread above the reader, preserve the top visible thread and the
+  offset within it. Match both environment and thread ID because IDs can repeat across servers.
+  [Chats](../../apps/mobile-gpui/src/app/inbox.rs) resolves delegated work before applying
+  filters, then [partitions rows](../../apps/mobile-gpui/src/shell_model/inbox.rs) across
+  the selected machines. A pinned thread can still belong in Snoozed or Settled. A shell
+  update can be a metadata change, so it cannot stand in for the saved order, the activity
+  time shown on a row, or the completion time compared with the reader's last visit.
+  Record visits only while the conversation is visible. Use the server's update or wake
+  time so a phone clock running ahead cannot mark a future reply read.
+- **Conversations.** `FollowMode::Tail` follows new text until the reader scrolls up and resumes
+  at the bottom. Remeasure changed messages and splice in new ones. Resetting the list on every
+  reply would pull the reader away from earlier messages.
+- **[Usage](../../apps/mobile-gpui/src/app/usage_screen.rs).** Controls and summary cards share
+  one list item. Set the width on each item with `w_full()`. Otherwise the loading message
+  determines the width of the controls until the chart arrives. Each model or provider pool
+  gets its own item so a long report can scroll without rebuilding every row. Sort models and
+  group accounts when the report arrives.
+
+Regular vertical scroll views such as [Settings](../../apps/mobile-gpui/src/app/settings.rs)
+use `restrict_scroll_to_axis()`. Without it, a purely sideways swipe can move the page vertically.
+
+The headless tests in `app.rs` check that distant rows stay out of layout, the last row clears
+the tab bar, and incoming updates preserve the reading position. Judge text sharpness and frame
+pacing on an iPhone with an optimized build. The [display setting](../../apps/mobile-gpui/resources/Info.plist)
+allows higher refresh rates on supported phones. Only device measurements establish the actual rate.

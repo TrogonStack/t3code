@@ -1,0 +1,84 @@
+#[cfg(all(target_os = "ios", not(test)))]
+mod native {
+    use std::ffi::{CStr, CString, c_char, c_void};
+    unsafe extern "C" {
+        fn t3_confirm(
+            host: *mut c_void,
+            title: *const c_char,
+            message: *const c_char,
+            cancel: *const c_char,
+            accept: *const c_char,
+            context: *mut c_void,
+            finish: extern "C" fn(*mut c_void, bool),
+        );
+        fn t3_authorize_notifications(
+            context: *mut c_void,
+            finish: extern "C" fn(*mut c_void, bool),
+        );
+        fn t3_activity_alert();
+        fn t3_reduce_motion() -> bool;
+        fn t3_language() -> *const c_char;
+    }
+    pub(crate) fn reduce_motion() -> bool {
+        unsafe { t3_reduce_motion() }
+    }
+    pub fn language() -> &'static str {
+        static LANGUAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        LANGUAGE.get_or_init(|| unsafe {
+            let ptr = t3_language();
+            if ptr.is_null() {
+                "en".into()
+            } else {
+                CStr::from_ptr(ptr).to_string_lossy().into_owned()
+            }
+        })
+    }
+    extern "C" fn finish(ctx: *mut c_void, allowed: bool) {
+        // Both UIKit bridges take ownership and complete exactly once.
+        let tx = unsafe { Box::from_raw(ctx.cast::<async_channel::Sender<bool>>()) };
+        let _ = tx.try_send(allowed);
+    }
+    pub fn confirm(host: *mut c_void, labels: [&str; 4]) -> async_channel::Receiver<bool> {
+        let (tx, rx) = async_channel::bounded(1);
+        if let [Ok(title), Ok(message), Ok(cancel), Ok(accept)] = labels.map(CString::new) {
+            unsafe {
+                t3_confirm(
+                    host,
+                    title.as_ptr(),
+                    message.as_ptr(),
+                    cancel.as_ptr(),
+                    accept.as_ptr(),
+                    Box::into_raw(Box::new(tx)).cast(),
+                    finish,
+                );
+            }
+        }
+        rx
+    }
+    pub fn authorize() -> async_channel::Receiver<bool> {
+        let (tx, rx) = async_channel::bounded(1);
+        unsafe {
+            t3_authorize_notifications(Box::into_raw(Box::new(tx)).cast(), finish);
+        }
+        rx
+    }
+    pub fn notify() {
+        unsafe {
+            t3_activity_alert();
+        }
+    }
+}
+#[cfg(any(not(target_os = "ios"), test))]
+mod native {
+    pub(crate) fn reduce_motion() -> bool {
+        false
+    }
+    pub fn language() -> &'static str {
+        "en"
+    }
+    pub fn authorize() -> async_channel::Receiver<bool> {
+        async_channel::bounded(1).1
+    }
+    pub fn notify() {}
+}
+pub use native::*;

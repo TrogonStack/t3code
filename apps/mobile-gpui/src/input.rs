@@ -1,16 +1,33 @@
-//! A single-line text field on gpui's `EntityInputHandler`, trimmed from gpui's `input` example.
-//! Tapping it focuses it and raises the software keyboard; return emits `Submit`.
+//! Text fields backed by gpui's `EntityInputHandler`. Return submits unless multiline is enabled.
 
 use gpui::{
     App, Bounds, Context, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, GlobalElementId, LayoutId, MouseButton, MouseDownEvent, PaintQuad,
-    Pixels, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div,
-    fill, hsla, point, prelude::*, px, relative, rgb, size,
+    Pixels, ShapedLine, SharedString, Style, StyledText, TextLayout, TextRun, UTF16Selection,
+    UnderlineStyle, Window, canvas, div, fill, hsla, point, prelude::*, px, relative, rgb, size,
 };
-use std::ops::Range;
+use std::{ops::Range, sync::Arc, time::Instant};
 
 pub struct Submit;
 pub struct Edited;
+
+enum InputMode {
+    SingleLine,
+    Search,
+    Wrapping,
+    Multiline {
+        scroll: gpui::ScrollHandle,
+        last_scroll: Option<Instant>,
+        reveal_edit: bool,
+        min_height: Pixels,
+        max_height: Pixels,
+    },
+}
+
+enum InputLayout {
+    SingleLine(Arc<gpui::LineLayout>, Bounds<Pixels>),
+    Wrapped(TextLayout, usize),
+}
 
 pub struct TextInput {
     focus_handle: FocusHandle,
@@ -18,8 +35,8 @@ pub struct TextInput {
     placeholder: SharedString,
     selected_range: Range<usize>,
     marked_range: Option<Range<usize>>,
-    last_layout: Option<ShapedLine>,
-    last_bounds: Option<Bounds<Pixels>>,
+    mode: InputMode,
+    last_layout: Option<InputLayout>,
 }
 
 impl EventEmitter<Submit> for TextInput {}
@@ -34,12 +51,51 @@ impl TextInput {
             selected_range: initial.len()..initial.len(),
             marked_range: None,
             last_layout: None,
-            last_bounds: None,
+            mode: InputMode::SingleLine,
         }
+    }
+
+    pub fn search(mut self) -> Self {
+        self.mode = InputMode::Search;
+        self
+    }
+
+    pub fn wrapping(mut self) -> Self {
+        self.mode = InputMode::Wrapping;
+        self
+    }
+
+    pub fn multiline(mut self, min_height: Pixels, max_height: Pixels) -> Self {
+        self.mode = InputMode::Multiline {
+            scroll: gpui::ScrollHandle::new(),
+            last_scroll: None,
+            reveal_edit: false,
+            min_height,
+            max_height,
+        };
+        self
     }
 
     pub fn text(&self) -> String {
         self.content.to_string()
+    }
+
+    pub fn reset(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.content = value.to_owned().into();
+        self.selected_range = value.len()..value.len();
+        self.marked_range = None;
+        self.last_layout = None;
+        cx.notify();
+    }
+
+    pub fn newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let start = self.selected_range.start;
+        self.splice(self.selected_range.clone(), "\n");
+        self.selected_range = start + 1..start + 1;
+        self.marked_range = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(Edited);
+        cx.notify();
     }
 
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -55,6 +111,39 @@ impl TextInput {
         );
     }
 
+    pub fn insert_dictation(
+        &mut self,
+        transcript: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut text = transcript.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let range = self.selected_range.clone();
+        if range.is_empty()
+            && !matches!(
+                crate::phone::language(),
+                "zh" | "ja" | "cmn" | "yue" | "th" | "lo" | "km" | "my"
+            )
+        {
+            let left = self.content[..range.start].chars().next_back();
+            let right = self.content[range.end..].chars().next();
+            if left.is_some_and(|c| c.is_alphanumeric() || ".!?,:;)]}'\"".contains(c))
+                && right.is_none_or(char::is_whitespace)
+            {
+                text.insert(0, ' ');
+            }
+            if right.is_some_and(|c| c.is_alphanumeric() || "([{'\"".contains(c))
+                && left.is_none_or(char::is_whitespace)
+            {
+                text.push(' ');
+            }
+        }
+        self.replace_text_in_range(Some(self.range_to_utf16(&range)), &text, window, cx);
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -63,15 +152,24 @@ impl TextInput {
     ) {
         window.focus(&self.focus_handle, cx);
         window.request_virtual_keyboard();
-        let offset = match (self.last_bounds, &self.last_layout) {
-            (Some(bounds), Some(line)) if !self.content.is_empty() => {
-                line.closest_index_for_x(event.position.x - bounds.left())
-            }
-            _ => self.content.len(),
-        };
+        let offset = self.index_at(event.position).unwrap_or(self.content.len());
         self.selected_range = offset..offset;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
+    }
+
+    fn index_at(&self, position: gpui::Point<Pixels>) -> Option<usize> {
+        if self.content.is_empty() {
+            return Some(0);
+        }
+        Some(match self.last_layout.as_ref()? {
+            InputLayout::SingleLine(line, bounds) => {
+                line.closest_index_for_x(position.x - bounds.left())
+            }
+            InputLayout::Wrapped(layout, _) => layout
+                .index_for_position(position)
+                .unwrap_or_else(|index| index),
+        })
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -107,9 +205,75 @@ impl TextInput {
     }
 
     fn splice(&mut self, range: Range<usize>, new_text: &str) {
+        self.last_layout = None;
+        if let InputMode::Multiline { reveal_edit, .. } = &mut self.mode {
+            *reveal_edit = true;
+        }
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
+    }
+
+    fn on_scroll(
+        &mut self,
+        event: &gpui::ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let InputMode::Multiline {
+            scroll,
+            last_scroll,
+            ..
+        } = &mut self.mode
+            && scroll.max_offset().y > Pixels::ZERO
+            && event.delta.pixel_delta(window.line_height()).y != Pixels::ZERO
+        {
+            // The inner scroll view consumed this drag. Keep the form stationary.
+            cx.stop_propagation();
+            *last_scroll = Some(cx.background_executor().now());
+        }
+    }
+
+    fn paint_scroll_indicator(&mut self, window: &mut Window, cx: &App) {
+        let InputMode::Multiline {
+            scroll,
+            last_scroll,
+            ..
+        } = &mut self.mode
+        else {
+            return;
+        };
+        let Some(last) = *last_scroll else { return };
+        let elapsed = cx
+            .background_executor()
+            .now()
+            .duration_since(last)
+            .as_secs_f32();
+        let overflow = scroll.max_offset().y;
+        if elapsed >= 0.45 || overflow <= Pixels::ZERO {
+            *last_scroll = None;
+            return;
+        }
+        let viewport = scroll.bounds();
+        let height = viewport.size.height;
+        let track = (height - px(4.)).max(Pixels::ZERO);
+        let thumb = (track * (height / (height + overflow)))
+            .max(px(18.))
+            .min(track);
+        let progress = (-scroll.offset().y / overflow).clamp(0., 1.);
+        let origin = point(
+            viewport.right() + px(2.),
+            viewport.top() + px(2.) + (track - thumb) * progress,
+        );
+        let opacity = 0.5 * ((0.45 - elapsed) / 0.3).min(1.);
+        window.paint_quad(
+            fill(
+                Bounds::new(origin, size(px(3.), thumb)),
+                hsla(0., 0., 1., opacity),
+            )
+            .corner_radii(px(1.5)),
+        );
+        window.request_animation_frame();
     }
 }
 
@@ -177,8 +341,14 @@ impl EntityInputHandler for TextInput {
             .map(|range| self.range_from_utf16(range))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
-        let submit = new_text.contains('\n');
-        let new_text = new_text.replace(['\n', '\r'], "");
+        // A pasted address or search term can include a trailing newline.
+        let multiline = matches!(self.mode, InputMode::Multiline { .. });
+        let submit = !multiline && matches!(new_text, "\n" | "\r" | "\r\n");
+        let new_text = if multiline {
+            new_text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            new_text.replace(['\n', '\r'], "")
+        };
         self.splice(range.clone(), &new_text);
         let cursor = range.start + new_text.len();
         self.selected_range = cursor..cursor;
@@ -229,21 +399,27 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let layout = self.last_layout.as_ref()?;
-        if layout.text != self.content {
-            return None;
-        }
         let range = self.range_from_utf16(&range_utf16);
-        Some(Bounds::from_corners(
-            point(
-                bounds.left() + layout.x_for_index(range.start),
-                bounds.top(),
-            ),
-            point(
-                bounds.left() + layout.x_for_index(range.end),
-                bounds.bottom(),
-            ),
-        ))
+        match self.last_layout.as_ref()? {
+            InputLayout::SingleLine(line, _) => Some(Bounds::from_corners(
+                point(bounds.left() + line.x_for_index(range.start), bounds.top()),
+                point(bounds.left() + line.x_for_index(range.end), bounds.bottom()),
+            )),
+            InputLayout::Wrapped(layout, _) => {
+                let start = layout.position_for_index(range.start)?;
+                let end = layout.position_for_index(range.end)?;
+                // UIKit requests the first rectangle of a selection spanning several rows.
+                let right = if start.y == end.y {
+                    end.x
+                } else {
+                    layout.bounds().right()
+                };
+                Some(Bounds::from_corners(
+                    start,
+                    point(right, start.y + layout.line_height()),
+                ))
+            }
+        }
     }
 
     fn character_index_for_point(
@@ -252,12 +428,10 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        let local = self.last_bounds?.localize(&point)?;
-        let layout = self.last_layout.as_ref()?;
-        if layout.text != self.content {
-            return None;
+        if let InputLayout::SingleLine(_, bounds) = self.last_layout.as_ref()? {
+            bounds.localize(&point)?;
         }
-        Some(self.offset_to_utf16(layout.closest_index_for_x(local.x)))
+        Some(self.offset_to_utf16(self.index_at(point)?))
     }
 }
 
@@ -308,9 +482,22 @@ impl Element for TextElement {
         let input = self.input.read(cx);
         let style = window.text_style();
         let (text, color) = if input.content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 1., 0.35))
+            let color = if matches!(input.mode, InputMode::Search) {
+                style.color.opacity(0.48)
+            } else {
+                hsla(0., 0., 1., 0.35)
+            };
+            (input.placeholder.clone(), color)
         } else {
-            (input.content.clone(), style.color)
+            (
+                if input.content.contains('\n') {
+                    // The single-line layout shares byte offsets with the original text and IME.
+                    input.content.replace('\n', " ").into()
+                } else {
+                    input.content.clone()
+                },
+                style.color,
+            )
         };
         let run = TextRun {
             len: text.len(),
@@ -402,12 +589,15 @@ impl Element for TextElement {
         {
             window.paint_quad(cursor);
         }
-        let line = prepaint.line.clone();
         self.input.update(cx, |input, _| {
-            input.last_layout = Some(line);
-            input.last_bounds = Some(Bounds {
-                origin,
-                size: bounds.size,
+            input.last_layout = (!input.content.is_empty()).then(|| {
+                InputLayout::SingleLine(
+                    Arc::clone(&prepaint.line),
+                    Bounds {
+                        origin,
+                        size: bounds.size,
+                    },
+                )
             });
         });
     }
@@ -415,25 +605,141 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let field = div()
             .track_focus(&self.focus_handle)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .w_full()
-            .h(px(44.))
-            .px(px(12.))
             .flex()
-            .items_center()
-            .rounded_lg()
-            .overflow_hidden()
-            .bg(rgb(0x1a2234))
-            .border_1()
-            .border_color(if self.focus_handle.is_focused(window) {
-                rgb(0x6ea8ff)
-            } else {
-                rgb(0x2a3550)
+            .overflow_hidden();
+        if matches!(self.mode, InputMode::Search) {
+            return field
+                .h_full()
+                .items_center()
+                .text_size(px(17.))
+                .child(TextElement { input: cx.entity() });
+        }
+        let field = field
+            .when(matches!(self.mode, InputMode::SingleLine), |f| {
+                f.px(px(12.))
             })
-            .text_size(px(16.))
-            .child(TextElement { input: cx.entity() })
+            .rounded_lg()
+            .bg(rgb(0x1c1c1e))
+            .text_color(rgb(0xf6f6f6))
+            .border_1()
+            .border_color(
+                if self.focus_handle.is_focused(window)
+                    && !matches!(self.mode, InputMode::Multiline { .. })
+                {
+                    rgb(0x6ea8ff)
+                } else {
+                    rgb(0x1c1c1e)
+                },
+            )
+            .text_size(px(16.));
+        if matches!(self.mode, InputMode::SingleLine) {
+            return field
+                .h(px(44.))
+                .items_center()
+                .child(TextElement { input: cx.entity() });
+        }
+
+        let empty = self.content.is_empty();
+        let mut text = StyledText::new(if empty {
+            self.placeholder.clone()
+        } else {
+            self.content.clone()
+        });
+        if let Some(marked) = &self.marked_range {
+            text = text.with_highlights([(
+                marked.clone(),
+                gpui::HighlightStyle {
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: None,
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                },
+            )]);
+        }
+        // Use the same measured rows for sizing, taps, the caret and UIKit's selection geometry.
+        let layout = text.layout().clone();
+        let input = cx.entity();
+        let focus = self.focus_handle.clone();
+        let cursor = self.selected_range.end;
+        let mut field = field
+            .flex_col()
+            .flex_none()
+            .min_w_0()
+            .whitespace_normal()
+            .when(empty, |field| field.text_color(hsla(0., 0., 1., 0.35)));
+        let mut reveal = None;
+        if let InputMode::Multiline {
+            scroll,
+            min_height,
+            max_height,
+            reveal_edit,
+            ..
+        } = &mut self.mode
+        {
+            // Dictation can edit a blurred field. Opening a long prompt should still start at the top.
+            if std::mem::take(reveal_edit)
+                || (focus.is_focused(window)
+                    && !matches!(self.last_layout, Some(InputLayout::Wrapped(_, last)) if last == cursor))
+            {
+                reveal = Some(scroll.clone());
+            }
+            field = field
+                .min_h(*min_height)
+                .max_h(*max_height)
+                .pr(px(7.))
+                .line_height(px(23.))
+                .child(
+                    div()
+                        .id("multiline-scroll")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .restrict_scroll_to_axis()
+                        .track_scroll(scroll)
+                        .on_scroll(cx.listener(Self::on_scroll))
+                        .child(text),
+                );
+        } else {
+            field = field.min_h(px(44.)).py(px(9.)).child(text);
+        }
+        let overlay = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, input.clone()), cx);
+                if (focus.is_focused(window) || reveal.is_some())
+                    && let Some(position) = layout.position_for_index(cursor)
+                {
+                    if let Some(scroll) = reveal {
+                        let viewport = scroll.bounds();
+                        let delta = position.y
+                            - position.y.clamp(
+                                viewport.top(),
+                                (viewport.bottom() - layout.line_height()).max(viewport.top()),
+                            );
+                        if delta != Pixels::ZERO {
+                            scroll.set_offset(scroll.offset() - point(px(0.), delta));
+                            window.request_animation_frame();
+                        }
+                    }
+                    if focus.is_focused(window) {
+                        window.paint_quad(fill(
+                            Bounds::new(position, size(px(2.), layout.line_height())),
+                            rgb(0x6ea8ff),
+                        ));
+                    }
+                }
+                input.update(cx, |input, cx| {
+                    input.paint_scroll_indicator(window, cx);
+                    input.last_layout = Some(InputLayout::Wrapped(layout, cursor))
+                });
+            },
+        );
+        field.child(overlay.absolute().inset_0())
     }
 }
 

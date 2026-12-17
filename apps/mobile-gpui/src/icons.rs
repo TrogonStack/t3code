@@ -1,0 +1,232 @@
+use gpui::{Div, Image, ImageFormat, Svg, div, img, prelude::*, px, svg};
+use std::sync::{Arc, LazyLock};
+
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Account,
+    Monitor,
+    Bell,
+    Brush,
+    Rows,
+    Keyboard,
+    Mic,
+    Clock,
+    Globe,
+    Bolt,
+    Search,
+    Close,
+    Compose,
+    Back,
+    Next,
+    ChevronDown,
+    Plus,
+    Eye,
+    Hidden,
+    Qr,
+    Threads,
+    ThreadsFilled,
+    Projects,
+    Usage,
+    Settings,
+    Filter,
+    Check,
+    Refresh,
+}
+
+impl Icon {
+    pub fn render(self) -> Svg {
+        macro_rules! drawing {
+            ($body:literal) => {
+                concat!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">"#,
+                    $body,
+                    "</svg>"
+                )
+            };
+        }
+        let source = match self {
+            Self::Account => drawing!(
+                r#"<circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="9" r="3.5"/><path d="M5 18q7-7 14 0"/>"#
+            ),
+            Self::Monitor => drawing!(
+                r#"<rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8m-4-3v3"/>"#
+            ),
+            Self::Bell => drawing!(
+                r#"<path d="M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0"/><circle cx="19" cy="4" r="2.4"/>"#
+            ),
+            Self::Brush => drawing!(r#"<path d="m7 6 6-4 8 8-5 5zm3 5-8 8 3 3 8-8M7 6l9 9"/>"#),
+            Self::Rows => drawing!(r#"<path d="M3 5h18M3 10h12M3 15h18M3 20h12"/>"#),
+            Self::Keyboard => drawing!(
+                r#"<rect x="1" y="5" width="22" height="14" rx="2"/><path d="M5 9h1m3 0h1m3 0h1m3 0h1M5 12h1m3 0h1m3 0h1m3 0h1M8 15h8"/>"#
+            ),
+            Self::Mic => drawing!(
+                r#"<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 1 0 14 0m-7 7v4m-3 0h6"/>"#
+            ),
+            Self::Clock => drawing!(r#"<circle cx="12" cy="12" r="9.5"/><path d="M12 6v6H7"/>"#),
+            Self::Globe => drawing!(
+                r#"<circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4.5" ry="10"/><path d="M2 12h20M4 7h16M4 17h16"/>"#
+            ),
+            Self::Bolt => {
+                drawing!(r#"<circle cx="12" cy="12" r="10"/><path d="m14 5-7 8h5l-2 6 7-9h-5z"/>"#)
+            }
+            Self::Close => drawing!(r#"<path stroke-width="2" d="M4 4l16 16M20 4L4 20"/>"#),
+            Self::Compose => drawing!(
+                r#"<path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M10 14l.8-3L20 1.8l2.2 2.2-9.2 9.2z"/>"#
+            ),
+            Self::Search => drawing!(r#"<circle cx="10" cy="10" r="7.5"/><path d="m16 16 6 6"/>"#),
+            Self::Back => drawing!(r#"<path stroke-width="2.2" d="m15 4-8 8 8 8"/>"#),
+            Self::Next => drawing!(r#"<path stroke-width="2.2" d="m9 5 7 7-7 7"/>"#),
+            Self::ChevronDown => drawing!(r#"<path stroke-width="2.6" d="m3 7.5 9 9 9-9"/>"#),
+            Self::Plus => drawing!(r#"<path d="M4 12h16M12 4v16"/>"#),
+            Self::Eye => drawing!(
+                r#"<path d="M1 12Q12-2 23 12Q12 26 1 12Z"/><circle cx="12" cy="12" r="3"/>"#
+            ),
+            Self::Hidden => drawing!(r#"<path d="M1 12Q12-2 23 12Q12 26 1 12ZM3 3l18 18"/>"#),
+            Self::Qr => drawing!(
+                r#"<path d="M2 9V2h7m6 0h7v7m0 6v7h-7m-6 0H2v-7M6 6h4v4H6zM14 6h4v4h-4zM6 14h4v4H6zm8 0h2v2h2v2h-4z"/>"#
+            ),
+            Self::Threads => drawing!(
+                r#"<path d="M6 3h12a3.5 3.5 0 0 1 3.5 3.5v8A3.5 3.5 0 0 1 18 18h-6l-5 3.5V18H6a3.5 3.5 0 0 1-3.5-3.5v-8A3.5 3.5 0 0 1 6 3Z M7 8.5h10M7 12.5h6"/>"#
+            ),
+            Self::ThreadsFilled => drawing!(
+                r#"<path fill="black" fill-rule="evenodd" stroke="none" d="M6.25 2.75h11.5a4.5 4.5 0 0 1 4.5 4.5v6a4.5 4.5 0 0 1-4.5 4.5h-6.5L7 21.1q-.75.55-.75-.4v-2.95a4.5 4.5 0 0 1-4.5-4.5v-6a4.5 4.5 0 0 1 4.5-4.5Z M7 7.5h10a.85.85 0 0 1 0 1.7H7a.85.85 0 0 1 0-1.7Z M7 11.5h6a.85.85 0 0 1 0 1.7H7a.85.85 0 0 1 0-1.7Z"/>"#
+            ),
+            Self::Projects => drawing!(
+                r#"<circle cx="5" cy="5" r="2.3"/><circle cx="5" cy="19" r="2.3"/><circle cx="19" cy="19" r="2.3"/><path d="M5 7.5v9M19 16.5v-6a5 5 0 0 0-5-5h-3m3.4-3.3L11 5.5l3.4 3.3"/>"#
+            ),
+            Self::Usage => drawing!(
+                r#"<path d="M2 20.5h20"/><path stroke-width="3.7" d="M4.5 16V9m5 7V4m5 12V7m5 9v-5"/>"#
+            ),
+            Self::Settings => drawing!(
+                r#"<circle cx="12" cy="12" r="3.5"/><path d="m10 2-.6 2.4-2 .9L5.3 4 2.9 7.1l1.6 2.1-.5 2.1-2 1.2 1 3.7h2.5l1.4 1.7-.5 2.3 3.6 1.6 1.5-1.9h2l1.6 1.8 3.3-2-.6-2.2 1.3-1.8 2.4-.4.6-3.7-2.2-1.1-.7-2 1.4-2.1L18 3.8 15.8 5l-2-.7L13.5 2Z"/>"#
+            ),
+            Self::Filter => drawing!(r#"<path d="M2 6.5h20M5 12h14M8.5 17.5h7"/>"#),
+            Self::Check => drawing!(r#"<path d="m4 12 5.5 5.5L20 6"/>"#),
+            Self::Refresh => drawing!(r#"<path d="M20 9a8 8 0 1 0 0 6M20 4v5h-5"/>"#),
+        };
+        svg()
+            .data(source.as_bytes())
+            .size(px(22.))
+            .text_color(gpui::rgb(0xf8f8fa))
+    }
+}
+
+#[cfg(all(target_os = "ios", not(test)))]
+fn native_symbol(name: &'static str, size: f32, bold: bool, color: u32) -> Option<Arc<Image>> {
+    use std::{
+        cell::RefCell,
+        collections::HashMap,
+        ffi::{CString, c_char, c_void},
+    };
+    unsafe extern "C" {
+        fn t3_system_symbol(
+            name: *const c_char,
+            size: f32,
+            semibold: bool,
+            color: u32,
+            context: *mut c_void,
+            receive: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+        ) -> bool;
+    }
+    unsafe extern "C" fn receive(context: *mut c_void, bytes: *const u8, len: usize) {
+        // UIKit passes a borrowed PNG to the callback before t3_system_symbol returns.
+        let result = unsafe { &mut *context.cast::<Option<Arc<Image>>>() };
+        let data = unsafe { std::slice::from_raw_parts(bytes, len) };
+        *result = Some(Arc::new(Image::from_bytes(ImageFormat::Png, data.to_vec())));
+    }
+    type SymbolKey = (&'static str, u32, bool, u32);
+    thread_local! {
+        static CACHE: RefCell<HashMap<SymbolKey, Option<Arc<Image>>>> = RefCell::default();
+    }
+    CACHE.with_borrow_mut(|cache| {
+        let key = (name, size.to_bits(), bold, color);
+        cache
+            .entry(key)
+            .or_insert_with(|| {
+                let mut result: Option<Arc<Image>> = None;
+                let name = CString::new(name).ok()?;
+                unsafe {
+                    t3_system_symbol(
+                        name.as_ptr(),
+                        size,
+                        bold,
+                        color,
+                        std::ptr::from_mut(&mut result).cast(),
+                        receive,
+                    );
+                }
+                result
+            })
+            .clone()
+    })
+}
+
+pub fn symbol(
+    _name: &'static str,
+    size: f32,
+    _semibold: bool,
+    color: u32,
+    fallback: &'static [u8],
+) -> Div {
+    let icon = div().size(px(size)).flex_none();
+    #[cfg(all(target_os = "ios", not(test)))]
+    if let Some(image) = native_symbol(_name, size, _semibold, color) {
+        return icon.child(img(image).size_full());
+    }
+    icon.child(
+        svg()
+            .data(fallback)
+            .size_full()
+            .text_color(gpui::rgb(color)),
+    )
+}
+
+pub fn provider(driver: &str, light: bool) -> Div {
+    provider_sized(driver, light, 18.)
+}
+
+pub fn provider_sized(driver: &str, light: bool, size: f32) -> Div {
+    macro_rules! mark {
+        ($file:literal, $format:ident) => {{
+            static IMAGE: LazyLock<Arc<Image>> = LazyLock::new(|| {
+                Arc::new(Image::from_bytes(
+                    ImageFormat::$format,
+                    include_bytes!(concat!(
+                        "../../mobile-nitro/src/features/modelPicker/icons/",
+                        $file
+                    ))
+                    .to_vec(),
+                ))
+            });
+            IMAGE.clone()
+        }};
+    }
+    let icon = div().size(px(size)).flex_none();
+    let image = match driver {
+        "codex" if light => mark!("codex-light.svg", Svg),
+        "codex" => mark!("codex-dark.svg", Svg),
+        "claudeAgent" if light => mark!("claudeAgent-light.svg", Svg),
+        "claudeAgent" => mark!("claudeAgent-dark.svg", Svg),
+        "acpRegistry" if light => mark!("acpRegistry-light.svg", Svg),
+        "acpRegistry" => mark!("acpRegistry-dark.svg", Svg),
+        "antigravity" => mark!("antigravity.png", Png),
+        "grok" if light => mark!("grok-light.svg", Svg),
+        "grok" => mark!("grok-dark.svg", Svg),
+        "cursor" if light => mark!("cursor-light.svg", Svg),
+        "cursor" => mark!("cursor-dark.svg", Svg),
+        "opencode" if light => mark!("opencode-light.svg", Svg),
+        "opencode" => mark!("opencode-dark.svg", Svg),
+        "openrouter" if light => mark!("openrouter-light.svg", Svg),
+        "openrouter" => mark!("openrouter-dark.svg", Svg),
+        "kiro" if light => mark!("kiro-light.svg", Svg),
+        "kiro" => mark!("kiro-dark.svg", Svg),
+        "pi" if light => mark!("pi-light.svg", Svg),
+        "pi" => mark!("pi-dark.svg", Svg),
+        "muse" if light => mark!("muse-light.svg", Svg),
+        "muse" => mark!("muse-dark.svg", Svg),
+        "fx" if light => mark!("fx-light.svg", Svg),
+        "fx" => mark!("fx-dark.svg", Svg),
+        _ => return icon.child(Icon::Usage.render().size(px(size))),
+    };
+    icon.child(img(image).size_full())
+}

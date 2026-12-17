@@ -134,19 +134,30 @@ impl Results {
         self.hit(row).map(|hit| hit.snippet.as_str())
     }
 
+    #[cfg(test)]
     pub fn ranked<'a>(
         &self,
         rows: impl IntoIterator<Item = &'a ThreadRow>,
         query: &str,
         now_ms: i64,
     ) -> Vec<&'a ThreadRow> {
+        Self::rank_scoped(rows.into_iter().map(|row| (row, row, self)), query, now_ms)
+    }
+
+    // Rank all scopes together so a message match on one server never displaces
+    // a title match on another. Only look up hits in the row's own environment.
+    pub fn rank_scoped<'a, T>(
+        rows: impl IntoIterator<Item = (T, &'a ThreadRow, &'a Results)>,
+        query: &str,
+        now_ms: i64,
+    ) -> Vec<T> {
         let query = words(bounded(query)).to_lowercase();
         if query.is_empty() {
-            return rows.into_iter().collect();
+            return rows.into_iter().map(|(item, _, _)| item).collect();
         }
         let mut titles = Vec::new();
         let mut messages = Vec::new();
-        for row in rows {
+        for (item, row, results) in rows {
             let title = row.title.to_lowercase();
             let rank = if title == query {
                 0
@@ -157,12 +168,12 @@ impl Results {
             } else if row.project.to_lowercase().contains(&query) {
                 3
             } else {
-                if let Some(hit) = self.hit(row) {
-                    messages.push((hit, hit.weight(row, now_ms), row));
+                if let Some(hit) = results.hit(row) {
+                    messages.push((hit, hit.weight(row, now_ms), item));
                 }
                 continue;
             };
-            titles.push((rank, row));
+            titles.push((rank, item));
         }
         titles.sort_by_key(|(rank, _)| *rank);
         messages.sort_by(|(a, aw, _), (b, bw, _)| {

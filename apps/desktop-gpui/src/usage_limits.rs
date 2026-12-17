@@ -1,7 +1,6 @@
 //! `packages/shared/src/usageLimits.ts`: the accounts, pools and notices behind the usage page's
-//! Limits tab. One desktop window talks to one environment, so the multi-environment branches
-//! (environment-prefixed notices, the "Signed in" list) collapse to the single environment label,
-//! and the usage limit sources, which only the config stream carries, are not read.
+//! Limits tab. Desktop passes the providers from one environment. Mobile also receives
+//! accounts from the config stream and scopes anonymous identities before combining servers.
 
 use crate::usage::{Kind, Limits, Pace, Reason, ResetCredits, Window, format_duration};
 use std::collections::HashMap;
@@ -84,29 +83,61 @@ fn normalized_email(email: Option<&str>) -> Option<String> {
 }
 
 /// `accountKey`.
-fn account_key(native: &Native) -> Option<String> {
-    if let Some(email) = normalized_email(native.email.as_deref()) {
-        return Some(format!("{}:{email}", native.driver));
+fn account_key(driver: &str, email: Option<&str>, limits: Option<&Limits>) -> Option<String> {
+    if let Some(email) = normalized_email(email) {
+        return Some(format!("{driver}:{email}"));
     }
-    let fingerprint = native.limits.as_ref()?.fingerprint.as_ref()?;
-    Some(format!("{}:credential:{fingerprint}", native.driver))
+    let fingerprint = limits?.fingerprint.as_ref()?;
+    Some(format!("{driver}:credential:{fingerprint}"))
+}
+
+impl Native {
+    fn login(&self) -> (Option<String>, Option<&str>) {
+        (
+            account_key(&self.driver, self.email.as_deref(), self.limits.as_ref()),
+            self.workspace_id.as_deref(),
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceAccount {
+    pub workspace_id: Option<String>,
+    pub account: Account,
+}
+
+impl SourceAccount {
+    fn login(&self) -> (Option<String>, Option<&str>) {
+        let a = &self.account;
+        (
+            account_key(&a.driver, a.email.as_deref(), Some(&a.limits)),
+            self.workspace_id.as_deref(),
+        )
+    }
 }
 
 /// `accountKeyResolver` over the enabled logins, even the unreadable workspaces.
-fn key_resolver(natives: &[Native]) -> impl Fn(&Native) -> Option<String> + '_ {
+fn key_resolver<'a>(
+    natives: &'a [Native],
+    sources: &'a [SourceAccount],
+) -> impl Fn((Option<String>, Option<&str>)) -> Option<String> + 'a {
     let mut workspaces: HashMap<String, Vec<&str>> = HashMap::new();
-    for native in natives.iter().filter(|native| native.enabled) {
-        if let (Some(key), Some(workspace)) = (account_key(native), native.workspace_id.as_deref())
-        {
+    for login in natives
+        .iter()
+        .filter(|native| native.enabled)
+        .map(Native::login)
+        .chain(sources.iter().map(SourceAccount::login))
+    {
+        if let (Some(key), Some(workspace)) = login {
             let known = workspaces.entry(key).or_default();
             if !known.contains(&workspace) {
                 known.push(workspace);
             }
         }
     }
-    move |native| {
-        let key = account_key(native)?;
-        if let Some(workspace) = &native.workspace_id {
+    move |(key, workspace)| {
+        let key = key?;
+        if let Some(workspace) = workspace {
             return Some(format!("{key}:{workspace}"));
         }
         match workspaces.get(&key) {
@@ -117,7 +148,24 @@ fn key_resolver(natives: &[Native]) -> impl Fn(&Native) -> Option<String> + '_ {
     }
 }
 
-/// `LimitAccount`, for the one environment.
+/// A pooled login can be signed in on several machines and also reported by a hub.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Origin {
+    Instance {
+        id: String,
+        workspace_id: Option<String>,
+    },
+    Source {
+        owner: u64,
+        label: String,
+        source_id: String,
+        account_id: String,
+        next_credit_id: Option<String>,
+        checked_at: Option<i64>,
+    },
+}
+
+/// `LimitAccount`, one row after reconciling reports for the same login.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Account {
     pub key: String,
@@ -126,6 +174,7 @@ pub struct Account {
     pub email: Option<String>,
     pub plan: Option<String>,
     pub accent_color: Option<String>,
+    pub origins: Vec<Origin>,
     /// The instance whose reset credit `provider.consumeResetCredit` spends.
     pub redeem: Option<String>,
     pub limits: Limits,
@@ -148,38 +197,56 @@ fn newer(next: Option<i64>, previous: Option<i64>) -> bool {
 
 /// `collectLimitAccounts`: one account per login, however many instances share it.
 pub fn collect_accounts(natives: &[Native]) -> Vec<Account> {
+    collect_accounts_with_sources(natives, &[])
+}
+
+pub fn collect_accounts_with_sources(
+    natives: &[Native],
+    sources: &[SourceAccount],
+) -> Vec<Account> {
     struct Credit {
         checked_at: Option<i64>,
         credits: ResetCredits,
         redeem: Option<String>,
     }
-    let resolve = key_resolver(natives);
+    let resolve = key_resolver(natives, sources);
     let mut accounts: Vec<(String, Account)> = Vec::new();
     let mut credits: HashMap<String, Credit> = HashMap::new();
     let mut plans: HashMap<String, (Option<i64>, String)> = HashMap::new();
-    for native in natives.iter().filter(|native| native.reports_limits()) {
-        let Some(limits) = native.limits.clone() else {
-            continue;
-        };
-        if limits_notice(&limits).is_some() {
+    let local = natives
+        .iter()
+        .filter(|native| native.reports_limits())
+        .filter_map(|native| {
+            let limits = native.limits.clone()?;
+            let next = Account {
+                key: format!("environment:{}", native.instance_id),
+                driver: native.driver.clone(),
+                display_name: native
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
+                email: native.email.clone(),
+                plan: native.plan.clone(),
+                accent_color: native.accent_color.clone(),
+                origins: vec![Origin::Instance {
+                    id: native.instance_id.clone(),
+                    workspace_id: native.workspace_id.clone(),
+                }],
+                redeem: Some(native.instance_id.clone()),
+                limits,
+            };
+            Some((resolve(native.login()), next, false))
+        });
+    let remote = sources
+        .iter()
+        .map(|source| (resolve(source.login()), source.account.clone(), true));
+    for (identity, next, from_source) in local.chain(remote) {
+        if limits_notice(&next.limits).is_some() {
             continue;
         }
-        let key = resolve(native).unwrap_or_else(|| format!("environment:{}", native.instance_id));
-        let next = Account {
-            key: format!("environment:{}", native.instance_id),
-            driver: native.driver.clone(),
-            display_name: native
-                .display_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned),
-            email: native.email.clone(),
-            plan: native.plan.clone(),
-            accent_color: native.accent_color.clone(),
-            redeem: Some(native.instance_id.clone()),
-            limits,
-        };
+        let key = identity.unwrap_or_else(|| next.key.clone());
         if let Some(next_credits) = &next.limits.reset_credits
             && credits
                 .get(&key)
@@ -209,11 +276,32 @@ pub fn collect_accounts(natives: &[Native]) -> Vec<Account> {
         let fresher = newer(next.limits.checked_at, previous.limits.checked_at);
         let winner = if fresher { &next } else { previous };
         let credit = credits.get(&key);
+        let mut display_name = previous
+            .display_name
+            .clone()
+            .or_else(|| next.display_name.clone());
+        // A source login is more useful than the provider's generic instance label.
+        if from_source
+            && next.email.is_some()
+            && display_name.as_deref().is_some_and(|name| {
+                name.eq_ignore_ascii_case(match next.driver.as_str() {
+                    "claudeAgent" => "Claude",
+                    "cursor" => "Grok Build",
+                    "grok" => "Grok Build (legacy ACP)",
+                    driver => driver,
+                })
+            })
+        {
+            display_name = None;
+        }
         let merged = Account {
-            display_name: previous
-                .display_name
-                .clone()
-                .or_else(|| next.display_name.clone()),
+            display_name,
+            origins: previous
+                .origins
+                .iter()
+                .chain(&next.origins)
+                .cloned()
+                .collect(),
             plan: plans
                 .get(&key)
                 .map(|(_, plan)| plan.clone())
@@ -454,6 +542,18 @@ fn pool_member(account: &Account, reported: &Window, now: i64) -> (Window, f64) 
     )
 }
 
+fn plan_capacity(account: &Account, kind: Kind) -> Option<f64> {
+    match (account.driver.as_str(), kind, account.plan.as_deref()?) {
+        ("codex", Kind::Session | Kind::Weekly, "ChatGPT Plus Subscription")
+        | ("claudeAgent", Kind::Session, "Pro") => Some(1.),
+        ("codex", Kind::Session | Kind::Weekly, "ChatGPT Pro 100 Subscription")
+        | ("claudeAgent", Kind::Session, "Max") => Some(5.),
+        ("codex", Kind::Session | Kind::Weekly, "ChatGPT Pro 200 Subscription")
+        | ("claudeAgent", Kind::Session, "Ultra") => Some(20.),
+        _ => None,
+    }
+}
+
 /// `poolWindows`.
 fn pool_windows(accounts: &[Account], now: i64) -> Vec<PoolWindow> {
     let mut by_key: Vec<(String, Vec<Member>)> = Vec::new();
@@ -484,22 +584,43 @@ fn pool_windows(accounts: &[Account], now: i64) -> Vec<PoolWindow> {
     let mut windows: Vec<PoolWindow> = by_key
         .into_iter()
         .map(|(key, members)| {
-            let count = members.len() as f64;
             let first = &members[0].window;
             let codex = accounts[members[0].account].driver == "codex";
-            let used = members.iter().map(|m| m.window.used_percent).sum::<f64>() / count;
-            // Judge pace only for windows with reset clocks; others add spend without elapsed time.
-            let timed: Vec<(f64, f64)> = members
+            // One unknown plan makes the whole allowance incomparable by capacity.
+            let weights = members
                 .iter()
-                .filter_map(|m| Some((m.window.used_percent, m.window.elapsed_share(now)?)))
+                .map(|m| plan_capacity(&accounts[m.account], first.kind))
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_else(|| vec![1.; members.len()]);
+            let total = weights.iter().sum::<f64>();
+            let mut spending: Vec<_> = members
+                .iter()
+                .zip(&weights)
+                .map(|(m, weight)| m.window.used_percent * weight)
                 .collect();
-            let pace = (!timed.is_empty()).then(|| {
-                let total = timed.len() as f64;
-                Pace::of_shares(
-                    timed.iter().map(|(used, _)| used).sum::<f64>() / total,
-                    timed.iter().map(|(_, elapsed)| elapsed).sum::<f64>() / total,
-                )
-            });
+            // Reset order must not change rounding at the half-percent boundary.
+            spending.sort_by(f64::total_cmp);
+            let (mut sum, mut correction) = (0_f64, 0_f64);
+            for value in spending {
+                let next = sum + value;
+                correction += if sum >= value {
+                    (sum - next) + value
+                } else {
+                    (value - next) + sum
+                };
+                sum = next;
+            }
+            let used = (sum + correction) / total;
+            // Judge pace only for windows with reset clocks; others add spend without elapsed time.
+            let (mut timed, mut spent, mut elapsed) = (0., 0., 0.);
+            for (member, weight) in members.iter().zip(&weights) {
+                if let Some(share) = member.window.elapsed_share(now) {
+                    timed += weight;
+                    spent += member.window.used_percent * weight;
+                    elapsed += share * weight;
+                }
+            }
+            let pace = (timed > 0.).then(|| Pace::of_shares(spent / timed, elapsed / timed));
             let mut resets: Vec<Reset> = members
                 .iter()
                 .enumerate()
@@ -507,7 +628,9 @@ fn pool_windows(accounts: &[Account], now: i64) -> Vec<PoolWindow> {
                     Some(Reset {
                         member,
                         at: reset_millis(&entry.window)?,
-                        restores_percent: crate::usage::js_round(entry.refill_percent / count),
+                        restores_percent: crate::usage::js_round(
+                            entry.refill_percent * weights[member] / total,
+                        ),
                     })
                 })
                 .collect();
@@ -711,6 +834,7 @@ mod tests {
         newer.reset_credits = Some(ResetCredits {
             available: 2,
             next_expires_at: None,
+            options: None,
         });
         let mut first = native("a", "codex", Some("Me@x.io"), older);
         first.plan = Some("Plus".to_owned());
@@ -754,14 +878,17 @@ mod tests {
         work.workspace_id = Some("w1".to_owned());
         let personal = native("personal", "codex", Some("me@x.io"), usable);
         let pair = [work.clone(), personal.clone()];
-        let resolve = key_resolver(&pair);
-        assert_eq!(resolve(&work).as_deref(), Some("codex:me@x.io:w1"));
-        assert_eq!(resolve(&personal).as_deref(), Some("codex:me@x.io:w1"));
+        let resolve = key_resolver(&pair, &[]);
+        assert_eq!(resolve(work.login()).as_deref(), Some("codex:me@x.io:w1"));
+        assert_eq!(
+            resolve(personal.login()).as_deref(),
+            Some("codex:me@x.io:w1")
+        );
         let mut other = personal.clone();
         other.workspace_id = Some("w2".to_owned());
         let trio = [work, other, personal.clone()];
-        let resolve = key_resolver(&trio);
-        assert_eq!(resolve(&personal), None);
+        let resolve = key_resolver(&trio, &[]);
+        assert_eq!(resolve(personal.login()), None);
     }
 
     #[test]
@@ -807,6 +934,7 @@ mod tests {
         let spent = |session_used, session_resets| {
             let account = Account {
                 key: "k".to_owned(),
+                origins: vec![],
                 driver: "claudeAgent".to_owned(),
                 display_name: None,
                 email: None,
@@ -846,6 +974,7 @@ mod tests {
         assert_eq!(refill, 75.);
         // A session without a clock has no reset to wait for.
         let account = Account {
+            origins: vec![],
             limits: limits(
                 NOW,
                 vec![
@@ -887,6 +1016,40 @@ mod tests {
         assert_eq!(window.remaining_percent, 50);
         assert_eq!(window.pace, Some(Pace::On));
         assert_eq!(window.id, "session");
+    }
+
+    #[test]
+    fn pools_weight_only_comparable_plans_for_the_reported_window() {
+        let mut accounts = collect_accounts(&[
+            native(
+                "a",
+                "codex",
+                None,
+                limits(NOW, vec![session(0., NOW + HOUR)]),
+            ),
+            native(
+                "b",
+                "codex",
+                None,
+                limits(NOW, vec![session(90., NOW + HOUR)]),
+            ),
+        ]);
+        accounts[1].plan = Some("ChatGPT Pro 100 Subscription".into());
+        assert_eq!(collect_pools(&accounts, NOW)[0].windows[0].used_percent, 45);
+        accounts[0].plan = Some("ChatGPT Plus Subscription".into());
+        let pools = collect_pools(&accounts, NOW);
+        let window = &pools[0].windows[0];
+        assert_eq!((window.used_percent, window.remaining_percent), (75, 25));
+        assert_eq!(window.resets[1].restores_percent, 75);
+        for (account, plan) in accounts.iter_mut().zip(["Pro", "Ultra"]) {
+            account.driver = "claudeAgent".into();
+            account.plan = Some(plan.into());
+        }
+        assert_eq!(collect_pools(&accounts, NOW)[0].windows[0].used_percent, 86);
+        for account in &mut accounts {
+            account.limits.windows[0].kind = Kind::Weekly;
+        }
+        assert_eq!(collect_pools(&accounts, NOW)[0].windows[0].used_percent, 45);
     }
 
     #[test]
@@ -993,6 +1156,7 @@ mod tests {
         let credits = |available, expires| ResetCredits {
             available,
             next_expires_at: expires,
+            options: None,
         };
         assert_eq!(
             reset_credits_summary(&credits(0, None), NOW, false),

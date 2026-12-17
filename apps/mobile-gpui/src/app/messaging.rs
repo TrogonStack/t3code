@@ -33,7 +33,7 @@ impl App {
             .or_else(|| e.models.first())
             .cloned();
         self.reset_input(cx);
-        self.screen = Screen::New { owner, project };
+        self.show_screen(Screen::New { owner, project }, cx);
         cx.notify();
     }
 
@@ -75,7 +75,11 @@ impl App {
                 if self.transcript.is_none() || self.thread_error.is_some() {
                     return Err("Waiting for the thread.");
                 }
-                Destination::Thread(id.clone())
+                if self.settings.prefs.queue {
+                    Destination::Queue(id.clone())
+                } else {
+                    Destination::Thread(id.clone())
+                }
             }
             _ => unreachable!(),
         };
@@ -134,7 +138,22 @@ impl App {
             return bar.child(label(error));
         }
         let enabled = !self.input.read(cx).text().trim().is_empty();
-        bar.child(
+        bar.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+            let key = &event.keystroke;
+            if key.key != "enter" || !this.input.read(cx).focus_handle(cx).is_focused(window) {
+                return;
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            if key.modifiers.platform || (!key.modifiers.shift && !this.settings.prefs.newline) {
+                if !event.is_held {
+                    this.send(window, cx);
+                }
+            } else {
+                this.input.update(cx, |input, cx| input.newline(window, cx));
+            }
+        }))
+        .child(
             div()
                 .flex()
                 .items_center()
@@ -187,13 +206,6 @@ impl App {
             .min_h_0()
             .flex()
             .flex_col()
-            .on_back_gesture(
-                cx.listener(|this, event: &gpui::BackGestureEvent, window, cx| {
-                    if event.phase == BackGesturePhase::Committed {
-                        this.back(window, cx);
-                    }
-                }),
-            )
             .child(
                 div()
                     .p_4()
@@ -221,6 +233,7 @@ impl App {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .restrict_scroll_to_axis()
                     .px_4()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .child(
@@ -243,7 +256,7 @@ impl App {
                                 .debug_selector(|| "pick-model".into())
                                 .p_3()
                                 .rounded_lg()
-                                .bg(rgb(PANEL))
+                                .bg(rgb(self.settings.prefs.appearance.palette().panel))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if this.pending.is_none() {
                                         this.show_models = !this.show_models;
