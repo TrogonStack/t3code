@@ -310,9 +310,15 @@ fn button(id: impl Into<String>) -> gpui::Stateful<Div> {
         .min_h(px(44.))
         .gap_2()
 }
-fn toggle(p: Palette, id: &'static str, label: &'static str, enabled: bool) -> gpui::Stateful<Div> {
+fn toggle(
+    p: Palette,
+    id: &'static str,
+    label: impl IntoElement,
+    enabled: bool,
+) -> gpui::Stateful<Div> {
     button(id)
-        .aria_selected(enabled)
+        .role(gpui::Role::Switch)
+        .aria_toggled(enabled.into())
         .justify_between()
         .child(label)
         .child(
@@ -780,10 +786,30 @@ impl App {
                     }))
             }),
         );
+        let usage_title = self.local(settings::SHOW_USAGE_CONSUMED);
+        let usage_detail = self.local(settings::USAGE_CONSUMED_DESCRIPTION);
+        let usage = toggle(
+            p,
+            "usage-limits-show-used",
+            column()
+                .flex_1()
+                .gap(px(3.))
+                .child(usage_title.clone())
+                .child(caption(p, usage_detail.clone())),
+            self.settings.prefs.usage_limits_show_used,
+        )
+        .py(px(10.))
+        .aria_label(usage_title)
+        .aria_description(usage_detail)
+        .on_click(cx.listener(|app, _, _, cx| {
+            let prefs = &mut app.settings.prefs;
+            prefs.usage_limits_show_used = !prefs.usage_limits_show_used;
+            app.save_preferences(cx);
+        }));
         column().gap(px(21.)).text_color(rgb(p.text)).text_size(px(15.)).child(section(p,"Color scheme",modes)).child(section(p,"Themes",themes))
             .child(section(p,"Text",text)).child(section(p,"Terminal",terminal)).child(section(p,"Code & Diffs",code))
             .child(section(p,"Tool calls in chat",tools).child(caption(p,"Hide all and Zen hide commands, edits, and searches. Hide successful keeps actions with unknown outcomes visible.").px_2()))
-            .child(panel(p).child(button("appearance-thread-rows").justify_between().child("☰   Thread rows").child("›")
+            .child(panel(p).child(usage).child(button("appearance-thread-rows").justify_between().child("☰   Thread rows").child("›")
                 .on_click(cx.listener(|app,_,_,cx|app.settings_page(settings::Page::ThreadRows,cx)))))
     }
 }
@@ -1062,10 +1088,17 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(2350.)));
             let mut app = App::new(commands, window, cx);
-            app.screen = Screen::SettingsPage(settings::Page::Appearance);
+            app.settings.prefs = serde_json::from_str(r#"{"queue":true}"#).unwrap();
+            app.screen = Screen::Settings;
             app
         });
         draw(cx);
+        tap(cx, "settings-find");
+        cx.simulate_input("usage limits");
+        draw(cx);
+        tap(cx, "settings-appearance");
+        assert!(!view.read_with(cx, |app, _| app.settings.prefs.usage_limits_show_used));
+        tap(cx, "usage-limits-show-used");
         tap(cx, "mode-Dark");
         tap(cx, "theme-Ocean-false");
         tap(cx, "text-size-more");
@@ -1091,6 +1124,9 @@ mod tests {
         });
         tap(cx, "reset-thread-layout");
         view.update(cx, |app, _| {
+            let saved = serde_json::to_vec(&app.settings.prefs).unwrap();
+            let loaded: settings::Preferences = serde_json::from_slice(&saved).unwrap();
+            assert!(loaded.usage_limits_show_used && loaded.queue);
             let prefs = &app.settings.prefs.appearance;
             assert!(prefs.layout.equal && prefs.layout.lanes[1].is_empty());
             assert_eq!(prefs.size, 17);

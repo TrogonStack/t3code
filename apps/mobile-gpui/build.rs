@@ -17,7 +17,15 @@ fn catalog_label(value: &serde_json::Value) -> Option<(String, Option<&str>)> {
     };
     matches!(
         name.as_str(),
-        "query" | "name" | "count" | "percent" | "evenPace" | "time"
+        "query"
+            | "name"
+            | "count"
+            | "percent"
+            | "evenPace"
+            | "time"
+            | "elapsed"
+            | "used"
+            | "remaining"
     )
     .then(|| (format!("{before}{{{name}}}{after}"), Some(name.as_str())))
 }
@@ -37,6 +45,7 @@ fn settings_labels() {
         "src/app/thread_filters.rs",
         "src/app/thread_empty.rs",
         "src/app/usage_screen.rs",
+        "src/app/usage_limit_cards.rs",
         "src/app/usage_screen/account.rs",
         "src/app/usage_screen/account/reset.rs",
         "src/net.rs",

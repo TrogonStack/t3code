@@ -1,6 +1,6 @@
 use super::*;
 use crate::net::UsageReport;
-use crate::provider_limits::{Change, Sources};
+use crate::provider_limits::{Change, Sources, quotas};
 use crate::usage_data::{self as data, Metric, Window as Span, Zone};
 use crate::usage_limits::{self as limits, Native};
 use gpui::Div;
@@ -54,7 +54,34 @@ impl Reading {
 
 enum Content {
     Summary(Rc<UsageReport>, Vec<usize>),
-    Limits(Vec<limits::Pool>, Vec<String>),
+    Limits(Vec<LimitCard>),
+}
+
+#[derive(PartialEq)]
+enum LimitCard {
+    Quota(quotas::Source),
+    Provider(limits::Pool),
+    External(limits::Link),
+    Notices(Vec<String>),
+}
+
+impl LimitCard {
+    fn pool(&self) -> Option<&limits::Pool> {
+        match self {
+            Self::Provider(pool) => Some(pool),
+            _ => None,
+        }
+    }
+
+    fn same_card(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Quota(a), Self::Quota(b)) => a.key == b.key,
+            (Self::Provider(a), Self::Provider(b)) => a.driver == b.driver,
+            (Self::External(a), Self::External(b)) => a.driver == b.driver && a.url == b.url,
+            (Self::Notices(_), Self::Notices(_)) => true,
+            _ => false,
+        }
+    }
 }
 
 impl Default for State {
@@ -186,6 +213,7 @@ impl State {
                 let native = reading.limits.as_deref().unwrap_or_default();
                 loaded |= reading.limits.is_some()
                     || !reading.sources.accounts.is_empty()
+                    || !reading.sources.quotas.is_empty()
                     || !reading.sources.notices.is_empty();
                 notices.extend(
                     limits::collect_notices(native)
@@ -203,37 +231,70 @@ impl State {
                 sources.extend_from_slice(&reading.sources.accounts);
             }
             let accounts = limits::collect_accounts_with_sources(&providers, &sources);
-            let pools = limits::collect_pools(&accounts, now_ms());
+            let quotas = quotas::collect(
+                self.readings.len(),
+                self.readings.iter().flat_map(|(&id, reading)| {
+                    let environment = name(id);
+                    reading
+                        .sources
+                        .quotas
+                        .iter()
+                        .map(move |quota| (environment, quota))
+                }),
+            );
+            let links = limits::collect_external_links_by(&providers, |provider| {
+                let Some((owner, id)) = account::instance(&provider.instance_id) else {
+                    return provider.driver.clone();
+                };
+                let account = provider.display_name.as_deref().unwrap_or(id);
+                format!("{account} on {}", name(owner))
+            });
+            let mut cards = quotas
+                .into_iter()
+                .map(LimitCard::Quota)
+                .chain(
+                    limits::collect_pools(&accounts, now_ms())
+                        .into_iter()
+                        .map(LimitCard::Provider),
+                )
+                .chain(
+                    links
+                        .into_iter()
+                        .filter(|link| usage_limit_cards::web_link(&link.url))
+                        .map(LimitCard::External),
+                )
+                .collect::<Vec<_>>();
+            if !notices.is_empty() {
+                cards.push(LimitCard::Notices(notices));
+            }
             let previous = match &self.content {
-                Some(Content::Limits(pools, _)) => pools.as_slice(),
+                Some(Content::Limits(cards)) => cards.as_slice(),
                 _ => &[],
             };
-            if previous
-                .iter()
-                .map(|p| &p.driver)
-                .eq(pools.iter().map(|p| &p.driver))
+            if previous.len() == cards.len()
+                && previous.iter().zip(&cards).all(|(a, b)| a.same_card(b))
             {
                 self.scroll.remeasure_items(0..1);
-                for (ix, (old, new)) in previous.iter().zip(&pools).enumerate() {
+                for (ix, (old, new)) in previous.iter().zip(&cards).enumerate() {
                     if old != new {
                         self.scroll.remeasure_items(ix + 1..ix + 2);
                     }
                 }
             } else {
                 // Provider and hub updates arrive independently. Keep the same
-                // provider at the same offset if another one appears above it.
+                // card at the same offset if another one appears above it.
                 if let Some(index) = top.item_ix.checked_sub(1)
                     && let Some(anchor) = previous.get(index)
-                    && let Some(next) = pools.iter().position(|p| p.driver == anchor.driver)
+                    && let Some(next) = cards.iter().position(|c| c.same_card(anchor))
                 {
                     top.item_ix = next + 1;
                 }
-                self.scroll.reset(1 + pools.len());
+                self.scroll.reset(1 + cards.len());
                 if top.item_ix < self.scroll.item_count() {
                     self.scroll.scroll_to(top);
                 }
             }
-            self.content = loaded.then_some(Content::Limits(pools, notices));
+            self.content = loaded.then_some(Content::Limits(cards));
         } else {
             let mut reports = self
                 .readings
@@ -527,8 +588,17 @@ impl App {
                     let model = &models[if tokens { by_tokens[row] } else { row }];
                     usage_cards::model_row(model, tokens, row, models.len())
                 }
-                Some(Content::Limits(pools, _)) => {
-                    usage_limit_cards::card(&pools[row], cx).pt(px(21.))
+                Some(Content::Limits(cards)) => {
+                    div().w_full().pt(px(21.)).child(match &cards[row] {
+                        LimitCard::Provider(pool) => usage_limit_cards::card(self, pool, cx),
+                        LimitCard::Quota(source) => self.quota_card(source),
+                        LimitCard::External(link) => self.external_usage_card(link, row),
+                        LimitCard::Notices(notices) => div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(notices.iter().map(|s| notice(s))),
+                    })
                 }
                 None => unreachable!("only the controls are present without a report"),
             };
@@ -611,6 +681,8 @@ impl App {
         if state.readings.is_empty() {
             body = body.child(notice(&self.local(if self.environments.is_empty() {
                 "Connect an environment to see usage."
+            } else if state.metric == Metric::Limits {
+                "Select an environment to see limits."
             } else {
                 "Select an environment to see usage."
             })));
@@ -636,13 +708,19 @@ impl App {
                     ));
                 }
             }
-            Some(Content::Limits(pools, notices)) => {
-                body = body.children(notices.iter().map(|text| notice(text)));
-                if pools.is_empty() && notices.is_empty() && !state.pending() {
-                    body = body.child(notice("No providers reported limits."));
-                }
+            Some(Content::Limits(cards))
+                if cards.is_empty()
+                    && !state.pending()
+                    && state
+                        .readings
+                        .values()
+                        .all(|reading| reading.error.is_none()) =>
+            {
+                body = body.child(notice(&self.local(
+                    "No provider on the selected environments reports subscription limits.",
+                )));
             }
-            None => {}
+            Some(Content::Limits(_)) | None => {}
         }
         body
     }
@@ -719,6 +797,99 @@ mod tests {
     use serde_json::json;
 
     #[gpui::test]
+    fn usage_quota_and_dashboard_cards_follow_selected_servers(cx: &mut gpui::TestAppContext) {
+        let (commands, calls) = async_channel::unbounded();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            window.resize(gpui::size(px(320.), px(720.)));
+            let mut app = App::new(commands, window, cx);
+            for id in [1, 2] {
+                app.environments
+                    .push(Environment::new(id, format!("https://{id}.test")));
+                app.apply(
+                    id,
+                    Update::Connected(Access {
+                        epoch: id,
+                        read: true,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            }
+            app.screen = Screen::List;
+            app.usage.metric = Metric::Limits;
+            app
+        });
+        draw(cx);
+        tap(cx, "usage");
+        let dashboard = "https://provider.test/dashboard#usage";
+        let provider = |url: &str, status: &str| {
+            json!({
+                "instanceId":"team","driver":"opencode","status":"ready","enabled":true,"installed":true,
+                "auth":{"status":status},"usageLimits":{"windows":[],
+                    "externalUsage":{"label":"Team","url":url},
+                    "unavailable":{"reason":"unsupported","message":"Check the dashboard."}}
+            })
+        };
+        let snapshot = json!({"type":"snapshot","config":{"providers":[
+            provider(dashboard, "authenticated"),
+            provider("file:///example", "authenticated"),
+            provider("https://other.test", "unauthenticated")
+        ]}});
+        view.update(cx, |app, cx| {
+            for _ in 0..2 {
+                let (owner, Command::Limits { generation, .. }) = calls.try_recv().unwrap() else {
+                    panic!("expected a limits subscription")
+                };
+                let source = json!({"type":"usageLimitSourcesUpdated","payload":{"sources":[{
+                    "kind":"http","id":"quota","label":"Shared","endpoint":"https://quota.test/team",
+                    "checkedAt":format!("2026-01-0{owner}T00:00:00Z"),"accounts":[],
+                    "quotaAccounts":[{"id":"one","label":"Custom","windows":[{
+                        "id":"week","kind":"weekly","label":"Weekly allowance for a shared account",
+                        "usedPercent":owner*25,"resetsAt":"2030-01-01T00:00:00Z"
+                    }]}]
+                }]}});
+                for value in [&source, &snapshot] {
+                    app.apply(owner, Update::Limits(generation, Ok(decode_change(owner, value).unwrap())), cx);
+                }
+                app.apply(owner, Update::Limits(generation, Ok(Change::Refreshed)), cx);
+            }
+            let Some(Content::Limits(cards)) = &app.usage.content else { panic!() };
+            let [LimitCard::Quota(quota),LimitCard::External(link)] = cards.as_slice() else {panic!("expected one quota source and one dashboard")};
+            assert_eq!(quota.accounts[0].windows[0].remaining_percent(),50);
+            assert_eq!(link.accounts, ["team on 1.test","team on 2.test"]);
+        });
+        draw(cx);
+        let quota = cx.debug_bounds("usage-quota-card").unwrap();
+        let link = cx.debug_bounds("usage-manage").unwrap();
+        assert!(quota.bottom() <= link.top() && quota.right() < px(320.));
+        assert!(
+            link.size.height >= px(44.) && link.bottom() < cx.debug_bounds("usage").unwrap().top()
+        );
+        tap(cx, "usage-manage");
+        assert_eq!(cx.opened_url().as_deref(), Some(dashboard));
+        tap(cx, "usage-server");
+        tap(cx, "usage-server-2");
+        view.update(cx, |app, _| {
+            let Some(Content::Limits(cards)) = &app.usage.content else {
+                panic!()
+            };
+            let [LimitCard::Quota(quota), LimitCard::External(link)] = cards.as_slice() else {
+                panic!()
+            };
+            let left = quota.accounts[0].windows[0].remaining_percent();
+            assert_eq!(link.accounts, ["team on 1.test"]);
+            assert_eq!(app.usage_display().summary(app, left), "75% left");
+            app.settings.prefs.usage_limits_show_used = true;
+            assert_eq!(app.usage_display().summary(app, left), "25% used");
+            app.settings.prefs = serde_json::from_value(json!({
+                "language": "es", "usage_limits_show_used": true
+            }))
+            .unwrap();
+            assert_eq!(app.usage_display().summary(app, left), "25% usado");
+        });
+    }
+
+    #[gpui::test]
     fn usage_limits_keep_all_source_pools_after_refresh_and_scroll_to_the_last_account(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -789,9 +960,10 @@ mod tests {
                 Update::Limits(generation, Ok(decode_change(1, &next).unwrap())),
                 cx,
             );
-            let Some(Content::Limits(pools, _)) = &app.usage.content else {
+            let Some(Content::Limits(cards)) = &app.usage.content else {
                 panic!("limits unavailable")
             };
+            let pools = cards.iter().filter_map(LimitCard::pool).collect::<Vec<_>>();
             assert_eq!(
                 pools
                     .iter()
