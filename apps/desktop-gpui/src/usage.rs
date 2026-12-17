@@ -60,6 +60,16 @@ pub enum Reason {
 pub struct ResetCredits {
     pub available: i64,
     pub next_expires_at: Option<i64>,
+    pub options: Option<Vec<ResetOption>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResetOption {
+    pub credit_id: String,
+    pub label: String,
+    pub description: String,
+    pub available: i64,
+    pub expires_at: Option<i64>,
 }
 
 /// `ServerProviderUsageLimits.externalUsage`.
@@ -121,6 +131,25 @@ impl Limits {
                     .get("nextExpiresAt")
                     .and_then(Value::as_str)
                     .and_then(parse_timestamp),
+                options: entry
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|options| {
+                        options
+                            .iter()
+                            .filter_map(|item| {
+                                Some(ResetOption {
+                                    credit_id: item["creditId"].as_str()?.to_owned(),
+                                    label: item["label"].as_str()?.to_owned(),
+                                    description: item["description"].as_str()?.to_owned(),
+                                    available: item["availableCount"].as_i64()?,
+                                    expires_at: item["expiresAt"]
+                                        .as_str()
+                                        .and_then(parse_timestamp),
+                                })
+                            })
+                            .collect()
+                    }),
             })
         });
         let external = value["externalUsage"].as_object().and_then(|entry| {

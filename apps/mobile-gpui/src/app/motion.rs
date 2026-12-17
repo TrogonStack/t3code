@@ -1,0 +1,434 @@
+use super::*;
+use gpui::{BackGestureEvent, Div};
+use std::time::Instant;
+
+pub(super) struct Transition {
+    front: Screen,
+    behind: Screen,
+    direction: f32,
+    phase: Phase,
+}
+
+enum Phase {
+    Drag(f32),
+    Slide {
+        start: Instant,
+        from: f32,
+        pop: bool,
+    },
+    Tab(Instant),
+}
+
+impl Phase {
+    // Displacement is the fraction of the front page that is offscreen.
+    fn displacement(&self, now: Instant) -> f32 {
+        let (start, from, to, seconds) = match *self {
+            Self::Drag(progress) => return progress,
+            Self::Tab(start) => (start, 1., 0., 0.17),
+            Self::Slide { start, from, pop } => {
+                let to = if pop { 1. } else { 0. };
+                (start, from, to, 0.28 * (to - from).abs().sqrt())
+            }
+        };
+        let t = (now.duration_since(start).as_secs_f32() / seconds.max(0.001)).min(1.);
+        to + (from - to) * (1. - t).powi(3)
+    }
+
+    fn done(&self, now: Instant) -> bool {
+        match self {
+            Self::Drag(_) => false,
+            Self::Slide { pop: true, .. } => self.displacement(now) >= 1.,
+            _ => self.displacement(now) <= 0.,
+        }
+    }
+}
+
+impl Screen {
+    fn layer_id(&self) -> &'static str {
+        match self {
+            Self::Connect => "connect-page",
+            Self::List => "threads-page",
+            Self::Projects => "projects-page",
+            Self::Usage => "usage-page",
+            Self::UsageAccount(_) => "usage-account-page",
+            Self::Settings => "settings-page",
+            Self::SettingsPage(page) => page.key(),
+            Self::ChooseProject => "choose-project-page",
+            Self::New { .. } => "new-page",
+            Self::Thread { .. } => "thread-page",
+        }
+    }
+
+    pub(super) fn background(&self, default: u32) -> u32 {
+        match self {
+            Self::UsageAccount(_) => usage_limit_cards::BACKGROUND,
+            Self::Connect | Self::Usage | Self::Settings | Self::SettingsPage(_) => {
+                usage_screen::BG
+            }
+            _ => default,
+        }
+    }
+
+    fn same_page(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Thread { owner, id, .. },
+                Self::Thread {
+                    owner: b,
+                    id: other_id,
+                    ..
+                },
+            ) => owner == b && id == other_id,
+            _ => self == other,
+        }
+    }
+}
+
+fn reduce_motion(cx: &gpui::App) -> bool {
+    cx.reduce_motion() || crate::phone::reduce_motion()
+}
+
+impl App {
+    pub(super) fn show_screen(&mut self, screen: Screen, cx: &Context<Self>) {
+        self.thread_menu = None;
+        let old = std::mem::replace(&mut self.screen, screen);
+        self.transition = None;
+        if reduce_motion(cx)
+            || old.same_page(&self.screen)
+            || matches!(
+                old,
+                Screen::Thread { .. } | Screen::New { .. } | Screen::Connect
+            )
+        {
+            return;
+        }
+        let start = cx.background_executor().now();
+        let (phase, direction) = match (old.tab(), self.screen.tab()) {
+            (Some(from), Some(to)) => (Phase::Tab(start), (to - from).signum() as f32),
+            _ => (
+                Phase::Slide {
+                    start,
+                    from: 1.,
+                    pop: false,
+                },
+                1.,
+            ),
+        };
+        self.transition = Some(Transition {
+            front: self.screen.clone(),
+            behind: old,
+            direction,
+            phase,
+        });
+    }
+
+    fn back_target(&self) -> Option<Screen> {
+        if self.pending.is_some() || self.environments.is_empty() {
+            return None;
+        }
+        match self.screen {
+            Screen::List => None,
+            // Cancel an in-flight connection before a late Connected event can win the race.
+            Screen::Connect if self.connecting.is_some() => None,
+            Screen::Settings | Screen::SettingsPage(_) => self.settings_parent(),
+            Screen::Usage if self.usage.picker => None,
+            Screen::UsageAccount(_) => Some(Screen::Usage),
+            _ => Some(Screen::List),
+        }
+    }
+
+    fn commit_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen == Screen::List {
+            if self.thread_menu.take().is_some() {
+                cx.notify();
+            } else if self.search.is_some() {
+                self.cancel_search(window, cx);
+            }
+        } else if self.screen == Screen::Usage && self.usage.picker {
+            self.usage.picker = false;
+            cx.notify();
+        } else {
+            self.finish_back(window, cx);
+        }
+    }
+
+    pub(super) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release(0., 1., true, window, cx);
+    }
+
+    fn release(
+        &mut self,
+        from: f32,
+        direction: f32,
+        pop: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.transition = None;
+        if let Some(behind) = self.back_target()
+            && !reduce_motion(cx)
+            && from != if pop { 1. } else { 0. }
+        {
+            self.transition = Some(Transition {
+                front: self.screen.clone(),
+                behind,
+                direction,
+                phase: Phase::Slide {
+                    start: cx.background_executor().now(),
+                    from,
+                    pop,
+                },
+            });
+        } else if pop {
+            self.commit_back(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn back_gesture(
+        &mut self,
+        event: &BackGestureEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .transition
+            .as_ref()
+            .is_some_and(|motion| matches!(motion.phase, Phase::Slide { .. }))
+        {
+            return;
+        }
+        let direction = if event.start_position.x > window.viewport_size().width / 2. {
+            -1.
+        } else {
+            1.
+        };
+        let progress = event.progress.clamp(0., 1.);
+        match event.phase {
+            BackGesturePhase::Started => {}
+            BackGesturePhase::Progressed => {
+                if let Some(Transition {
+                    phase: Phase::Drag(value),
+                    ..
+                }) = &mut self.transition
+                {
+                    *value = progress;
+                    cx.notify();
+                } else if let Some(behind) = self.back_target()
+                    && !reduce_motion(cx)
+                {
+                    self.transition = Some(Transition {
+                        front: self.screen.clone(),
+                        behind,
+                        direction,
+                        phase: Phase::Drag(progress),
+                    });
+                    cx.notify();
+                }
+            }
+            BackGesturePhase::Committed | BackGesturePhase::Cancelled => {
+                self.release(
+                    progress,
+                    direction,
+                    event.phase == BackGesturePhase::Committed,
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    pub(super) fn cancel_drag(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.transition,
+            Some(Transition {
+                phase: Phase::Drag(_),
+                ..
+            })
+        ) {
+            self.transition = None;
+            cx.notify();
+        }
+    }
+
+    fn advance_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(motion) = &self.transition else {
+            return;
+        };
+        if motion.phase.done(cx.background_executor().now()) || reduce_motion(cx) {
+            let pop = matches!(motion.phase, Phase::Slide { pop: true, .. })
+                && motion.front.same_page(&self.screen)
+                && self.back_target().as_ref() == Some(&motion.behind);
+            self.transition = None;
+            if pop {
+                self.commit_back(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    // UIKit stays attached for tab selection, including rapid consecutive taps.
+    // A sliding page or modal backdrop must cover the bar and own all its touches.
+    pub(super) fn dock_interactive(&self) -> bool {
+        (self.screen.tab().is_some() || self.screen == Screen::ChooseProject)
+            && self
+                .transition
+                .as_ref()
+                .is_none_or(|t| matches!(t.phase, Phase::Tab(_)))
+            && self.thread_menu.is_none()
+            && !(self.screen == Screen::Usage && self.usage.picker)
+    }
+
+    #[cfg(any(target_os = "ios", test))]
+    pub(super) fn shows_native_thread_controls(&self) -> bool {
+        self.screen == Screen::List && self.dock_interactive()
+    }
+
+    fn page(
+        &mut self,
+        screen: &Screen,
+        tab_offset: f32,
+        glass: bool,
+        native_tabs: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let content = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .left(px(tab_offset * 18.))
+            .opacity(1. - 0.55 * tab_offset.abs());
+        let body = match screen {
+            Screen::Connect => content.child(self.connect_screen(cx)),
+            Screen::List => self.list_screen(content, cx),
+            Screen::Settings => content.child(self.settings_screen(None, cx)),
+            Screen::SettingsPage(page) => content.child(self.settings_screen(Some(*page), cx)),
+            Screen::Usage => content.child(self.usage_screen(cx)),
+            Screen::UsageAccount(selection) => {
+                content.child(self.usage_account_screen(selection, cx))
+            }
+            Screen::Thread { owner, title, .. } => {
+                content.child(self.thread_screen(*owner, title.clone(), cx))
+            }
+            Screen::New { .. } => content.child(self.new_thread_screen(cx)),
+            _ => content.child(self.navigation_screen(screen, cx)),
+        };
+        let bg = screen.background(self.settings.prefs.appearance.palette().bg);
+        let previous_tab = self
+            .transition
+            .as_ref()
+            .filter(|motion| matches!(motion.phase, Phase::Tab(_)))
+            .map(|motion| (&motion.behind, tab_offset.abs()));
+        div()
+            .id(screen.layer_id())
+            .absolute()
+            .top_0()
+            .size_full()
+            .bg(rgb(bg))
+            .overflow_hidden()
+            .child(body)
+            .when(
+                !native_tabs && (screen.tab().is_some() || matches!(screen, Screen::ChooseProject)),
+                |d| d.child(self.tabs(screen, previous_tab, glass, cx)),
+            )
+            .when_some(
+                self.thread_menu
+                    .as_ref()
+                    .filter(|_| *screen == Screen::List),
+                |d, menu| d.child(self.thread_filter_menu(menu, glass, cx)),
+            )
+            .when(*screen == Screen::Usage && self.usage.picker, |d| {
+                d.child(self.usage_menu(cx))
+            })
+    }
+
+    pub(super) fn navigation_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self
+            .transition
+            .as_ref()
+            .is_some_and(|motion| !motion.front.same_page(&self.screen))
+        {
+            self.transition = None;
+        }
+        #[cfg(all(target_os = "ios", not(test)))]
+        if !self.shows_native_thread_controls() {
+            let preserve = self.screen.tab().is_some() && self.dock_interactive();
+            native_controls::hide(window, preserve);
+        }
+        #[cfg(all(target_os = "ios", not(test)))]
+        if !self.shows_native_usage_filter() {
+            native_controls::hide_usage(window);
+        }
+        let mut root = div()
+            .relative()
+            .child(glass::Layer::Begin.element())
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .when(self.transition.is_some(), |d| {
+                d.debug_selector(|| "moving-page".into())
+            });
+        let mut offset = px(0.);
+        let mut tab_offset = 0.;
+        let mut sliding = false;
+        if let Some(motion) = &self.transition {
+            if !matches!(motion.phase, Phase::Drag(_)) {
+                cx.on_next_frame(window, Self::advance_motion);
+            }
+            let fraction = motion.phase.displacement(cx.background_executor().now());
+            if matches!(motion.phase, Phase::Tab(_)) {
+                tab_offset = fraction * motion.direction;
+            } else {
+                sliding = true;
+                let width = window.viewport_size().width * motion.direction;
+                offset = width * fraction;
+                let behind = motion.behind.clone();
+                let parent = self
+                    .page(&behind, 0., false, false, cx)
+                    .left(width * (-0.28 * (1. - fraction)))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(gpui::black().opacity(0.22 * (1. - fraction))),
+                    );
+                root = root.child(parent);
+            }
+        }
+        // A UIKit overlay would cover the incoming page during a slide or a GPUI popup.
+        let glass = !sliding
+            && !(self.screen == Screen::Usage && self.usage.picker)
+            && glass::available(window, cx);
+        let native_tabs = self.dock_interactive() && glass::native_tabs(window, cx);
+        #[cfg(all(target_os = "ios", not(test)))]
+        if !native_tabs {
+            glass::native::hide_tabs(window);
+        }
+        let front = self
+            .page(&self.screen.clone(), tab_offset, glass, native_tabs, cx)
+            .left(offset);
+        // GPUI hit-tests the original edge point on every event. Keep the listener stationary.
+        root.child(front)
+            .when(native_tabs, |d| d.child(self.native_tab_bar().element()))
+            .child(glass::Layer::End.element())
+            .map(|d| {
+                if sliding {
+                    d.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_back_gesture(cx.listener(Self::back_gesture)),
+                    )
+                } else if (self.screen != Screen::List || self.search.is_some())
+                    && self.pending.is_none()
+                    && !(self.screen == Screen::Connect && self.environments.is_empty())
+                {
+                    d.on_back_gesture(cx.listener(Self::back_gesture))
+                } else {
+                    d
+                }
+            })
+    }
+}

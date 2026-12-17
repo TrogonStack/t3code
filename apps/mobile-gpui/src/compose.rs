@@ -23,7 +23,7 @@ fn contains(values: &Value, target: &str) -> bool {
         .is_some_and(|list| list.iter().any(|item| item == target))
 }
 
-fn granted(session: &Value, scope: &str) -> bool {
+pub fn granted(session: &Value, scope: &str) -> bool {
     session["authenticated"] == true
         && contains(
             session.get("permissions").unwrap_or(&session["scopes"]),
@@ -37,6 +37,14 @@ pub fn may_read(session: &Value) -> bool {
 
 pub fn may_operate(session: &Value) -> bool {
     granted(session, "orchestration:operate")
+}
+
+pub fn may_read_diagnostics(session: &Value) -> bool {
+    // sessionGrantsScope only inherits the parent on servers predating split permissions.
+    granted(session, "diagnostics:read")
+        || (session.get("permissions").is_none()
+            && session["auth"].get("serverUpdateScope").is_none()
+            && may_read(session))
 }
 
 pub fn accepts_messages(thread: &Value) -> bool {
@@ -122,7 +130,7 @@ pub fn models(config: &Value) -> Vec<Model> {
     choices
 }
 
-fn new_id() -> Result<String, String> {
+pub(crate) fn new_id() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| "Could not allocate a message ID.".to_owned())?;
     Ok(hex::encode(bytes))
@@ -209,6 +217,22 @@ mod tests {
         assert!(may_operate(&session));
         session["authenticated"] = json!(false);
         assert!(!may_operate(&session));
+    }
+
+    #[test]
+    fn diagnostics_inherits_read_only_on_legacy_servers() {
+        let mut session = json!({"authenticated":true, "scopes":["orchestration:read"]});
+        assert!(may_read_diagnostics(&session));
+        session["auth"] = json!({"serverUpdateScope":"environment:maintain"});
+        assert!(!may_read_diagnostics(&session));
+        session["scopes"] = json!(["diagnostics:read"]);
+        assert!(may_read_diagnostics(&session));
+        session["permissions"] = json!(["orchestration:read"]);
+        assert!(!may_read_diagnostics(&session));
+        session["permissions"] = json!(["diagnostics:read"]);
+        assert!(may_read_diagnostics(&session));
+        session["authenticated"] = json!(false);
+        assert!(!may_read_diagnostics(&session));
     }
 
     #[test]

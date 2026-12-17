@@ -18,6 +18,52 @@ be on top. Never infer navigation intent from transition events (UIKit emits the
 appearances too). Settings pages beside the list share one native screen whose content swaps so
 navigating between settings does not pop/push the column or unmount its header.
 
+## Interactive Back in the iOS GPUI client
+
+The [GPUI client](../../apps/mobile-gpui/src/app/motion.rs) draws both pages during a slide.
+GPUI hit-tests each gesture event at the original touch point. Keep the listener on a stationary
+surface so it still receives the release after the front page moves away from the edge. An
+overlay that blocks hits, such as the GPUI fallback for the Usage filter, needs its own listener.
+
+Use the platform's decision on release. A quick flick can commit before the halfway point.
+Keep the current page and its subscriptions alive until the slide finishes. Closing a thread
+while previewing the list would clear its messages even if the user reversed the swipe.
+With Reduce Motion enabled, apply the same navigation decision immediately.
+
+The [native controls](../../apps/mobile-gpui/src/app/native_controls.rs) use UIKit for the
+thread and Usage menus. Resolve menu choices by ID when the action arrives because the
+list of environments can change while a menu is open.
+
+On iOS 26 and later, UIKit also owns [thread search](../../apps/mobile-gpui/src/search_header.m).
+Match the [workspace toolbar](../../apps/mobile/src/features/layout/workspace/WorkspaceToolbar.tsx)
+and [glass header](../../apps/mobile/src/native/glass-header-options.ts) together. Set the editor
+style before attaching the compact title so UIKit can lay it out on the leading edge. Use
+integrated button placement with toolbar integration disabled on iPhone. UIKit then owns the
+search and Cancel transition. Rebuilding the controller during a GPUI redraw can interrupt
+that transition or dismiss the keyboard.
+
+The navigation controller needs the full safe area for presentation. Limit hit testing to
+the header so the transparent view leaves the thread list and tabs interactive.
+
+Keep the idle Chats header and filters mounted but hidden on other tabs, as in the
+[native workspace](../../apps/mobile/src/features/layout/workspace/WorkspaceNativeTabs.ios.tsx).
+UIKit fades in newly attached bar items, and GPUI measures the badge and filters differently.
+On return, reveal the same controls at their final bounds and animate only the results below.
+
+During a push or interactive Back, both pages share the window. Detach the native controls
+and draw their GPUI equivalents so they move with the page and cannot intercept touches
+on another screen. Keep the query in Rust and restore it without replaying the animation
+or opening the keyboard. Giving GPUI focus while UIKit owns the field interrupts native text entry.
+
+On iPhones running iOS 26 or later, keep the [system tab bar](../../apps/mobile-gpui/src/tab_bar.m)
+attached across tab switches so UIKit can finish its selection animation. Rust owns navigation.
+Use stable tab identifiers because hiding a tab changes the visible positions. Reserve space for
+the compose button even on pages that hide it so the remaining targets stay under the same fingers.
+
+During a page slide or while a GPUI menu covers the dock, [switch to the in-page bar](../../apps/mobile-gpui/src/app/motion.rs).
+Leaving the UIKit bar attached would let it intercept taps above the menu. Recheck the current
+screen and permissions when a queued tap arrives because either can change after touch-down.
+
 ## UIKit and `react-native-screens` fork constraints
 
 The [react-native-screens fork](../../apps/mobile/deps/README.md#react-native-screens) preserves native header

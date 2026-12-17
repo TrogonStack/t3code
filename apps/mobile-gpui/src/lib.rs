@@ -19,16 +19,39 @@ mod slow_request_tracker;
 #[path = "../../desktop-gpui/src/thread.rs"]
 #[allow(dead_code)]
 mod thread;
+#[path = "../../desktop-gpui/src/usage.rs"]
+#[allow(dead_code)]
+mod usage;
+#[path = "../../desktop-gpui/src/usage_data.rs"]
+#[allow(dead_code)]
+mod usage_data;
+#[path = "../../desktop-gpui/src/usage_limits.rs"]
+#[allow(dead_code)]
+mod usage_limits;
 #[path = "../../desktop-gpui/src/wire/mod.rs"]
 #[allow(dead_code, unused_imports)]
 mod wire;
 
 mod app;
 mod compose;
+mod dictation;
+mod environment_settings;
+mod icons;
 mod input;
 mod net;
+mod phone;
+mod provider_limits;
+mod qr;
+mod scheduled;
 mod search;
 mod shell_model;
+mod thread_controls;
+use shell_model as shell;
+
+// Shared usage preferences reference the desktop home. Mobile keeps its selection in memory.
+mod config {
+    pub const ENV_HOME: &str = "T3CODE_GPUI_HOME";
+}
 
 use gpui::{WindowOptions, prelude::*};
 

@@ -1,0 +1,338 @@
+//! Derive row status from the activity run and unread state, as in threadStatus.ts.
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Ask {
+    Input,
+    Approval,
+}
+
+fn tasks(thread: &Value) -> impl Iterator<Item = &Value> {
+    thread["pendingBackgroundTasks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+}
+
+fn pending(thread: &Value) -> Option<Ask> {
+    match text(&thread["pendingRuntimeRequest"], "kind") {
+        Some("user_input") => Some(Ask::Input),
+        None | Some("auth_refresh") => None,
+        _ => Some(Ask::Approval),
+    }
+}
+
+fn child(thread: &Value) -> bool {
+    let lineage = &thread["lineage"];
+    lineage["relationshipToParent"] == "subagent" || lineage["sideChat"] == true
+}
+
+pub(super) fn visible(thread: &Value, shell: &Shell) -> bool {
+    if !listed(thread)
+        || child(thread)
+        || thread["lineage"]["workflowStep"] == true
+        || shell.hidden(thread)
+    {
+        return false;
+    }
+    if let Some(id) = text(thread, "projectCoordinatorThreadId")
+        && let Some(parent) = shell.threads.get(id)
+        && listed(parent)
+        && !shell.hidden(parent)
+        && parent["handoff"]["state"] != "departed"
+        && (parent["projectId"] == thread["projectId"] || id.starts_with("coordination-project."))
+    {
+        return false;
+    }
+    true
+}
+
+fn parent_request(thread: &Value, side: bool) -> Option<Ask> {
+    if !side && thread["creationSource"] == "provider" {
+        return None;
+    }
+    let live = thread.get("activityRunStatus").map_or_else(
+        || {
+            matches!(
+                text(thread, "status"),
+                Some("preparing" | "starting" | "running" | "waiting")
+            )
+        },
+        |v| !v.is_null(),
+    );
+    let waiting = tasks(thread).any(|t| t["needsUserAction"] == true);
+    let ask = match pending(thread) {
+        Some(ask) if side || live => ask,
+        _ if waiting => Ask::Input,
+        _ => return None,
+    };
+    if !side && ask == Ask::Input && !waiting && thread["pendingRuntimeRequest"]["userOnly"] != true
+    {
+        return None;
+    }
+    Some(ask)
+}
+
+// Ordinary subagent questions belong to the coordinator. Approvals and
+// user-only questions must reach a visible ancestor, even in a nested chain.
+pub(super) fn child_requests(threads: &HashMap<String, Value>) -> HashMap<&str, Ask> {
+    let mut requests = HashMap::new();
+    for thread in threads.values().filter(|t| child(t) && listed(t)) {
+        let side = thread["lineage"]["sideChat"] == true;
+        let Some(ask) = parent_request(thread, side) else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        let mut node = thread;
+        while let Some(id) = text(&node["lineage"], "parentThreadId")
+            && seen.insert(id)
+            && let Some(parent) = threads.get(id)
+        {
+            requests
+                .entry(id)
+                .and_modify(|a: &mut Ask| *a = (*a).max(ask))
+                .or_insert(ask);
+            if side || !child(parent) {
+                break;
+            }
+            node = parent;
+        }
+    }
+    requests
+}
+
+fn at(row: &Value, key: &str) -> Option<i64> {
+    text(row, key).and_then(timestamp_ms)
+}
+
+fn target(value: &Value) -> Option<(String, String)> {
+    Some((
+        text(value, "environmentId")?.into(),
+        text(value, "threadId")?.into(),
+    ))
+}
+
+pub(super) fn row(shell: &Shell, thread: &Value, child_request: Option<Ask>) -> ThreadRow {
+    let requested_ms = at(thread, "latestRunRequestedAt");
+    let started_ms = at(thread, "latestRunStartedAt");
+    let created_ms = at(thread, "createdAt");
+    let settled_ms = at(thread, "settledAt");
+    let visit_ms = at(thread, "updatedAt").or(settled_ms).or(created_ms);
+    let last_visited_ms = at(thread, "lastVisitedAt");
+    let status = text(thread, "status").unwrap_or("idle");
+    let has_run = present(thread, "latestRunId")
+        || (thread.get("latestRunId").is_none()
+            && (present(thread, "latestRunCompletedAt")
+                || present(thread, "activityRunStatus")
+                || status != "idle"));
+    let completed_ms = if !has_run {
+        None
+    } else if thread.get("latestRunCompletedAt").is_some() {
+        at(thread, "latestRunCompletedAt")
+    } else if matches!(
+        status,
+        "idle" | "completed" | "cancelled" | "interrupted" | "failed" | "rolled_back"
+    ) {
+        visit_ms
+    } else {
+        None
+    };
+    let working_since_ms = if thread.get("activityRunStartedAt").is_some() {
+        at(thread, "activityRunStartedAt")
+    } else if completed_ms.is_none() && has_run && thread["latestRunId"] == thread["activeRunId"] {
+        started_ms.or(requested_ms)
+    } else {
+        None
+    };
+    let updated_ms = [
+        at(thread, "latestUserMessageAt"),
+        requested_ms,
+        started_ms,
+        completed_ms,
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .or(visit_ms);
+    let mut ask = pending(thread);
+    let mut question_ms = (ask == Some(Ask::Input))
+        .then(|| at(&thread["pendingRuntimeRequest"], "createdAt"))
+        .flatten();
+    let mut parked = false;
+    for task in tasks(thread) {
+        parked |= task["awaited"] == true
+            || matches!(text(task, "kind"), Some("subagent" | "background_task"));
+        if task["needsUserAction"] == true {
+            ask = ask.max(Some(Ask::Input));
+            question_ms = question_ms.max(at(task, "needsUserActionAt"));
+        }
+    }
+    let ask = ask.max(child_request);
+    let guest = thread["pendingGuestMessageCount"]
+        .as_u64()
+        .is_some_and(|n| n > 0);
+    let runtime = if parked && status != "failed" {
+        "idle"
+    } else if has_run {
+        text(thread, "activityRunStatus").unwrap_or(status)
+    } else {
+        ""
+    };
+    let failure_ms = completed_ms.or(started_ms).or(requested_ms);
+    let state = match (ask, runtime) {
+        (Some(Ask::Approval), _) => Some("Approval"),
+        (Some(Ask::Input), _) => Some("Input"),
+        _ if guest => Some("Request"),
+        (_, "preparing") => Some("Setting up"),
+        (_, "running") if thread["blockedOnThreadWait"] == true => Some("Waiting"),
+        (_, "queued" | "starting" | "running" | "waiting") => {
+            Some(if thread["goal"]["status"] == "active" {
+                "Goal"
+            } else {
+                "Working"
+            })
+        }
+        (_, "idle") => Some("Waiting"),
+        (_, "failed") if thread["lastErrorClass"] == "usage_limit" => Some("Limited"),
+        (_, "failed")
+            if !failure_ms
+                .zip(last_visited_ms)
+                .is_some_and(|(failed, seen)| failed <= seen) =>
+        {
+            Some("Failed")
+        }
+        _ if !matches!(status, "cancelled" | "interrupted")
+            && present(thread, "lastVisitedAt")
+            && completed_ms > last_visited_ms =>
+        {
+            Some("Done")
+        }
+        _ => None,
+    };
+    let provider = text(thread, "providerInstanceId")
+        .filter(|_| !runtime.is_empty())
+        .or_else(|| text(&thread["modelSelection"], "instanceId"))
+        .or_else(|| text(&thread["runtime"], "providerInstanceId"))
+        .or_else(|| text(thread, "providerInstanceId"))
+        .unwrap_or_default();
+    let mut provider_history: Vec<_> = thread["providerInstanceHistory"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter_map(Value::as_str)
+        .filter(|&id| id != provider)
+        .take(2)
+        .map(str::to_owned)
+        .collect();
+    provider_history.reverse();
+    if !provider.is_empty() {
+        provider_history.push(provider.to_owned());
+    }
+
+    let snoozed_at = at(thread, "snoozedAt");
+    let fresh_question =
+        ask == Some(Ask::Input) && (question_ms.is_none() || question_ms > snoozed_at);
+    let fresh_failure = runtime == "failed" && (snoozed_at.is_none() || completed_ms > snoozed_at);
+    let raised = fresh_failure
+        || fresh_question
+        || guest
+        || child_request.is_some()
+        || text(&thread["pendingRuntimeRequest"], "kind").is_some_and(|kind| kind != "user_input");
+    let early_wake = if raised {
+        completed_ms
+            .filter(|_| fresh_failure)
+            .max(question_ms.filter(|_| fresh_question))
+            .or(visit_ms.filter(|_| !runtime.is_empty()))
+            .or(snoozed_at)
+            .or(Some(0))
+    } else {
+        None
+    };
+    let plan = thread["interactionMode"] == "plan" && thread["hasActionableProposedPlan"] == true;
+    let active = matches!(
+        runtime,
+        "queued" | "preparing" | "starting" | "running" | "waiting" | "idle"
+    );
+    let working = ask.is_none()
+        && active
+        && !(plan
+            && has_run
+            && !matches!(
+                status,
+                "queued" | "preparing" | "starting" | "running" | "waiting"
+            )
+            && thread["activeRunId"] != thread["latestRunId"]);
+    let project_id = text(thread, "projectId").unwrap_or_default();
+    ThreadRow {
+        id: text(thread, "id").unwrap_or_default().into(),
+        title: text(thread, "title").unwrap_or_default().into(),
+        project_id: project_id.into(),
+        project: shell
+            .projects
+            .get(project_id)
+            .map(|p| p.title.clone())
+            .unwrap_or_default(),
+        writable: crate::compose::accepts_messages(thread),
+        status: status.into(),
+        updated_ms,
+        visit_ms,
+        last_visited_ms,
+        tracks_visits: thread.get("lastVisitedAt").is_some(),
+        completed_ms,
+        working_since_ms,
+        working_until_ms: None,
+        snoozed_until_ms: at(thread, "snoozedUntil"),
+        settled_ms,
+        provider: provider.into(),
+        provider_history,
+        branch: text(thread, "branch").map(str::to_owned),
+        is_worktree: present(thread, "worktreePath"),
+        pull_request: PullRequestBadge::read(thread),
+        issues: thread["issues"].as_array().map_or(0, Vec::len),
+        first_issue: text(&thread["issues"][0], "displayKey").map(str::to_owned),
+        error: text(thread, "lastError")
+            .filter(|_| runtime == "failed" && ask.is_none() && !guest)
+            .map(str::to_owned),
+        pinned: present(thread, "pinnedAt"),
+        state,
+        placement: inbox::Placement {
+            environment: shell.environment_id.clone(),
+            parent_request: child_request.max(
+                present(thread, "delegatedFrom")
+                    .then(|| parent_request(thread, false))
+                    .flatten(),
+            ),
+            parent_work: active && runtime != "idle" && thread["blockedOnThreadWait"] != true,
+            delegated: target(&thread["delegatedFrom"]),
+            departed: target(&thread["handoff"])
+                .filter(|_| thread["handoff"]["state"] == "departed"),
+            group: text(&thread["group"], "id")
+                .filter(|_| shell.groups_enabled)
+                .map(str::to_owned),
+            group_origin_ms: None,
+            pin_order: text(thread, "pinOrderKey").map(str::to_owned),
+            active_order: text(thread, "activeOrderKey").map(str::to_owned),
+            ordered_at: at(thread, "activeOrderAt"),
+            created_ms,
+            unsettled_ms: at(thread, "unsettledAt"),
+            requested_ms,
+            sent_ms: if thread.get("latestUserAuthoredMessageAt").is_none() {
+                requested_ms
+            } else {
+                at(thread, "latestUserAuthoredMessageAt")
+            },
+            snoozed_at,
+            early_wake,
+            settled: thread["settledOverride"] == "settled",
+            working,
+            actionable: ask.is_some()
+                || guest
+                || plan
+                || present(thread, "lastError")
+                || status == "failed",
+            failure_ms,
+            returned_ms: None,
+        },
+    }
+}
