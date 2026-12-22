@@ -1,8 +1,13 @@
 use crate::rpc::Method;
 use crate::shell_model::ThreadRow;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+
+mod ranking;
+pub use ranking::{
+    Opens, PullRequest, Query, Subject, Use, match_terms, match_threads, project_path,
+};
 
 const MATCH_LIMIT: usize = 50;
 const QUERY_UNITS: usize = 200;
@@ -72,25 +77,29 @@ struct Hit {
 }
 
 impl Hit {
-    // rankMessageMatches with picks disabled and the activity data in the mobile shell.
+    fn tier(&self) -> u8 {
+        match self.quality.unwrap_or(1.0) {
+            q if q >= 1.25 => 2,
+            q if q >= 0.8 => 1,
+            _ => 0,
+        }
+    }
+
+    // rankMessageMatches without picks, which the shell does not list.
     fn weight(&self, row: &ThreadRow, now_ms: i64) -> f64 {
-        let recency = row.updated_ms.map_or(0.0, |then| {
-            let age = now_ms.saturating_sub(then).max(0);
-            (-(age as f64) / HALF_LIFE_MS).exp2()
-        });
-        let usage = 1.0 + recency + if row.pinned { 0.15 } else { 0.0 };
         let source = match self.source {
             Source::User => 1.35,
             Source::Assistant => 1.0,
         };
         let count = f64::from(self.hits.unwrap_or(1));
-        (1.0 + (1.0 + count).log2()) * usage * source
+        (1.0 + (1.0 + count).log2()) * row.usage().boost(now_ms) * source
     }
 }
 
 #[derive(Default, Clone)]
 pub struct Results {
     hits: HashMap<String, Hit>,
+    query: String,
 }
 
 impl std::fmt::Debug for Results {
@@ -121,7 +130,21 @@ impl Results {
                 return Err(INVALID.into());
             }
         }
-        Ok(Self { hits })
+        Ok(Self {
+            hits,
+            query: String::new(),
+        })
+    }
+
+    pub fn answering(mut self, query: &str) -> Self {
+        self.query = query.to_lowercase();
+        self
+    }
+
+    /// Refining or widening a query keeps its matches on screen until the new ones arrive.
+    pub fn stands_in_for(&self, query: &str) -> bool {
+        let query = query.to_lowercase();
+        !self.query.is_empty() && (query.starts_with(&self.query) || self.query.starts_with(&query))
     }
 
     fn hit(&self, row: &ThreadRow) -> Option<&Hit> {
@@ -141,58 +164,92 @@ impl Results {
         query: &str,
         now_ms: i64,
     ) -> Vec<&'a ThreadRow> {
-        Self::rank_scoped(rows.into_iter().map(|row| (row, row, self)), query, now_ms)
+        let rows = rows.into_iter().map(|thread| Candidate {
+            item: thread,
+            thread,
+            results: self,
+            environment: None,
+        });
+        Self::rank_scoped(rows, query, now_ms)
     }
 
     // Rank all scopes together so a message match on one server never displaces
     // a title match on another. Only look up hits in the row's own environment.
     pub fn rank_scoped<'a, T>(
-        rows: impl IntoIterator<Item = (T, &'a ThreadRow, &'a Results)>,
+        rows: impl IntoIterator<Item = Candidate<'a, T>>,
         query: &str,
         now_ms: i64,
     ) -> Vec<T> {
-        let query = words(bounded(query)).to_lowercase();
+        let query = Query::new(query);
+        let rows: Vec<_> = rows.into_iter().collect();
         if query.is_empty() {
-            return rows.into_iter().map(|(item, _, _)| item).collect();
+            return rows.into_iter().map(|row| row.item).collect();
         }
+        let subjects = rows.iter().map(|row| row.thread.subject(row.environment));
+        let matched = ranking::match_threads(subjects, &query, now_ms);
         let mut titles = Vec::new();
         let mut messages = Vec::new();
-        for (item, row, results) in rows {
-            let title = row.title.to_lowercase();
-            let rank = if title == query {
-                0
-            } else if title.starts_with(&query) {
-                1
-            } else if title.contains(&query) {
-                2
-            } else if row.project.to_lowercase().contains(&query) {
-                3
-            } else {
-                if let Some(hit) = results.hit(row) {
-                    messages.push((hit, hit.weight(row, now_ms), item));
-                }
-                continue;
-            };
-            titles.push((rank, item));
+        for (row, matched) in rows.into_iter().zip(matched) {
+            if matched.is_some() {
+                titles.push((row.item, matched));
+            } else if let Some(hit) = row.results.hit(row.thread) {
+                messages.push((hit, hit.weight(row.thread, now_ms), row.item));
+            }
         }
-        titles.sort_by_key(|(rank, _)| *rank);
         messages.sort_by(|(a, aw, _), (b, bw, _)| {
-            b.quality
-                .unwrap_or(1.0)
-                .total_cmp(&a.quality.unwrap_or(1.0))
+            let quality = |hit: &Hit| hit.quality.unwrap_or(1.0);
+            b.tier()
+                .cmp(&a.tier())
+                .then_with(|| quality(b).total_cmp(&quality(a)))
                 .then_with(|| bw.total_cmp(aw))
                 .then_with(|| b.message_created_at.cmp(&a.message_created_at))
         });
-        titles
-            .into_iter()
-            .map(|(_, row)| row)
-            .chain(messages.into_iter().map(|(_, _, row)| row))
-            .collect()
+        let mut found = ranking::order(titles);
+        found.extend(messages.into_iter().map(|(_, _, item)| item));
+        found
     }
 }
 
-#[derive(Default)]
+pub struct Candidate<'a, T> {
+    pub item: T,
+    pub thread: &'a ThreadRow,
+    pub results: &'a Results,
+    /// Only set when several environments are connected.
+    pub environment: Option<&'a str>,
+}
+
+/// Late results keep the rows already on screen in place and join below them.
+pub fn hold_order<T, K: PartialEq + Eq + std::hash::Hash>(
+    items: Vec<T>,
+    shown: &[K],
+    key: impl Fn(&T) -> K,
+) -> Vec<T> {
+    let places: HashMap<_, _> = shown
+        .iter()
+        .enumerate()
+        .map(|(at, key)| (key, at))
+        .collect();
+    let mut items: Vec<_> = items
+        .into_iter()
+        .map(|item| (places.get(&key(&item)).copied().unwrap_or(usize::MAX), item))
+        .collect();
+    items.sort_by_key(|(at, _)| *at);
+    items.into_iter().map(|(_, item)| item).collect()
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(from = "Vec<String>")]
 pub struct History(Vec<String>);
+
+impl From<Vec<String>> for History {
+    fn from(saved: Vec<String>) -> Self {
+        let mut history = Self::default();
+        for query in saved.iter().rev() {
+            history.remember(query);
+        }
+        history
+    }
+}
 
 impl History {
     pub fn remember(&mut self, query: &str) {
@@ -274,7 +331,18 @@ mod tests {
         assert_eq!(history.entries().len(), 10);
         assert_eq!(history.entries()[0], "query 1");
         assert_eq!(history.entries()[9], "query 2");
+        let saved = serde_json::to_string(&history).unwrap();
+        let restored: History = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.entries(), history.entries());
         history.clear();
         assert!(history.entries().is_empty());
+    }
+
+    #[test]
+    fn late_results_join_below_rows_already_on_screen() {
+        let held = hold_order(vec!["late", "a", "b", "later"], &["b", "gone", "a"], |id| {
+            *id
+        });
+        assert_eq!(held, ["b", "a", "late", "later"]);
     }
 }

@@ -49,7 +49,7 @@ extern UIImage *T3DockIcon(NSString *name, NSString *fallback, CGFloat box);
 - (void)layoutSubviews {
     [super layoutSubviews];
     UIButton *compose = self.compose;
-    if (!compose || compose.hidden) return;
+    if (!compose) return;
     CGRect row = [self buttonRowIn:self identifiedOnly:YES];
     if (CGRectIsNull(row)) row = [self buttonRowIn:self identifiedOnly:NO];
     if (CGRectIsEmpty(row)) return;
@@ -102,7 +102,6 @@ extern UIImage *T3DockIcon(NSString *name, NSString *fallback, CGFloat box);
     _bar.compose = _compose;
     _bar.translatesAutoresizingMaskIntoConstraints = NO;
     [self insertSubview:_bar belowSubview:_compose];
-    // Reserve compose space even when the selected page hides it.
     [NSLayoutConstraint activateConstraints:@[
         [_bar.leftAnchor constraintEqualToAnchor:self.leftAnchor],
         [_bar.rightAnchor constraintEqualToAnchor:self.rightAnchor constant:-64],
@@ -144,12 +143,12 @@ extern UIImage *T3DockIcon(NSString *name, NSString *fallback, CGFloat box);
 }
 
 - (void)startThread {
-    if (self.window && !_compose.hidden) t3_tab_pressed((__bridge void *)self.superview, T3Compose);
+    if (self.window) t3_tab_pressed((__bridge void *)self.superview, T3Compose);
 }
 @end
 
 void t3_tab_bar(void *host, float bottom, uint32_t visible, int selected, uint32_t accent,
-                bool light, bool compose, const char *composeLabel) {
+                bool light, const char *composeLabel) {
     UIView *view = (__bridge UIView *)host;
     T3TabDock *dock = objc_getAssociatedObject(view, &dockKey);
     if (!dock) {
@@ -173,14 +172,8 @@ void t3_tab_bar(void *host, float bottom, uint32_t visible, int selected, uint32
                                              green:((accent >> 8) & 255) / 255.0
                                               blue:(accent & 255) / 255.0 alpha:1];
     }
-    if (dock.compose.hidden == compose) {
-        dock.compose.hidden = !compose;
-        [dock.bar setNeedsLayout];
-    }
-    if (compose) {
-        NSString *label = composeLabel ? [NSString stringWithUTF8String:composeLabel] : @"New thread";
-        if (![dock.compose.accessibilityLabel isEqualToString:label]) dock.compose.accessibilityLabel = label;
-    }
+    NSString *label = [NSString stringWithUTF8String:composeLabel];
+    if (![dock.compose.accessibilityLabel isEqualToString:label]) dock.compose.accessibilityLabel = label;
     UITabBarItem *target = nil;
     for (UITabBarItem *item in dock.bar.items) {
         if (item.tag == selected) target = item;

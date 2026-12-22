@@ -16,9 +16,6 @@ pub enum Icon {
     Search,
     Close,
     Compose,
-    Back,
-    Next,
-    ChevronDown,
     Plus,
     Eye,
     Hidden,
@@ -30,10 +27,31 @@ pub enum Icon {
     Settings,
     Filter,
     Check,
-    Refresh,
 }
 
 impl Icon {
+    pub fn settings(self, _name: &'static str, color: u32) -> Div {
+        self.sized_symbol(_name, 22., color)
+    }
+    pub fn sized_symbol(self, _name: &'static str, size: f32, color: u32) -> Div {
+        let slot = div()
+            .size(px(if size == 22. { 21. } else { size }))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center();
+        #[cfg(all(target_os = "ios", not(test)))]
+        if let Some(image) = native_symbol(_name, size, false, color) {
+            return slot.child(img(image).size(px(size)).flex_none());
+        }
+        slot.child(
+            self.render()
+                .size(px(size))
+                .flex_none()
+                .text_color(gpui::rgb(color)),
+        )
+    }
+
     pub fn render(self) -> Svg {
         macro_rules! drawing {
             ($body:literal) => {
@@ -74,9 +92,6 @@ impl Icon {
                 r#"<path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M10 14l.8-3L20 1.8l2.2 2.2-9.2 9.2z"/>"#
             ),
             Self::Search => drawing!(r#"<circle cx="10" cy="10" r="7.5"/><path d="m16 16 6 6"/>"#),
-            Self::Back => drawing!(r#"<path stroke-width="2.2" d="m15 4-8 8 8 8"/>"#),
-            Self::Next => drawing!(r#"<path stroke-width="2.2" d="m9 5 7 7-7 7"/>"#),
-            Self::ChevronDown => drawing!(r#"<path stroke-width="2.6" d="m3 7.5 9 9 9-9"/>"#),
             Self::Plus => drawing!(r#"<path d="M4 12h16M12 4v16"/>"#),
             Self::Eye => drawing!(
                 r#"<path d="M1 12Q12-2 23 12Q12 26 1 12Z"/><circle cx="12" cy="12" r="3"/>"#
@@ -102,7 +117,6 @@ impl Icon {
             ),
             Self::Filter => drawing!(r#"<path d="M2 6.5h20M5 12h14M8.5 17.5h7"/>"#),
             Self::Check => drawing!(r#"<path d="m4 12 5.5 5.5L20 6"/>"#),
-            Self::Refresh => drawing!(r#"<path d="M20 9a8 8 0 1 0 0 6M20 4v5h-5"/>"#),
         };
         svg()
             .data(source.as_bytes())
@@ -181,6 +195,101 @@ pub fn symbol(
     )
 }
 
+macro_rules! glyph {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            "../../mobile-nitro/src/ui/icons/android/",
+            $name,
+            ".svg"
+        ))
+    };
+}
+
+// Match the mobile controls by intent. An expanding row turns up, while a
+// collapsed thread section points right. Text glyphs also shift with the font.
+#[derive(Clone, Copy)]
+pub enum Chevron {
+    Back,
+    Disclosure,
+    Connection,
+    Expand { expanded: bool },
+    Section { expanded: bool },
+    Picker,
+    PickerDetail,
+    Filter,
+    Chip,
+    ShowMore,
+}
+
+impl Chevron {
+    pub fn render(self, tint: u32) -> Div {
+        enum Direction {
+            Up,
+            Down,
+            Left,
+            Right,
+        }
+        use Direction::*;
+        let (direction, size) = match self {
+            Self::Back => (Left, 23.),
+            Self::Disclosure => (Right, 16.),
+            Self::Connection => (Right, 12.),
+            Self::Expand { expanded } => (if expanded { Up } else { Down }, 12.),
+            Self::Section { expanded } => (if expanded { Down } else { Right }, 12.),
+            Self::Picker | Self::ShowMore => (Down, 14.),
+            Self::PickerDetail => (Right, 14.),
+            Self::Filter => (Down, 11.),
+            Self::Chip => (Down, 10.),
+        };
+        let semibold = matches!(self, Self::Back | Self::Disclosure);
+        let subtle = matches!(self, Self::Disclosure | Self::Picker | Self::PickerDetail);
+        let (name, fallback): (_, &[u8]) = match direction {
+            Up => ("chevron.up", glyph!("chevron-up")),
+            Down => ("chevron.down", glyph!("chevron-down")),
+            Left => ("chevron.left", glyph!("chevron-left")),
+            Right => ("chevron.right", glyph!("chevron-right")),
+        };
+        symbol(name, size, semibold, tint, fallback).when(subtle, |d| d.opacity(0.42))
+    }
+}
+
+pub fn composer_action(name: &'static str, size: f32, color: u32) -> Div {
+    let fallback: &[u8] = if name == "stop.fill" {
+        glyph!("player-stop-filled")
+    } else {
+        glyph!("arrow-up")
+    };
+    symbol(name, size, true, color, fallback)
+}
+
+pub fn refresh(size: f32, color: u32) -> Div {
+    symbol("arrow.clockwise", size, false, color, glyph!("refresh"))
+}
+
+pub fn more(color: u32) -> Div {
+    symbol("ellipsis", 18., true, color, glyph!("dots"))
+}
+
+pub fn machine(info: Option<&crate::environment_settings::Info>, size: f32, color: u32) -> Div {
+    let name = info.map_or("server.rack", |info| info.machine_symbol);
+    let fallback: &[u8] = match name {
+        "cloud" => glyph!("cloud"),
+        "terminal" => glyph!("terminal2"),
+        "laptopcomputer" => glyph!("device-laptop"),
+        "desktopcomputer" | "macstudio" | "macmini" => glyph!("device-desktop"),
+        _ => glyph!("server"),
+    };
+    symbol(name, size, false, color, fallback)
+}
+
+pub fn reorder(up: bool, color: u32) -> Div {
+    if up {
+        symbol("arrow.up", 16., false, color, glyph!("arrow-up"))
+    } else {
+        symbol("arrow.down", 16., false, color, glyph!("arrow-down"))
+    }
+}
+
 pub fn provider(driver: &str, light: bool) -> Div {
     provider_sized(driver, light, 18.)
 }
@@ -229,4 +338,26 @@ pub fn provider_sized(driver: &str, light: bool, size: f32) -> Div {
         _ => return icon.child(Icon::Usage.render().size(px(size))),
     };
     icon.child(img(image).size_full())
+}
+
+pub fn checkmark(color: u32) -> Div {
+    symbol("checkmark", 18., true, color, glyph!("check"))
+}
+
+pub fn stop(size: f32, color: u32) -> Div {
+    symbol(
+        "stop.fill",
+        size,
+        false,
+        color,
+        glyph!("player-stop-filled"),
+    )
+}
+
+pub fn copy(size: f32, color: u32) -> Div {
+    symbol("doc.on.doc", size, false, color, glyph!("copy"))
+}
+
+pub fn pencil(size: f32, color: u32) -> Div {
+    symbol("pencil", size, false, color, glyph!("pencil"))
 }

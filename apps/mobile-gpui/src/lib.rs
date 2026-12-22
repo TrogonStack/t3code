@@ -10,6 +10,8 @@ mod dpop;
 #[path = "../../desktop-gpui/src/html_artifact/reference.rs"]
 #[allow(dead_code)]
 mod html_artifact;
+#[path = "../../desktop-gpui/src/settings_projects/project_file.rs"]
+mod project_file;
 #[path = "../../desktop-gpui/src/rpc.rs"]
 #[allow(dead_code)]
 mod rpc;
@@ -34,17 +36,21 @@ mod wire;
 
 mod app;
 mod compose;
+mod composer_context;
 mod dictation;
 mod environment_settings;
 mod icons;
 mod input;
 mod net;
+mod outbox;
 mod phone;
 mod provider_limits;
 mod qr;
+mod saved_usage;
 mod scheduled;
 mod search;
 mod shell_model;
+mod snooze;
 mod thread_controls;
 use shell_model as shell;
 
@@ -54,6 +60,11 @@ mod config {
 }
 
 use gpui::{WindowOptions, prelude::*};
+
+// Medium faces load as weight 530, and the CSS rule picks regular over them for exactly 500.
+pub(crate) const MEDIUM: gpui::FontWeight = gpui::FontWeight(510.);
+// Heavy faces load as 780, so 800 picks black over them.
+pub(crate) const HEAVY: gpui::FontWeight = gpui::FontWeight(760.);
 
 pub fn run() {
     // gpui's iOS run returns once launch finishes and drops the closure, so the runtime must outlive it.
@@ -68,15 +79,33 @@ pub fn run() {
     let (update_tx, update_rx) = async_channel::unbounded();
     runtime.spawn(net::run(command_rx, update_tx));
 
-    gpui_platform::application().run(move |cx| {
-        #[cfg(target_os = "ios")]
-        gpui_ios::ios::set_status_bar_style(gpui_ios::StatusBarContentStyle::Light);
+    let application = gpui_platform::application();
+    #[cfg(target_os = "ios")]
+    let (opened, incoming) = async_channel::bounded(1);
+    #[cfg(target_os = "ios")]
+    application.on_open_urls(move |_| {
+        // Only inspect UIKit's Inbox copies. Never dereference an incoming URL.
+        let _ = opened.try_send(());
+    });
+    application.run(move |cx| {
         let window = cx
             .open_window(WindowOptions::default(), |window, cx| {
                 cx.new(|cx| app::App::new(command_tx, window, cx))
             })
             .unwrap();
         let view = window.entity(cx).unwrap().downgrade();
+        #[cfg(target_os = "ios")]
+        {
+            let view = view.clone();
+            cx.spawn(async move |cx| {
+                while incoming.recv().await.is_ok() {
+                    if view.update(cx, |app, cx| app.refresh_shares(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         cx.spawn(async move |cx| {
             while let Ok((owner, update)) = update_rx.recv().await {
                 if view

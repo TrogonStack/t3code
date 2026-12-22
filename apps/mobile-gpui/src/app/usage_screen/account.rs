@@ -1,8 +1,9 @@
+use super::parts::{GAP, card, column, small, text};
 use super::*;
-use crate::icons::{Icon, provider_sized};
+use crate::icons::provider_sized;
 use crate::usage::Kind;
 use limits::{Account, Origin, PoolWindow};
-use usage_limit_cards::{BACKGROUND, branding};
+use usage_limit_cards::branding;
 
 mod reset;
 
@@ -84,28 +85,8 @@ impl Detail {
     }
 }
 
-fn column() -> Div {
-    div().flex().flex_col().min_w_0().flex_none()
-}
-
-fn group() -> Div {
-    column()
-        .gap(px(10.5))
-        .p(px(14.))
-        .rounded(px(24.))
-        .bg(rgb(0x1a1b1b))
-}
-
-fn label(value: impl Into<SharedString>) -> Div {
-    div()
-        .min_w_0()
-        .text_size(px(14.))
-        .line_height(px(20.))
-        .child(value.into())
-}
-
-fn muted(value: impl Into<SharedString>) -> Div {
-    label(value).text_color(rgb(0x838383))
+fn group(p: &appearance::Palette) -> Div {
+    card(p).gap(px(GAP)).p(px(14.))
 }
 
 pub(super) fn instance(id: &str) -> Option<(Owner, &str)> {
@@ -137,6 +118,7 @@ impl App {
     }
 
     fn account_origin(&self, account: &Account) -> Div {
+        let p = self.settings.prefs.appearance.palette();
         let mut signed_in = BTreeSet::new();
         let mut source = None;
         for origin in &account.origins {
@@ -152,7 +134,7 @@ impl App {
                 _ => {}
             }
         }
-        let card = group()
+        let card = group(&p)
             .gap(px(7.))
             .debug_selector(|| "usage-account-origin".into());
         if signed_in.is_empty()
@@ -164,19 +146,19 @@ impl App {
                 .find(|env| env.id == owner)
                 .map(thread_filters::name);
             let caption = match name {
-                Some(name) if self.usage.readings.len() > 1 => format!("{name} · {source}"),
+                Some(name) if self.usage_environments().count() > 1 => format!("{name} · {source}"),
                 _ => source.clone(),
             };
             return card
-                .child(label(self.local("Source")).font_weight(FontWeight::MEDIUM))
-                .child(muted(caption));
+                .child(small(self.local("Source"), p.text).font_weight(crate::MEDIUM))
+                .child(small(caption, p.muted));
         }
-        card.child(label(self.local("Signed in")).font_weight(FontWeight::MEDIUM))
+        card.child(small(self.local("Signed in"), p.text).font_weight(crate::MEDIUM))
             .children(
                 self.environments
                     .iter()
                     .filter(|e| signed_in.contains(&e.id))
-                    .map(|e| muted(thread_filters::name(e).to_owned())),
+                    .map(|e| small(thread_filters::name(e).to_owned(), p.muted)),
             )
     }
 
@@ -186,7 +168,8 @@ impl App {
             window,
             restores,
         } = report;
-        let (name, mark, _) = branding(&account.driver);
+        let p = self.settings.prefs.appearance.palette();
+        let (name, mark, _) = branding(&account.driver, &p);
         let shown = self.usage.account.revealed;
         let identity = column()
             .gap(px(7.))
@@ -195,20 +178,19 @@ impl App {
                     .flex()
                     .items_center()
                     .gap(px(7.))
-                    .child(provider_sized(mark, false, 24.))
+                    .child(provider_sized(mark, p.light, 24.))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(20.))
-                            .line_height(px(26.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(
-                                account
-                                    .display_name
-                                    .clone()
-                                    .unwrap_or_else(|| name.to_owned()),
-                            ),
+                        text(
+                            account
+                                .display_name
+                                .clone()
+                                .unwrap_or_else(|| name.to_owned()),
+                            21.,
+                            28.,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(FontWeight::BOLD),
                     ),
             )
             .when_some(account.email.as_ref(), |d, email| {
@@ -225,23 +207,26 @@ impl App {
                         .min_h(px(44.))
                         .flex()
                         .items_center()
-                        .child(muted(if shown {
-                            email.clone()
-                        } else {
-                            "••••••@••••••".to_owned()
-                        }))
+                        .child(small(
+                            if shown {
+                                email.clone()
+                            } else {
+                                "••••••@••••••".to_owned()
+                            },
+                            p.muted,
+                        ))
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.usage.account.revealed = !app.usage.account.revealed;
                             cx.notify();
                         })),
                 )
             })
-            .children(account.plan.clone().map(muted));
+            .children(account.plan.clone().map(|plan| small(plan, p.muted)));
 
         let mode = self.usage_display();
-        let allowance = group()
+        let allowance = group(&p)
             .debug_selector(|| "usage-account-allowance".into())
-            .child(label(window.label.clone()).font_weight(FontWeight::MEDIUM))
+            .child(small(window.label.clone(), p.text).font_weight(crate::MEDIUM))
             .child(
                 div()
                     .text_size(px(30.))
@@ -251,22 +236,31 @@ impl App {
             )
             .children(window.resets_at.map(|at| {
                 let time = data::format_date_time_medium(at, &self.usage.zone);
-                muted(self.local("Resets {time}").replace("{time}", &time))
+                let time = match time.rsplit_once(", ") {
+                    Some((date, clock)) => format!("{date} at {clock}"),
+                    None => time,
+                };
+                small(
+                    self.local("Resets {time}").replace("{time}", &time),
+                    p.muted,
+                )
             }))
             .children(window.pace_remaining_percent(now_ms()).map(|pace| {
-                muted(match mode {
+                let label = match mode {
                     usage_limit_cards::Display::Left => self
                         .local("Even pace: {evenPace}% left by now")
                         .replace("{evenPace}", &pace.to_string()),
                     usage_limit_cards::Display::Used => self
                         .local("Even pace: {elapsed}% used by now")
                         .replace("{elapsed}", &mode.percent(pace).to_string()),
-                })
+                };
+                small(label, p.muted)
             }))
             .children(restores.map(|share| {
-                muted(
+                small(
                     self.local("Restores {percent}% of the pool")
                         .replace("{percent}", &share.to_string()),
+                    p.muted,
                 )
             }));
         column()
@@ -274,47 +268,61 @@ impl App {
             .child(identity)
             .child(allowance)
             .child(self.account_origin(account))
-            .children(self.account_credits(account, cx))
+            .children(
+                self.account_credits(account, cx)
+                    .or_else(|| self.reset_status()),
+            )
     }
 
     pub(in crate::app) fn usage_account_screen(
         &self,
         selection: &Selection,
+        glass: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        let p = self.settings.prefs.appearance.palette();
+        let safe = motion::safe_area(window, cx);
         let header = div()
             .flex()
             .items_center()
             .flex_none()
-            .px(px(18.))
+            .px(px(20.))
             .gap_2()
-            .h(px(56.))
-            .child(
-                settings::button("usage-account-back", Icon::Back, "Back")
-                    .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
-            )
+            .h(px(44.))
+            .mb(px(32. / 3.))
+            .mt(safe.top)
+            .child(self.glass_back_button("usage-account-back", "Back", glass, cx))
             .child(
                 div()
                     .flex_1()
                     .text_center()
-                    .font_weight(FontWeight::BOLD)
+                    .text_size(px(18.))
+                    .font_weight(crate::HEAVY)
+                    .text_color(rgb(p.label()))
                     .child(self.local("Account")),
             )
             .child(div().w(px(44.)));
-        let body =
-            match selection.report(&self.usage) {
-                Some(report) => self.account_body(report, cx),
-                None => muted(self.local(
-                    "This account is no longer reporting limits on the selected environments.",
-                ))
-                .debug_selector(|| "usage-account-unavailable".into()),
-            };
+        let body = match selection.report(&self.usage) {
+            Some(report) => self.account_body(report, cx),
+            None => column()
+                .gap(px(17.5))
+                .child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .child(self.local(
+                            "This account is no longer reporting limits on the selected environments.",
+                        ))
+                    .debug_selector(|| "usage-account-unavailable".into()),
+                )
+                .children(self.reset_status()),
+        };
         column()
             .size_full()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(0xf5f5f5))
+            .bg(rgb(p.bg))
+            .text_color(rgb(p.text))
             .text_size(px(16.))
-            .line_height(px(22.))
+            .line_height(px(23.))
             .debug_selector(|| "usage-account-detail".into())
             .child(header)
             .child(
@@ -326,13 +334,8 @@ impl App {
                     .restrict_scroll_to_axis()
                     .px(px(17.5))
                     .pt(px(17.5))
-                    .pb(px(24.))
-                    .child(body)
-                    .children(self.usage.account.reset.message.as_deref().map(|message| {
-                        label(self.local(message))
-                            .pt(px(14.))
-                            .debug_selector(|| "usage-reset-status".into())
-                    })),
+                    .pb(safe.bottom + px(21.))
+                    .child(body),
             )
     }
 }

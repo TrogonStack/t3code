@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>CFBundleDisplayName</key><string>T3 GPUI</string>
+    <key>CFBundleName</key><string>T3 GPUI Share</string>
+    <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleExecutable</key><string>Share</string>
+    <key>CFBundlePackageType</key><string>XPC!</string>
+    <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+    <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+    <key>MinimumOSVersion</key><string>15.0</string>
+    <key>T3ShareGroup</key><string>$(T3_SHARE_GROUP)</string>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key><string>com.apple.share-services</string>
+        <key>NSExtensionPrincipalClass</key><string>T3ShareController</string>
+        <key>NSExtensionAttributes</key>
+        <dict>
+            <key>NSExtensionActivationRule</key>
+            <dict>
+                <key>NSExtensionActivationSupportsText</key><true/>
+                <key>NSExtensionActivationSupportsWebURLWithMaxCount</key><integer>1</integer>
+                <key>NSExtensionActivationSupportsFileWithMaxCount</key><integer>8</integer>
+                <key>NSExtensionActivationSupportsImageWithMaxCount</key><integer>8</integer>
+                <key>NSExtensionActivationSupportsMovieWithMaxCount</key><integer>8</integer>
+            </dict>
+        </dict>
+    </dict>
+</dict>
+</plist>

@@ -1467,6 +1467,41 @@ fn pull_request_message(error: &Value) -> Option<String> {
     }
 }
 
+/// `ServerSettingsError.message` is computed by the contract and is not on the wire.
+fn server_settings_message(error: &Value) -> Option<String> {
+    if error["_tag"] != "ServerSettingsError" || error["message"].is_string() {
+        return None;
+    }
+    let field = |key: &str| error[key].as_str();
+    let operation = field("operation")?;
+    Some(match operation {
+        "write-managed-setting" => format!(
+            "{} is managed by {} and cannot be changed.",
+            field("managedSetting").unwrap_or("This setting"),
+            field("managedBy").unwrap_or("your organization")
+        ),
+        "use-disallowed-provider" => format!(
+            "{} policy does not allow the {} provider.",
+            field("managedBy").map_or("Your organization's".into(), |name| format!("{name}'s")),
+            field("providerLabel")
+                .or_else(|| field("providerInstanceId"))
+                .unwrap_or("this")
+        ),
+        _ => {
+            let provider = field("providerInstanceId")
+                .map(|id| format!(" for provider {id}"))
+                .unwrap_or_default();
+            let variable = field("environmentVariable")
+                .map(|name| format!(" and environment variable {name}"))
+                .unwrap_or_default();
+            format!(
+                "Server settings {operation} failed{provider}{variable} at {}.",
+                field("settingsPath")?
+            )
+        }
+    })
+}
+
 pub(crate) fn error_message(error: &Value) -> String {
     if let Some(text) = error.as_str() {
         return text.to_owned();
@@ -1478,6 +1513,9 @@ pub(crate) fn error_message(error: &Value) -> String {
         && let Some(detail) = error["detail"].as_str().filter(|detail| !detail.is_empty())
     {
         return detail.to_owned();
+    }
+    if let Some(text) = server_settings_message(error) {
+        return text;
     }
     ["message", "reason", "detail", "_tag"]
         .iter()

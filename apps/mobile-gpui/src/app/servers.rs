@@ -1,5 +1,5 @@
 use super::*;
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 // The file contains only the addresses to resume. Keychain owns each session.
 #[derive(Default)]
@@ -8,6 +8,7 @@ pub(super) struct Servers {
     active: Vec<String>,
     known: Vec<String>,
     forgotten: Vec<String>,
+    names: BTreeMap<String, String>,
     dirty: bool,
 }
 
@@ -51,7 +52,33 @@ impl Servers {
             servers.discover(saved);
             servers.active.clone_from(&servers.known);
         }
+        servers.names = servers
+            .names_file()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
         servers
+    }
+
+    fn names_file(&self) -> Option<PathBuf> {
+        Some(self.file.as_ref()?.with_file_name("server-names.json"))
+    }
+
+    pub(super) fn name(&self, base: &str) -> Option<String> {
+        self.names.get(base).cloned()
+    }
+
+    pub(super) fn rename(&mut self, base: &str, name: &str) {
+        self.names.insert(base.to_owned(), name.to_owned());
+        self.save_names();
+    }
+
+    fn save_names(&self) {
+        if let Some(path) = self.names_file()
+            && let Ok(bytes) = serde_json::to_vec(&self.names)
+        {
+            let _ = crate::outbox::write(&path, &bytes);
+        }
     }
 
     fn discover(&mut self, addresses: Vec<String>) {
@@ -96,7 +123,13 @@ impl Servers {
     }
 
     pub(super) fn forget(&mut self, base: &str) {
+        crate::outbox::Slot::forget(base);
+        crate::saved_usage::forget(base);
+        draft::clipboard::forget();
         self.known.retain(|url| url != base);
+        if self.names.remove(base).is_some() {
+            self.save_names();
+        }
         // A Keychain lookup launched before the rejection may still be in flight.
         if !self.forgotten.iter().any(|url| url == base) {
             self.forgotten.push(base.to_owned());

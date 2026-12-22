@@ -1,5 +1,5 @@
 use super::*;
-use crate::icons::Icon;
+use crate::icons::{Chevron, Icon};
 use glass::Layer;
 use gpui::{Div, Role, UniformListScrollHandle, canvas, fill, point, size, uniform_list};
 
@@ -37,6 +37,7 @@ pub(super) fn name(env: &Environment) -> &str {
         .as_ref()
         .and_then(|info| info.name.as_deref())
         .filter(|name| !name.is_empty())
+        .or(env.name.as_deref())
         .unwrap_or_else(|| {
             env.base
                 .split_once("://")
@@ -214,11 +215,9 @@ impl App {
                                 .child(label),
                         )
                         .child(
-                            Icon::ChevronDown
-                                .render()
-                                .flex_none()
-                                .size(px(11.))
-                                .text_color(color),
+                            Chevron::Filter
+                                .render(if selected { 0xffffff } else { p.text })
+                                .when(!selected, |d| d.opacity(0.63)),
                         ),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.open_filter(filter, cx)))

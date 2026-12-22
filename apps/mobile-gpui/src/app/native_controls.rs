@@ -33,8 +33,19 @@ unsafe extern "C" {
         w: f32,
         h: f32,
         filtered: bool,
+        light: bool,
         heading: *const c_char,
     );
+    fn t3_usage_header(
+        host: Host,
+        w: f32,
+        h: f32,
+        top: f32,
+        light: bool,
+        covered: bool,
+        title: *const c_char,
+    );
+    fn t3_usage_header_hide(host: Host);
     fn t3_filter_hide(host: Host, slot: i32, preserve: bool);
     fn t3_complete_options(completion: *mut c_void, json: *const c_char);
     fn t3_search_supported() -> bool;
@@ -213,7 +224,47 @@ pub(super) fn hide_usage(window: &Window) {
     }
 }
 
-pub(super) fn usage_filter_button(heading: String, filtered: bool) -> gpui::Stateful<Div> {
+pub(super) fn hide_usage_header(window: &Window) {
+    if let Some(view) = host(window) {
+        unsafe { t3_usage_header_hide(view) }
+    }
+}
+
+/// UIKit floats above the page, so the blur that content scrolls under is native,
+/// and with it the title that sits on the blur.
+pub(super) fn usage_header(
+    title: String,
+    top: gpui::Pixels,
+    light: bool,
+    covered: bool,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let Some(view) = host(window) else { return };
+            let title = CString::new(title).unwrap_or_default();
+            unsafe {
+                t3_usage_header(
+                    view,
+                    bounds.size.width.into(),
+                    bounds.size.height.into(),
+                    top.into(),
+                    light,
+                    covered,
+                    title.as_ptr(),
+                );
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+pub(super) fn usage_filter_button(
+    heading: String,
+    filtered: bool,
+    light: bool,
+) -> gpui::Stateful<Div> {
     div().id("usage-server").size(px(44.)).flex_none().child(
         canvas(
             |_, _, _| (),
@@ -228,6 +279,7 @@ pub(super) fn usage_filter_button(heading: String, filtered: bool) -> gpui::Stat
                         bounds.size.width.into(),
                         bounds.size.height.into(),
                         filtered,
+                        light,
                         heading.as_ptr(),
                     );
                 }
@@ -314,7 +366,7 @@ pub(super) fn filter_button(
                 .max_w(px(180.))
                 .truncate()
                 .text_size(px(14.))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(crate::MEDIUM)
                 .opacity(0.)
                 .child(label.clone()),
         )

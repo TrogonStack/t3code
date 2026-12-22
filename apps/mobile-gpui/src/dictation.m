@@ -1,6 +1,17 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Speech/Speech.h>
 #import <UIKit/UIKit.h>
+#include <stdatomic.h>
+#include <math.h>
+
+// The tap can outlive cancellation. Only share a scalar with the UI, never the session.
+@interface T3Meter : NSObject {
+@public
+    _Atomic(float) amplitude;
+}
+@end
+@implementation T3Meter
+@end
 
 typedef void (*T3DictationCallback)(void *context, int status, const char *text);
 enum {
@@ -9,6 +20,7 @@ enum {
 };
 
 @interface T3Dictation : NSObject
+@property(nonatomic, strong) T3Meter *meter;
 - (void)start:(void *)context callback:(T3DictationCallback)callback;
 - (void)finish;
 - (void)cancel;
@@ -93,8 +105,18 @@ enum {
     if (!format.channelCount || format.sampleRate <= 0) return NO;
 
     SFSpeechAudioBufferRecognitionRequest *request = _request;
+    T3Meter *meter = self.meter = [T3Meter new];
     AVAudioNodeTapBlock tap = ^(AVAudioPCMBuffer *buffer, __unused AVAudioTime *time) {
         [request appendAudioPCMBuffer:buffer];
+        if (!buffer.floatChannelData || !buffer.frameLength) return;
+        const float *samples = buffer.floatChannelData[0];
+        const NSUInteger stride = buffer.stride;
+        float power = 0;
+        for (NSUInteger i = 0; i < buffer.frameLength; i++) {
+            float sample = samples[i * stride];
+            power += sample * sample;
+        }
+        atomic_store_explicit(&meter->amplitude, sqrtf(power / buffer.frameLength), memory_order_relaxed);
     };
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000
     if (@available(iOS 27, *)) {
@@ -167,6 +189,15 @@ enum {
 }
 @end
 
+bool t3_dictation_available(void) {
+    static bool available;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        available = [SFSpeechRecognizer new].supportsOnDeviceRecognition;
+    });
+    return available;
+}
+
 void *t3_dictation_start(void *context, T3DictationCallback callback) {
     T3Dictation *session = [T3Dictation new];
     [session start:context callback:callback];
@@ -175,6 +206,11 @@ void *t3_dictation_start(void *context, T3DictationCallback callback) {
 
 void t3_dictation_finish(void *session) {
     [(__bridge T3Dictation *)session finish];
+}
+
+float t3_dictation_amplitude(void *session) {
+    T3Meter *meter = [(__bridge T3Dictation *)session meter];
+    return meter ? atomic_load_explicit(&meter->amplitude, memory_order_relaxed) : 0;
 }
 
 void t3_dictation_cancel(void *session) {

@@ -11,6 +11,17 @@ use std::{ops::Range, sync::Arc, time::Instant};
 pub struct Submit;
 pub struct Edited;
 
+#[derive(Clone)]
+pub(crate) struct SelectionSnapshot {
+    pub text: SharedString,
+    pub range: Range<usize>,
+}
+
+pub(crate) struct BeforeEdit {
+    pub previous: SelectionSnapshot,
+    pub typing_end: Option<usize>,
+}
+
 enum InputMode {
     SingleLine,
     Search,
@@ -26,35 +37,229 @@ enum InputMode {
 
 enum InputLayout {
     SingleLine(Arc<gpui::LineLayout>, Bounds<Pixels>),
-    Wrapped(TextLayout, usize),
+    Wrapped(TextLayout, usize, Chips),
+}
+
+#[derive(Default)]
+struct Chips(Vec<(Range<usize>, Range<usize>)>);
+
+impl Chips {
+    fn project(source: &str) -> (String, Self) {
+        let mut chips = Self::default();
+        let mut rendered = String::new();
+        let mut offset = 0;
+        for r in crate::composer_context::refs(source) {
+            rendered.push_str(&source[offset..r.range.start]);
+            let start = rendered.len();
+            rendered.push('\u{a0}');
+            rendered.push_str(if r.label.is_empty() { r.kind } else { r.label });
+            rendered.push('\u{a0}');
+            offset = r.range.end;
+            chips.0.push((r.range, start..rendered.len()));
+        }
+        rendered.push_str(&source[offset..]);
+        (rendered, chips)
+    }
+    fn map(&self, index: usize, to_source: bool) -> usize {
+        let mut previous = (0, 0);
+        for (source, display) in &self.0 {
+            let (from, to) = if to_source {
+                (display, source)
+            } else {
+                (source, display)
+            };
+            if index <= from.start {
+                break;
+            }
+            if index < from.end {
+                return if index - from.start < from.end - index {
+                    to.start
+                } else {
+                    to.end
+                };
+            }
+            previous = (from.end, to.end);
+        }
+        previous.1 + (index - previous.0)
+    }
+    fn display(&self, index: usize) -> usize {
+        self.map(index, false)
+    }
 }
 
 pub struct TextInput {
+    grouped_edit: bool,
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
     selected_range: Range<usize>,
     marked_range: Option<Range<usize>>,
     mode: InputMode,
+    inline: bool,
     last_layout: Option<InputLayout>,
+    /// Set while the text needs a second line: the width the narrow row gave it.
+    wraps: Option<Pixels>,
 }
 
 impl EventEmitter<Submit> for TextInput {}
 impl EventEmitter<Edited> for TextInput {}
+impl EventEmitter<BeforeEdit> for TextInput {}
 
 impl TextInput {
+    pub fn selection(&self) -> Range<usize> {
+        self.edit_range(self.selected_range.clone())
+    }
+
+    pub fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected_range = 0..self.content.len();
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    pub fn select_word_at(
+        &mut self,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use unicode_segmentation::UnicodeSegmentation;
+        if !self.selected_range.is_empty() || self.marked_range.is_some() {
+            return;
+        }
+        let Some(InputLayout::Wrapped(layout, _, chips)) = self.last_layout.as_ref() else {
+            return;
+        };
+        let Ok(index) = layout.index_for_position(position) else {
+            return;
+        };
+        let offset = chips.map(index, true);
+        let range = chips
+            .0
+            .iter()
+            .find(|(_, display)| display.contains(&index))
+            .map(|(source, _)| source.clone())
+            .or_else(|| {
+                self.content
+                    .split_word_bound_indices()
+                    .find_map(|(start, word)| {
+                        let range = start..start + word.len();
+                        (range.contains(&offset) && !word.trim().is_empty()).then_some(range)
+                    })
+            });
+        if let Some(range) = range {
+            self.selected_range = self.edit_range(range);
+            window.notify_text_selection_changed(&self.focus_handle);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> SelectionSnapshot {
+        SelectionSnapshot {
+            text: self.content.clone(),
+            range: self.selected_range.clone(),
+        }
+    }
+
+    pub(crate) fn restore(
+        &mut self,
+        state: SelectionSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.content = state.text;
+        self.selected_range = state.range;
+        self.marked_range = None;
+        self.last_layout = None;
+        if let InputMode::Multiline { reveal_edit, .. } = &mut self.mode {
+            *reveal_edit = true;
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(Edited);
+        cx.notify();
+    }
+
+    pub(crate) fn grouped(&mut self, change: impl FnOnce(&mut Self)) {
+        self.grouped_edit = true;
+        change(self);
+        self.grouped_edit = false;
+    }
+
+    fn before_edit(&self, typing_end: Option<usize>, cx: &mut Context<Self>) {
+        if self.inline && !self.grouped_edit && self.marked_range.is_none() {
+            cx.emit(BeforeEdit {
+                previous: self.snapshot(),
+                typing_end,
+            });
+        }
+    }
+
+    pub fn reference_at(&self, position: gpui::Point<Pixels>) -> Option<String> {
+        let InputLayout::Wrapped(layout, _, chips) = self.last_layout.as_ref()? else {
+            return None;
+        };
+        let position = layout.index_for_position(position).ok()?;
+        let (range, _) = chips
+            .0
+            .iter()
+            .find(|(_, display)| display.contains(&position))?;
+        crate::composer_context::refs(&self.content[range.clone()])
+            .first()
+            .map(|item| item.id.to_owned())
+    }
+
+    pub fn remove_reference(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.before_edit(None, cx);
+        let mut text = self.text();
+        let mut cursor = self.selected_range.start;
+        let ranges: Vec<_> = crate::composer_context::refs(&text)
+            .into_iter()
+            .filter(|r| r.id == id)
+            .map(|r| r.range)
+            .collect();
+        for range in ranges.into_iter().rev() {
+            cursor -= cursor.min(range.end).saturating_sub(range.start);
+            text.replace_range(range, "");
+        }
+        self.reset(&text, cx);
+        self.selected_range = cursor..cursor;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(Edited);
+    }
+
+    fn edit_range(&self, mut range: Range<usize>) -> Range<usize> {
+        if self.inline && matches!(self.mode, InputMode::Multiline { .. }) {
+            for r in crate::composer_context::refs(&self.content) {
+                if range.is_empty() && r.range.contains(&range.start) && range.start > r.range.start
+                {
+                    return r.range.end..r.range.end;
+                }
+                if range.start < r.range.end && range.end > r.range.start {
+                    range.start = range.start.min(r.range.start);
+                    range.end = range.end.max(r.range.end);
+                }
+            }
+        }
+        range
+    }
     pub fn new(placeholder: &str, initial: &str, cx: &mut Context<Self>) -> Self {
         Self {
+            grouped_edit: false,
             focus_handle: cx.focus_handle(),
             content: initial.to_owned().into(),
             placeholder: placeholder.to_owned().into(),
             selected_range: initial.len()..initial.len(),
             marked_range: None,
             last_layout: None,
+            wraps: None,
             mode: InputMode::SingleLine,
+            inline: false,
         }
     }
 
+    pub fn inline(mut self) -> Self {
+        self.inline = true;
+        self
+    }
     pub fn search(mut self) -> Self {
         self.mode = InputMode::Search;
         self
@@ -76,8 +281,29 @@ impl TextInput {
         self
     }
 
+    /// The text needs more than the one line the composer row has room for.
+    pub fn wraps(&self) -> bool {
+        self.wraps.is_some()
+    }
+
     pub fn text(&self) -> String {
         self.content.to_string()
+    }
+
+    pub fn unselected_utf16_len(&self) -> usize {
+        self.content[..self.selected_range.start]
+            .encode_utf16()
+            .count()
+            + self.content[self.selected_range.end..]
+                .encode_utf16()
+                .count()
+    }
+
+    pub fn set_placeholder(&mut self, value: &str, cx: &mut Context<Self>) {
+        if self.placeholder.as_ref() != value {
+            self.placeholder = value.to_owned().into();
+            cx.notify();
+        }
     }
 
     pub fn reset(&mut self, value: &str, cx: &mut Context<Self>) {
@@ -89,6 +315,7 @@ impl TextInput {
     }
 
     pub fn newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.before_edit(None, cx);
         let start = self.selected_range.start;
         self.splice(self.selected_range.clone(), "\n");
         self.selected_range = start + 1..start + 1;
@@ -166,9 +393,12 @@ impl TextInput {
             InputLayout::SingleLine(line, bounds) => {
                 line.closest_index_for_x(position.x - bounds.left())
             }
-            InputLayout::Wrapped(layout, _) => layout
-                .index_for_position(position)
-                .unwrap_or_else(|index| index),
+            InputLayout::Wrapped(layout, _, chips) => chips.map(
+                layout
+                    .index_for_position(position)
+                    .unwrap_or_else(|index| index),
+                true,
+            ),
         })
     }
 
@@ -308,7 +538,7 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected_range = self.range_from_utf16(&range_utf16);
+        self.selected_range = self.edit_range(self.range_from_utf16(&range_utf16));
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -341,6 +571,7 @@ impl EntityInputHandler for TextInput {
             .map(|range| self.range_from_utf16(range))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        let range = self.edit_range(range);
         // A pasted address or search term can include a trailing newline.
         let multiline = matches!(self.mode, InputMode::Multiline { .. });
         let submit = !multiline && matches!(new_text, "\n" | "\r" | "\r\n");
@@ -349,6 +580,11 @@ impl EntityInputHandler for TextInput {
         } else {
             new_text.replace(['\n', '\r'], "")
         };
+        let typed = range.is_empty()
+            && range == self.selected_range
+            && new_text.chars().count() == 1
+            && new_text != "\n";
+        self.before_edit(typed.then_some(range.start + new_text.len()), cx);
         self.splice(range.clone(), &new_text);
         let cursor = range.start + new_text.len();
         self.selected_range = cursor..cursor;
@@ -374,6 +610,8 @@ impl EntityInputHandler for TextInput {
             .map(|range| self.range_from_utf16(range))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        let range = self.edit_range(range);
+        self.before_edit(None, cx);
         self.splice(range.clone(), new_text);
         self.marked_range =
             (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
@@ -405,9 +643,9 @@ impl EntityInputHandler for TextInput {
                 point(bounds.left() + line.x_for_index(range.start), bounds.top()),
                 point(bounds.left() + line.x_for_index(range.end), bounds.bottom()),
             )),
-            InputLayout::Wrapped(layout, _) => {
-                let start = layout.position_for_index(range.start)?;
-                let end = layout.position_for_index(range.end)?;
+            InputLayout::Wrapped(layout, _, chips) => {
+                let start = layout.position_for_index(chips.display(range.start))?;
+                let end = layout.position_for_index(chips.display(range.end))?;
                 // UIKit requests the first rectangle of a selection spanning several rows.
                 let right = if start.y == end.y {
                     end.x
@@ -482,7 +720,7 @@ impl Element for TextElement {
         let input = self.input.read(cx);
         let style = window.text_style();
         let (text, color) = if input.content.is_empty() {
-            let color = if matches!(input.mode, InputMode::Search) {
+            let color = if input.inline || matches!(input.mode, InputMode::Search) {
                 style.color.opacity(0.48)
             } else {
                 hsla(0., 0., 1., 0.35)
@@ -618,24 +856,28 @@ impl Render for TextInput {
                 .text_size(px(17.))
                 .child(TextElement { input: cx.entity() });
         }
-        let field = field
-            .when(matches!(self.mode, InputMode::SingleLine), |f| {
-                f.px(px(12.))
-            })
-            .rounded_lg()
-            .bg(rgb(0x1c1c1e))
-            .text_color(rgb(0xf6f6f6))
-            .border_1()
-            .border_color(
-                if self.focus_handle.is_focused(window)
-                    && !matches!(self.mode, InputMode::Multiline { .. })
-                {
-                    rgb(0x6ea8ff)
-                } else {
-                    rgb(0x1c1c1e)
-                },
-            )
-            .text_size(px(16.));
+        let field = if self.inline {
+            field.text_size(px(16.))
+        } else {
+            field
+                .when(matches!(self.mode, InputMode::SingleLine), |f| {
+                    f.px(px(12.))
+                })
+                .rounded_lg()
+                .bg(rgb(0x1c1c1e))
+                .text_color(rgb(0xf6f6f6))
+                .border_1()
+                .border_color(
+                    if self.focus_handle.is_focused(window)
+                        && !matches!(self.mode, InputMode::Multiline { .. })
+                    {
+                        rgb(0x6ea8ff)
+                    } else {
+                        rgb(0x1c1c1e)
+                    },
+                )
+                .text_size(px(16.))
+        };
         if matches!(self.mode, InputMode::SingleLine) {
             return field
                 .h(px(44.))
@@ -644,14 +886,45 @@ impl Render for TextInput {
         }
 
         let empty = self.content.is_empty();
+        let mut chips = Chips::default();
         let mut text = StyledText::new(if empty {
             self.placeholder.clone()
+        } else if self.inline && self.content.contains("t3-context://v1/") {
+            let (rendered, tokens) = Chips::project(&self.content);
+            chips = tokens;
+            rendered.into()
         } else {
             self.content.clone()
         });
+        let mut highlights: Vec<_> = chips
+            .0
+            .iter()
+            .map(|(_, range)| {
+                (
+                    range.clone(),
+                    gpui::HighlightStyle {
+                        background_color: Some(gpui::rgba(0x448aff38).into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let collapsed = self.selected_range.is_empty();
+        if self.inline && !collapsed && self.marked_range.is_none() {
+            let selected =
+                chips.display(self.selected_range.start)..chips.display(self.selected_range.end);
+            highlights.retain(|(r, _)| r.end <= selected.start || r.start >= selected.end);
+            highlights.push((
+                selected,
+                gpui::HighlightStyle {
+                    background_color: Some(gpui::rgba(0x448aff77).into()),
+                    ..Default::default()
+                },
+            ));
+        }
         if let Some(marked) = &self.marked_range {
-            text = text.with_highlights([(
-                marked.clone(),
+            highlights.push((
+                chips.display(marked.start)..chips.display(marked.end),
                 gpui::HighlightStyle {
                     underline: Some(UnderlineStyle {
                         thickness: px(1.),
@@ -660,19 +933,29 @@ impl Render for TextInput {
                     }),
                     ..Default::default()
                 },
-            )]);
+            ));
+        }
+        if !highlights.is_empty() {
+            highlights.sort_by_key(|h| h.0.start);
+            text = text.with_highlights(highlights);
         }
         // Use the same measured rows for sizing, taps, the caret and UIKit's selection geometry.
         let layout = text.layout().clone();
         let input = cx.entity();
         let focus = self.focus_handle.clone();
-        let cursor = self.selected_range.end;
+        let cursor = chips.display(self.selected_range.end);
         let mut field = field
             .flex_col()
             .flex_none()
             .min_w_0()
             .whitespace_normal()
-            .when(empty, |field| field.text_color(hsla(0., 0., 1., 0.35)));
+            .when(empty, |field| {
+                if self.inline {
+                    field.text_color(rgb(0x888888))
+                } else {
+                    field.text_color(hsla(0., 0., 1., 0.35))
+                }
+            });
         let mut reveal = None;
         if let InputMode::Multiline {
             scroll,
@@ -685,13 +968,22 @@ impl Render for TextInput {
             // Dictation can edit a blurred field. Opening a long prompt should still start at the top.
             if std::mem::take(reveal_edit)
                 || (focus.is_focused(window)
-                    && !matches!(self.last_layout, Some(InputLayout::Wrapped(_, last)) if last == cursor))
+                    && !matches!(self.last_layout, Some(InputLayout::Wrapped(_, last, _)) if last == cursor))
             {
                 reveal = Some(scroll.clone());
             }
             field = field
                 .min_h(*min_height)
-                .max_h(*max_height)
+                .max_h(if self.inline {
+                    let insets = window.insets();
+                    let available = window.viewport_size().height
+                        - insets.safe_area.top
+                        - insets.safe_area.bottom.max(insets.ime.bottom);
+                    // Reserve space for the header, composer padding and a tappable context row.
+                    (*max_height).min((available - px(128.)).max(*min_height))
+                } else {
+                    *max_height
+                })
                 .pr(px(7.))
                 .line_height(px(23.))
                 .child(
@@ -726,16 +1018,30 @@ impl Render for TextInput {
                             window.request_animation_frame();
                         }
                     }
-                    if focus.is_focused(window) {
+                    if focus.is_focused(window) && collapsed {
                         window.paint_quad(fill(
                             Bounds::new(position, size(px(2.), layout.line_height())),
                             rgb(0x6ea8ff),
                         ));
                     }
                 }
+                let wraps = {
+                    let previous = input.read(cx).wraps;
+                    let end = layout.position_for_index(layout.len());
+                    let start = layout.bounds().origin;
+                    // The wide editor may fit on one line what the narrow row could not.
+                    let row = previous.unwrap_or(layout.bounds().size.width);
+                    end.filter(|end| !empty && (end.y > start.y + px(1.) || end.x - start.x > row))
+                        .map(|_| row)
+                };
                 input.update(cx, |input, cx| {
+                    if input.wraps != wraps {
+                        input.wraps = wraps;
+                        let this = cx.entity();
+                        cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
+                    }
                     input.paint_scroll_indicator(window, cx);
-                    input.last_layout = Some(InputLayout::Wrapped(layout, cursor))
+                    input.last_layout = Some(InputLayout::Wrapped(layout, cursor, chips))
                 });
             },
         );

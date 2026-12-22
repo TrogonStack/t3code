@@ -6,6 +6,18 @@ bool t3_reduce_motion(void) {
     return UIAccessibilityIsReduceMotionEnabled();
 }
 
+bool t3_twelve_hour(void) {
+    NSString *hour = [NSDateFormatter dateFormatFromTemplate:@"j" options:0 locale:NSLocale.currentLocale];
+    return [hour containsString:@"a"];
+}
+
+void t3_selection_tick(void) {
+    if (!NSThread.isMainThread || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    static UISelectionFeedbackGenerator *feedback;
+    if (!feedback) feedback = [UISelectionFeedbackGenerator new];
+    [feedback selectionChanged];
+}
+
 // The window can go away without a button being pressed. Release the Rust
 // sender exactly once, treating a dismissed alert as a cancellation.
 @interface T3Confirmation : NSObject
@@ -46,24 +58,56 @@ void t3_confirm(UIView *host, const char *title, const char *message,
     [parent presentViewController:alert animated:YES completion:nil];
 }
 
+// GPUI ignores a PNG's color profile, so a Display P3 raster would show the wrong colors.
+static UIGraphicsImageRendererFormat *T3PlainFormat(void) {
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    return format;
+}
+
 // GPUI draws the raster in its scrolling layer. No UIKit subview has to follow a recycled row.
 bool t3_system_symbol(const char *name, float size, bool semibold, uint32_t rgb,
                       void *context, void (*callback)(void *, const uint8_t *, size_t)) {
-    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:size
+    // The original app shows a 14 pt symbol scaled into a square image view, which also centers it.
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:UIFont.systemFontSize
         weight:semibold ? UIImageSymbolWeightSemibold : UIImageSymbolWeightRegular];
     UIImage *symbol = [UIImage systemImageNamed:[NSString stringWithUTF8String:name] withConfiguration:config];
     if (!symbol) return false;
     UIColor *color = [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0
                                     green:((rgb >> 8) & 255) / 255.0
                                      blue:(rgb & 255) / 255.0 alpha:1];
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:symbol.size];
-    NSData *png = [renderer PNGDataWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
-        [[symbol imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal]
-            drawAtPoint:CGPointZero];
+    UIImageView *view = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, size, size)];
+    view.contentMode = UIViewContentModeScaleAspectFit;
+    view.image = [symbol imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal];
+    [view layoutIfNeeded];
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:view.bounds.size format:T3PlainFormat()];
+    NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [view.layer renderInContext:ctx.CGContext];
     }];
     if (!png.length) return false;
     callback(context, png.bytes, png.length);
     return true;
+}
+
+void t3_switch_image(bool on, uint32_t rgb, void *context,
+                     void (*callback)(void *, const uint8_t *, size_t, float, float)) {
+    if (!NSThread.isMainThread) return;
+    UISwitch *control = [[UISwitch alloc] initWithFrame:CGRectZero];
+    control.onTintColor = [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0
+                                         green:((rgb >> 8) & 255) / 255.0
+                                          blue:(rgb & 255) / 255.0 alpha:1];
+    [control setOn:on animated:NO];
+    [control sizeToFit];
+    [control layoutIfNeeded];
+    CGSize size = control.bounds.size;
+    if (size.width <= 0 || size.height <= 0) return;
+
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:T3PlainFormat()];
+    __block BOOL complete = NO;
+    NSData *png = [renderer PNGDataWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+        complete = [control drawViewHierarchyInRect:control.bounds afterScreenUpdates:YES];
+    }];
+    if (complete && png.length) callback(context, png.bytes, png.length, size.width, size.height);
 }
 
 const char *t3_language(void) {
@@ -108,4 +152,27 @@ void t3_activity_alert(void) {
     UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
                                                                        content:content trigger:nil];
     [center addNotificationRequest:request withCompletionHandler:nil];
+}
+
+const char *t3_app_version(void) {
+    static NSString *label;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSBundle *app = NSBundle.mainBundle;
+        NSString *version = [app objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        NSString *build = [app objectForInfoDictionaryKey:@"CFBundleVersion"];
+        label = build.length ? [NSString stringWithFormat:@"%@ (%@)", version ?: @"?", build] : version;
+    });
+    return label.UTF8String;
+}
+
+#import <SafariServices/SafariServices.h>
+
+void t3_present_legal(UIView *host) {
+    UIViewController *parent = host.window.rootViewController;
+    if (!parent.view.window || parent.presentedViewController) return;
+    NSURL *url = [NSURL URLWithString:@"https://t3.codes/legal"];
+    SFSafariViewController *controller = [[SFSafariViewController alloc] initWithURL:url];
+    controller.modalPresentationStyle = UIModalPresentationFullScreen;
+    [parent presentViewController:controller animated:YES completion:nil];
 }

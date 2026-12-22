@@ -1,4 +1,5 @@
 use super::*;
+use crate::icons::{Chevron, refresh, symbol};
 use crate::shell_model::{PullRequestBadge, PullRequestState};
 use gpui::{Div, TouchPhase, canvas, linear_color_stop, linear_gradient, relative};
 use serde::{Deserialize, Serialize};
@@ -44,7 +45,7 @@ enum Theme {
     Iris,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum Tools {
+pub(super) enum Tools {
     All,
     Failed,
     Hidden,
@@ -53,6 +54,11 @@ enum Tools {
 
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
+    pub(super) bubble: u32,
+    pub(super) bubble_text: u32,
+    pub(super) code_bg: u32,
+    pub(super) code_text: u32,
+    pub(super) link: u32,
     pub(super) bg: u32,
     pub(super) card: u32,
     pub(super) panel: u32,
@@ -60,10 +66,57 @@ pub(super) struct Palette {
     pub(super) muted: u32,
     pub(super) line: u32,
     pub(super) accent: u32,
-    tertiary: u32,
-    warning: u32,
-    danger: u32,
+    pub(super) tertiary: u32,
+    pub(super) warning: u32,
+    pub(super) danger: u32,
+    pub(super) divider_card: u32,
+    pub(super) divider: u32,
+    pub(super) subtle: u32,
+    pub(super) subtle_strong: u32,
+    pub(super) on_primary: u32,
+    pub(super) danger_bg: u32,
+    pub(super) danger_border: u32,
+    pub(super) warning_bg: u32,
+    pub(super) warning_border: u32,
+    pub(super) track: u32,
+    pub(super) selected: u32,
+    pub(super) selected_text: u32,
+    pub(super) track_muted: u32,
+    pub(super) light: bool,
     orb: u32,
+}
+
+pub(super) fn tint(color: u32, alpha: f32) -> gpui::Rgba {
+    gpui::rgba((color << 8) | (alpha * 255.).round() as u32)
+}
+
+impl Palette {
+    pub(super) fn sky(&self) -> u32 {
+        if self.light { 0x0084d1 } else { 0x00bcff }
+    }
+
+    // UIKit draws a segmented control's background under its own translucent track.
+    pub(super) fn track_fill(&self) -> u32 {
+        let alpha = if self.light { 0.12 } else { 0.24 };
+        let [_, r, g, b] = self.track.to_be_bytes();
+        let mix =
+            |under: u8, over: f32| (f32::from(under) * (1. - alpha) + over * alpha).round() as u32;
+        mix(r, 118.) << 16 | mix(g, 118.) << 8 | mix(b, 128.)
+    }
+
+    /// UIKit's label color, which native headers use instead of the theme's text color.
+    pub(super) fn label(&self) -> u32 {
+        if self.light { 0x000000 } else { 0xffffff }
+    }
+
+    pub(super) fn on_accent(&self) -> u32 {
+        let [_, r, g, b] = self.accent.to_be_bytes().map(u32::from);
+        if r * 299 + g * 587 + b * 114 > 150_000 {
+            0x18181b
+        } else {
+            0xffffff
+        }
+    }
 }
 
 impl Theme {
@@ -121,7 +174,104 @@ impl Theme {
             (Self::Iris, true) => [0x766c76, 0xb84b00, 0xc10007],
             (Self::Iris, false) => [0x8e8a95, 0xffb900, 0xff6467],
         };
+        let [bubble, bubble_text, code_bg, code_text, link] = match (self, light) {
+            (Self::Code, true) => [0xefeff1, 0x27272a, 0xffffff, 0x27272a, 0x1b4ed8],
+            (Self::Code, false) => [0x161616, 0xf5f5f5, 0x111111, 0xf5f5f5, 0x3b70f1],
+            (Self::Chat, true) => [0xf7def2, 0x492c61, 0xf5ecf9, 0x673c8b, 0xd62675],
+            (Self::Chat, false) => [0x2b2431, 0xf2ebfa, 0x1f1a24, 0xd8c3ef, 0xc66290],
+            (Self::Grove, true) => [0xcce1d7, 0x241523, 0xeef1ef, 0x241523, 0x8f6410],
+            (Self::Grove, false) => [0x37664d, 0xfffaff, 0x28342e, 0xfffaff, 0xe3b34e],
+            (Self::Ocean, true) => [0xd0dfeb, 0x241523, 0xf0f1f3, 0x241523, 0x0a6f75],
+            (Self::Ocean, false) => [0x375871, 0xfffaff, 0x252e38, 0xfffaff, 0x5bd0d6],
+            (Self::Ember, true) => [0xebdad1, 0x241523, 0xf3f1f0, 0x241523, 0xb23535],
+            (Self::Ember, false) => [0x704b34, 0xfffaff, 0x362b27, 0xfffaff, 0xf78a7a],
+            (Self::Iris, true) => [0xe0d9ee, 0x241523, 0xf2f1f4, 0x241523, 0xa82c87],
+            (Self::Iris, false) => [0x4b3d72, 0xfffaff, 0x2a2736, 0xfffaff, 0xf099d8],
+        };
+        let [
+            divider_card,
+            divider,
+            subtle,
+            subtle_strong,
+            on_primary,
+            warning_bg,
+            warning_border,
+            danger_bg,
+            danger_border,
+            track,
+            selected,
+            selected_text,
+            track_muted,
+        ] = match (self, light) {
+            (Self::Code, true) => [
+                0xe9e9eb, 0xebebed, 0xfafafa, 0xfafafa, 0xffffff, 0xfcf4e8, 0xfdddab, 0xfcebec,
+                0xfcb9bd, 0xededed, 0xfafafa, 0x27272a, 0x6b6b75,
+            ],
+            (Self::Code, false) => [
+                0x191a1a, 0x151515, 0x111111, 0x111111, 0xffffff, 0x312108, 0x583807, 0x301214,
+                0x571c1e, 0x222222, 0x555555, 0xf5f5f5, 0xacacac,
+            ],
+            (Self::Chat, true) => [
+                0xf0e3ef, 0xf3e8f2, 0xeaa7cb, 0xf1c4e6, 0xffffff, 0xfcf0ea, 0xfadbb0, 0xfde4f1,
+                0xfbabcf, 0xf1e7f1, 0xf1c4e6, 0x77347c, 0x8d1255,
+            ],
+            (Self::Chat, false) => [
+                0x28242c, 0x25212a, 0x423a45, 0x362d3d, 0xfbd0e8, 0x412f20, 0x63441c, 0x331a2b,
+                0x471931, 0x352c38, 0x655463, 0xf9f8fb, 0xe7d0dd,
+            ],
+            (Self::Grove, true) => [
+                0xd3ddd9, 0xd7dfdc, 0xe6f0ea, 0xe2ede7, 0xfffaff, 0xf4f0e1, 0xf7d9a6, 0xf4e7e5,
+                0xf6b6b7, 0xecede4, 0xe2ede7, 0x241523, 0x6d686e,
+            ],
+            (Self::Grove, false) => [
+                0x395546, 0x364f41, 0x253e31, 0x2a4b39, 0x241523, 0x3f3a1c, 0x644c16, 0x3f2c28,
+                0x63302e, 0x2f3626, 0x5b542f, 0xfffaff, 0xbec3c1,
+            ],
+            (Self::Ocean, true) => [
+                0xd5dce3, 0xd9dfe4, 0xe8eff4, 0xe4ecf2, 0xfffaff, 0xf6efe4, 0xf8d9a9, 0xf5e6e9,
+                0xf7b6ba, 0xe5edef, 0xe4ecf2, 0x241523, 0x6f6873,
+            ],
+            (Self::Ocean, false) => [
+                0x374b5d, 0x344555, 0x233544, 0x293f52, 0x241523, 0x3c3424, 0x61481d, 0x3c2630,
+                0x602b35, 0x1e333c, 0x2d5962, 0xfffaff, 0xbabdc4,
+            ],
+            (Self::Ember, true) => [
+                0xe4dad6, 0xe5ddda, 0xf4ede9, 0xf3eae5, 0xfffaff, 0xf9efe2, 0xfbd9a7, 0xf9e7e6,
+                0xfab6b8, 0xf4e9e8, 0xf3eae5, 0x241523, 0x72686e,
+            ],
+            (Self::Ember, false) => [
+                0x5c4337, 0x543e34, 0x432e23, 0x513728, 0x241523, 0x4b3215, 0x6d4612, 0x4a2321,
+                0x6c2929, 0x3e2924, 0x6b4139, 0xfffaff, 0xc0b9b6,
+            ],
+            (Self::Iris, true) => [
+                0xded9e5, 0xe0dce6, 0xf0edf6, 0xedeaf4, 0xfffaff, 0xf8efe5, 0xfad9a9, 0xf8e6ea,
+                0xf9b6bb, 0xf2e9f1, 0xedeaf4, 0x241523, 0x716773,
+            ],
+            (Self::Iris, false) => [
+                0x433a5c, 0x3f3654, 0x2d2643, 0x362d51, 0x241523, 0x412e23, 0x65421c, 0x40202e,
+                0x642634, 0x32263b, 0x614261, 0xfffaff, 0xb8b5c0,
+            ],
+        };
         Palette {
+            divider_card,
+            divider,
+            subtle,
+            subtle_strong,
+            on_primary,
+            warning_bg,
+            warning_border,
+            danger_bg,
+            danger_border,
+            track,
+            selected,
+            selected_text,
+            track_muted,
+            light,
+            bubble,
+            bubble_text,
+            code_bg,
+            code_text,
+            link,
             tertiary,
             warning,
             danger,
@@ -157,14 +307,35 @@ enum Field {
     Issues,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Layout {
+    #[serde(deserialize_with = "Layout::read_lanes")]
     lanes: [Vec<Field>; 4],
     equal: bool,
     wrap: bool,
     short_host: bool,
     short_branch: bool,
+}
+
+impl Layout {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn read_lanes<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<[Vec<Field>; 4], D::Error> {
+        let mut lanes = <[Vec<Field>; 4]>::deserialize(deserializer)?;
+        // Older builds let Title move to Hidden. Mobile restores that title to Middle.
+        let hidden = lanes[3].contains(&Field::Title);
+        lanes[3].retain(|field| *field != Field::Title);
+        if !lanes[..3].iter().any(|line| line.contains(&Field::Title)) {
+            let destination = if hidden { 1 } else { 0 };
+            lanes[destination].push(Field::Title);
+        }
+        Ok(lanes)
+    }
 }
 
 impl Default for Layout {
@@ -194,12 +365,15 @@ pub(super) struct Preferences {
     size: u8,
     dm_sans: bool,
     meslo: bool,
-    math: bool,
+    pub(super) math: bool,
     word_break: bool,
-    terminal: Option<u8>,
+    terminal: Option<f32>,
     code: Option<u8>,
-    tools: Tools,
+    pub(super) tools: Tools,
+    #[serde(skip_serializing_if = "Layout::is_default")]
     layout: Layout,
+    #[serde(skip)]
+    form: Option<Field>,
     #[serde(skip)]
     system_light: bool,
     #[serde(skip)]
@@ -220,11 +394,12 @@ impl Default for Preferences {
             dm_sans: false,
             meslo: false,
             math: false,
-            word_break: true,
+            word_break: false,
             terminal: None,
             code: None,
             tools: Tools::All,
             layout: Layout::default(),
+            form: None,
             system_light: false,
             multiple: false,
             sample: 0,
@@ -234,6 +409,10 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub(super) fn close_form(&mut self) -> bool {
+        self.form.take().is_some()
+    }
+
     pub(super) fn set_system_light(&mut self, light: bool) {
         self.system_light = light
     }
@@ -250,6 +429,15 @@ impl Preferences {
     pub(super) fn text_size(&self) -> f32 {
         self.size.clamp(11, 22) as f32
     }
+    pub(super) fn transcript_code_size(&self) -> f32 {
+        self.code.map_or_else(
+            || (13. * self.text_size() / 16.).round().max(10.),
+            f32::from,
+        )
+    }
+    pub(super) fn wrap_code(&self) -> bool {
+        self.word_break
+    }
     pub(super) fn font(&self) -> &'static str {
         if self.dm_sans {
             "DM Sans"
@@ -257,17 +445,16 @@ impl Preferences {
             ".SystemUIFont"
         }
     }
-    fn mono(&self) -> &'static str {
+    pub(super) fn mono(&self) -> &'static str {
         if self.meslo { "MesloLGS NF" } else { "Menlo" }
-    }
-    pub(super) fn shows_work(&self, _text: &str) -> bool {
-        // Work entries currently carry only a label. Unknown outcomes must stay visible under Hide successful.
-        matches!(self.tools, Tools::All | Tools::Failed)
     }
     fn move_field(&mut self, to: usize) {
         let Some((lane, index)) = self.moving.take() else {
             return;
         };
+        if to == 3 && self.layout.lanes[lane][index] == Field::Title {
+            return;
+        }
         let item = self.layout.lanes[lane].remove(index);
         if to != 3 || item != Field::Space {
             self.layout.lanes[to].push(item);
@@ -310,6 +497,127 @@ fn button(id: impl Into<String>) -> gpui::Stateful<Div> {
         .min_h(px(44.))
         .gap_2()
 }
+
+fn picture_choice(
+    p: Palette,
+    id: impl Into<String>,
+    label: String,
+    selected: bool,
+    picture: Div,
+) -> gpui::Stateful<Div> {
+    let indicator = div()
+        .flex_none()
+        .size(px(17.5))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(selected, |d| {
+            d.bg(rgb(p.accent)).child(symbol(
+                "checkmark",
+                12.,
+                true,
+                0xffffff,
+                include_bytes!("../../../mobile-nitro/src/ui/icons/android/check.svg"),
+            ))
+        })
+        .when(!selected, |d| d.border_1().border_color(rgb(p.tertiary)));
+    button(id)
+        .role(gpui::Role::RadioButton)
+        .aria_label(label.clone())
+        .aria_toggled(selected.into())
+        .flex_1()
+        .flex_col()
+        .items_start()
+        .justify_between()
+        .p(px(10.5))
+        .rounded(px(22.))
+        .border_2()
+        .border_color(rgb(if selected { p.accent } else { p.panel }))
+        .bg(rgb(p.panel))
+        .child(picture)
+        .child(
+            row().w_full().gap(px(7.)).child(indicator).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(14.))
+                    .line_height(px(19.))
+                    .font_weight(if selected {
+                        FontWeight::BOLD
+                    } else {
+                        crate::MEDIUM
+                    })
+                    .text_color(rgb(if selected { p.text } else { p.muted }))
+                    .child(label),
+            ),
+        )
+}
+
+enum SettingIcon {
+    TextSize,
+    Font,
+    Code,
+    Math,
+    Terminal,
+    WordBreak,
+    ThreadRows,
+}
+
+impl SettingIcon {
+    fn render(self, p: Palette) -> Div {
+        macro_rules! icon {
+            ($name:literal, $fallback:literal) => {
+                symbol(
+                    $name,
+                    22.,
+                    false,
+                    p.text,
+                    include_bytes!(concat!(
+                        "../../../mobile-nitro/src/ui/icons/android/",
+                        $fallback,
+                        ".svg"
+                    )),
+                )
+            };
+        }
+        match self {
+            Self::TextSize => icon!("textformat.size", "typography"),
+            Self::Font => icon!("textformat", "letter-case"),
+            Self::Code => icon!("chevron.left.forwardslash.chevron.right", "code"),
+            Self::Math => icon!("plusminus", "plus-minus"),
+            Self::Terminal => icon!("terminal", "terminal2"),
+            Self::WordBreak => icon!("text.word.spacing", "letter-spacing"),
+            Self::ThreadRows => icon!("text.alignleft", "align-left"),
+        }
+    }
+
+    fn label(self, p: Palette, label: &'static str) -> Div {
+        row()
+            .flex_1()
+            .gap(px(10.5))
+            .child(self.render(p))
+            .child(div().flex_1().min_w_0().child(label))
+    }
+}
+
+fn disclosure(
+    p: Palette,
+    id: &'static str,
+    icon: SettingIcon,
+    label: &'static str,
+    detail: Option<&'static str>,
+) -> gpui::Stateful<Div> {
+    controls::disclosure_row(
+        id,
+        label,
+        Some(icon.render(p)),
+        detail.map(|s| caption(p, s)),
+        p.tertiary,
+    )
+    .px_0()
+}
+
 fn toggle(
     p: Palette,
     id: &'static str,
@@ -321,16 +629,7 @@ fn toggle(
         .aria_toggled(enabled.into())
         .justify_between()
         .child(label)
-        .child(
-            row()
-                .w(px(54.))
-                .h(px(26.))
-                .rounded_full()
-                .bg(rgb(if enabled { p.accent } else { 0x56565b }))
-                .px(px(2.))
-                .when(enabled, |d| d.justify_end())
-                .child(div().w(px(32.)).h(px(22.)).rounded_full().bg(rgb(0xffffff))),
-        )
+        .child(controls::switch_track(enabled, p.accent))
 }
 
 fn handset(mode: Mode) -> Div {
@@ -404,27 +703,27 @@ enum Size {
     Code,
 }
 impl Size {
-    fn range(self) -> (u8, u8) {
+    fn range(self) -> (f32, f32, f32) {
         match self {
-            Self::Text => (11, 22),
-            Self::Terminal => (8, 24),
-            Self::Code => (8, 18),
+            Self::Text => (11., 22., 1.),
+            Self::Terminal => (6., 14., 0.5),
+            Self::Code => (8., 18., 1.),
         }
     }
-    fn value(self, p: &Preferences) -> u8 {
-        let (min, max) = self.range();
-        let scaled = (p.text_size() * 0.75).round() as u8;
-        match self {
-            Self::Text => p.size,
-            Self::Code => p.code.unwrap_or(scaled),
-            Self::Terminal => p.terminal.unwrap_or(scaled),
-        }
-        .clamp(min, max)
+    fn value(self, p: &Preferences) -> f32 {
+        let (min, max, step) = self.range();
+        let scale = p.text_size() / 16.;
+        let value = match self {
+            Self::Text => p.text_size(),
+            Self::Code => p.code.map_or(12. * scale, f32::from),
+            Self::Terminal => p.terminal.unwrap_or(10.5 * scale),
+        };
+        ((value / step).round() * step).clamp(min, max)
     }
-    fn set(self, p: &mut Preferences, n: u8) {
+    fn set(self, p: &mut Preferences, n: f32) {
         match self {
-            Self::Text => p.size = n,
-            Self::Code => p.code = Some(n),
+            Self::Text => p.size = n as u8,
+            Self::Code => p.code = Some(n as u8),
             Self::Terminal => p.terminal = Some(n),
         }
     }
@@ -439,9 +738,9 @@ impl App {
         let prefs = &self.settings.prefs.appearance;
         let p = prefs.palette();
         let n = size.value(prefs);
-        let (min, max) = size.range();
-        let ratio = (n - min) as f32 / (max - min) as f32;
-        let set = cx.listener(move |app, next: &u8, _, cx| {
+        let (min, max, step) = size.range();
+        let ratio = (n - min) / (max - min);
+        let set = cx.listener(move |app, next: &f32, _, cx| {
             if size.value(&app.settings.prefs.appearance) != *next {
                 app.appearance_change(cx, |p| size.set(p, *next));
             }
@@ -464,7 +763,7 @@ impl App {
                     ) {
                         let x =
                             ((event.position.x - bounds.left()) / bounds.size.width).clamp(0., 1.);
-                        let next = min + (x * (max - min) as f32).round() as u8;
+                        let next = min + (x * (max - min) / step).round() * step;
                         set(&next, window, cx);
                     }
                 });
@@ -477,8 +776,20 @@ impl App {
             .child(
                 row()
                     .justify_between()
-                    .child("ᴀA   Text size")
-                    .child(caption(p, format!("{n} pt"))),
+                    .child(SettingIcon::TextSize.label(
+                        p,
+                        match size {
+                            Size::Text => "Text size",
+                            Size::Terminal | Size::Code => "Font size",
+                        },
+                    ))
+                    .child(caption(
+                        p,
+                        match size {
+                            Size::Terminal => format!("{n:.1} pt"),
+                            Size::Text | Size::Code => format!("{n} pt"),
+                        },
+                    )),
             )
             .child(
                 row()
@@ -488,9 +799,7 @@ impl App {
                             .text_size(px(12.))
                             .child("A")
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                app.appearance_change(cx, |p| {
-                                    size.set(p, n.saturating_sub(1).max(min))
-                                })
+                                app.appearance_change(cx, |p| size.set(p, (n - step).max(min)))
                             })),
                     )
                     .child(
@@ -533,7 +842,7 @@ impl App {
                             .text_size(px(20.))
                             .child("A")
                             .on_click(cx.listener(move |app, _, _, cx| {
-                                app.appearance_change(cx, |p| size.set(p, (n + 1).min(max)))
+                                app.appearance_change(cx, |p| size.set(p, (n + step).min(max)))
                             })),
                     ),
             )
@@ -651,39 +960,37 @@ impl App {
             )
             .child(self.font_slider(Size::Text, "text-size", cx))
             .child(
-                button("text-font")
-                    .justify_between()
-                    .child("Aa   Font")
-                    .child(caption(
-                        p,
-                        if a.dm_sans {
-                            "DM Sans  ›"
-                        } else {
-                            "System  ›"
-                        },
-                    ))
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.appearance_change(cx, |p| p.dm_sans = !p.dm_sans)
-                    })),
+                disclosure(
+                    p,
+                    "text-font",
+                    SettingIcon::Font,
+                    "Font",
+                    Some(if a.dm_sans { "DM Sans" } else { "System" }),
+                )
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.appearance_change(cx, |p| p.dm_sans = !p.dm_sans)
+                })),
             )
             .child(
-                button("mono-font")
-                    .justify_between()
-                    .child("‹/›   Monospace font")
-                    .child(caption(
-                        p,
-                        if a.meslo {
-                            "MesloLGS NF  ›"
-                        } else {
-                            "System  ›"
-                        },
-                    ))
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.appearance_change(cx, |p| p.meslo = !p.meslo)
-                    })),
+                disclosure(
+                    p,
+                    "mono-font",
+                    SettingIcon::Code,
+                    "Monospace font",
+                    Some(if a.meslo { "MesloLGS NF" } else { "System" }),
+                )
+                .on_click(
+                    cx.listener(|app, _, _, cx| app.appearance_change(cx, |p| p.meslo = !p.meslo)),
+                ),
             )
             .child(
-                toggle(p, "render-math", "±   Render math", a.math).on_click(
+                toggle(
+                    p,
+                    "render-math",
+                    SettingIcon::Math.label(p, "Render math"),
+                    a.math,
+                )
+                .on_click(
                     cx.listener(|app, _, _, cx| app.appearance_change(cx, |p| p.math = !p.math)),
                 ),
             )
@@ -700,7 +1007,7 @@ impl App {
                 column()
                     .py_3()
                     .font_family(a.mono())
-                    .text_size(px(Size::Terminal.value(a) as f32))
+                    .text_size(px(Size::Terminal.value(a)))
                     .child(
                         div()
                             .text_color(rgb(p.orb))
@@ -719,7 +1026,7 @@ impl App {
                 toggle(
                     p,
                     "terminal-custom",
-                    "▣   Custom font size",
+                    SettingIcon::Terminal.label(p, "Custom font size"),
                     a.terminal.is_some(),
                 )
                 .on_click(cx.listener(|app, _, _, cx| {
@@ -736,7 +1043,7 @@ impl App {
                 column()
                     .py_3()
                     .font_family(a.mono())
-                    .text_size(px(Size::Code.value(a) as f32))
+                    .text_size(px(Size::Code.value(a)))
                     .child(
                         div()
                             .text_color(rgb(p.accent))
@@ -750,21 +1057,31 @@ impl App {
                     .child("3  }"),
             )
             .child(
-                toggle(p, "code-custom", "‹/›   Custom font size", a.code.is_some()).on_click(
-                    cx.listener(|app, _, _, cx| {
-                        app.appearance_change(cx, |p| {
-                            p.code = p.code.is_none().then(|| Size::Code.value(p))
-                        })
-                    }),
-                ),
+                toggle(
+                    p,
+                    "code-custom",
+                    SettingIcon::Code.label(p, "Custom font size"),
+                    a.code.is_some(),
+                )
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.appearance_change(cx, |p| {
+                        p.code = p.code.is_none().then(|| Size::Code.value(p) as u8)
+                    })
+                })),
             )
             .when(a.code.is_some(), |d| {
                 d.child(self.font_slider(Size::Code, "code-size", cx))
             })
             .child(
-                toggle(p, "word-break", "☷   Word break", a.word_break).on_click(cx.listener(
-                    |app, _, _, cx| app.appearance_change(cx, |p| p.word_break = !p.word_break),
-                )),
+                toggle(
+                    p,
+                    "word-break",
+                    SettingIcon::WordBreak.label(p, "Word break"),
+                    a.word_break,
+                )
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.appearance_change(cx, |p| p.word_break = !p.word_break)
+                })),
             );
         let tools = panel(p).children(
             [
@@ -808,8 +1125,8 @@ impl App {
         }));
         column().gap(px(21.)).text_color(rgb(p.text)).text_size(px(15.)).child(section(p,"Color scheme",modes)).child(section(p,"Themes",themes))
             .child(section(p,"Text",text)).child(section(p,"Terminal",terminal)).child(section(p,"Code & Diffs",code))
-            .child(section(p,"Tool calls in chat",tools).child(caption(p,"Hide all and Zen hide commands, edits, and searches. Hide successful keeps actions with unknown outcomes visible.").px_2()))
-            .child(panel(p).child(usage).child(button("appearance-thread-rows").justify_between().child("☰   Thread rows").child("›")
+            .child(section(p,"Tool calls in chat",tools).child(caption(p,"Hide successful keeps failed and unfinished calls visible. Zen shows your messages and answers.").px_2()))
+            .child(panel(p).child(usage).child(disclosure(p, "appearance-thread-rows", SettingIcon::ThreadRows, "Thread rows", None)
                 .on_click(cx.listener(|app,_,_,cx|app.settings_page(settings::Page::ThreadRows,cx)))))
     }
 }
@@ -827,20 +1144,57 @@ impl App {
         let p = a.palette();
         let label = match field {
             Field::Icon => "T3",
-            Field::Title if a.layout.wrap => "Title · Wrap ⌄",
-            Field::Title => "Title · Line ⌄",
+            Field::Title if a.layout.wrap => "Title · Wrap",
+            Field::Title => "Title · Line",
             Field::Time => "3h",
-            Field::Space => "↔ Spacer",
+            Field::Space => "Spacer",
             Field::Project => "Project",
-            Field::PullRequest => "↱ 18642",
+            Field::PullRequest => "18642",
             Field::Provider => "Agent",
-            Field::Branch if a.layout.short_branch => "Branch ⌄",
-            Field::Branch => "t3/mobile ⌄",
-            Field::Environment if a.layout.short_host => "Mac ⌄",
-            Field::Environment => "Studio Mac ⌄",
-            Field::Issues => "◉ +2",
+            Field::Branch if a.layout.short_branch => "Branch",
+            Field::Branch => "t3/mobile",
+            Field::Environment if a.layout.short_host => "Mac",
+            Field::Environment => "Studio Mac",
+            Field::Issues => "+2",
         };
         let active = a.moving == Some((lane, index));
+        let tint = if active { 0xffffff } else { p.tertiary };
+        let content = row()
+            .px_2()
+            .gap(px(5.25))
+            .map(|d| match field {
+                Field::Space => d.child(symbol(
+                    "arrow.left.arrow.right",
+                    14.,
+                    false,
+                    tint,
+                    include_bytes!(
+                        "../../../mobile-nitro/src/ui/icons/android/arrows-left-right.svg"
+                    ),
+                )),
+                Field::PullRequest | Field::Issues => {
+                    let glyph: &'static [u8] = if field == Field::PullRequest {
+                        include_bytes!(
+                            "../../../mobile-nitro/src/ui/icons/tabler-git-pull-request.svg"
+                        )
+                    } else {
+                        include_bytes!("../../../mobile-nitro/src/ui/icons/tabler-circle-dot.svg")
+                    };
+                    d.child(
+                        gpui::svg()
+                            .data(glyph)
+                            .flex_none()
+                            .size(px(12.))
+                            .text_color(rgb(tint)),
+                    )
+                }
+                _ => d,
+            })
+            .child(label)
+            .when(
+                matches!(field, Field::Title | Field::Branch | Field::Environment),
+                |d| d.child(Chevron::Chip.render(if active { 0xffffff } else { p.muted })),
+            );
         let listener = cx.listener(move |app, phase: &(TouchPhase, Option<usize>), _, cx| {
             let prefs = &mut app.settings.prefs.appearance;
             match *phase {
@@ -884,24 +1238,186 @@ impl App {
             .bg(rgb(if active { p.accent } else { p.bg }))
             .text_size(px(12.))
             .text_color(rgb(if active { 0xffffff } else { p.text }))
-            .child(div().px_2().child(label))
+            .child(content)
             .child(drag)
             .on_click(cx.listener(move |app, _, _, cx| {
                 cx.stop_propagation();
-                app.appearance_change(cx, |p| {
-                    if p.moving == Some((lane, index)) {
-                        match field {
-                            Field::Title => p.layout.wrap = !p.layout.wrap,
-                            Field::Branch => p.layout.short_branch = !p.layout.short_branch,
-                            Field::Environment => p.layout.short_host = !p.layout.short_host,
-                            _ => {}
-                        }
-                        p.moving = None;
-                    } else {
-                        p.moving = Some((lane, index));
-                    }
+                let prefs = &mut app.settings.prefs.appearance;
+                if matches!(field, Field::Title | Field::Branch | Field::Environment) {
+                    prefs.moving = None;
+                    prefs.form = Some(field);
+                } else {
+                    prefs.moving = (prefs.moving != Some((lane, index))).then_some((lane, index));
+                }
+                cx.notify();
+            }))
+    }
+
+    pub(super) fn thread_form_sheet(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let prefs = &self.settings.prefs.appearance;
+        let field = prefs.form?;
+        let p = prefs.palette();
+        let layout = &prefs.layout;
+        let (name, wide) = match field {
+            Field::Title => ("Thread title", layout.wrap),
+            Field::Environment => ("Environment", !layout.short_host),
+            Field::Branch => ("Branch and worktree", !layout.short_branch),
+            _ => return None,
+        };
+        let name = self.local(name);
+        let choices = row().gap(px(8.75)).children([false, true].map(|full| {
+            let label = match (field, full) {
+                (Field::Title, false) => "One line",
+                (Field::Title, true) => "Wrap to two lines",
+                (_, false) => "Icon only",
+                (_, true) => "Icon and name",
+            };
+            let picture = row()
+                .w_full()
+                .h(px(56.))
+                .px_2()
+                .justify_center()
+                .gap_1()
+                .overflow_hidden()
+                .bg(rgb(p.bg))
+                .rounded(px(12.));
+            let picture = if field == Field::Title {
+                picture.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_clamp(if full { 2 } else { 1 })
+                        .line_height(px(22.))
+                        .child(self.local("Add dynamic workflows to mobile")),
+                )
+            } else {
+                let (icon, text) = if field == Field::Branch {
+                    (
+                        symbol(
+                            "arrow.triangle.branch",
+                            14.,
+                            false,
+                            p.tertiary,
+                            include_bytes!(
+                                "../../../mobile-nitro/src/ui/icons/tabler-git-branch.svg"
+                            ),
+                        ),
+                        "t3/mobile-workflows",
+                    )
+                } else {
+                    (
+                        symbol(
+                            "laptopcomputer",
+                            14.,
+                            false,
+                            p.tertiary,
+                            include_bytes!(
+                                "../../../mobile-nitro/src/ui/icons/android/device-laptop.svg"
+                            ),
+                        ),
+                        "Studio Mac",
+                    )
+                };
+                picture.child(icon).when(full, |d| {
+                    d.child(caption(p, text).min_w_0().truncate().text_ellipsis_middle())
+                })
+            };
+            picture_choice(
+                p,
+                format!("thread-form-{full}"),
+                self.local(label),
+                wide == full,
+                picture,
+            )
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.appearance_change(cx, |prefs| match field {
+                    Field::Title => prefs.layout.wrap = full,
+                    Field::Environment => prefs.layout.short_host = !full,
+                    Field::Branch => prefs.layout.short_branch = !full,
+                    _ => {}
                 })
             }))
+        }));
+        let close = |app: &mut App, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<App>| {
+            app.settings.prefs.appearance.close_form();
+            cx.notify();
+        };
+        let header = row()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .text_center()
+                    .font_weight(FontWeight::BOLD)
+                    .child(format!("Show {name} as")),
+            )
+            .child(
+                button("thread-form-close")
+                    .aria_label(self.local("Close"))
+                    .w(px(44.))
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(p.panel))
+                    .child(symbol(
+                        "xmark",
+                        16.,
+                        true,
+                        p.text,
+                        include_bytes!("../../../mobile-nitro/src/ui/icons/android/x.svg"),
+                    ))
+                    .on_click(cx.listener(close)),
+            );
+        let body = column()
+            .occlude()
+            .bg(rgb(p.bg))
+            .rounded_t(px(28.))
+            .p(px(17.5))
+            .pb(px(32.))
+            .gap(px(14.))
+            .child(header)
+            .child(choices)
+            .when(
+                field != Field::Title && !layout.lanes[3].contains(&field),
+                |d| {
+                    d.child(
+                        button("thread-form-hide")
+                            .justify_center()
+                            .rounded_full()
+                            .bg(rgb(p.panel))
+                            .child(format!("Hide {name}"))
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.appearance_change(cx, |prefs| {
+                                    prefs.close_form();
+                                    for (lane, line) in prefs.layout.lanes[..3].iter().enumerate() {
+                                        if let Some(index) = line.iter().position(|f| *f == field) {
+                                            prefs.moving = Some((lane, index));
+                                            prefs.move_field(3);
+                                            break;
+                                        }
+                                    }
+                                })
+                            })),
+                    )
+                },
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .child(
+                    div()
+                        .id("thread-form-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .bg(gpui::rgba(0x00000070))
+                        .on_click(cx.listener(close)),
+                )
+                .child(body),
+        )
     }
 
     pub(super) fn thread_rows_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -1008,70 +1524,70 @@ impl App {
                 .children([(false, "Fit each thread"), (true, "Same height")].map(
                     |(equal, label)| {
                         let selected = a.layout.equal == equal;
-                        button(format!("height-{equal}"))
-                            .flex_1()
-                            .flex_col()
-                            .items_start()
-                            .p_2()
-                            .rounded(px(20.))
-                            .border_2()
-                            .border_color(rgb(if selected { p.accent } else { p.panel }))
-                            .bg(rgb(p.panel))
-                            .child(
-                                column()
-                                    .w_full()
-                                    .rounded(px(10.))
-                                    .bg(rgb(p.bg))
-                                    .p_1()
-                                    .gap_1()
-                                    .children([3, 1, 2].map(|count| {
-                                        column()
-                                            .gap(px(3.))
-                                            .p_1()
-                                            .rounded_md()
-                                            .bg(rgb(p.panel))
-                                            .when(equal, |d| d.h(px(23.)))
-                                            .children(
-                                                [0.52, 0.84, 0.67].into_iter().take(count).map(
-                                                    |w| {
-                                                        div()
-                                                            .h(px(3.))
-                                                            .w(relative(w))
-                                                            .rounded_full()
-                                                            .bg(rgb(p.muted))
-                                                    },
-                                                ),
-                                            )
-                                    })),
-                            )
-                            .child(
-                                row()
-                                    .text_size(px(13.))
-                                    .gap_1()
-                                    .child(if selected { "◉" } else { "○" })
-                                    .child(label),
-                            )
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.appearance_change(cx, |p| p.layout.equal = equal)
-                            }))
+                        picture_choice(
+                            p,
+                            format!("height-{equal}"),
+                            self.local(label),
+                            selected,
+                            column()
+                                .w_full()
+                                .rounded(px(10.))
+                                .bg(rgb(p.bg))
+                                .p_1()
+                                .gap_1()
+                                .children([3, 1, 2].map(|count| {
+                                    column()
+                                        .gap(px(3.))
+                                        .p_1()
+                                        .rounded_md()
+                                        .bg(rgb(p.panel))
+                                        .when(equal, |d| d.h(px(23.)))
+                                        .children([0.52, 0.84, 0.67].into_iter().take(count).map(
+                                            |w| {
+                                                div()
+                                                    .h(px(3.))
+                                                    .w(relative(w))
+                                                    .rounded_full()
+                                                    .bg(rgb(p.muted))
+                                            },
+                                        ))
+                                })),
+                        )
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.appearance_change(cx, |p| p.layout.equal = equal)
+                        }))
                     },
                 ));
+        let reset = button("reset-thread-layout")
+            .bg(rgb(p.panel))
+            .rounded_full()
+            .justify_center()
+            .child(self.local("Reset to default"))
+            .when(a.layout.is_default(), |d| d.opacity(0.4))
+            .when(!a.layout.is_default(), |d| {
+                d.on_click(cx.listener(|app, _, _, cx| {
+                    app.appearance_change(cx, |p| {
+                        p.layout = Layout::default();
+                        p.moving = None;
+                    })
+                }))
+            });
         column().text_color(rgb(p.text)).gap(px(12.))
             .child(row().justify_between().child(caption(p,"Preview"))
-                .child(button("randomize-preview").text_size(px(13.)).text_color(rgb(p.accent)).child("↻ Randomize")
+                .child(button("randomize-preview").gap_1().text_size(px(13.)).text_color(rgb(p.accent))
+                    .child(refresh(13., p.accent)).child("Randomize")
                     .on_click(cx.listener(move|app,_,_,cx|{let a=&mut app.settings.prefs.appearance;a.sample=(a.sample+1+now_ms() as usize%6)%7;cx.notify();}))))
             .child(preview_tabs).child(preview)
             .child(row().justify_between().child(caption(p,"Layout"))
                 .child(button("add-spacer").text_size(px(13.)).text_color(rgb(p.accent)).child("+ Spacer")
                     .on_click(cx.listener(|app,_,_,cx|app.appearance_change(cx,|p|{
-                        let lane=&mut p.layout.lanes[0];
-                        lane.push(Field::Space);p.moving=Some((0,lane.len()-1));
+                        p.layout.lanes[2].push(Field::Space);
+                        p.moving=None;
                     })))))
             .child(panel(p).py_2().child(lanes))
-            .child(caption(p,"Hold and drag an item to a line, or tap it and then tap the line. Move a spacer to Hidden to remove it. Tap the title, branch or environment twice to change its display.").px_2())
+            .child(caption(p,self.local("Touch and hold an item to drag it to another line, or to Hidden to hide it. Tap the title, Branch or Environment to change how it shows. A thread's status, such as Working or Done, shows in place of its time. With the time hidden, the status stays at the end of the top line.")).px_2())
             .child(section(p,"Row height",heights))
-            .child(button("reset-thread-layout").bg(rgb(p.panel)).rounded_full().justify_center().child("Reset to default")
-                .on_click(cx.listener(|app,_,_,cx|app.appearance_change(cx,|p|{p.layout=Layout::default();p.moving=None;}))))
+            .child(reset)
     }
 }
 
@@ -1098,11 +1614,17 @@ mod tests {
         draw(cx);
         tap(cx, "settings-appearance");
         assert!(!view.read_with(cx, |app, _| app.settings.prefs.usage_limits_show_used));
+        view.read_with(cx, |app, _| {
+            let prefs = &app.settings.prefs.appearance;
+            assert!(!prefs.word_break);
+            assert_eq!(Size::Terminal.value(prefs), 10.5);
+        });
         tap(cx, "usage-limits-show-used");
         tap(cx, "mode-Dark");
         tap(cx, "theme-Ocean-false");
         tap(cx, "text-size-more");
         tap(cx, "terminal-custom");
+        tap(cx, "terminal-size-more");
         tap(cx, "word-break");
         tap(cx, "appearance-thread-rows");
         view.update(cx, |app, _| {
@@ -1111,7 +1633,32 @@ mod tests {
             assert_eq!(prefs.dark, Theme::Ocean);
             assert_eq!(prefs.light, Theme::Code);
             assert_eq!(prefs.size, 17);
-            assert!(prefs.terminal.is_some() && !prefs.word_break);
+            assert_eq!(prefs.terminal, Some(11.5));
+            assert!(prefs.word_break);
+        });
+        tap(cx, "layout-0-1");
+        assert!(cx.debug_bounds("thread-form-hide").is_none());
+        tap(cx, "thread-form-false");
+        tap(cx, "thread-form-close");
+        tap(cx, "layout-3-1");
+        assert!(cx.debug_bounds("thread-form-hide").is_none());
+        tap(cx, "thread-form-false");
+        tap(cx, "thread-form-close");
+        tap(cx, "layout-2-0");
+        tap(cx, "thread-form-false");
+        tap(cx, "thread-form-hide");
+        view.read_with(cx, |app, _| {
+            let prefs = &app.settings.prefs.appearance;
+            assert!(prefs.form.is_none());
+            let layout = &prefs.layout;
+            assert!(!layout.wrap && layout.short_host && layout.short_branch);
+            assert_eq!(layout.lanes[3].last(), Some(&Field::Environment));
+        });
+        tap(cx, "add-spacer");
+        view.read_with(cx, |app, _| {
+            let lanes = &app.settings.prefs.appearance.layout.lanes;
+            assert_eq!(lanes[0][1], Field::Title);
+            assert_eq!(lanes[2].last(), Some(&Field::Space));
         });
         tap(cx, "preview-true");
         tap(cx, "layout-3-0");
@@ -1127,10 +1674,25 @@ mod tests {
             let saved = serde_json::to_vec(&app.settings.prefs).unwrap();
             let loaded: settings::Preferences = serde_json::from_slice(&saved).unwrap();
             assert!(loaded.usage_limits_show_used && loaded.queue);
+            assert_eq!(loaded.appearance.terminal, Some(11.5));
             let prefs = &app.settings.prefs.appearance;
             assert!(prefs.layout.equal && prefs.layout.lanes[1].is_empty());
+            assert!(prefs.layout.is_default());
+            assert!(serde_json::to_value(prefs).unwrap().get("layout").is_none());
             assert_eq!(prefs.size, 17);
         });
+    }
+
+    #[test]
+    fn saved_hidden_title_returns_to_middle_without_losing_user_preferences() {
+        let prefs: Preferences = serde_json::from_str(
+            r#"{"terminal":12,"word_break":true,"layout":{"lanes":[["Icon"],["Time"],[],["Project","Title"]]}}"#,
+        )
+        .unwrap();
+        assert_eq!(prefs.layout.lanes[1], [Field::Time, Field::Title]);
+        assert_eq!(prefs.layout.lanes[3], [Field::Project]);
+        assert_eq!(Size::Terminal.value(&prefs), 12.);
+        assert!(prefs.word_break);
     }
 
     #[test]

@@ -17,6 +17,7 @@ void t3_complete_options(void *completion, const char *json) {
     BOOL _didChoose;
 }
 @property(nonatomic) NSUInteger presentation;
+@property(nonatomic) BOOL filtered;
 - (void)configureMenu:(NSString *)heading slot:(int)slot;
 @end
 
@@ -192,19 +193,20 @@ void t3_filter_button(void *host, int slot, float x, float y, float w, float h,
 }
 
 void t3_usage_filter_button(void *host, float x, float y, float w, float h,
-                            bool filtered, const char *heading) {
+                            bool filtered, bool light, const char *heading) {
     UIView *view = (__bridge UIView *)host;
     T3MenuButton *button = objc_getAssociatedObject(view, &filterKeys[T3UsageSlot]);
     CGRect frame = CGRectMake(x, y, w, h);
     if (!button) {
         button = [[T3MenuButton alloc] initWithFrame:frame];
-        button.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         button.accessibilityIdentifier = @"usage-server";
         objc_setAssociatedObject(view, &filterKeys[T3UsageSlot], button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [view addSubview:button];
     }
     if (!CGRectEqualToRect(button.frame, frame)) button.frame = frame;
-    if (!button.configuration || button.selected != filtered) {
+    UIUserInterfaceStyle style = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+    if (button.overrideUserInterfaceStyle != style) button.overrideUserInterfaceStyle = style;
+    if (!button.configuration || button.filtered != filtered) {
         UIButtonConfiguration *config;
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
         if (@available(iOS 26.0, *)) {
@@ -219,9 +221,11 @@ void t3_usage_filter_button(void *host, float x, float y, float w, float h,
         config.baseForegroundColor = UIColor.labelColor;
         NSString *symbol = filtered ? @"line.3.horizontal.decrease.circle.fill" : @"line.3.horizontal.decrease";
         config.image = [UIImage systemImageNamed:symbol withConfiguration:
-            [UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightMedium]];
-        button.selected = filtered;
+            [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium]];
+        // Selecting a glass button also fills it with the accent color.
+        button.filtered = filtered;
         button.configuration = config;
+        button.accessibilityTraits = UIAccessibilityTraitButton | (filtered ? UIAccessibilityTraitSelected : 0);
     }
     [button configureMenu:[NSString stringWithUTF8String:heading] slot:T3UsageSlot];
 }
@@ -242,4 +246,105 @@ void t3_filter_hide(void *host, int slot, bool preserve) {
     [button.contextMenuInteraction dismissMenu];
     [button removeFromSuperview];
     objc_setAssociatedObject(view, &filterKeys[slot], nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+@interface T3UsageHeader : UIView
+@property(nonatomic) UIView *cover;
+@property(nonatomic) UIVisualEffectView *blur;
+@property(nonatomic) UIView *line;
+@property(nonatomic) UILabel *title;
+@property(nonatomic) UIViewPropertyAnimator *strength;
+@property(nonatomic) BOOL covered;
+@end
+
+// Stand in for UIKit's scroll edge effect, which only a UIScrollView can have: a blur of a
+// few points under a mostly opaque tint. Holding an animation part way is how a system blur
+// gets a smaller radius.
+@implementation T3UsageHeader
+- (void)weaken {
+    [_strength stopAnimation:YES];
+    _strength = nil;
+    _blur.effect = nil;
+    if (!self.window) return;
+    BOOL light = self.overrideUserInterfaceStyle == UIUserInterfaceStyleLight;
+    _blur.contentView.backgroundColor = light ? [UIColor colorWithWhite:1 alpha:0.65]
+                                              : [UIColor colorWithWhite:0.11 alpha:0.64];
+    UIVisualEffectView *blur = _blur;
+    _strength = [[UIViewPropertyAnimator alloc] initWithDuration:1 curve:UIViewAnimationCurveLinear animations:^{
+        blur.effect = [UIBlurEffect effectWithStyle:light ? UIBlurEffectStyleLight : UIBlurEffectStyleDark];
+    }];
+    _strength.pausesOnCompletion = YES;
+    _strength.fractionComplete = 0.2;
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    if (self.window) {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(weaken)
+            name:UIApplicationDidBecomeActiveNotification object:nil];
+    }
+    [self weaken];
+}
+
+- (void)dealloc {
+    [_strength stopAnimation:YES];
+}
+@end
+
+static char usageHeaderKey;
+
+void t3_usage_header(void *host, float w, float h, float top, bool light, bool covered,
+                     const char *title) {
+    UIView *view = (__bridge UIView *)host;
+    T3UsageHeader *header = objc_getAssociatedObject(view, &usageHeaderKey);
+    BOOL created = !header;
+    if (created) {
+        header = [T3UsageHeader new];
+        header.userInteractionEnabled = NO;
+        header.cover = [UIView new];
+        header.blur = [[UIVisualEffectView alloc] initWithEffect:nil];
+        header.line = [UIView new];
+        header.line.backgroundColor = UIColor.separatorColor;
+        header.title = [UILabel new];
+        header.title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        header.title.accessibilityTraits = UIAccessibilityTraitHeader;
+        header.cover.alpha = 0;
+        [header.cover addSubview:header.blur];
+        [header.cover addSubview:header.line];
+        [header addSubview:header.cover];
+        [header addSubview:header.title];
+        objc_setAssociatedObject(view, &usageHeaderKey, header, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIView *button = objc_getAssociatedObject(view, &filterKeys[T3UsageSlot]);
+        if (button) [view insertSubview:header belowSubview:button];
+        else [view addSubview:header];
+    }
+    CGRect frame = CGRectMake(0, 0, w, h);
+    if (!CGRectEqualToRect(header.frame, frame) || header.title.frame.origin.y != top) {
+        CGFloat hairline = 1 / MAX(view.traitCollection.displayScale, 1);
+        header.frame = frame;
+        header.cover.frame = header.blur.frame = frame;
+        header.line.frame = CGRectMake(0, h - hairline, w, hairline);
+        header.title.frame = CGRectMake(20, top, MAX(w - 104, 0), 44);
+    }
+    UIUserInterfaceStyle style = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+    if (header.overrideUserInterfaceStyle != style) {
+        header.overrideUserInterfaceStyle = style;
+        [header weaken];
+    }
+    NSString *text = [NSString stringWithUTF8String:title];
+    if (![header.title.text isEqualToString:text]) header.title.text = text;
+    if (header.covered != covered) {
+        header.covered = covered;
+        [UIView animateWithDuration:created ? 0 : 0.15 delay:0
+            options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+                header.cover.alpha = covered ? 1 : 0;
+            } completion:nil];
+    }
+}
+
+void t3_usage_header_hide(void *host) {
+    UIView *view = (__bridge UIView *)host;
+    [(UIView *)objc_getAssociatedObject(view, &usageHeaderKey) removeFromSuperview];
+    objc_setAssociatedObject(view, &usageHeaderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }

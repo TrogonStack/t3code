@@ -3,64 +3,92 @@ use serde_json::Value;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
+pub const SERVER_BEHIND: &str =
+    "{environment} runs an older server version and is excluded from totals.";
+pub const CLIENT_BEHIND: &str =
+    "This client is older than the server on {environment}; its usage is excluded from totals.";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccessRequest {
+    pub instance: String,
+    pub driver: String,
+}
+
 pub struct UsageReport {
     pub merged: usage_data::Merged,
-    pub notices: Vec<String>,
-    pub refreshing: bool,
+    pub messages: Vec<String>,
+    /// Transcript folders that more than one environment reported.
+    pub duplicates: Vec<String>,
+    /// Agents the server is still reading, once each.
+    pub updating: Vec<Provider>,
+    pub access: Vec<AccessRequest>,
     scan: Option<Scan>,
 }
 
 impl UsageReport {
     pub fn decode(value: &Value) -> Result<Box<Self>, String> {
-        let summary = usage_data::Summary::decode(value)
-            .ok_or("The server returned an invalid usage summary.")?;
-        let mut notices = usage_data::source_messages(&summary.sources);
-        if summary.sources.iter().any(|source| source.has_action)
-            || value["accessRequests"]
-                .as_array()
-                .is_some_and(|items| !items.is_empty())
-        {
-            notices
-                .push("Some providers need permission. Review usage access on this server.".into());
+        let summary = Summary::decode(value).ok_or("This environment could not report usage.")?;
+        let access = value["accessRequests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|request| {
+                Some(AccessRequest {
+                    instance: request["instanceId"].as_str()?.to_owned(),
+                    driver: request["driver"].as_str()?.to_owned(),
+                })
+            })
+            .collect();
+        let mut updating = Vec::new();
+        for source in summary.sources.iter().filter(|source| source.refreshing) {
+            if !updating.contains(&source.provider) {
+                updating.push(source.provider);
+            }
         }
-        if value["pricing"]["status"] == "unavailable" {
-            notices.push("Pricing is unavailable. Costs may be incomplete.".into());
-        }
+        let messages = usage_data::source_messages(&summary.sources);
         let scan = Scan::new(summary, value);
         // A single machine can also see one source through two mounts.
         let merged = if scan.summary.sources.len() > 1 && !scan.aliases.is_empty() {
-            let mut claimed = claim_sources(&[("", &scan)], &mut notices);
+            let (mut claimed, _) = claim_sources(&[("", &scan)]);
             claimed.contract_version = scan.summary.contract_version;
             usage_data::merge(&claimed)
         } else {
             usage_data::merge(&scan.summary)
         };
         if let Some(mismatch) = merged.mismatch {
-            return Err(usage_data::contract_mismatch_message("Server", mismatch));
+            return Err(match mismatch {
+                usage_data::Mismatch::ServerBehind => SERVER_BEHIND,
+                usage_data::Mismatch::ClientBehind => CLIENT_BEHIND,
+            }
+            .into());
         }
         Ok(Box::new(Self {
             merged,
-            notices,
-            refreshing: scan.summary.refreshing(),
+            messages,
+            duplicates: Vec::new(),
+            updating,
+            access,
             scan: Some(scan),
         }))
     }
 
-    /// Pass individual server replies in environment ID order to break equal-time ties.
+    /// Pass individual server replies in environment order to break equal-time ties.
     pub fn combine(reports: &[(&str, &Self)]) -> Self {
-        let mut notices = Vec::new();
-        let mut scans = Vec::new();
-        for &(label, report) in reports {
-            notices.extend(report.notices.iter().map(|text| format!("{label}: {text}")));
-            if let Some(scan) = &report.scan {
-                scans.push((label, scan));
-            }
-        }
-        let summary = claim_sources(&scans, &mut notices);
+        let scans: Vec<_> = reports
+            .iter()
+            .filter_map(|&(label, report)| Some((label, report.scan.as_ref()?)))
+            .collect();
+        let sources: Vec<_> = scans
+            .iter()
+            .flat_map(|(_, scan)| scan.summary.sources.iter().cloned())
+            .collect();
+        let (summary, duplicates) = claim_sources(&scans);
         Self {
             merged: usage_data::merge(&summary),
-            notices,
-            refreshing: reports.iter().any(|(_, report)| report.refreshing),
+            messages: usage_data::source_messages(&sources),
+            duplicates,
+            updating: Vec::new(),
+            access: Vec::new(),
             scan: None,
         }
     }
@@ -155,7 +183,7 @@ fn cell(bucket: &Bucket) -> (&str, Option<&str>, &str) {
     (&bucket.day, bucket.hour_start.as_deref(), &bucket.model)
 }
 
-fn claim_sources(scans: &[(&str, &Scan)], notices: &mut Vec<String>) -> Summary {
+fn claim_sources(scans: &[(&str, &Scan)]) -> (Summary, Vec<String>) {
     let mut aliases = HashMap::new();
     let mut readings = Vec::new();
     for (index, &(_, scan)) in scans.iter().enumerate() {
@@ -222,12 +250,6 @@ fn claim_sources(scans: &[(&str, &Scan)], notices: &mut Vec<String>) -> Summary 
             }
         }
     }
-    if !duplicates.is_empty() {
-        notices.push(format!(
-            "Counted once across environments sharing a transcript directory: {}",
-            duplicates.join(", ")
-        ));
-    }
     let mut buckets = Vec::new();
     for (index, (_, scan)) in scans.iter().enumerate() {
         for (row, bucket) in scan.summary.buckets.iter().enumerate() {
@@ -242,7 +264,7 @@ fn claim_sources(scans: &[(&str, &Scan)], notices: &mut Vec<String>) -> Summary 
             }
         }
     }
-    Summary {
+    let summary = Summary {
         contract_version: usage_data::CONTRACT_VERSION,
         time_zone: scans
             .first()
@@ -250,7 +272,8 @@ fn claim_sources(scans: &[(&str, &Scan)], notices: &mut Vec<String>) -> Summary 
             .unwrap_or_default(),
         buckets,
         sources,
-    }
+    };
+    (summary, duplicates)
 }
 
 #[cfg(test)]

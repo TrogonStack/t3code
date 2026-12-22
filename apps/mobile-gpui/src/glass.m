@@ -1,8 +1,8 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-enum { T3Dock, T3Compose, T3Menu, T3SurfaceCount };
-enum { T3ComposeIcon = 4, T3IconCount };
+enum { T3Dock, T3Compose, T3Menu, T3Back, T3SurfaceCount };
+enum { T3ComposeIcon = 4, T3BackIcon, T3IconCount };
 enum { T3Viewport = -3, T3Indicator, T3Heading };
 
 @interface T3Glass : NSObject {
@@ -108,19 +108,26 @@ UIImage *T3DockIcon(NSString *name, NSString *fallback, CGFloat box) {
 void t3_glass_icon(void *host, int icon, uint32_t tint, float x, float y, float w, float h,
                    float weight, bool selected) {
     static NSString *const names[] = {
-        @"text.bubble", @"arrow.triangle.branch", @"chart.bar.xaxis", @"gearshape", @"square.and.pencil"
+        @"text.bubble", @"arrow.triangle.branch", @"chart.bar.xaxis", @"gearshape", @"square.and.pencil",
+        @"chevron.left"
     };
     static NSString *const fallback[] = {
-        @"message", @"folder", @"chart.bar", @"gear", @"pencil"
+        @"message", @"folder", @"chart.bar", @"gear", @"pencil", @"chevron.backward"
     };
     T3Glass *g = glass(host);
     if (!g || icon < 0 || icon >= T3IconCount) return;
-    UIVisualEffectView *surface = g->surfaces[icon == T3ComposeIcon ? T3Compose : T3Dock];
+    UIVisualEffectView *surface = g->surfaces[icon == T3ComposeIcon ? T3Compose
+                                              : icon == T3BackIcon ? T3Back : T3Dock];
     if (!surface) return;
     UIImageView *image = g->icons[icon];
     if (!image) {
         CGFloat box = icon == T3ComposeIcon ? 28 : 24;
-        image = [[UIImageView alloc] initWithImage:T3DockIcon(names[icon], fallback[icon], box)];
+        UIImage *drawn = icon == T3BackIcon
+            ? [UIImage systemImageNamed:names[icon] withConfiguration:
+                  [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold
+                                                                    scale:UIImageSymbolScaleLarge]]
+            : T3DockIcon(names[icon], fallback[icon], box);
+        image = [[UIImageView alloc] initWithImage:drawn];
         if (icon == 0) image.highlightedImage = T3DockIcon(@"text.bubble.fill", @"message.fill", box);
         image.contentMode = UIViewContentModeCenter;
         g->tints[icon] = UINT32_MAX;

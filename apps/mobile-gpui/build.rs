@@ -1,33 +1,49 @@
-fn catalog_label(value: &serde_json::Value) -> Option<(String, Option<&str>)> {
-    use serde_json::Value::{Array, String as Text};
+type Slots<'a> = std::collections::BTreeSet<&'a str>;
 
-    if let Text(text) = value {
-        return Some((text.clone(), None));
+fn catalog_label(value: &serde_json::Value) -> Option<(String, Slots<'_>)> {
+    match value.as_str() {
+        Some(text) => Some((text.to_owned(), Slots::new())),
+        None => catalog_text(value.as_array()?),
     }
-    // Mobile stores an interpolated message as text surrounding a named slot.
-    // Translators can move the slot to either end of the sentence.
-    let (before, slot, after) = match value.as_array()?.as_slice() {
-        [Text(a), Array(slot), Text(b)] => (a.as_str(), slot, b.as_str()),
-        [Text(a), Array(slot)] => (a.as_str(), slot, ""),
-        [Array(slot), Text(b)] => ("", slot, b.as_str()),
-        _ => return None,
-    };
-    let [Text(name)] = slot.as_slice() else {
-        return None;
-    };
-    matches!(
-        name.as_str(),
-        "query"
-            | "name"
-            | "count"
-            | "percent"
-            | "evenPace"
-            | "time"
-            | "elapsed"
-            | "used"
-            | "remaining"
-    )
-    .then(|| (format!("{before}{{{name}}}{after}"), Some(name.as_str())))
+}
+
+/// Text with its named slots written as `{name}`, in the order this language uses.
+fn catalog_text(parts: &[serde_json::Value]) -> Option<(String, Slots<'_>)> {
+    let mut text = String::new();
+    let mut slots = Slots::new();
+    for part in parts {
+        if let Some(part) = part.as_str() {
+            text.push_str(part);
+            continue;
+        }
+        let [name] = part.as_array()?.as_slice() else {
+            return None;
+        };
+        let name = name.as_str()?;
+        text.push_str(&format!("{{{name}}}"));
+        slots.insert(name);
+    }
+    Some((text, slots))
+}
+
+/// The text of a message with one plural in it, for each plural category.
+fn catalog_plural(value: &serde_json::Value) -> Option<Vec<(&str, String)>> {
+    let parts = value.as_array()?;
+    let (at, forms) = parts.iter().enumerate().find_map(|(at, part)| {
+        let [_, kind, forms] = part.as_array()?.as_slice() else {
+            return None;
+        };
+        (kind == "plural").then_some((at, forms.as_object()?))
+    })?;
+    let (before, _) = catalog_text(&parts[..at])?;
+    let (after, _) = catalog_text(&parts[at + 1..])?;
+    forms
+        .iter()
+        .map(|(category, text)| {
+            let (text, _) = catalog_label(text)?;
+            Some((category.as_str(), format!("{before}{text}{after}")))
+        })
+        .collect()
 }
 
 fn settings_labels() {
@@ -35,21 +51,61 @@ fn settings_labels() {
     let dir = PathBuf::from("../mobile/src/i18n/translations");
     println!("cargo:rerun-if-changed={}", dir.display());
     let labels = [
+        "src/app/environment_settings.rs",
+        "src/app.rs",
         "src/app/settings.rs",
+        "src/app/messaging.rs",
+        "src/app/transcript.rs",
+        "src/app/queue.rs",
+        "src/app/work.rs",
+        "src/app/outgoing.rs",
+        "src/app/conversation.rs",
+        "src/app/requests.rs",
+        "src/app/media.rs",
+        "src/net/media.rs",
+        "src/app/draft.rs",
+        "src/app/draft_uploads.rs",
+        "src/outbox.rs",
+        "src/app/draft/document.rs",
+        "src/app/draft/recovery.rs",
+        "src/app/draft/shares.rs",
+        "src/app/draft/attachments.rs",
+        "src/app/draft/clipboard.rs",
+        "src/app/draft/edit_menu.rs",
+        "src/app/draft/inspector.rs",
+        "src/net/inspect.rs",
+        "src/net/uploads.rs",
+        "src/compose.rs",
+        "src/app/draft_voice.rs",
+        "src/dictation.rs",
+        "src/app/appearance.rs",
         "src/app/settings/panels.rs",
         "src/app/settings/threads.rs",
+        "src/app/settings/about.rs",
+        "src/app/settings/worktrees.rs",
+        "src/app/settings/server.rs",
+        "src/app/settings/archive.rs",
         "src/app/scheduled/voice.rs",
         "src/app/thread_header.rs",
         "src/app/appearance/rows.rs",
         "src/app/inbox.rs",
+        "src/app/navigation.rs",
+        "src/app/swipe.rs",
+        "src/snooze.rs",
         "src/app/thread_filters.rs",
         "src/app/thread_empty.rs",
+        "src/app/usage_cards.rs",
         "src/app/usage_screen.rs",
+        "src/app/usage_screen/access.rs",
+        "src/app/usage_screen/progress.rs",
+        "src/net/usage_report.rs",
+        "src/net/usage_access.rs",
         "src/app/usage_limit_cards.rs",
         "src/app/usage_screen/account.rs",
         "src/app/usage_screen/account/reset.rs",
         "src/net.rs",
         "src/app/usage_screen/menu.rs",
+        "src/app/usage_screen/view.rs",
     ]
     .map(|path| {
         println!("cargo:rerun-if-changed={path}");
@@ -63,44 +119,163 @@ fn settings_labels() {
     let used: Vec<_> = base
         .iter()
         .filter_map(|(id, value)| {
-            let (text, slot) = catalog_label(value)?;
+            let (text, slots) = catalog_label(value)?;
             labels
                 .contains(&format!("{text:?}"))
-                .then_some((id, text, slot))
+                .then_some((id, text, slots))
         })
         .collect();
     let mut source = String::from(
         "fn translation(lang:&str,label:&str)->Option<&'static str>{match(lang,label){\n",
     );
+    let native: BTreeMap<String, BTreeMap<String, String>> =
+        serde_json::from_str(include_str!("resources/draft-labels.json")).unwrap();
     for lang in [
         "es", "zh", "pt-BR", "fr", "de", "ja", "ko", "pl", "ru", "sv",
     ] {
         let target = read(lang);
         let mut seen = std::collections::HashSet::new();
-        for (id, s, slot) in &used {
-            if let Some((t, translated_slot)) = target.get(*id).and_then(catalog_label)
-                && translated_slot == *slot
+        for (id, s, slots) in &used {
+            if let Some((t, translated_slots)) = target.get(*id).and_then(catalog_label)
+                && translated_slots == *slots
                 && !t.is_empty()
                 && seen.insert(s)
             {
                 source.push_str(&format!("({lang:?},{s:?})=>Some({t:?}),\n"));
             }
         }
+        for (label, translations) in &native {
+            if !seen.contains(label) {
+                let text = &translations[lang];
+                source.push_str(&format!("({lang:?},{label:?})=>Some({text:?}),\n"));
+            }
+        }
     }
-    source.push_str("_=>None}}");
+    source.push_str("_=>None}}\n");
+    source.push_str(
+        "fn plural(lang:&str,category:&str,label:&str)->Option<&'static str>{match(lang,category,label){\n",
+    );
+    let counted: BTreeMap<_, _> = base
+        .iter()
+        .filter_map(|(id, value)| {
+            let (_, text) = catalog_plural(value)?
+                .into_iter()
+                .find(|(category, _)| *category == "other")?;
+            labels.contains(&format!("{text:?}")).then_some((text, id))
+        })
+        .collect();
+    for lang in [
+        "en", "es", "zh", "pt-BR", "fr", "de", "ja", "ko", "pl", "ru", "sv",
+    ] {
+        let target = read(lang);
+        for (label, id) in &counted {
+            let forms = target.get(*id).and_then(|value| {
+                catalog_plural(value).or_else(|| Some(vec![("other", catalog_label(value)?.0)]))
+            });
+            for (category, text) in forms.unwrap_or_default() {
+                source.push_str(&format!(
+                    "({lang:?},{category:?},{label:?})=>Some({text:?}),\n"
+                ));
+            }
+        }
+    }
+    source.push_str("_=>None}}\n");
     fs::write(
         PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("settings_labels.rs"),
         source,
     )
     .unwrap();
 }
+fn source_highlights() {
+    use std::{fmt::Write, fs, path::PathBuf};
+    let root = PathBuf::from("../mobile/modules/t3-highlights");
+    let definitions = "../mobile/src/lib/highlights.generated.ts";
+    println!("cargo:rerun-if-changed={definitions}");
+    println!("cargo:rerun-if-changed={}/Vendor", root.display());
+    println!("cargo:rerun-if-changed={}/cpp", root.display());
+    let catalog = fs::read_to_string(definitions).unwrap();
+    let mut code = String::from("fn language(key: &str) -> u8 {match key {\n");
+    let (languages, themes) = catalog.split_once("HIGHLIGHTS_THEME_STYLES").unwrap();
+    for line in languages
+        .split_once(" = {")
+        .unwrap()
+        .1
+        .split_once("};")
+        .unwrap()
+        .0
+        .lines()
+    {
+        if let Some((key, value)) = line.trim().trim_end_matches(',').split_once(": ") {
+            let key = key.trim_matches('"');
+            let value: u8 = value.parse().unwrap();
+            writeln!(code, "{key:?} => {value},").unwrap();
+        }
+    }
+    code.push_str("_=>0}}\n");
+    for scheme in ["light", "dark"] {
+        let rows = themes
+            .split_once(&format!("{scheme}: ["))
+            .unwrap()
+            .1
+            .split_once("],\n  ]")
+            .unwrap()
+            .0;
+        writeln!(code, "const {}: &[(u32,u8)] = &[", scheme.to_uppercase()).unwrap();
+        for line in rows.lines().filter(|line| !line.trim().is_empty()) {
+            let (color, flags) = line
+                .trim()
+                .trim_end_matches([',', ']'])
+                .split_once(", ")
+                .unwrap();
+            let color =
+                u32::from_str_radix(color.trim_start_matches("[\"#").trim_end_matches('"'), 16)
+                    .unwrap();
+            let flags: u8 = flags.parse().unwrap();
+            writeln!(code, "({color},{flags}),").unwrap();
+        }
+        code.push_str("];\n");
+    }
+    fs::write(
+        PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("source_styles.rs"),
+        code,
+    )
+    .unwrap();
+    // Keep the bounds checks and runtime configuration of T3HighlightsNative.podspec.
+    cc::Build::new()
+        .warnings(false)
+        .opt_level(2)
+        .std("gnu99")
+        .define("WASM_RT_USE_MMAP", "0")
+        .define("WASM_RT_MEMCHECK_BOUNDS_CHECK", "1")
+        .define("WASM_RT_SKIP_SIGNAL_RECOVERY", "1")
+        .includes(["cpp", "Vendor", "Vendor/highlights", "Vendor/wasm2c"].map(|p| root.join(p)))
+        .files(
+            [
+                "cpp/t3_highlights.c",
+                "Vendor/highlights/highlights.c",
+                "Vendor/wasm2c/wasm-rt-impl.c",
+                "Vendor/wasm2c/wasm-rt-mem-impl.c",
+            ]
+            .map(|p| root.join(p)),
+        )
+        .compile("t3_source_highlights");
+}
+
 fn main() {
+    source_highlights();
     settings_labels();
     println!("cargo:rerun-if-changed=src/filter_buttons.m");
     println!("cargo:rerun-if-changed=src/search_header.m");
     println!("cargo:rerun-if-changed=src/tab_bar.m");
     println!("cargo:rerun-if-changed=src/glass.m");
     println!("cargo:rerun-if-changed=src/phone.m");
+    println!("cargo:rerun-if-changed=src/attachment_picker.m");
+    println!("cargo:rerun-if-changed=src/clipboard.m");
+    println!("cargo:rerun-if-changed=src/edit_menu.m");
+    println!("cargo:rerun-if-changed=src/draft_preview.m");
+    println!("cargo:rerun-if-changed=src/outbox.m");
+    println!("cargo:rerun-if-changed=src/draft_document.m");
+    println!("cargo:rerun-if-changed=src/gallery.m");
     println!("cargo:rerun-if-changed=src/dictation.m");
     println!("cargo:rerun-if-changed=src/qr_camera.m");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {
@@ -111,6 +286,13 @@ fn main() {
         .file("src/dictation.m")
         .file("src/qr_camera.m")
         .file("src/phone.m")
+        .file("src/attachment_picker.m")
+        .file("src/clipboard.m")
+        .file("src/edit_menu.m")
+        .file("src/draft_preview.m")
+        .file("src/outbox.m")
+        .file("src/draft_document.m")
+        .file("src/gallery.m")
         .file("src/glass.m")
         .file("src/filter_buttons.m")
         .file("src/search_header.m")
@@ -120,6 +302,14 @@ fn main() {
         .compile("t3_qr_camera");
     for framework in [
         "AVFoundation",
+        "CoreMedia",
+        "AVKit",
+        "WebKit",
+        "PDFKit",
+        "UniformTypeIdentifiers",
+        "PhotosUI",
+        "QuickLook",
+        "ImageIO",
         "Speech",
         "UIKit",
         "Foundation",

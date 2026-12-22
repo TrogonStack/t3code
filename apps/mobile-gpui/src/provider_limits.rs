@@ -149,7 +149,7 @@ impl Sources {
     }
 }
 
-fn decode_limits(reply: &Value) -> Option<Vec<Native>> {
+pub(crate) fn decode_limits(reply: &Value) -> Option<Vec<Native>> {
     let providers = reply["providers"].as_array()?;
     Some(
         providers

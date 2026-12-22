@@ -317,10 +317,14 @@ fn entry_of(item: &Value) -> Option<Entry> {
     })
 }
 
-fn row_of(item: &Value, local: bool) -> Option<Row> {
+fn row_of(
+    item: &Value,
+    local: bool,
+    project: &mut impl FnMut(&Value, Option<Entry>) -> Option<Entry>,
+) -> Option<Row> {
     Some(Row {
-        entry: entry_of(item)?,
         ordinal: item.get("ordinal")?.as_i64()?,
+        entry: project(item, entry_of(item))?,
         local,
     })
 }
@@ -343,6 +347,16 @@ impl ThreadState {
 
     /// Applies one stream item. Returns whether the transcript may have changed.
     pub fn apply(&mut self, item: &Value) -> bool {
+        self.apply_with(item, |_, entry| entry)
+    }
+
+    // The mobile transcript also tracks status-only changes. Project only after
+    // the sequence check so stale frames cannot overwrite that metadata.
+    pub(crate) fn apply_with(
+        &mut self,
+        item: &Value,
+        mut project: impl FnMut(&Value, Option<Entry>) -> Option<Entry>,
+    ) -> bool {
         match item.get("kind").and_then(Value::as_str) {
             Some("snapshot") => {
                 let Some(sequence) = item.get("snapshotSequence").and_then(Value::as_i64) else {
@@ -355,7 +369,7 @@ impl ThreadState {
                     .flatten()
                     .filter_map(|row| {
                         let local = row.get("visibility").and_then(Value::as_str) == Some("local");
-                        row_of(row.get("item")?, local)
+                        row_of(row.get("item")?, local, &mut project)
                     })
                     .collect();
                 let projection = &item["projection"];
@@ -490,7 +504,7 @@ impl ThreadState {
                     upsert_detailed_item(&mut self.compactions, payload);
                     self.refresh_details();
                 }
-                if let Some(row) = row_of(payload, true) {
+                if let Some(row) = row_of(payload, true, &mut project) {
                     return self.upsert(row);
                 }
                 let Some(id) = payload

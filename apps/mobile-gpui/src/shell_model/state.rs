@@ -264,7 +264,22 @@ pub(super) fn row(shell: &Shell, thread: &Value, child_request: Option<Ask>) -> 
             )
             && thread["activeRunId"] != thread["latestRunId"]);
     let project_id = text(thread, "projectId").unwrap_or_default();
+    let snoozable = thread["hasPendingApprovals"] != true
+        && text(&thread["pendingRuntimeRequest"], "kind").is_none_or(|kind| kind == "user_input")
+        && child_request.is_none()
+        && !guest
+        && !matches!(runtime, "preparing" | "queued" | "starting");
+    let queued_ms = at(thread, "latestUserMessageAt").filter(|sent| {
+        runtime != "failed"
+            && [requested_ms, started_ms, completed_ms]
+                .into_iter()
+                .flatten()
+                .all(|ran| ran < *sent)
+    });
     ThreadRow {
+        snoozable,
+        queued_ms,
+        running: present(thread, "activeRunId"),
         id: text(thread, "id").unwrap_or_default().into(),
         title: text(thread, "title").unwrap_or_default().into(),
         project_id: project_id.into(),
@@ -285,6 +300,10 @@ pub(super) fn row(shell: &Shell, thread: &Value, child_request: Option<Ask>) -> 
         snoozed_until_ms: at(thread, "snoozedUntil"),
         settled_ms,
         provider: provider.into(),
+        model: text(&thread["modelSelection"], "instanceId")
+            .zip(text(&thread["modelSelection"], "model"))
+            .map(|(instance, slug)| (instance.into(), slug.into())),
+        runtime: text(thread, "runtimeMode").unwrap_or_default().into(),
         provider_history,
         branch: text(thread, "branch").map(str::to_owned),
         is_worktree: present(thread, "worktreePath"),
@@ -334,5 +353,80 @@ pub(super) fn row(shell: &Shell, thread: &Value, child_request: Option<Ask>) -> 
             failure_ms,
             returned_ms: None,
         },
+        search: Arc::new(SearchData {
+            scratch: shell.projects.get(project_id).is_some_and(|p| p.scratch),
+            pull_requests: search_pull_requests(thread),
+            opens: thread["opens"]["score"].as_f64().and_then(|score| {
+                let opens = &thread["opens"];
+                let scored_ms = at(opens, "scoredAt").or_else(|| at(opens, "openedAt"))?;
+                Some(Opens { score, scored_ms })
+            }),
+            untouched_automated: present(thread, "latestUserMessageAt")
+                && !present(thread, "latestUserAuthoredMessageAt")
+                && !present(thread, "opens"),
+        }),
     }
+}
+
+/// Pull requests thread search matches by number, title and reference, newest first.
+pub fn search_pull_requests(thread: &Value) -> Vec<PullRequest> {
+    let entry = |link: &Value, title: Option<&str>| -> Option<PullRequest> {
+        let number = link["number"].as_u64()?;
+        Some(PullRequest {
+            number,
+            title: title.map(str::to_owned),
+            references: text(link, "repository")
+                .map(|repository| format!("{repository}#{number}"))
+                .into_iter()
+                .chain(text(link, "url").map(str::to_owned))
+                .collect(),
+        })
+    };
+    let host = |link: &Value| {
+        let url = url::Url::parse(text(link, "url")?).ok()?;
+        Some((url.host_str()?.to_owned(), url.port()))
+    };
+    let branch = &thread["branchPullRequest"];
+    let links = thread["pullRequests"]
+        .as_array()
+        .filter(|links| !links.is_empty());
+    let Some(links) = links else {
+        return [branch, &thread["linkedPullRequest"]]
+            .into_iter()
+            .filter_map(|link| entry(link, None))
+            .collect();
+    };
+    let repository = |link: &Value| text(link, "repository").map(str::to_lowercase);
+    // The synced link carries the title, so the same one from the branch would only shadow it.
+    let synced = links.iter().find(|link| {
+        host(branch).is_some()
+            && link["number"] == branch["number"]
+            && repository(link) == repository(branch)
+            && host(link) == host(branch)
+    });
+    let mut newest: Vec<_> = links
+        .iter()
+        .filter(|link| link["source"] != "stack-dismissed")
+        .collect();
+    newest.sort_by_key(|link| {
+        std::cmp::Reverse(at(&link["snapshot"], "updatedAt").or_else(|| at(link, "linkedAt")))
+    });
+    let mut found: Vec<_> = entry(branch, None)
+        .filter(|_| synced.is_none())
+        .into_iter()
+        .collect();
+    for (index, link) in newest.into_iter().enumerate() {
+        // A triage thread linked to dozens would match almost any word by title.
+        let title = text(&link["snapshot"], "title").filter(|_| index < 3);
+        let Some(mut entry) = entry(link, title) else {
+            continue;
+        };
+        if synced.is_some_and(|synced| std::ptr::eq(synced, link)) && link["url"] != branch["url"] {
+            entry
+                .references
+                .extend(text(branch, "url").map(str::to_owned));
+        }
+        found.push(entry);
+    }
+    found
 }

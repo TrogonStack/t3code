@@ -12,6 +12,10 @@ path = "src/lib.rs"
 name = "t3-mobile-gpui"
 path = "src/main.rs"
 
+[features]
+default = []
+headless-screenshots = ["gpui_platform/test-support"]
+
 [dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit"] }
@@ -32,13 +36,34 @@ image = { version = "0.25.10", default-features = false, features = [
 libc = "0.2"
 p256 = { version = "0.14.0", features = ["ecdsa"] }
 regex = "1"
-reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = [
+  "form",
+  "json",
+  "rustls",
+  "stream",
+] }
+csv = "1.4"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+ratex-parser = "=0.1.14"
+ratex-layout = "=0.1.14"
+ratex-render = { version = "=0.1.14", features = ["embed-fonts"] }
+ratex-types = "=0.1.14"
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 resvg = { version = "0.46.0", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+tokio = { version = "1.54.1", features = [
+  "rt-multi-thread",
+  "time",
+  "sync",
+  "macros",
+  "fs",
+  "io-util",
+] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+unicode-normalization = "0.1"
+unicode-properties = "0.1"
 unicode-segmentation = "1"
 url = "2"
 getrandom = "0.4.3"
@@ -60,6 +85,9 @@ cc = "1"
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit"] }
 
 [patch.crates-io]
 gpui-pre-bench-metrics = { path = "../desktop-gpui/test-support/gpui-pre-bench-metrics" }

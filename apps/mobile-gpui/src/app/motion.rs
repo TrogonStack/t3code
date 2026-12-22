@@ -59,16 +59,6 @@ impl Screen {
         }
     }
 
-    pub(super) fn background(&self, default: u32) -> u32 {
-        match self {
-            Self::UsageAccount(_) => usage_limit_cards::BACKGROUND,
-            Self::Connect | Self::Usage | Self::Settings | Self::SettingsPage(_) => {
-                usage_screen::BG
-            }
-            _ => default,
-        }
-    }
-
     fn same_page(&self, other: &Self) -> bool {
         match (self, other) {
             (
@@ -84,13 +74,28 @@ impl Screen {
     }
 }
 
-fn reduce_motion(cx: &gpui::App) -> bool {
+#[cfg(test)]
+pub(super) struct TestSafeArea(pub(super) gpui::Edges<gpui::Pixels>);
+
+#[cfg(test)]
+impl gpui::Global for TestSafeArea {}
+
+pub(super) fn safe_area(window: &Window, _cx: &gpui::App) -> gpui::Edges<gpui::Pixels> {
+    #[cfg(test)]
+    if let Some(area) = _cx.try_global::<TestSafeArea>() {
+        return area.0;
+    }
+    window.insets().safe_area
+}
+
+pub(super) fn reduce_motion(cx: &gpui::App) -> bool {
     cx.reduce_motion() || crate::phone::reduce_motion()
 }
 
 impl App {
     pub(super) fn show_screen(&mut self, screen: Screen, cx: &Context<Self>) {
         self.thread_menu = None;
+        self.swipe.clear();
         let old = std::mem::replace(&mut self.screen, screen);
         self.transition = None;
         if reduce_motion(cx)
@@ -128,6 +133,7 @@ impl App {
         }
         match self.screen {
             Screen::List => None,
+            Screen::New { .. } | Screen::Thread { .. } if self.draft.has_menu() => None,
             // Cancel an in-flight connection before a late Connected event can win the race.
             Screen::Connect if self.connecting.is_some() => None,
             Screen::Settings | Screen::SettingsPage(_) => self.settings_parent(),
@@ -138,8 +144,13 @@ impl App {
     }
 
     fn commit_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.screen == Screen::List {
-            if self.thread_menu.take().is_some() {
+        if matches!(self.screen, Screen::New { .. } | Screen::Thread { .. })
+            && self.draft.dismiss_menu()
+        {
+            cx.notify();
+        } else if self.screen == Screen::List {
+            if self.dismiss_snooze(cx) {
+            } else if self.thread_menu.take().is_some() {
                 cx.notify();
             } else if self.search.is_some() {
                 self.cancel_search(window, cx);
@@ -276,6 +287,7 @@ impl App {
                 .as_ref()
                 .is_none_or(|t| matches!(t.phase, Phase::Tab(_)))
             && self.thread_menu.is_none()
+            && !self.swipe.has_menu()
             && !(self.screen == Screen::Usage && self.usage.picker)
     }
 
@@ -290,6 +302,7 @@ impl App {
         tab_offset: f32,
         glass: bool,
         native_tabs: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
         let content = div()
@@ -304,33 +317,59 @@ impl App {
             Screen::List => self.list_screen(content, cx),
             Screen::Settings => content.child(self.settings_screen(None, cx)),
             Screen::SettingsPage(page) => content.child(self.settings_screen(Some(*page), cx)),
-            Screen::Usage => content.child(self.usage_screen(cx)),
+            Screen::Usage => content.child(self.usage_screen(window, cx)),
             Screen::UsageAccount(selection) => {
-                content.child(self.usage_account_screen(selection, cx))
+                content.child(self.usage_account_screen(selection, glass, window, cx))
             }
             Screen::Thread { owner, title, .. } => {
-                content.child(self.thread_screen(*owner, title.clone(), cx))
+                content.child(self.thread_screen(*owner, title.clone(), glass, window, cx))
             }
-            Screen::New { .. } => content.child(self.new_thread_screen(cx)),
+            Screen::New { .. } => content.child(self.new_thread_screen(window, cx)),
             _ => content.child(self.navigation_screen(screen, cx)),
         };
-        let bg = screen.background(self.settings.prefs.appearance.palette().bg);
+        let bg = self.settings.prefs.appearance.palette().bg;
         let previous_tab = self
             .transition
             .as_ref()
             .filter(|motion| matches!(motion.phase, Phase::Tab(_)))
             .map(|motion| (&motion.behind, tab_offset.abs()));
+        // Usage scrolls under the status bar and the home indicator. Its dock and menus stay inside.
+        let full_bleed = matches!(screen, Screen::Usage | Screen::UsageAccount(_));
+        let safe = safe_area(window, cx);
+        let over = |d: gpui::Stateful<Div>, child: gpui::AnyElement| {
+            if full_bleed {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(safe.top)
+                        .bottom(safe.bottom)
+                        .left_0()
+                        .w_full()
+                        .child(child),
+                )
+            } else {
+                d.child(child)
+            }
+        };
         div()
             .id(screen.layer_id())
             .absolute()
-            .top_0()
-            .size_full()
             .bg(rgb(bg))
             .overflow_hidden()
+            .map(|d| {
+                if full_bleed {
+                    d.top(-safe.top).bottom(-safe.bottom).w_full()
+                } else {
+                    d.top_0().size_full()
+                }
+            })
             .child(body)
             .when(
                 !native_tabs && (screen.tab().is_some() || matches!(screen, Screen::ChooseProject)),
-                |d| d.child(self.tabs(screen, previous_tab, glass, cx)),
+                |d| {
+                    let tabs = self.tabs(screen, previous_tab, glass, cx);
+                    over(d, tabs.into_any_element())
+                },
             )
             .when_some(
                 self.thread_menu
@@ -338,12 +377,20 @@ impl App {
                     .filter(|_| *screen == Screen::List),
                 |d, menu| d.child(self.thread_filter_menu(menu, glass, cx)),
             )
+            .when(*screen == Screen::List, |d| {
+                d.children(self.snooze_menu(cx))
+            })
             .when(*screen == Screen::Usage && self.usage.picker, |d| {
-                d.child(self.usage_menu(cx))
+                over(d, self.usage_menu(cx).into_any_element())
             })
     }
 
     pub(super) fn navigation_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        self.media.begin_frame();
+        self.swipe.resize(f32::from(window.viewport_size().width));
+        if self.swipe.moving() {
+            cx.on_next_frame(window, Self::advance_swipes);
+        }
         if self
             .transition
             .as_ref()
@@ -360,12 +407,15 @@ impl App {
         if !self.shows_native_usage_filter() {
             native_controls::hide_usage(window);
         }
+        #[cfg(all(target_os = "ios", not(test)))]
+        if !self.shows_native_usage_header() {
+            native_controls::hide_usage_header(window);
+        }
         let mut root = div()
             .relative()
             .child(glass::Layer::Begin.element())
             .flex_1()
             .min_h_0()
-            .overflow_hidden()
             .when(self.transition.is_some(), |d| {
                 d.debug_selector(|| "moving-page".into())
             });
@@ -385,7 +435,7 @@ impl App {
                 offset = width * fraction;
                 let behind = motion.behind.clone();
                 let parent = self
-                    .page(&behind, 0., false, false, cx)
+                    .page(&behind, 0., false, false, window, cx)
                     .left(width * (-0.28 * (1. - fraction)))
                     .child(
                         div()
@@ -406,12 +456,21 @@ impl App {
             glass::native::hide_tabs(window);
         }
         let front = self
-            .page(&self.screen.clone(), tab_offset, glass, native_tabs, cx)
+            .page(
+                &self.screen.clone(),
+                tab_offset,
+                glass,
+                native_tabs,
+                window,
+                cx,
+            )
             .left(offset);
         // GPUI hit-tests the original edge point on every event. Keep the listener stationary.
-        root.child(front)
+        root.child(self.swipe_listener(cx))
+            .child(front)
             .when(native_tabs, |d| d.child(self.native_tab_bar().element()))
             .child(glass::Layer::End.element())
+            .child(super::artifact::end_frame())
             .map(|d| {
                 if sliding {
                     d.child(

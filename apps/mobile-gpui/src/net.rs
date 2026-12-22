@@ -20,8 +20,11 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 const PING_INTERVAL: Duration = Duration::from_secs(5);
+pub(crate) mod media;
+pub(crate) mod remote_image;
 #[cfg(test)]
 mod tests;
+pub(crate) mod transcript;
 const PING_TIMEOUT: Duration = Duration::from_secs(15);
 const USAGE_TIMEOUT: Duration = Duration::from_secs(60);
 const LIMITS_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -54,11 +57,31 @@ pub type Owner = u64;
 
 pub enum Destination {
     New {
+        ticket: Option<Box<crate::outbox::Ticket>>,
+        files: uploads::Files,
         project: String,
         model: compose::Model,
+        options: Box<compose::LaunchOptions>,
     },
     Thread(String),
     Queue(String),
+    Reply {
+        id: String,
+        queue: bool,
+        files: uploads::Files,
+        context: Vec<Value>,
+        ticket: Option<Box<crate::outbox::Ticket>>,
+    },
+}
+
+impl Destination {
+    fn context(&self) -> &[Value] {
+        match self {
+            Self::New { options, .. } => &options.context,
+            Self::Reply { context, .. } => context,
+            Self::Thread(_) | Self::Queue(_) => &[],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -66,6 +89,8 @@ pub struct Access {
     pub epoch: u64,
     pub read: bool,
     pub operate: bool,
+    pub files_read: bool,
+    pub git_write: bool,
     pub diagnostics: bool,
     pub settings_write: bool,
     pub providers_manage: bool,
@@ -124,11 +149,30 @@ pub struct Visit {
 }
 
 pub enum Command {
+    Queue(queue::Request),
+    DraftUploads(uploads::Sync),
+    Archive(archive::Request),
+    Lifecycle(lifecycle::Request),
+    Branches(branches::Request),
+    DraftDefaults(branches::Defaults),
+    DraftFolders(branches::Folders),
+    DraftFiles(draft_files::Request),
+    Inspect(Box<inspect::Request>),
     Visit(Visit),
     Favicon(favicons::Request),
+    ContextFile(Box<context_file::Request>),
+    Media(String, media::Request),
+    ThreadPeers {
+        epoch: u64,
+        reply: Sender<std::collections::HashSet<String>>,
+    },
     Scheduled(crate::scheduled::Request),
     RefreshEnvironment {
         epoch: u64,
+    },
+    ProjectSetting {
+        epoch: u64,
+        edit: crate::thread_controls::ProjectEdit,
     },
     ThreadSetting {
         epoch: u64,
@@ -139,13 +183,19 @@ pub enum Command {
     Search {
         generation: u64,
         query: String,
-        project: Option<String>,
+        /// Every checkout of the selected project, or all projects.
+        projects: Option<Vec<String>>,
     },
     Usage {
         generation: u64,
         epoch: u64,
         span: Option<usage_data::Window>,
+        read: UsageRead,
         await_refresh: bool,
+    },
+    UsageAccess {
+        epoch: u64,
+        choices: Vec<UsageAccessChoice>,
     },
     Limits {
         generation: u64,
@@ -167,6 +217,16 @@ pub enum Command {
 }
 
 pub enum Update {
+    Queue(String, std::sync::Arc<queue::State>),
+    Media(String, transcript::Media),
+    Upload(uploads::Change),
+    Archive(archive::Reply),
+    Lifecycle(lifecycle::Reply),
+    Branches(branches::Reply),
+    DraftDefaults(branches::ReadReply<branches::Defaults>),
+    DraftFolders(branches::ReadReply<branches::Folders>),
+    DraftFiles(draft_files::Reply),
+    Inspect(Box<inspect::Reply>),
     Visited(Visit),
     Favicon(favicons::Reply),
     PairingRequired(String),
@@ -182,6 +242,7 @@ pub enum Update {
     SettingSaved(bool),
     Matches(u64, Result<search::Results, String>),
     Usage(u64, Result<Box<UsageReport>, String>),
+    UsageAccessSaved(Result<(), String>),
     Limits(u64, Result<provider_limits::Change, String>),
     ResetCredit {
         request: u64,
@@ -225,9 +286,19 @@ impl Link {
                 cmd = self.cmds.recv() => match cmd {
                     Err(_) => return Some(Ended::Closed),
                     Ok(Command::Connect(_) | Command::Disconnect) => return Some(Ended::Closed),
+                    Ok(Command::ContextFile(_)|Command::Media(..))=>{},
+                    Ok(Command::ThreadPeers { .. } | Command::Queue(_))=>{},
                     Ok(Command::Send {..}) => self.emit(Update::Sent(Err("Connection lost. Check the thread before retrying.".into()))).await,
-                    Ok(Command::Visit(_) | Command::Favicon(_) | Command::Scheduled(_) | Command::RefreshEnvironment {..} | Command::Search {..} | Command::Usage {..} | Command::Limits {..}) => {}
-                    Ok(Command::ThreadSetting{..}) => self.emit(Update::SettingSaved(false)).await,
+                    Ok(Command::DraftUploads(_) | Command::Visit(_) | Command::Favicon(_) | Command::Scheduled(_) | Command::RefreshEnvironment {..} | Command::Search {..} | Command::Usage {..} | Command::Limits {..}) => {}
+                    Ok(Command::ThreadSetting{..}|Command::ProjectSetting{..}) => self.emit(Update::SettingSaved(false)).await,
+                    Ok(Command::Archive(request)) => self.emit(Update::Archive(request.failed())).await,
+                    Ok(Command::Lifecycle(request)) => self.emit(Update::Lifecycle(request.failed())).await,
+                    Ok(Command::Branches(request)) => self.emit(Update::Branches(request.failed())).await,
+                    Ok(Command::DraftDefaults(request)) => self.emit(Update::DraftDefaults(branches::ReadReply::failed(request))).await,
+                    Ok(Command::DraftFolders(request)) => self.emit(Update::DraftFolders(branches::ReadReply::failed(request))).await,
+                    Ok(Command::DraftFiles(request)) => self.emit(Update::DraftFiles(request.failed())).await,
+                    Ok(Command::Inspect(request)) => self.emit(Update::Inspect(request.failed())).await,
+                    Ok(Command::UsageAccess { .. }) => self.emit(Update::UsageAccessSaved(usage_access::failure())).await,
                     Ok(Command::ResetCredit { request, .. }) => self.emit(Update::ResetCredit {
                         request, result: Err("Connection lost. Check limits before trying again.".into())
                     }).await,
@@ -452,6 +523,7 @@ async fn session(target: &Target, link: &mut Link) -> Ended {
 }
 
 struct OpenThread {
+    queue: queue::Projection,
     id: String,
     request_id: String,
     state: ThreadState,
@@ -482,6 +554,8 @@ async fn permissions(client: &reqwest::Client, base: &str, token: &str, epoch: u
         epoch,
         read: compose::may_read(&session),
         operate: compose::may_operate(&session),
+        files_read: compose::granted(&session, "filesystem:read"),
+        git_write: compose::granted(&session, "source-control:write"),
         diagnostics: compose::may_read_diagnostics(&session),
         settings_write: compose::granted(&session, "settings:write"),
         providers_manage: may_manage_providers(&session),
@@ -508,19 +582,49 @@ impl Write {
     }
 }
 
+pub(crate) mod archive;
+pub(crate) mod branches;
+pub(crate) mod context_file;
+pub(crate) mod draft_files;
 pub(crate) mod favicons;
+pub(crate) mod inspect;
+pub(crate) mod lifecycle;
+pub(crate) mod queue;
+pub(crate) mod requests;
+mod thread_peers;
+pub(crate) mod uploads;
+mod usage_access;
 mod usage_report;
-pub use usage_report::UsageReport;
+pub use usage_access::Choice as UsageAccessChoice;
+pub use usage_report::{CLIENT_BEHIND, SERVER_BEHIND, UsageReport};
+
+const USAGE_MAX_STALE_MS: u64 = 60_000;
+const USAGE_FAILED: &str = "This environment could not report usage.";
+
+/// How recent a usage summary has to be.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UsageRead {
+    /// Whatever the last scan found, at once.
+    Provisional,
+    Recent,
+    /// A new scan with a new price table.
+    Fresh,
+}
 
 enum UsageQuery {
-    Summary(u64),
+    /// The price table, then the summary with this request.
+    Rates(u64, Value),
+    Summary {
+        generation: u64,
+        hourly: bool,
+    },
     Limits(u64),
 }
 
 impl UsageQuery {
     fn finish(self, result: Result<&Value, &'static str>) -> Update {
         match self {
-            Self::Summary(generation) => Update::Usage(
+            Self::Rates(generation, _) | Self::Summary { generation, .. } => Update::Usage(
                 generation,
                 result.map_err(str::to_owned).and_then(UsageReport::decode),
             ),
@@ -571,6 +675,12 @@ fn reset_status(value: &Value) -> Result<String, String> {
 
 #[derive(Default)]
 struct Calls {
+    control: Option<(String, Instant, Sender<bool>)>,
+    peers: thread_peers::Queries,
+    file_limit: u64,
+    upload: uploads::Queue,
+    edit_upload: uploads::Queue,
+    edit_request: Option<queue::Request>,
     visits: HashMap<String, (Visit, Instant)>,
     models: Vec<compose::Model>,
     project_search: bool,
@@ -580,7 +690,9 @@ struct Calls {
     usage_filter: Option<Value>,
     search: Option<(String, u64)>,
     usage: Option<UsageCall>,
+    usage_access: usage_access::Saves,
     limits: Option<LimitsStream>,
+    limits_refresh: Option<UsageCall>,
     reset: Option<ResetCall>,
     next_limits_refresh: Option<Instant>,
     write: Option<Write>,
@@ -613,6 +725,23 @@ impl Calls {
         Ok(frame)
     }
 
+    /// Totals and limits are read side by side. A usage command without a window ends both.
+    fn superseded_usage(&mut self, command: &Command) -> Vec<String> {
+        let limits = matches!(command, Command::Limits { .. });
+        let leaving = matches!(command, Command::Usage { span: None, .. });
+        let mut ids = Vec::new();
+        if !limits {
+            ids.extend(self.usage.take().map(|call| call.request_id));
+        }
+        if limits || leaving {
+            ids.extend(self.limits_refresh.take().map(|call| call.request_id));
+        }
+        if leaving {
+            ids.extend(self.limits.take().map(|stream| stream.request_id));
+        }
+        ids
+    }
+
     fn limits_item(&mut self, owner: Owner, id: &str, value: &Value) -> Option<Update> {
         let stream = self.limits.as_mut().filter(|s| s.request_id == id)?;
         let change = provider_limits::decode_change(owner, value)?;
@@ -620,6 +749,34 @@ impl Calls {
             stream.snapshot_deadline = None;
         }
         Some(Update::Limits(stream.generation, Ok(change)))
+    }
+
+    /// Old prices still give useful totals, so the summary follows even a failed update.
+    fn after_rates(&mut self, rpc: &mut Session, id: &str) -> Option<String> {
+        let call = self.usage.as_mut().filter(|call| call.request_id == id)?;
+        let UsageQuery::Rates(generation, payload) = &call.query else {
+            return None;
+        };
+        let (request_id, frame) = rpc.request::<rpc::ServerGetUsageSummary>(payload).ok()?;
+        *call = UsageCall {
+            request_id,
+            query: UsageQuery::Summary {
+                generation: *generation,
+                hourly: payload["resolution"] == "hour",
+            },
+            deadline: Instant::now() + USAGE_TIMEOUT,
+        };
+        Some(frame)
+    }
+
+    fn saves_usage(&self, id: &str, value: &Value) -> bool {
+        self.usage.as_ref().is_some_and(|call| {
+            call.request_id == id && matches!(call.query, UsageQuery::Summary { hourly: false, .. })
+        }) && value["contractVersion"] == usage_data::CONTRACT_VERSION
+            && value["notModified"] != true
+            && !value["sources"]
+                .as_array()
+                .is_some_and(|sources| sources.iter().any(|source| source["refreshing"] == true))
     }
 
     fn expire_usage(&mut self, now: Instant) -> Option<(String, Update)> {
@@ -638,17 +795,14 @@ impl Calls {
         {
             return Some((
                 stream.request_id,
-                Update::Limits(
-                    stream.generation,
-                    Err("Usage timed out. Try refreshing.".into()),
-                ),
+                Update::Limits(stream.generation, Err(USAGE_FAILED.into())),
             ));
         }
-        let call = self.usage.take_if(|call| now >= call.deadline)?;
-        Some((
-            call.request_id,
-            call.query.finish(Err("Usage timed out. Try refreshing.")),
-        ))
+        let call = self
+            .usage
+            .take_if(|call| now >= call.deadline)
+            .or_else(|| self.limits_refresh.take_if(|call| now >= call.deadline))?;
+        Some((call.request_id, call.query.finish(Err(USAGE_FAILED))))
     }
 
     fn send(
@@ -659,34 +813,134 @@ impl Calls {
         selected: Option<&str>,
         destination: Destination,
         text: &str,
-    ) -> Result<String, String> {
-        if !access.operate || !access.read || self.write.is_some() {
-            return Err("Cannot send on this connection.".into());
+    ) -> Result<Vec<String>, String> {
+        if crate::composer_context::retained(text, destination.context())
+            .iter()
+            .any(|r| r["kind"] == "thread" && r["environmentId"].as_str() != shell.environment_id())
+        {
+            if self.write.is_some() || self.upload.sending() || !self.offers_links(access) {
+                return Err("Attached thread unavailable".into());
+            }
+            return self.peers.before_send(session, destination, text);
         }
-        let queue = matches!(&destination, Destination::Queue(_));
+        self.send_verified(session, shell, access, selected, (destination, text), None)
+    }
+
+    fn offers_links(&self, access: Access) -> bool {
+        access.read
+            && access.operate
+            && self
+                .thread_controls
+                .get(crate::thread_controls::Key::PeerLinks)
+                == true
+    }
+
+    fn send_verified(
+        &mut self,
+        session: &mut Session,
+        shell: &Shell,
+        access: Access,
+        selected: Option<&str>,
+        (destination, text): (Destination, &str),
+        peers: Option<&std::collections::HashSet<String>>,
+    ) -> Result<Vec<String>, String> {
+        if !access.operate || !access.read || self.write.is_some() || self.upload.sending() {
+            return Err("Read-only".into());
+        }
+        let context = crate::composer_context::retained(text, destination.context());
+        if context.iter().any(|record| {
+            record["kind"] == "thread"
+                && (shell.environment_id().is_none()
+                    || record["environmentId"].as_str().is_none_or(|id| {
+                        Some(id) != shell.environment_id()
+                            && !(self.offers_links(access)
+                                && peers.is_some_and(|names| names.contains(id)))
+                    }))
+        }) {
+            return Err("Attached thread unavailable".into());
+        }
+        let queue = matches!(
+            destination,
+            Destination::Queue(_) | Destination::Reply { queue: true, .. }
+        );
         let ((request_id, frame), launched) = match destination {
-            Destination::New { project, model } => {
+            Destination::New {
+                ticket,
+                files,
+                project,
+                model,
+                options,
+            } => {
                 if !shell.has_project(&project) || !self.models.contains(&model) {
                     return Err("Choose an available project and model.".into());
                 }
-                let plan = compose::launch(&project, &model, text)?;
+                if !self
+                    .thread_controls
+                    .allows_launch(&project, &model, &options)
+                {
+                    return Err("Choose an available model and permission level.".into());
+                }
+                uploads::validate(&files, self.file_limit)?;
+                let text = if !files.is_empty() && text.trim().is_empty() {
+                    uploads::ONLY_FILES
+                } else {
+                    text
+                };
+                let mut plan = compose::launch(&project, &model, &options, text)?;
+                if !files.is_empty() {
+                    return Ok(self.upload.submit(
+                        session,
+                        files,
+                        uploads::Submission::Launch {
+                            plan,
+                            model,
+                            options,
+                            ticket,
+                        },
+                    ));
+                }
+                if let Some(ticket) = ticket {
+                    ticket.dispatch(&mut plan)?;
+                }
                 (
                     session.request::<rpc::OrchestrationLaunchThread>(&plan.payload)?,
                     Some(plan.thread_id),
                 )
             }
-            Destination::Thread(id) | Destination::Queue(id) => {
+            Destination::Thread(ref id)
+            | Destination::Queue(ref id)
+            | Destination::Reply { ref id, .. } => {
+                let (files, ticket) = match &destination {
+                    Destination::Reply { files, ticket, .. } => (files.clone(), ticket.clone()),
+                    _ => Default::default(),
+                };
                 let running = shell
-                    .message_running(&id)
-                    .filter(|_| selected == Some(id.as_str()))
+                    .message_running(id)
+                    .filter(|_| ticket.is_some() || selected == Some(id.as_str()))
                     .ok_or("This thread is no longer available for messages.")?;
-                let mut plan = compose::dispatch(&id, running, text)?;
-                if queue && running {
-                    plan.payload
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("deliveryIntent");
-                    plan.payload["dispatchMode"] = json!({"type":"queue_after_active"});
+                if !files.is_empty() {
+                    uploads::validate(&files, self.file_limit)?;
+                    let text = if text.trim().is_empty() {
+                        uploads::ONLY_FILES
+                    } else {
+                        text
+                    };
+                    return Ok(self.upload.submit(
+                        session,
+                        files,
+                        uploads::Submission::Reply {
+                            id: id.clone(),
+                            queue,
+                            context,
+                            text: text.to_owned(),
+                            ticket,
+                        },
+                    ));
+                }
+                let mut plan = compose::reply(id, running, queue, text)?;
+                crate::composer_context::bind(&mut plan.payload, context)?;
+                if let Some(ticket) = ticket {
+                    ticket.dispatch(&mut plan)?;
                 }
                 (
                     session.request::<rpc::OrchestrationDispatchCommand>(&plan.payload)?,
@@ -699,15 +953,25 @@ impl Calls {
             launched,
             deadline: Instant::now() + Duration::from_secs(30),
         });
-        Ok(frame)
+        Ok(vec![frame])
     }
 
     fn complete(&mut self, id: &str, result: Result<&Value, &str>) -> Option<Update> {
+        if let Some((_, _, reply)) = self.control.take_if(|(key, _, _)| key == id) {
+            let _ = reply.try_send(result.is_ok_and(|v| v["sequence"].is_u64()));
+            return None;
+        }
         if let Some(reset) = self.reset.take_if(|call| call.request_id == id) {
             return Some(Update::ResetCredit {
                 request: reset.request,
                 result: result
-                    .map_err(|_| "Could not use the reset credit.".to_owned())
+                    .map_err(|error| {
+                        if error.trim().is_empty() {
+                            "Could not use the reset credit.".to_owned()
+                        } else {
+                            error.to_owned()
+                        }
+                    })
                     .and_then(reset_status),
             });
         }
@@ -715,19 +979,17 @@ impl Calls {
             return result.ok().map(|_| Update::Visited(visit));
         }
         if let Some(stream) = self.limits.take_if(|s| s.request_id == id) {
-            return Some(Update::Limits(
-                stream.generation,
-                Err("Provider limits disconnected. Try refreshing.".into()),
-            ));
+            return Some(Update::Limits(stream.generation, Err(USAGE_FAILED.into())));
         }
-        if let Some(call) = self.usage.take_if(|call| call.request_id == id) {
+        if let Some(call) = self
+            .usage
+            .take_if(|call| call.request_id == id)
+            .or_else(|| self.limits_refresh.take_if(|call| call.request_id == id))
+        {
             if matches!(call.query, UsageQuery::Limits(_)) && result.is_ok() {
                 self.next_limits_refresh = Some(Instant::now() + LIMITS_REFRESH_INTERVAL);
             }
-            return Some(
-                call.query
-                    .finish(result.map_err(|_| "This server could not report usage.")),
-            );
+            return Some(call.query.finish(result.map_err(|_| USAGE_FAILED)));
         }
         if self
             .setting
@@ -753,6 +1015,7 @@ impl Calls {
             let info = result
                 .ok()
                 .map(|v| Box::new(crate::environment_settings::Info::decode(v)));
+            self.file_limit = info.as_ref().map_or(0, |i| i.file_limit);
             self.thread_controls = info
                 .as_ref()
                 .map(|info| info.threads.clone())
@@ -801,7 +1064,15 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let mut open: Option<OpenThread> = None;
     let mut calls = Calls::default();
     let mut tasks = crate::scheduled::Calls::default();
+    let mut archive = archive::Calls::default();
+    let mut lifecycle = lifecycle::Calls::default();
+    let mut branches = branches::Calls::default();
+    let mut defaults = branches::Reads::<branches::Defaults>::default();
+    let mut folders = branches::Reads::<branches::Folders>::default();
+    let mut draft_files = draft_files::Calls::default();
+    let mut inspector = inspect::Calls::new(base);
     let mut icons = favicons::Calls::new(base);
+    let mut clipboard = context_file::Calls::default();
     if access.read {
         let (id, frame) = match rpc.request::<SubscribeShell>(&SubscribeShellPayload::default()) {
             Ok(request) => request,
@@ -858,267 +1129,469 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             id,
                             request_id,
                             state: ThreadState::default(),
+                            queue: Default::default(),
                         });
                     }
                     Err(error) => return Ended::Stop(error),
                 }
             }
         }
+        for frame in calls
+            .drive_uploads(&mut rpc, &shell, link, access.epoch)
+            .into_iter()
+            .chain(calls.drive_edit(&mut rpc, &shell, link, access, open.as_ref()))
+        {
+            if let Err(error) = sink.send(Message::text(frame)).await {
+                return Ended::Stop(error.to_string());
+            }
+        }
         tokio::select! {
-            reply = icons.next() => link.emit(Update::Favicon(reply)).await,
-            _ = ping.tick() => {
-                for (id, _) in calls.visits.extract_if(|_, (_, until)| Instant::now() >= *until) {
-                    if let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
-                        return Ended::Stop(error.to_string());
-                    }
-                }
-                for (id, reply) in icons.expire(Instant::now()) {
-                    link.emit(Update::Favicon(reply)).await;
-                    if let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
-                        return Ended::Stop(error.to_string());
-                    }
-                }
-                while let Some((id, update)) = calls.expire_usage(Instant::now()) {
-                    link.emit(update).await;
-                    if let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
-                        return Ended::Stop(error.to_string());
-                    }
-                }
-                if let Some((id,_))=calls.config.as_ref().filter(|(_,until)|Instant::now()>=*until).cloned() {
-                    if let Some(update) = calls.complete(&id, Err("Server settings timed out.")) {
-                        link.emit(update).await;
-                    }
-                    if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
-                }
-                if let Some((id,_))=calls.setting.take_if(|(_,until)|Instant::now()>=*until) {
-                    link.emit(Update::SettingSaved(false)).await;
-                    if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
-                }
-                if calls.write.as_ref().is_some_and(|write| Instant::now() >= write.deadline) {
-                    return Ended::Stop("Message confirmation timed out.".into());
-                }
-                if let Err(error) = sink.send(Message::text(PING_FRAME)).await {
-                    return Ended::Stop(error.to_string());
-                }
-            }
-            _ = sleep_until(deadline) => {
-                return Ended::Stop(format!("Server stopped responding for {}s.", PING_TIMEOUT.as_secs()));
-            }
-            cmd = link.cmds.recv() => match cmd {
-                Err(_) => return Ended::Closed,
-                Ok(Command::Connect(_) | Command::Disconnect) => return Ended::Closed,
-                Ok(Command::Visit(visit)) => {
-                    if !access.read || !access.operate || visit.epoch != access.epoch
-                        || link.selected.as_ref() != Some(&visit.id) { continue; }
-                    let Ok(command_id) = compose::new_id() else { continue };
-                    let mut payload = json!({
-                        "type": "thread.visit", "commandId": command_id, "threadId": visit.id,
-                        "visitedAt": usage_data::iso_from_ms(visit.at),
-                    });
-                    if visit.opened { payload["opened"] = json!(true); }
-                    let Ok((id, frame)) = rpc.request::<rpc::OrchestrationDispatchCommand>(&payload) else { continue };
-                    calls.visits.insert(id, (visit, Instant::now() + Duration::from_secs(20)));
-                    if let Err(error) = sink.send(Message::text(frame)).await {
-                        return Ended::Stop(error.to_string());
-                    }
-                }
-                Ok(Command::Favicon(request)) => {
-                    if let Some(frame) = icons.request(&mut rpc, access, request)
-                        && let Err(error) = sink.send(Message::text(frame)).await
-                    {
-                        return Ended::Stop(error.to_string());
-                    }
-                }
-                Ok(Command::Scheduled(request)) => {
-                    let (frames, update) = tasks.send(&mut rpc, access, request);
-                    if let Some(update)=update { link.emit(Update::Scheduled(update)).await; }
-                    for frame in frames { if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());} }
-                }
-                Ok(Command::ThreadSetting{epoch,change})=>{
-                    if epoch!=access.epoch || !access.read || !access.settings_write || calls.config.is_some() || calls.setting.is_some() || !calls.thread_controls.allows(&change){
-                        link.emit(Update::SettingSaved(false)).await;
-                        continue;
-                    }
-                    let Ok((id,frame))=rpc.request::<rpc::ServerUpdateSettings>(&change.payload()) else {
-                        link.emit(Update::SettingSaved(false)).await;
-                        continue;
-                    };
-                    calls.setting=Some((id, Instant::now()+Duration::from_secs(20)));
-                    if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());}
-                }
-                Ok(Command::RefreshEnvironment{epoch})=>{
-                    if epoch!=access.epoch || !access.read || calls.config.is_some() || calls.setting.is_some(){continue;}
-                    if let Ok((id,frame))=rpc.request::<rpc::ServerGetConfig>(&json!({})){
-                        calls.config=Some((id, Instant::now() + Duration::from_secs(20)));
-                        if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());}
-                    }
-                }
-                Ok(Command::Send {epoch,destination,text}) => {
-                    if epoch != access.epoch { continue; }
-                    match calls.send(&mut rpc, &shell, access, link.selected.as_deref(), destination, &text) {
-                        Ok(frame) => if let Err(error) = sink.send(Message::text(frame)).await {
+                    reply = icons.next() => link.emit(Update::Favicon(reply)).await,
+                    _ = clipboard.next()=>{},
+                    _ = calls.upload.next() => {},
+                    _ = calls.edit_upload.next() => {},
+                    reply = inspector.next() => link.emit(Update::Inspect(reply)).await,
+                    _ = ping.tick() => {
+                        if let Some((id, _, _)) = calls.control.take_if(|(_, deadline, _)| Instant::now() >= *deadline)
+                            && let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await
+                        {
                             return Ended::Stop(error.to_string());
-                        },
-                        Err(error) => link.emit(Update::Sent(Err(error))).await,
+                        }
+                        for (id,send) in calls.peers.expire(Instant::now()) {
+                            if send {link.emit(Update::Sent(Err("Attached thread unavailable".into()))).await;}
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await{return Ended::Stop(error.to_string());}
+                        }
+                        for (id, _) in calls.visits.extract_if(|_, (_, until)| Instant::now() >= *until) {
+                            if let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
+                                return Ended::Stop(error.to_string());
+                            }
+                        }
+                        for id in clipboard.expire() {
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await{return Ended::Stop(error.to_string());}
+                        }
+                        for (id, reply) in icons.expire(Instant::now()) {
+                            link.emit(Update::Favicon(reply)).await;
+                            if let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
+                                return Ended::Stop(error.to_string());
+                            }
+                        }
+                        while let Some((id, update)) = calls.expire_usage(Instant::now()) {
+                            link.emit(update).await;
+                            if let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
+                                return Ended::Stop(error.to_string());
+                            }
+                        }
+                        if let Some(ids) = calls.usage_access.expire(Instant::now()) {
+                            link.emit(Update::UsageAccessSaved(usage_access::failure())).await;
+                            for id in ids {
+                                if let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
+                                    return Ended::Stop(error.to_string());
+                                }
+                            }
+                        }
+                        if let Some((id,_))=calls.config.as_ref().filter(|(_,until)|Instant::now()>=*until).cloned() {
+                            if let Some(update) = calls.complete(&id, Err("Server settings timed out.")) {
+                                link.emit(update).await;
+                            }
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
+                        if let Some((id,reply))=archive.expire(Instant::now()) {
+                            link.emit(Update::Archive(reply)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
+                        while let Some((id,reply))=lifecycle.expire(Instant::now()) {
+                            link.emit(Update::Lifecycle(reply)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
+                        while let Some((id,reply))=branches.expire(Instant::now()) {
+                            link.emit(Update::Branches(reply)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
+                        while let Some((id,reply))=defaults.expire(Instant::now()) {
+                            link.emit(Update::DraftDefaults(reply)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
+                        while let Some((id,reply))=folders.expire(Instant::now()) {
+                            link.emit(Update::DraftFolders(reply)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
+                        while let Some((id,reply))=inspector.expire(Instant::now()) {
+                            link.emit(Update::Inspect(reply)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
+                        while let Some((id,reply))=draft_files.expire(Instant::now()) {
+                            link.emit(Update::DraftFiles(reply)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
+                        if let Some((id,_))=calls.setting.take_if(|(_,until)|Instant::now()>=*until) {
+                            link.emit(Update::SettingSaved(false)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
+                        if calls.write.as_ref().is_some_and(|write| Instant::now() >= write.deadline) {
+                            return Ended::Stop("Message confirmation timed out.".into());
+                        }
+                        if let Err(error) = sink.send(Message::text(PING_FRAME)).await {
+                            return Ended::Stop(error.to_string());
+                        }
                     }
-                }
-                Ok(Command::Search {generation, query, project}) => {
-                    if let Some((id,_)) = calls.search.take()
-                        && let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
-                        return Ended::Stop(error.to_string());
+                    _ = sleep_until(deadline) => {
+                        return Ended::Stop(format!("Server stopped responding for {}s.", PING_TIMEOUT.as_secs()));
                     }
-                    if !access.read { continue; }
-                    let Some(mut payload) = search::payload(&query) else { continue; };
-                    if calls.project_search && let Some(id) = project { payload["projectIds"] = json!([id]); }
-                    match rpc.request::<search::SearchThreads>(&payload) {
-                        Ok((id, frame)) => {
-                            calls.search = Some((id, generation));
+                    cmd = link.cmds.recv() => match cmd {
+                        Err(_) => return Ended::Closed,
+                        Ok(Command::Connect(_) | Command::Disconnect) => return Ended::Closed,
+                        Ok(Command::Visit(visit)) => {
+                            if !access.read || !access.operate || visit.epoch != access.epoch
+                                || link.selected.as_ref() != Some(&visit.id) { continue; }
+                            let Ok(command_id) = compose::new_id() else { continue };
+                            let mut payload = json!({
+                                "type": "thread.visit", "commandId": command_id, "threadId": visit.id,
+                                "visitedAt": usage_data::iso_from_ms(visit.at),
+                            });
+                            if visit.opened { payload["opened"] = json!(true); }
+                            let Ok((id, frame)) = rpc.request::<rpc::OrchestrationDispatchCommand>(&payload) else { continue };
+                            calls.visits.insert(id, (visit, Instant::now() + Duration::from_secs(20)));
                             if let Err(error) = sink.send(Message::text(frame)).await {
                                 return Ended::Stop(error.to_string());
                             }
                         }
-                        Err(error) => link.emit(Update::Matches(generation, Err(error))).await,
-                    }
-                }
-                Ok(Command::ResetCredit { epoch, request, input }) => {
-                    match calls.reset_credit(&mut rpc, access, epoch, request, input) {
-                        Ok(frame) => if let Err(error) = sink.send(Message::text(frame)).await {
-                            return Ended::Stop(error.to_string());
+                        Ok(Command::Media(thread,request)) => {
+                            if link.selected.as_ref()==Some(&thread)
+                                && let Some(frame)=clipboard.media(&mut rpc,access,&shell,request)
+                                && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
+                        }
+                        Ok(Command::ContextFile(request)) => {
+                            if let Some(frame)=clipboard.start(&mut rpc,access,&shell,*request) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
+                        }
+                        Ok(Command::ThreadPeers{epoch,reply}) => {
+                            if access.epoch==epoch && calls.offers_links(access)
+                                && let Some(frame)=calls.peers.for_paste(&mut rpc,reply)
+                                && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
+                        }
+                        Ok(Command::Favicon(request)) => {
+                            if let Some(frame) = icons.request(&mut rpc, access, request)
+                                && let Err(error) = sink.send(Message::text(frame)).await
+                            {
+                                return Ended::Stop(error.to_string());
+                            }
+                        }
+                        Ok(Command::Archive(request)) => match archive.start(&mut rpc, access, &shell, request) {
+                            Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
+                            Err(reply) => link.emit(Update::Archive(reply)).await,
                         },
-                        Err(message) => link.emit(Update::ResetCredit { request, result: Err(message.into()) }).await,
-                    }
-                }
-                Ok(cmd @ (Command::Usage { epoch, generation, .. } | Command::Limits { epoch, generation, .. })) => {
-                    if epoch != access.epoch { continue; }
-                    if let Some(call) = calls.usage.take()
-                        && let Err(error) = sink.send(Message::text(rpc.interrupt(&call.request_id))).await {
-                        return Ended::Stop(error.to_string());
-                    }
-                    let (query, request) = if let Command::Usage { span, await_refresh, .. } = cmd {
-                        if let Some(stream) = calls.limits.take()
-                            && let Err(error) = sink.send(Message::text(rpc.interrupt(&stream.request_id))).await {
-                            return Ended::Stop(error.to_string());
+                        Ok(Command::Lifecycle(request)) => match lifecycle.start(&mut rpc, access, &shell, request) {
+                            Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
+                            Err(reply) => link.emit(Update::Lifecycle(reply)).await,
+                        },
+                        Ok(Command::Branches(request)) => match branches.start(&mut rpc, access, &shell, request) {
+                            Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
+                            Err(reply) => link.emit(Update::Branches(reply)).await,
+                        },
+                        Ok(Command::DraftDefaults(request)) => match defaults.start(&mut rpc, access, &shell, request) {
+                            Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
+                            Err(reply) => link.emit(Update::DraftDefaults(reply)).await,
+                        },
+                        Ok(Command::DraftFolders(request)) => match folders.start(&mut rpc, access, &shell, request) {
+                            Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
+                            Err(reply) => link.emit(Update::DraftFolders(reply)).await,
+                        },
+                        Ok(Command::Inspect(request)) => match inspector.start(&mut rpc, access, &shell, *request) {
+                            Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
+                            Err(reply) => link.emit(Update::Inspect(reply)).await,
+                        },
+                        Ok(Command::DraftFiles(request)) => match draft_files.start(&mut rpc, access, &shell, request) {
+                            Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
+                            Err(reply) => link.emit(Update::DraftFiles(reply)).await,
+                        },
+                        Ok(Command::Scheduled(request)) => {
+                            let (frames, update) = tasks.send(&mut rpc, access, request);
+                            if let Some(update)=update { link.emit(Update::Scheduled(update)).await; }
+                            for frame in frames { if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());} }
                         }
-                        let Some(span) = span else { continue; };
-                        if !access.diagnostics {
-                            link.emit(Update::Usage(generation, Err("This connection cannot read diagnostics.".into()))).await;
-                            continue;
-                        }
-                        let mut payload = span.payload(await_refresh);
-                        if let Some(filter) = &calls.usage_filter {
-                            payload["modelFilter"] = filter.clone();
-                        }
-                        (UsageQuery::Summary(generation), rpc.request::<rpc::ServerGetUsageSummary>(&payload))
-                    } else {
-                        if !access.read {
-                            link.emit(Update::Limits(generation, Err("This connection cannot read provider limits.".into()))).await;
-                            continue;
-                        }
-                        let fresh = matches!(cmd, Command::Limits {fresh: true, ..});
-                        if let Some(stream) = &mut calls.limits {
-                            stream.generation = generation;
-                        } else {
-                            let payload = json!({
-                                "usageLimitSources": true, "omitKeybindings": true,
-                                "workspaceSnapshotsOnDemand": true, "providerCatalogsOnDemand": true,
-                                "discoveryDeltas": true
-                            });
-                            let Ok((request_id, frame)) = rpc.request::<rpc::SubscribeServerConfig>(&payload) else {
-                                link.emit(Update::Limits(generation, Err("Could not request provider limits.".into()))).await;
+                        Ok(setting @ (Command::ThreadSetting{..}|Command::ProjectSetting{..}))=>{
+        let (epoch,payload)=match setting {
+        Command::ThreadSetting{epoch,change}=>(epoch,calls.thread_controls.allows(&change).then(||change.payload())),
+        Command::ProjectSetting{epoch,edit}=>(epoch,if shell.has_project(&edit.project){calls.thread_controls.project_patch(&edit)}else{None}),
+        _=>unreachable!(),
+        };
+                            if epoch!=access.epoch || !access.read || !access.settings_write || calls.config.is_some() || calls.setting.is_some() {
+                                link.emit(Update::SettingSaved(false)).await;
+                                continue;
+                            }
+                            let Some(payload)=payload else{link.emit(Update::SettingSaved(false)).await;continue;};
+        let Ok((id,frame))=rpc.request::<rpc::ServerUpdateSettings>(&payload) else {
+                                link.emit(Update::SettingSaved(false)).await;
                                 continue;
                             };
-                            if let Err(error) = sink.send(Message::text(frame)).await {
+                            calls.setting=Some((id, Instant::now()+Duration::from_secs(20)));
+                            if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());}
+                        }
+                        Ok(Command::RefreshEnvironment{epoch})=>{
+                            if epoch!=access.epoch || !access.read || calls.config.is_some() || calls.setting.is_some(){continue;}
+                            if let Ok((id,frame))=rpc.request::<rpc::ServerGetConfig>(&json!({})){
+                                calls.config=Some((id, Instant::now() + Duration::from_secs(20)));
+                                if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());}
+                            }
+                        }
+                        Ok(Command::DraftUploads(request)) => {
+                            for frame in calls.upload.sync(request, access, &shell,calls.file_limit,&mut rpc,link) {
+                                if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());}
+                            }
+                        }
+                        Ok(Command::Queue(request)) => {
+                            if calls.edit_request.is_none() && calls.control.is_none() && calls.write.is_none() && !calls.upload.sending()
+                                && link.selected.as_ref()==Some(&request.thread)
+                            {
+                                for frame in calls.begin_edit(request,&mut rpc){
+                                    if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());}
+                                }
+                            }
+                        }
+                        Ok(Command::Send {epoch,destination,text}) => {
+                            if epoch != access.epoch { continue; }
+                            match calls.send(&mut rpc, &shell, access, link.selected.as_deref(), destination, &text) {
+                                Ok(frames) => for frame in frames {
+                                    if let Err(error) = sink.send(Message::text(frame)).await {
+                                        return Ended::Stop(error.to_string());
+                                    }
+                                },
+                                Err(error) => link.emit(Update::Sent(Err(error))).await,
+                            }
+                        }
+                        Ok(Command::Search {generation, query, projects}) => {
+                            if let Some((id,_)) = calls.search.take()
+                                && let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
                                 return Ended::Stop(error.to_string());
                             }
-                            calls.limits = Some(LimitsStream {
-                                request_id, generation, snapshot_deadline: Some(Instant::now() + USAGE_TIMEOUT),
-                            });
-                        }
-                        if !fresh && calls.next_limits_refresh.is_some_and(|next| Instant::now() < next) {
-                            link.emit(Update::Limits(generation, Ok(provider_limits::Change::Refreshed))).await;
-                            continue;
-                        }
-                        (UsageQuery::Limits(generation), rpc.request::<rpc::ServerRefreshProviders>(&json!({"limitsOnly":true, "fresh":fresh})))
-                    };
-                    match request {
-                        Ok((request_id, frame)) => {
-                            calls.usage = Some(UsageCall { request_id, query, deadline: Instant::now() + USAGE_TIMEOUT });
-                            if let Err(error) = sink.send(Message::text(frame)).await {
-                                return Ended::Stop(error.to_string());
-                            }
-                        }
-                        Err(_) => link.emit(query.finish(Err("Could not request usage."))).await,
-                    }
-                }
-                Ok(Command::Open(id)) => {
-                    if !access.read { continue; }
-                    link.selected = Some(id);
-                    want = link.selected.clone();
-                }
-                Ok(Command::Close) => {
-                    link.selected = None;
-                    want = None;
-                }
-            },
-            frame = stream.next() => match frame {
-                None => return Ended::Stop("Connection closed.".to_owned()),
-                Some(Err(error)) => return Ended::Stop(error.to_string()),
-                Some(Ok(Message::Close(_))) => return Ended::Stop("Connection closed.".to_owned()),
-                Some(Ok(Message::Text(text))) => {
-                    deadline = Instant::now() + PING_TIMEOUT;
-                    let reaction = rpc.react(text.as_str());
-                    for reply in reaction.send {
-                        if let Err(error) = sink.send(Message::text(reply)).await {
-                            return Ended::Stop(error.to_string());
-                        }
-                    }
-                    for event in reaction.events {
-                        if icons.receive(&event) { continue; }
-                        if let Some(update)=tasks.receive(&event){link.emit(Update::Scheduled(update)).await;continue;}
-                        match event {
-                            Event::Item { request_id, value } if shell_request.as_ref() == Some(&request_id) => {
-                                if shell.apply(&value) {
-                                    link.emit(Update::Threads(shell.projects(), shell.rows())).await;
-                                }
-                            }
-                            Event::Item { request_id, value } => {
-                                if let Some(update) = calls.limits_item(link.owner, &request_id, &value) {
-                                    link.emit(update).await;
-                                } else if let Some(thread) = open.as_mut().filter(|t| t.request_id == request_id)
-                                    && thread.state.apply(&value)
-                                {
-                                    link.emit(Update::Transcript(thread.id.clone(), thread.state.entries())).await;
-                                }
-                            }
-                            Event::Failed { request_id, message, .. } if shell_request.as_ref() == Some(&request_id) => {
-                                return Ended::Stop(message);
-                            }
-                            Event::Failed { request_id, message, .. } => {
-                                if let Some(update) = calls.complete(&request_id, Err(&message)) {
-                                    link.emit(update).await;
-                                } else if let Some(thread) = open.as_ref().filter(|t| t.request_id == request_id) {
-                                    link.emit(Update::ThreadFailed(thread.id.clone(), message)).await;
-                                }
-                            }
-                            Event::Defect(message) => return Ended::Stop(message),
-                            Event::Done { request_id, value } => {
-                                if calls.config.as_ref().is_some_and(|(id, _)| *id == request_id) {
-                                    let changed = value["environment"]["environmentId"].as_str()
-                                        .is_some_and(|id| shell.set_environment_id(id.to_owned()));
-                                    if shell.set_inbox_settings(&value["settings"]) || changed {
-                                        link.emit(Update::Threads(shell.projects(), shell.rows())).await;
+                            if !access.read { continue; }
+                            let Some(mut payload) = search::payload(&query) else { continue; };
+                            if calls.project_search && let Some(ids) = projects { payload["projectIds"] = json!(ids); }
+                            match rpc.request::<search::SearchThreads>(&payload) {
+                                Ok((id, frame)) => {
+                                    calls.search = Some((id, generation));
+                                    if let Err(error) = sink.send(Message::text(frame)).await {
+                                        return Ended::Stop(error.to_string());
                                     }
                                 }
-                                if let Some(update) = calls.complete(&request_id, Ok(&value)) {
-                                    link.emit(update).await;
+                                Err(error) => link.emit(Update::Matches(generation, Err(error))).await,
+                            }
+                        }
+                        Ok(Command::ResetCredit { epoch, request, input }) => {
+                            match calls.reset_credit(&mut rpc, access, epoch, request, input) {
+                                Ok(frame) => if let Err(error) = sink.send(Message::text(frame)).await {
+                                    return Ended::Stop(error.to_string());
+                                },
+                                Err(message) => link.emit(Update::ResetCredit { request, result: Err(message.into()) }).await,
+                            }
+                        }
+                        Ok(cmd @ (Command::Usage { epoch, generation, .. } | Command::Limits { epoch, generation, .. })) => {
+                            if epoch != access.epoch { continue; }
+                            for request_id in calls.superseded_usage(&cmd) {
+                                if let Err(error) = sink.send(Message::text(rpc.interrupt(&request_id))).await {
+                                    return Ended::Stop(error.to_string());
                                 }
                             }
-                            Event::Pong | Event::Ignored => {}
+                            let (query, request) = if let Command::Usage { span, read, await_refresh, .. } = cmd {
+                                let Some(span) = span else { continue; };
+                                if !access.diagnostics {
+                                    link.emit(Update::Usage(generation, Err("This connection does not have access to diagnostics and usage.".into()))).await;
+                                    continue;
+                                }
+                                let mut payload = span.payload(await_refresh);
+                                if let Some(filter) = &calls.usage_filter {
+                                    payload["modelFilter"] = filter.clone();
+                                }
+                                match read {
+                                    UsageRead::Provisional => payload["provisional"] = json!(true),
+                                    UsageRead::Recent => payload["maxStaleMs"] = json!(USAGE_MAX_STALE_MS),
+                                    UsageRead::Fresh => {}
+                                }
+                                if read == UsageRead::Fresh && !await_refresh {
+                                    let request = rpc.request::<rpc::ServerRefreshUsageRates>(&json!({}));
+                                    (UsageQuery::Rates(generation, payload), request)
+                                } else {
+                                    let request = rpc.request::<rpc::ServerGetUsageSummary>(&payload);
+                                    (UsageQuery::Summary { generation, hourly: span.hourly }, request)
+                                }
+                            } else {
+                                if !access.read {
+                                    link.emit(Update::Limits(generation, Err(USAGE_FAILED.into()))).await;
+                                    continue;
+                                }
+                                let fresh = matches!(cmd, Command::Limits {fresh: true, ..});
+                                if let Some(stream) = &mut calls.limits {
+                                    stream.generation = generation;
+                                } else {
+                                    let payload = json!({
+                                        "usageLimitSources": true, "omitKeybindings": true,
+                                        "workspaceSnapshotsOnDemand": true, "providerCatalogsOnDemand": true,
+                                        "discoveryDeltas": true
+                                    });
+                                    let Ok((request_id, frame)) = rpc.request::<rpc::SubscribeServerConfig>(&payload) else {
+                                        link.emit(Update::Limits(generation, Err(USAGE_FAILED.into()))).await;
+                                        continue;
+                                    };
+                                    if let Err(error) = sink.send(Message::text(frame)).await {
+                                        return Ended::Stop(error.to_string());
+                                    }
+                                    calls.limits = Some(LimitsStream {
+                                        request_id, generation, snapshot_deadline: Some(Instant::now() + USAGE_TIMEOUT),
+                                    });
+                                }
+                                if !fresh && calls.next_limits_refresh.is_some_and(|next| Instant::now() < next) {
+                                    link.emit(Update::Limits(generation, Ok(provider_limits::Change::Refreshed))).await;
+                                    continue;
+                                }
+                                (UsageQuery::Limits(generation), rpc.request::<rpc::ServerRefreshProviders>(&json!({"limitsOnly":true, "fresh":fresh})))
+                            };
+                            match request {
+                                Ok((request_id, frame)) => {
+                                    let call = UsageCall { request_id, query, deadline: Instant::now() + USAGE_TIMEOUT };
+                                    if matches!(call.query, UsageQuery::Limits(_)) {
+                                        calls.limits_refresh = Some(call);
+                                    } else {
+                                        calls.usage = Some(call);
+                                    }
+                                    if let Err(error) = sink.send(Message::text(frame)).await {
+                                        return Ended::Stop(error.to_string());
+                                    }
+                                }
+                                Err(_) => link.emit(query.finish(Err(USAGE_FAILED))).await,
+                            }
                         }
-                    }
+                        Ok(Command::UsageAccess { epoch, choices }) => {
+                            match calls.usage_access.start(&mut rpc, access, epoch, choices) {
+                                Ok(frame) => if let Err(error) = sink.send(Message::text(frame)).await {
+                                    return Ended::Stop(error.to_string());
+                                },
+                                Err(message) => link.emit(Update::UsageAccessSaved(Err(message))).await,
+                            }
+                        }
+                        Ok(Command::Open(id)) => {
+                            if !access.read { continue; }
+                            link.selected = Some(id);
+                            want = link.selected.clone();
+                        }
+                        Ok(Command::Close) => {
+                            link.selected = None;
+                            want = None;
+                        }
+                    },
+                    frame = stream.next() => match frame {
+                        None => return Ended::Stop("Connection closed.".to_owned()),
+                        Some(Err(error)) => return Ended::Stop(error.to_string()),
+                        Some(Ok(Message::Close(_))) => return Ended::Stop("Connection closed.".to_owned()),
+                        Some(Ok(Message::Text(text))) => {
+                            deadline = Instant::now() + PING_TIMEOUT;
+                            let reaction = rpc.react(text.as_str());
+                            for reply in reaction.send {
+                                if let Err(error) = sink.send(Message::text(reply)).await {
+                                    return Ended::Stop(error.to_string());
+                                }
+                            }
+                            for event in reaction.events {
+                                if let Some((request,names))=calls.peers.receive(&event){
+                                    match request {
+                                        thread_peers::Request::Paste(reply)=>{if calls.offers_links(access){let _=reply.try_send(names);}},
+                                        thread_peers::Request::Send(msg)=>{
+                                            let (destination,text)=*msg;
+                                            match calls.send_verified(&mut rpc,&shell,access,link.selected.as_deref(),(destination,&text),Some(&names)){
+                                                Ok(frames)=>for frame in frames{
+                                                    if let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
+                                                },
+                                                Err(error)=>link.emit(Update::Sent(Err(error))).await,
+                                            }
+                                        }
+                                    }
+                                    continue;
+                                }
+                                if icons.receive(&event) { continue; }
+                                if clipboard.receive(&event,base) {continue;}
+                                if calls.upload.receive(&event,base,link,access.epoch) || calls.edit_upload.receive(&event,base,link,access.epoch){continue;}
+                                if let Some(reply)=inspector.receive(&event,&shell){link.emit(Update::Inspect(reply)).await;continue;}
+                                if let Some(reply)=archive.receive(&event,&shell){link.emit(Update::Archive(reply)).await;continue;}
+                                if let Some(reply)=lifecycle.receive(&event){link.emit(Update::Lifecycle(reply)).await;continue;}
+                                if let Some(reply)=branches.receive(&event,&shell){
+                                    inspector.remember_refs(&reply);
+                                    link.emit(Update::Branches(reply)).await;
+                                    continue;
+                                }
+                                if let Some(reply)=defaults.receive(&event,&shell){link.emit(Update::DraftDefaults(reply)).await;continue;}
+                                if let Some(reply)=folders.receive(&event,&shell){link.emit(Update::DraftFolders(reply)).await;continue;}
+                                if let Some(reply)=draft_files.receive(&event,&shell){link.emit(Update::DraftFiles(reply)).await;continue;}
+                                if let Some(update)=tasks.receive(&event){link.emit(Update::Scheduled(update)).await;continue;}
+                                if let Some(reaction) = calls.usage_access.receive(&event, &mut rpc) {
+                                    match reaction {
+                                        usage_access::Reaction::Send(frames) => for frame in frames {
+                                            if let Err(error) = sink.send(Message::text(frame)).await {
+                                                return Ended::Stop(error.to_string());
+                                            }
+                                        },
+                                        usage_access::Reaction::Finished(result) => {
+                                            link.emit(Update::UsageAccessSaved(result)).await;
+                                        }
+                                        usage_access::Reaction::Waiting => {}
+                                    }
+                                    continue;
+                                }
+                                if let Event::Done { request_id, .. } | Event::Failed { request_id, .. } = &event
+                                    && let Some(frame) = calls.after_rates(&mut rpc, request_id) {
+                                    if let Err(error) = sink.send(Message::text(frame)).await {
+                                        return Ended::Stop(error.to_string());
+                                    }
+                                    continue;
+                                }
+                                match event {
+                                    Event::Item { request_id, value } if shell_request.as_ref() == Some(&request_id) => {
+                                        if shell.apply(&value) {
+                                            link.emit(Update::Threads(shell.projects(), shell.rows())).await;
+                                        }
+                                    }
+                                    Event::Item { request_id, value } => {
+                                        if let Some(update) = calls.limits_item(link.owner, &request_id, &value) {
+                                            link.emit(update).await;
+                                        } else if let Some(thread) = open.as_mut().filter(|t| t.request_id == request_id)
+                                        {
+                                            if let Some(state) = thread.queue.apply(&value) { link.emit(Update::Queue(thread.id.clone(), state)).await; }
+                                            let media = transcript::Media::read(&value);
+                                            if transcript::apply(&mut thread.state,value) {
+                                                if let Some(media)=media {link.emit(Update::Media(thread.id.clone(),media)).await;}
+                                                link.emit(Update::Transcript(thread.id.clone(), thread.state.entries())).await;
+                                            }
+                                        }
+                                    }
+                                    Event::Failed { request_id, message, .. } if shell_request.as_ref() == Some(&request_id) => {
+                                        return Ended::Stop(message);
+                                    }
+                                    Event::Failed { request_id, message, .. } => {
+                                        if let Some(update) = calls.complete(&request_id, Err(&message)) {
+                                            link.emit(update).await;
+                                        } else if let Some(thread) = open.as_ref().filter(|t| t.request_id == request_id) {
+                                            link.emit(Update::ThreadFailed(thread.id.clone(), message)).await;
+                                        }
+                                    }
+                                    Event::Defect(message) => return Ended::Stop(message),
+                                    Event::Done { request_id, value } => {
+                                        if calls.config.as_ref().is_some_and(|(id, _)| *id == request_id) {
+                                            let changed = value["environment"]["environmentId"].as_str()
+                                                .is_some_and(|id| shell.set_environment_id(id.to_owned()));
+                                            if shell.set_inbox_settings(&value["settings"]) || changed {
+                                                link.emit(Update::Threads(shell.projects(), shell.rows())).await;
+                                            }
+                                        }
+                                        if calls.saves_usage(&request_id, &value) {
+                                            crate::saved_usage::save(base, &value);
+                                        }
+                                        if let Some(update) = calls.complete(&request_id, Ok(&value)) {
+                                            link.emit(update).await;
+                                        }
+                                    }
+                                    Event::Pong | Event::Ignored => {}
+                                }
+                            }
+                        }
+                        Some(Ok(_)) => deadline = Instant::now() + PING_TIMEOUT,
+                    },
                 }
-                Some(Ok(_)) => deadline = Instant::now() + PING_TIMEOUT,
-            },
-        }
     }
 }

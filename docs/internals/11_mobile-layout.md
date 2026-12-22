@@ -58,6 +58,18 @@ Platform splits live in layers 1, 2 and 4, as `.ios` and `.android` files.
 - A route opened from the inspector sheet must wait for the sheet to close, through
   `InspectorSheetContext`. Presenting over a closing sheet races its dismissal on iOS.
 
+## Row controls in the iOS GPUI client
+
+Choose a [shared row control](../../apps/mobile-gpui/src/app/controls.rs) by what tapping it does.
+Pull request routing expands in place, so its chevron points down when closed and up when open.
+A Chats section points right when collapsed and down when expanded. The
+[chevron](../../apps/mobile-gpui/src/icons.rs) reserves space for a cached SF Symbol in the
+scrolling layer. An arrow typed into the label would move with the font baseline and could
+disappear when the label truncates.
+
+When a row also has a switch, keep its hit target separate. In Environments, tapping the name
+or the chevron must open details without disconnecting the server.
+
 ## Scrolling in the iOS GPUI client
 
 In [mobile-gpui](../../apps/mobile-gpui/src/app.rs), clipping a long column still leaves GPUI

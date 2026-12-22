@@ -16,6 +16,10 @@ impl Screen {
             .position(|screen| screen == self)
             .map(|i| i as i32)
     }
+
+    pub(super) fn shows(&self, machine: Owner, thread: &str) -> bool {
+        matches!(self, Self::Thread { owner, id, .. } if *owner == machine && id == thread)
+    }
 }
 
 fn action(id: impl Into<String>, title: impl Into<String>) -> gpui::Stateful<gpui::Div> {
@@ -83,11 +87,6 @@ impl App {
         }
     }
 
-    fn shows_compose(&self, active: &Screen) -> bool {
-        !matches!(active, Screen::Usage | Screen::Settings)
-            && self.scoped().any(|e| e.access.operate && e.access.read)
-    }
-
     pub(super) fn native_tab_bar(&self) -> glass::Layer {
         let appearance = &self.settings.prefs.appearance;
         let visible = TABS
@@ -100,9 +99,7 @@ impl App {
             selected: self.screen.tab().unwrap_or(-1),
             accent: appearance.palette().accent,
             light: appearance.is_light(),
-            compose: self
-                .shows_compose(&self.screen)
-                .then(|| self.local("New thread")),
+            compose: self.local("New chat"),
         }
     }
 
@@ -113,7 +110,7 @@ impl App {
         }
         if let Some(screen) = TABS.get(tag as usize).filter(|s| self.tab_visible(s)) {
             self.navigate(screen.clone(), window, cx);
-        } else if tag == COMPOSE && self.shows_compose(&self.screen) {
+        } else if tag == COMPOSE {
             if let Some((owner, id)) = self.initial_project() {
                 if self.search.is_some() {
                     self.cancel_search(window, cx);
@@ -239,35 +236,33 @@ impl App {
                         Icon::Settings,
                     )),
             )
-            .when(self.shows_compose(active), |d| {
-                d.child(
-                    div()
-                        .id("new-thread")
-                        .debug_selector(|| "new-thread".into())
-                        .block_mouse_except_scroll()
-                        .size(px(TAB_BAR_HEIGHT))
-                        .flex_none()
-                        .rounded_full()
-                        .role(gpui::Role::Button)
-                        .aria_label(self.local("New thread"))
-                        .when(glass, |d| {
-                            d.child(Layer::Compose { light, tint: ink }.element())
-                        })
-                        .when(!glass, |d| {
-                            d.bg(surface)
-                                .shadow_md()
-                                .border_1()
-                                .border_color(rim)
-                                .child(Icon::Compose.render().size(px(24.)).text_color(rgb(ink)))
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.tab_pressed(COMPOSE, window, cx);
-                        })),
-                )
-            })
+            .child(
+                div()
+                    .id("new-thread")
+                    .debug_selector(|| "new-thread".into())
+                    .block_mouse_except_scroll()
+                    .size(px(TAB_BAR_HEIGHT))
+                    .flex_none()
+                    .rounded_full()
+                    .role(gpui::Role::Button)
+                    .aria_label(self.local("New chat"))
+                    .when(glass, |d| {
+                        d.child(Layer::Compose { light, tint: ink }.element())
+                    })
+                    .when(!glass, |d| {
+                        d.bg(surface)
+                            .shadow_md()
+                            .border_1()
+                            .border_color(rim)
+                            .child(Icon::Compose.render().size(px(24.)).text_color(rgb(ink)))
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.tab_pressed(COMPOSE, window, cx);
+                    })),
+            )
     }
 
     pub(super) fn add_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -433,7 +428,12 @@ impl App {
             .filter(|query| search::payload(query).is_some());
         // Include the debounce in the pending state so typing never flashes "No results".
         for e in &mut self.environments {
-            e.results = Results::default();
+            if !query
+                .as_deref()
+                .is_some_and(|query| e.results.stands_in_for(query))
+            {
+                e.results = Results::default();
+            }
             e.search_status =
                 if query.is_some() && e.access.read && self.filter.is_none_or(|id| id == e.id) {
                     SearchStatus::Pending
@@ -441,6 +441,11 @@ impl App {
                     SearchStatus::Ready
                 };
         }
+        let waiting = self
+            .environments
+            .iter()
+            .any(|e| e.search_status == SearchStatus::Pending);
+        self.inbox.search_changed(waiting);
         let Some(query) = query else {
             return;
         };
@@ -460,9 +465,20 @@ impl App {
                     let command = Command::Search {
                         generation,
                         query: query.clone(),
-                        project: app.project.clone().filter(|id| {
-                            app.settings.prefs.grouping.members(&e.projects, id).len() == 1
-                        }),
+                        projects: app
+                            .project
+                            .as_deref()
+                            .map(|id| {
+                                let grouping = app.settings.prefs.grouping;
+                                let mut ids: Vec<_> = grouping
+                                    .members(&e.projects, id)
+                                    .into_iter()
+                                    .map(str::to_owned)
+                                    .collect();
+                                ids.sort();
+                                ids
+                            })
+                            .filter(|ids: &Vec<_>| !ids.is_empty()),
                     };
                     if app.commands.try_send((e.id, command)).is_err() {
                         e.search_status = SearchStatus::Failed;
@@ -474,37 +490,67 @@ impl App {
     }
 
     pub(super) fn remember_query(&mut self, cx: &mut Context<Self>) {
-        if let Some(input) = &self.search {
-            let query = input.read(cx).text();
-            for e in &mut self.environments {
-                if self.filter.is_none_or(|id| id == e.id) && e.access.read {
-                    e.history.remember(&query);
-                }
-            }
+        let Some(query) = self.search.as_ref().map(|input| input.read(cx).text()) else {
+            return;
+        };
+        if !query.trim().is_empty() {
+            self.settings.prefs.searches.remember(&query);
+            self.save_preferences(cx);
         }
     }
 
-    pub(super) fn recent(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut recent = div()
+    pub(super) fn recent(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let recent = div().px_4();
+        let queries = self.settings.prefs.searches.entries();
+        if queries.is_empty() {
+            return recent;
+        }
+        let p = self.settings.prefs.appearance.palette();
+        let clear = self.local("Clear search history");
+        let mut list = div()
             .id("recent")
             .max_h(px(154.))
             .overflow_y_scroll()
-            .restrict_scroll_to_axis()
-            .px_4();
-        if let Some(e) = self.scoped().next().filter(|_| self.scoped().count() == 1) {
-            for (i, query) in e.history.entries().iter().enumerate() {
-                let text = query.clone();
-                recent = recent.child(action(format!("recent-{i}"), query.clone()).on_click(
-                    cx.listener(move |this, _, window, cx| {
+            .restrict_scroll_to_axis();
+        for (i, query) in queries.iter().enumerate() {
+            let text = query.clone();
+            list = list.child(
+                action(format!("recent-{i}"), query.clone()).on_click(cx.listener(
+                    move |this, _, window, cx| {
                         if let Some(input) = &this.search {
                             input.update(cx, |field, cx| field.set_text(&text, window, cx));
                             #[cfg(all(target_os = "ios", not(test)))]
                             native_controls::set_query(window, &text);
                         }
-                    }),
-                ));
-            }
+                    },
+                )),
+            );
         }
         recent
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(14.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(p.muted))
+                            .child(self.local("Recent searches")),
+                    )
+                    .child(
+                        super::controls::row_button("clear-search-history", clear.clone().into())
+                            .px_0()
+                            .text_color(rgb(p.accent))
+                            .child(clear)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings.prefs.searches.clear();
+                                this.save_preferences(cx);
+                            })),
+                    ),
+            )
+            .child(list)
     }
 }

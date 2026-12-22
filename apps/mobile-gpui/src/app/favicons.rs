@@ -22,6 +22,10 @@ struct Entry {
 pub(super) struct Cache(RefCell<VecDeque<Entry>>);
 
 impl Cache {
+    pub(super) fn entry_count(&self) -> usize {
+        self.0.borrow().len()
+    }
+
     pub(super) fn receive(&mut self, access: Access, reply: Reply) {
         if access.read
             && reply.request.epoch == access.epoch

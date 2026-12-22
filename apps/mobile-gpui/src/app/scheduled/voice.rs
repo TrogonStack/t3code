@@ -1,23 +1,8 @@
 use super::*;
-use crate::dictation::{Event, Session};
+use crate::app::draft_voice::Capture;
 use crate::icons::Icon;
-use std::time::{Duration, Instant};
 
-enum Phase {
-    Preparing,
-    Recording {
-        started: Instant,
-        _clock: gpui::Task<()>,
-    },
-    Transcribing,
-}
-
-// The draft owns both handles so leaving the editor cancels capture and pending results.
-pub(super) struct Dictation {
-    session: Session,
-    phase: Phase,
-    _events: gpui::Task<()>,
-}
+pub(super) type Dictation = Capture;
 
 impl App {
     fn start_dictation(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -27,65 +12,25 @@ impl App {
         if draft.dictation.is_some() || self.scheduled.saving.is_some() || draft.picker.is_some() {
             return;
         }
-        window.dismiss_virtual_keyboard();
-        window.blur(cx);
         draft.dictation_error = None;
-        let (session, events) = Session::start();
         let prompt = draft.prompt.entity_id();
-        let task = cx.spawn_in(window, async move |this, cx| {
-            while let Ok(event) = events.recv().await {
-                let done = matches!(event, Event::Finished(_));
-                let result = this.update_in(cx, |app, window, cx| {
-                    let Some(draft) = app
-                        .scheduled
-                        .draft
-                        .as_mut()
-                        .filter(|d| d.prompt.entity_id() == prompt)
-                    else {
-                        return;
-                    };
-                    let Some(voice) = &mut draft.dictation else {
-                        return;
-                    };
-                    match event {
-                        Event::Recording => {
-                            voice.phase = Phase::Recording {
-                                started: cx.background_executor().now(),
-                                _clock: cx.spawn(async |this, cx| {
-                                    loop {
-                                        cx.background_executor()
-                                            .timer(Duration::from_secs(1))
-                                            .await;
-                                        if this.update(cx, |_, cx| cx.notify()).is_err() {
-                                            break;
-                                        }
-                                    }
-                                }),
-                            };
-                        }
-                        Event::Finished(result) => {
-                            draft.dictation = None;
-                            match result {
-                                Ok(text) => draft.prompt.update(cx, |input, cx| {
-                                    input.insert_dictation(&text, window, cx)
-                                }),
-                                Err(error) => draft.dictation_error = Some(error),
-                            }
-                        }
-                    }
-                    cx.notify();
-                });
-                if done || result.is_err() {
-                    break;
+        draft.dictation = Some(Capture::start(
+            draft.prompt.clone(),
+            move |app| {
+                app.scheduled
+                    .draft
+                    .as_mut()
+                    .filter(|draft| draft.prompt.entity_id() == prompt)
+                    .map(|draft| &mut draft.dictation)
+            },
+            |app, error| {
+                if let Some(draft) = &mut app.scheduled.draft {
+                    draft.dictation_error = Some(error);
                 }
-            }
-        });
-        draft.dictation = Some(Dictation {
-            session,
-            phase: Phase::Preparing,
-            _events: task,
-        });
-        cx.notify();
+            },
+            window,
+            cx,
+        ));
     }
 
     pub(super) fn prompt_field(&self, draft: &Draft, editable: bool, cx: &Context<Self>) -> Div {
@@ -123,18 +68,7 @@ impl App {
                 field.child(caption(message).text_color(rgb(ERROR)).pt_2())
             })
             .when_some(draft.dictation.as_ref(), |field, voice| {
-                let status = match &voice.phase {
-                    Phase::Preparing => self.local("Preparing voice input"),
-                    Phase::Recording { started, .. } => {
-                        let t = cx
-                            .background_executor()
-                            .now()
-                            .duration_since(*started)
-                            .as_secs();
-                        format!("Recording {}:{:02}", t / 60, t % 60)
-                    }
-                    Phase::Transcribing => self.local("Transcribing"),
-                };
+                let status = voice.status(self, cx);
                 field.child(
                     div()
                         .flex()
@@ -176,20 +110,17 @@ impl App {
                                         .justify_center()
                                         .child(Icon::Check.render()),
                                 )
-                                .when(!matches!(voice.phase, Phase::Recording { .. }), |button| {
-                                    button.opacity(0.4)
-                                })
-                                .when(matches!(voice.phase, Phase::Recording { .. }), |button| {
+                                .when(!voice.recording(), |button| button.opacity(0.4))
+                                .when(voice.recording(), |button| {
                                     button.on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(voice) = this
                                             .scheduled
                                             .draft
                                             .as_mut()
                                             .and_then(|d| d.dictation.as_mut())
-                                            && matches!(voice.phase, Phase::Recording { .. })
+                                            && voice.recording()
                                         {
-                                            voice.phase = Phase::Transcribing;
-                                            voice.session.finish();
+                                            voice.finish();
                                             cx.notify();
                                         }
                                     }))
