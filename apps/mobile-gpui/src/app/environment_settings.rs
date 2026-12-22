@@ -1,7 +1,7 @@
-use super::usage_screen::{MUTED, PANEL, TEXT};
+use super::settings::{MUTED, PANEL, TEXT};
 use super::*;
 use crate::environment_settings::Provider;
-use crate::icons::Icon;
+use crate::icons::{self, Chevron, Icon};
 use gpui::Div;
 
 const GREEN: u32 = 0x2ac497;
@@ -116,8 +116,9 @@ impl App {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(5.25))
                     .child(div().flex_none().size(px(8.)).rounded_full().bg(rgb(dot)))
+                    .child(icons::machine(env.info.as_deref(), 14., MUTED))
                     .child(
                         div()
                             .flex_1()
@@ -128,11 +129,15 @@ impl App {
             )
             .child(secondary(env.base.clone()).truncate())
             .child(secondary(status));
-        let connection = div()
+        let open =
+            move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                this.settings_page(settings::Page::Environment(owner), cx);
+            };
+        div()
             .flex()
             .items_center()
             .px(px(14.))
-            .gap_2()
+            .gap(px(10.5))
             .map(|d| {
                 if detail {
                     d.child(identity.py(px(12.)))
@@ -143,9 +148,8 @@ impl App {
                             .id(format!("environment-{owner}"))
                             .debug_selector(move || format!("environment-{owner}"))
                             .role(gpui::Role::Button)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.settings_page(settings::Page::Environment(owner), cx);
-                            })),
+                            .aria_label(label_for(env))
+                            .on_click(cx.listener(open)),
                     )
                 }
             })
@@ -153,24 +157,17 @@ impl App {
                 div()
                     .id(format!("disconnect-{owner}"))
                     .debug_selector(move || format!("disconnect-{owner}"))
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("Disconnect {}", label_for(env)))
+                    .role(gpui::Role::Switch)
+                    .aria_toggled(true.into())
+                    .aria_label(
+                        self.local("Enable {environment}")
+                            .replace("{environment}", &label_for(env)),
+                    )
                     .h(px(48.))
-                    .w(px(62.))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(28.))
-                            .p(px(2.))
-                            .rounded_full()
-                            .bg(rgb(ACCENT))
-                            .flex()
-                            .justify_end()
-                            .child(div().size(px(24.)).rounded_full().bg(rgb(0xffffff))),
-                    )
+                    .child(controls::switch_track(true, 0x346bf1))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.disconnect(owner, window, cx);
                         if !this.environments.is_empty() && detail {
@@ -179,23 +176,17 @@ impl App {
                     })),
             )
             .when(!detail, |d| {
-                d.child(div().text_size(px(22.)).text_color(rgb(MUTED)).child("›"))
-            });
-        column()
-            .child(connection)
-            .when(!env.history.entries().is_empty(), |d| {
                 d.child(
-                    action(format!("clear-history-{owner}"))
-                        .text_color(rgb(0x4596ff))
-                        .child("Clear searches")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(env) =
-                                this.environments.iter_mut().find(|env| env.id == owner)
-                            {
-                                env.history.clear();
-                                cx.notify();
-                            }
-                        })),
+                    div()
+                        .id(format!("environment-detail-{owner}"))
+                        .debug_selector(move || format!("environment-detail-{owner}"))
+                        .flex_none()
+                        .size(px(44.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Chevron::Connection.render(controls::ICON_MUTED))
+                        .on_click(cx.listener(open)),
                 )
             })
     }
@@ -231,21 +222,17 @@ impl App {
             let expanded = self.environment_settings.routing == Some(owner);
             column()
                 .child(
-                    action(format!("pr-routing-{owner}"))
-                        .aria_expanded(expanded)
-                        .child(
-                            column()
-                                .flex_1()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(label_for(env)),
-                                )
-                                .child(secondary(env.base.clone()).truncate()),
-                        )
-                        .child(secondary("Off"))
-                        .child(secondary(if expanded { "⌃" } else { "⌄" }))
+                    controls::expandable_row(
+                        format!("pr-routing-{owner}"),
+                        self.local("{environment} pull request routing")
+                            .replace("{environment}", &label_for(env)),
+                        column()
+                            .gap(px(2.))
+                            .child(div().font_weight(FontWeight::BOLD).child(label_for(env)))
+                            .child(secondary(env.base.clone()).truncate()),
+                        secondary(self.local("Off")).text_size(px(14.)),
+                        expanded,
+                    )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.environment_settings.routing = (!expanded).then_some(owner);
                             cx.notify();
@@ -257,11 +244,11 @@ impl App {
                             ("Off", "Keep source control requests on this environment."),
                             (
                                 "Read PRs",
-                                "Share pull request data with other environments.",
+                                "Share PR data with other enabled environments.",
                             ),
                             (
                                 "Read and act",
-                                "Allow actions using another environment’s permissions.",
+                                "Actions may use broader source control permissions than the original environment.",
                             ),
                         ]
                         .into_iter()
@@ -275,9 +262,9 @@ impl App {
                                         .child(
                                             div()
                                                 .when(i != 0, |d| d.text_color(rgb(MUTED)))
-                                                .child(name),
+                                                .child(self.local(name)),
                                         )
-                                        .child(secondary(description)),
+                                        .child(secondary(self.local(description))),
                                 )
                                 .when(i == 0, |d| {
                                     d.child(Icon::Check.render().text_color(rgb(0x4596ff)))
@@ -286,7 +273,7 @@ impl App {
                     )
                 })
         }));
-        result.child(section("Pull request routing", routing)).child(
+        result.child(section(self.local("Pull request routing"), routing)).child(
             secondary("This client keeps pull requests on their original server. Cross-environment routing is unavailable.").px(px(7.)).text_size(px(14.))
         )
     }
@@ -307,7 +294,7 @@ impl App {
         }
         div().child(
             action(format!("refresh-environment-{owner}"))
-                .child(Icon::Refresh.render().size(px(18.)))
+                .child(icons::refresh(18., TEXT))
                 .child(div().flex_1().child("Refresh server data"))
                 .when_some(notice, |d, (_, text)| d.child(secondary(text)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -506,7 +493,7 @@ impl App {
                             .child(div().rounded_full().min_w(px(42.)).h(px(42.)).px_3().flex().justify_center().items_center()
                                 .bg(rgb(if needs_setup { ACCENT } else { 0x101011 }))
                                 .text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
-                                .child(if needs_setup { "Sign-in help" } else { "•••" }))
+                                .map(|d| if needs_setup { d.child("Sign-in help") } else { d.child(icons::more(TEXT)) }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.environment_settings.provider = (!expanded).then(|| key.clone());
                                 cx.notify();
@@ -534,6 +521,47 @@ mod tests {
     use crate::app::tests::{draw, tap};
     use crate::environment_settings::Info;
     use serde_json::json;
+
+    #[gpui::test]
+    fn environment_disclosures_do_not_toggle_the_adjacent_connection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (commands, calls) = async_channel::unbounded();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            window.resize(gpui::size(px(320.), px(844.)));
+            let mut app = App::new(commands, window, cx);
+            for owner in [1, 2] {
+                let mut env = Environment::new(owner, format!("https://{owner}.test"));
+                env.status = Status::Connected;
+                env.info = Some(Box::new(Info::decode(&json!({
+                    "environment": {"label":format!("Long development machine name {owner}")}
+                }))));
+                app.environments.push(env);
+            }
+            app.screen = Screen::SettingsPage(settings::Page::Environments);
+            app
+        });
+        draw(cx);
+        let details = cx.debug_bounds("environment-detail-2").unwrap();
+        assert!(cx.debug_bounds("disconnect-2").unwrap().right() <= details.left());
+        tap(cx, "environment-detail-2");
+        assert!(view.read_with(cx, |app, _| {
+            app.screen == Screen::SettingsPage(settings::Page::Environment(2))
+        }));
+        tap(cx, "settings-back");
+        for (selector, expected) in [
+            ("pr-routing-2", Some(2)),
+            ("pr-routing-1", Some(1)),
+            ("pr-routing-1", None),
+        ] {
+            tap(cx, selector);
+            assert_eq!(
+                view.read_with(cx, |app, _| app.environment_settings.routing),
+                expected
+            );
+        }
+        assert!(calls.is_empty());
+    }
 
     #[gpui::test]
     fn providers_refresh_only_the_selected_readable_environment(cx: &mut gpui::TestAppContext) {

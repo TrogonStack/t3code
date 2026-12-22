@@ -1,6 +1,7 @@
 use super::*;
+use crate::search::Candidate;
 use crate::{
-    icons,
+    icons::Chevron,
     shell_model::{Section, partition},
 };
 use gpui::Role;
@@ -8,6 +9,7 @@ use std::{collections::HashMap, time::Duration};
 
 const FIRST_PAGE: usize = 10;
 const NEXT_PAGE: usize = 25;
+const FOLDER_PREVIEW_COUNT: usize = 6;
 const GUTTER: f32 = 17.5;
 
 #[cfg(test)]
@@ -16,6 +18,64 @@ mod tests {
     use crate::app::tests::{draw, tap};
     use crate::shell_model::Shell;
     use serde_json::json;
+
+    #[gpui::test]
+    fn folder_preview_and_launch_use_the_writable_checkout(cx: &mut gpui::TestAppContext) {
+        let (commands, _calls) = async_channel::unbounded();
+        let (view,cx)=cx.add_window_view(|window,cx|{
+            window.resize(gpui::size(px(390.),px(960.)));
+            let mut app=App::new(commands,window,cx);
+            app.settings.prefs.boring_sidebar=true;
+            for owner in [1,2] {
+                let mut shell=Shell::default();
+                let threads:Vec<_>=(0..4).map(|i|json!({"id":format!("t{owner}{i}"),"projectId":"p","title":"Task"})).collect();
+                shell.apply(&json!({"kind":"snapshot","snapshot":{"projects":[{"id":"p","title":"Example","workspaceRoot":"/example","repositoryIdentity":{"canonicalKey":"shared"}}],"threads":threads}}));
+                let mut env=Environment::new(owner,format!("https://server-{owner}.test"));
+                env.status=Status::Connected;
+                env.access=Access{read:true,operate:owner==2,..Default::default()};
+                env.info=Some(Box::new(crate::environment_settings::Info::decode(&json!({}))));
+                env.projects=shell.projects();
+                env.rows=shell.rows();
+                app.environments.push(env);
+            }
+            app.screen=Screen::List;
+            app.list_dirty=true;
+            app
+        });
+        draw(cx);
+        view.update(cx, |app, _| {
+            assert_eq!(app.list_rows.iter().filter_map(Item::thread_id).count(), 6);
+            assert!(matches!(
+                app.list_rows.last(),
+                Some(Item::FolderMore { hidden: 2, .. })
+            ));
+            app.settings.prefs.grouping = settings::Grouping::Separate;
+            let split = app.inbox_items("", now_ms()).0;
+            assert!(matches!(
+                split.first(),
+                Some(Item::Folder { target: None, .. })
+            ));
+            assert_eq!(
+                split
+                    .iter()
+                    .filter(|item| matches!(item, Item::Folder { .. }))
+                    .count(),
+                2
+            );
+            app.settings.prefs.grouping = settings::Grouping::Repository;
+        });
+        tap(cx, "folder-more-1-p");
+        view.update(cx, |app, _| {
+            assert_eq!(app.list_rows.iter().filter_map(Item::thread_id).count(), 8)
+        });
+        tap(cx, "folder-more-1-p");
+        tap(cx, "folder-1-p");
+        assert!(cx.debug_bounds("folder-more-1-p").is_none());
+        tap(cx, "folder-new-1-p");
+        view.update(cx, |app, _| {
+            assert!(matches!(&app.screen,Screen::New{owner:2,project} if project=="p"))
+        });
+    }
 
     #[gpui::test]
     fn chats_expand_in_place_and_only_visit_the_visible_conversation(
@@ -84,6 +144,22 @@ mod tests {
                 ]
             ));
             assert_eq!(app.inbox_items("Quiescent", now_ms()).0.len(), 13);
+            app.settings.prefs.boring_sidebar = true;
+            let folders = app.inbox_items("", now_ms()).0;
+            assert!(matches!(
+                &folders[2],
+                Item::Folder {
+                    count: 2,
+                    expanded: true,
+                    ..
+                }
+            ));
+            assert_eq!(folders[0].thread_id(), Some("first"));
+            assert!(matches!(
+                folders.last(),
+                Some(Item::Header(Section::Settled, 13))
+            ));
+            app.settings.prefs.boring_sidebar = false;
         });
         tap(cx, "working-shelf");
         assert!(cx.debug_bounds("thread-1-busy").is_some());
@@ -231,15 +307,43 @@ impl App {
 #[derive(Default)]
 pub(super) struct State {
     scope: (Option<Owner>, Option<String>, String),
+    show_all: std::collections::HashSet<(Owner, String)>,
     extra: usize,
     next_change: Option<i64>,
     timer: Option<(i64, gpui::Task<()>)>,
+    found: Vec<(Owner, String)>,
+    hold_at: Option<i64>,
+}
+
+impl State {
+    /// Later servers may still reorder a moment after the first answer, then rows hold still.
+    pub(super) fn answered(&mut self, now: i64) {
+        self.hold_at.get_or_insert(now + 250);
+    }
+
+    pub(super) fn search_changed(&mut self, waiting: bool) {
+        self.found.clear();
+        self.hold_at = (!waiting).then_some(0);
+    }
 }
 
 #[derive(PartialEq)]
 pub(super) enum Item {
     Thread(Owner, Box<ThreadRow>, Section),
     Header(Section, usize),
+    Folder {
+        owner: Owner,
+        project: String,
+        title: String,
+        count: usize,
+        expanded: bool,
+        target: Option<(Owner, String)>,
+    },
+    FolderMore {
+        owner: Owner,
+        project: String,
+        hidden: usize,
+    },
     More(usize),
 }
 
@@ -248,7 +352,31 @@ impl Item {
         match (self, other) {
             (Self::Thread(a, left, _), Self::Thread(b, right, _)) => a == b && left.id == right.id,
             (Self::Header(a, _), Self::Header(b, _)) => a == b,
+            (
+                Self::Folder {
+                    owner: a,
+                    project: left,
+                    ..
+                },
+                Self::Folder {
+                    owner: b,
+                    project: right,
+                    ..
+                },
+            ) => a == b && left == right,
             (Self::More(_), Self::More(_)) => true,
+            (
+                Self::FolderMore {
+                    owner: a,
+                    project: left,
+                    ..
+                },
+                Self::FolderMore {
+                    owner: b,
+                    project: right,
+                    ..
+                },
+            ) => a == b && left == right,
             _ => false,
         }
     }
@@ -306,7 +434,7 @@ impl App {
                 })
                 .map(|row| (env.id, row))
         });
-        let ordered = partition(scoped, now, prefs.working());
+        let ordered = partition(scoped, now, prefs.working() && !prefs.boring_sidebar);
         let next = ordered
             .iter()
             .flat_map(|(_, _, row)| [row.snoozed_until_ms, row.working_until_ms])
@@ -320,8 +448,19 @@ impl App {
         };
         if !query.is_empty() {
             let hits: HashMap<_, _> = self.scoped().map(|env| (env.id, &env.results)).collect();
+            let names: HashMap<_, _> = self
+                .environments
+                .iter()
+                .filter(|_| self.environments.len() > 1)
+                .map(|env| (env.id, super::thread_filters::name(env)))
+                .collect();
             let found = Results::rank_scoped(
-                ordered.iter().map(|entry| (entry, entry.2, hits[&entry.1])),
+                ordered.iter().map(|entry| Candidate {
+                    item: entry,
+                    thread: entry.2,
+                    results: hits[&entry.1],
+                    environment: names.get(&entry.1).copied(),
+                }),
                 query,
                 now,
             );
@@ -330,6 +469,95 @@ impl App {
         let mut items = Vec::new();
         for rows in ordered.chunk_by(|a, b| a.0 == b.0) {
             let section = rows[0].0;
+            if section == Section::Active && prefs.boring_sidebar {
+                let mut aliases = HashMap::new();
+                let mut bases = HashMap::new();
+                let mut representatives = HashMap::new();
+                let mut targets = HashMap::new();
+                for env in self.scoped() {
+                    bases.insert(env.id, env.base.as_str());
+                    for group in prefs.grouping.groups(&env.projects) {
+                        let first = group[0];
+                        // Only canonical repositories can join across machines. Project IDs
+                        // and missing repository-relative paths are local to a checkout.
+                        let identity =
+                            first
+                                .repository
+                                .as_ref()
+                                .and_then(|repo| match prefs.grouping {
+                                    settings::Grouping::Repository => {
+                                        Some((repo.key.as_str(), None))
+                                    }
+                                    settings::Grouping::Path => repo
+                                        .relative
+                                        .as_deref()
+                                        .map(|path| (repo.key.as_str(), Some(path))),
+                                    settings::Grouping::Separate => None,
+                                });
+                        let local = (env.id, first.id.as_str(), first.title.as_str());
+                        let folder = identity
+                            .map_or(local, |key| *representatives.entry(key).or_insert(local));
+                        let key = (folder.0, folder.1);
+                        if let std::collections::hash_map::Entry::Vacant(slot) = targets.entry(key)
+                            && let Some(target) =
+                                group.iter().find(|p| env.eligible_project(&p.id).is_some())
+                        {
+                            slot.insert((env.id, target.id.clone()));
+                        }
+                        for member in group {
+                            aliases.insert((env.id, member.id.as_str()), folder);
+                        }
+                    }
+                }
+                let mut indices = HashMap::new();
+                let mut folders = Vec::new();
+                for entry @ &(_, owner, row) in rows {
+                    let (owner, id, title) = aliases
+                        .get(&(owner, row.project_id.as_str()))
+                        .copied()
+                        .unwrap_or((owner, &row.project_id, &row.project));
+                    let index = *indices.entry((owner, id)).or_insert_with(|| {
+                        folders.push((owner, id, title, Vec::new()));
+                        folders.len() - 1
+                    });
+                    folders[index].3.push(entry);
+                }
+                for (owner, id, title, children) in folders {
+                    let expanded = !prefs
+                        .collapsed_folders
+                        .contains(&(bases[&owner].to_owned(), id.to_owned()));
+                    items.push(Item::Folder {
+                        owner,
+                        project: id.to_owned(),
+                        title: if title.is_empty() {
+                            self.local("Other")
+                        } else {
+                            title.to_owned()
+                        },
+                        count: children.len(),
+                        expanded,
+                        target: targets.remove(&(owner, id)),
+                    });
+                    if expanded {
+                        let count = children.len();
+                        let show_all = self.inbox.show_all.contains(&(owner, id.to_owned()));
+                        let take = if show_all {
+                            count
+                        } else {
+                            FOLDER_PREVIEW_COUNT
+                        };
+                        items.extend(children.into_iter().take(take).map(item));
+                        if count > FOLDER_PREVIEW_COUNT {
+                            items.push(Item::FolderMore {
+                                owner,
+                                project: id.to_owned(),
+                                hidden: count.saturating_sub(take),
+                            });
+                        }
+                    }
+                }
+                continue;
+            }
             if matches!(
                 section,
                 Section::Working | Section::Snoozed | Section::Settled
@@ -349,6 +577,34 @@ impl App {
                 items.push(Item::More((rows.len() - limit).min(NEXT_PAGE)));
             }
         }
+        if prefs.boring_sidebar
+            && let (Some(owner), Some(project)) = (self.filter, self.project.as_ref())
+            && !items.iter().any(|i| matches!(i, Item::Folder { .. }))
+            && let Some(env) = self.scoped().find(|e| e.id == owner)
+            && let Some(group) = prefs
+                .grouping
+                .groups(&env.projects)
+                .into_iter()
+                .find(|g| g.iter().any(|p| p.id == *project))
+        {
+            let first = group[0];
+            let target = group
+                .iter()
+                .find(|p| env.eligible_project(&p.id).is_some())
+                .map(|p| (owner, p.id.clone()));
+            let index = items.partition_point(|i| matches!(i, Item::Thread(_, _, Section::Pinned)));
+            items.insert(
+                index,
+                Item::Folder {
+                    owner,
+                    project: first.id.clone(),
+                    title: first.title.clone(),
+                    count: 0,
+                    expanded: true,
+                    target,
+                },
+            );
+        }
         (items, next)
     }
 
@@ -360,7 +616,18 @@ impl App {
                 self.inbox.scope = scope;
                 self.inbox.extra = 0;
             }
-            let (items, next) = self.inbox_items(query.trim(), now);
+            let (mut items, next) = self.inbox_items(query.trim(), now);
+            if !query.trim().is_empty() {
+                let key = |item: &Item| match item {
+                    Item::Thread(owner, row, _) => Some((*owner, row.id.clone())),
+                    _ => None,
+                };
+                if self.inbox.hold_at.is_some_and(|at| at <= now) {
+                    let shown: Vec<_> = self.inbox.found.drain(..).map(Some).collect();
+                    items = crate::search::hold_order(items, &shown, key);
+                }
+                self.inbox.found = items.iter().filter_map(key).collect();
+            }
             self.inbox.next_change = next;
             if self.list_rows.len() == items.len()
                 && self
@@ -468,11 +735,11 @@ impl App {
             .child(
                 div()
                     .flex_1()
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(crate::MEDIUM)
                     .child(self.local(title)),
             )
             .child(count.to_string())
-            .child(chevron(expanded, 12., muted))
+            .child(Chevron::Section { expanded }.render(muted))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let prefs = &mut this.settings.prefs;
                 match section {
@@ -496,6 +763,124 @@ impl App {
         let (owner, row, section) = match &self.list_rows[index] {
             Item::Thread(owner, row, section) => (*owner, row, *section),
             Item::Header(section, count) => return self.shelf_header(*section, *count, cx),
+            Item::FolderMore {
+                owner,
+                project,
+                hidden,
+            } => {
+                let key = (*owner, project.clone());
+                let id = format!("folder-more-{owner}-{project}");
+                let title = if *hidden == 0 {
+                    self.local("Show less")
+                } else {
+                    format!("Show {hidden} more")
+                };
+                return div()
+                    .id(id.clone())
+                    .debug_selector(|| id)
+                    .role(Role::Button)
+                    .aria_label(title.clone())
+                    .aria_expanded(*hidden == 0)
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .min_h(px(36.))
+                    .pl(px(45.))
+                    .text_size(px(14.))
+                    .text_color(rgb(palette.muted))
+                    .child(title)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        if !app.inbox.show_all.remove(&key) {
+                            app.inbox.show_all.insert(key.clone());
+                        }
+                        app.list_dirty = true;
+                        cx.notify();
+                    }))
+                    .into_any_element();
+            }
+            Item::Folder {
+                owner,
+                project,
+                title,
+                count,
+                expanded,
+                target,
+            } => {
+                let owner = *owner;
+                let project = project.clone();
+                let expanded = *expanded;
+                let new_thread = target.clone().map(|(target_owner, target_project)| {
+                    let id = format!("folder-new-{owner}-{project}");
+                    div()
+                        .id(id.clone())
+                        .debug_selector(|| id)
+                        .role(Role::Button)
+                        .aria_label(format!("New thread in {title}"))
+                        .size(px(44.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::icons::Icon::Plus.settings("plus", palette.muted))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            if app.scoped().any(|env| {
+                                env.id == target_owner
+                                    && env.eligible_project(&target_project).is_some()
+                            }) {
+                                app.begin_thread(target_owner, target_project.clone(), cx);
+                            }
+                        }))
+                });
+                let id = format!("folder-{owner}-{project}");
+                let header = div()
+                    .id(id.clone())
+                    .debug_selector(|| id)
+                    .role(Role::Button)
+                    .aria_expanded(expanded)
+                    .aria_label(format!("{title} {count}"))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .pl(px(GUTTER))
+                    .min_h(px(44.))
+                    .text_color(rgb(palette.text))
+                    .text_size(px(16.))
+                    .child(crate::icons::Icon::Projects.settings("folder", palette.muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(crate::MEDIUM)
+                            .child(title.clone()),
+                    )
+                    .when(!expanded, |d| d.child(count.to_string()))
+                    .when(*count > 0, |d| {
+                        d.child(Chevron::Section { expanded }.render(palette.muted))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let Some(env) = this.environments.iter().find(|e| e.id == owner)
+                                else {
+                                    return;
+                                };
+                                let key = (env.base.clone(), project.clone());
+                                let collapsed = &mut this.settings.prefs.collapsed_folders;
+                                if !collapsed.remove(&key) {
+                                    collapsed.insert(key);
+                                }
+                                this.save_preferences(cx);
+                            }))
+                    });
+                return div()
+                    .flex()
+                    .w_full()
+                    .pr(px(10.))
+                    .items_center()
+                    .child(header)
+                    .children(new_thread)
+                    .into_any_element();
+            }
             Item::More(count) => {
                 let muted = rgb(palette.muted);
                 return div()
@@ -510,7 +895,7 @@ impl App {
                     .gap(px(8.))
                     .text_color(muted)
                     .text_size(px(14.))
-                    .child(chevron(true, 14., palette.muted))
+                    .child(Chevron::ShowMore.render(palette.muted))
                     .child(
                         self.local("Show {count} more")
                             .replace("{count}", &count.to_string()),
@@ -533,7 +918,9 @@ impl App {
             .iter()
             .any(|item| matches!(item, Item::Thread(..)));
         let key = format!("thread-{owner}-{id}");
-        div()
+        let swipe = (owner, id.clone());
+        let actions = swipe::thread_actions(env, row, section, now);
+        let content = div()
             .id(key.clone())
             .debug_selector(move || key)
             .role(Role::Button)
@@ -556,31 +943,15 @@ impl App {
                 )
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if this.close_swipes(cx) {
+                    return;
+                }
                 window.dismiss_virtual_keyboard();
                 window.blur(cx);
                 this.remember_query(cx);
                 this.open(owner, id.clone(), title.clone(), cx);
-            }))
+            }));
+        self.swipe_row(swipe, actions, slim, palette.bg, content, cx)
             .into_any_element()
-    }
-}
-
-fn chevron(expanded: bool, size: f32, tint: u32) -> gpui::Div {
-    if expanded {
-        icons::symbol(
-            "chevron.down",
-            size,
-            false,
-            tint,
-            include_bytes!("../../../mobile-nitro/src/ui/icons/android/chevron-down.svg"),
-        )
-    } else {
-        icons::symbol(
-            "chevron.right",
-            size,
-            false,
-            tint,
-            include_bytes!("../../../mobile-nitro/src/ui/icons/android/chevron-right.svg"),
-        )
     }
 }

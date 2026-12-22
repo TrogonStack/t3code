@@ -59,7 +59,7 @@ impl App {
             .child(
                 div()
                     .text_size(px(21.))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(crate::MEDIUM)
                     .text_color(rgb(p.muted))
                     .child("Code"),
             )
@@ -147,7 +147,10 @@ impl App {
         // Keep one spring mounted across taps. A restored search mounts at its target.
         let mut spring =
             SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(self.search.is_some());
-        if self.transition.is_some() || self.thread_menu.is_some() || crate::phone::reduce_motion()
+        if self.transition.is_some()
+            || self.thread_menu.is_some()
+            || self.swipe.has_menu()
+            || crate::phone::reduce_motion()
         {
             spring = spring.playback(SpringPlayback::Completed);
         }

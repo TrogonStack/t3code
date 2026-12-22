@@ -10,12 +10,18 @@ mod native {
     use std::ffi::{CStr, c_char, c_int, c_void};
 
     unsafe extern "C" {
+        fn t3_dictation_available() -> bool;
         fn t3_dictation_start(
             context: *mut c_void,
             callback: extern "C" fn(*mut c_void, c_int, *const c_char),
         ) -> *mut c_void;
         fn t3_dictation_finish(session: *mut c_void);
+        fn t3_dictation_amplitude(session: *mut c_void) -> f32;
         fn t3_dictation_cancel(session: *mut c_void);
+    }
+
+    pub fn available() -> bool {
+        unsafe { t3_dictation_available() }
     }
 
     pub struct Session {
@@ -42,9 +48,11 @@ mod native {
                     4 => Event::Finished(Err(
                         "On-device dictation is unavailable for this language.",
                     )),
-                    5 => Event::Finished(Err("Could not start the microphone.")),
-                    6 => Event::Finished(Err("Dictation was interrupted.")),
-                    _ => Event::Finished(Err("Could not recognize speech. Try again.")),
+                    5 => Event::Finished(Err("Could not start voice recording.")),
+                    6 => Event::Finished(Err("Voice recording was interrupted.")),
+                    _ => Event::Finished(Err(
+                        "No speech was detected. Speak again and retry dictation.",
+                    )),
                 };
                 let _ = tx.try_send(event);
             }
@@ -56,6 +64,10 @@ mod native {
 
         pub fn finish(&self) {
             unsafe { t3_dictation_finish(self.native) }
+        }
+
+        pub fn amplitude(&self) -> f32 {
+            unsafe { t3_dictation_amplitude(self.native) }
         }
     }
 
@@ -74,9 +86,17 @@ mod native {
 mod native {
     use super::Event;
 
+    pub fn available() -> bool {
+        true
+    }
+
     pub struct Session(async_channel::Sender<Event>);
 
     impl Session {
+        pub fn amplitude(&self) -> f32 {
+            0.
+        }
+
         pub fn start() -> (Self, async_channel::Receiver<Event>) {
             let (tx, rx) = async_channel::bounded(2);
             let _ = tx.try_send(if cfg!(test) {
@@ -97,4 +117,4 @@ mod native {
     }
 }
 
-pub use native::Session;
+pub use native::{Session, available};

@@ -466,7 +466,7 @@ impl<'a> ThreadCard<'a> {
             .min_w_0()
             .flex_1()
             .line_height(px(self.title_height))
-            .when(emphasized, |d| d.font_weight(FontWeight::MEDIUM))
+            .when(emphasized, |d| d.font_weight(crate::MEDIUM))
             .when(slim, |d| d.text_color(rgb(self.colors.muted)))
             .text_ellipsis()
             .line_clamp(if !slim && self.prefs.layout.wrap {
@@ -610,19 +610,13 @@ impl<'a> ThreadCard<'a> {
             Field::Title => self.title(false),
             Field::Environment => {
                 let name = self.host.unwrap_or_default();
-                let symbol = self
-                    .env
-                    .and_then(|e| e.info.as_ref())
-                    .map_or("server.rack", |info| info.machine_symbol);
                 row()
                     .flex_shrink_1()
                     .gap(px(LABEL_GAP))
-                    .child(icons::symbol(
-                        symbol,
+                    .child(icons::machine(
+                        self.env.and_then(|e| e.info.as_deref()),
                         self.label_size,
-                        false,
                         p.tertiary,
-                        glyph!("android/server"),
                     ))
                     .when(!layout.short_host, |d| {
                         d.child(self.label(name.to_owned(), p.tertiary).truncate())

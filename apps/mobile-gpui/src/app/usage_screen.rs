@@ -1,23 +1,23 @@
 use super::*;
-use crate::net::UsageReport;
+use crate::net::{CLIENT_BEHIND, SERVER_BEHIND, UsageRead, UsageReport};
 use crate::provider_limits::{Change, Sources, quotas};
 use crate::usage_data::{self as data, Metric, Window as Span, Zone};
 use crate::usage_limits::{self as limits, Native};
 use gpui::Div;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
+mod access;
 mod account;
 mod menu;
+pub(super) mod parts;
+mod progress;
+mod view;
 pub(super) use account::Selection;
 
-pub(super) const BG: u32 = 0x0e0e0e;
-pub(super) const PANEL: u32 = 0x1c1c1e;
-pub(super) const TEXT: u32 = 0xf6f6f6;
-pub(super) const MUTED: u32 = 0x99999f;
-pub(super) const LINE: u32 = 0x313133;
-
 const PULL_TO_REFRESH: gpui::Pixels = px(72.);
+const RECENT: Duration = Duration::from_secs(120);
 
 pub(super) struct State {
     // All follows newly connected environments. An explicit empty set selects none.
@@ -31,24 +31,49 @@ pub(super) struct State {
     pub(super) picker: bool,
     pull: Option<gpui::Pixels>,
     content: Option<Content>,
+    access: access::State,
     account: account::Detail,
+    motion: view::Motion,
     pub(super) scroll: ListState,
+}
+
+#[derive(Clone, Copy)]
+struct Pending {
+    generation: u64,
+    read: UsageRead,
+    wait: bool,
+}
+
+struct Saved {
+    span: Span,
+    report: Option<Rc<UsageReport>>,
+    settled_at: Option<Instant>,
 }
 
 #[derive(Default)]
 struct Reading {
-    pending: Option<(u64, bool)>,
+    pending: Option<Pending>,
     error: Option<String>,
-    summary: Option<Rc<UsageReport>>,
+    summaries: BTreeMap<u32, Saved>,
     limits_generation: Option<u64>,
+    // The flag tells a pull to refresh from an automatic one.
+    limits_pending: Option<bool>,
+    limits_failed: bool,
     limits: Option<Vec<Native>>,
     sources: Sources,
 }
 
 impl Reading {
-    fn loading(&self) -> bool {
-        self.pending.is_some()
-            || (self.limits_generation.is_some() && self.limits.is_none() && self.error.is_none())
+    fn saved(&self, days: u32, span: Option<&Span>) -> Option<&Saved> {
+        let span = span?;
+        // A 24 hour window moves every minute. Its last totals stay until the next reply.
+        self.summaries
+            .get(&days)
+            .filter(|saved| saved.span == *span || (span.hourly && saved.span.hourly))
+    }
+
+    fn report(&self, days: u32, span: Option<&Span>) -> Option<&Rc<UsageReport>> {
+        self.saved(days, span)?.report.as_ref()
     }
 }
 
@@ -90,14 +115,16 @@ impl Default for State {
             selected: None,
             readings: BTreeMap::new(),
             generation: 0,
-            metric: Metric::Cost,
+            metric: Metric::Limits,
             days: 30,
             zone: Zone::Utc,
             span: None,
             picker: false,
             pull: None,
             content: None,
+            access: access::State::default(),
             account: account::Detail::default(),
+            motion: view::Motion::default(),
             scroll: ListState::new(1, ListAlignment::Top, px(300.)),
         }
     }
@@ -110,251 +137,372 @@ impl State {
             .is_none_or(|ids| ids.contains(&owner))
     }
 
-    fn pending(&self) -> bool {
-        self.readings.values().any(Reading::loading)
+    fn reading(&self, owner: Owner) -> Option<&Reading> {
+        self.readings.get(&owner)
     }
 
-    fn unavailable(&self, env: &Environment) -> Option<&'static str> {
-        if env.status != Status::Connected {
-            Some("Waiting for connection…")
-        } else if self.metric == Metric::Limits && !env.access.read {
-            Some("This connection cannot read provider limits.")
-        } else if self.metric != Metric::Limits && !env.access.diagnostics {
-            Some("This connection needs diagnostics access to view costs and tokens.")
-        } else {
-            None
+    fn report(&self, owner: Owner) -> Option<&Rc<UsageReport>> {
+        self.reading(owner)?.report(self.days, self.span.as_ref())
+    }
+
+    fn natives(&self, env: &Environment) -> Vec<Native> {
+        if let Some(live) = self.reading(env.id).and_then(|r| r.limits.clone()) {
+            return live;
         }
+        let mut natives = env
+            .info
+            .as_ref()
+            .map(|info| info.limits.clone())
+            .unwrap_or_default();
+        for native in &mut natives {
+            native.instance_id = format!("{}:{}", env.id, native.instance_id);
+        }
+        natives
+    }
+
+    fn refreshing(&self) -> bool {
+        self.readings.values().any(|reading| {
+            reading.limits_pending == Some(true)
+                || reading
+                    .pending
+                    .is_some_and(|pending| pending.read == UsageRead::Fresh)
+        })
+    }
+
+    fn next_generation(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
     }
 
     fn request(&mut self, env: &Environment, commands: &Sender<(Owner, Command)>, refresh: bool) {
-        let error = self.unavailable(env);
-        let reading = self.readings.entry(env.id).or_default();
-        if let Some(message) = error {
-            *reading = Reading {
-                error: Some(message.into()),
-                ..Default::default()
-            };
+        self.readings.entry(env.id).or_default();
+        if env.status != Status::Connected {
             return;
         }
+        if self.metric == Metric::Limits && env.access.read {
+            self.watch_limits(env, commands, refresh);
+        }
+        if !env.access.diagnostics || (refresh && self.metric == Metric::Limits) {
+            return;
+        }
+        let reading = &self.readings[&env.id];
+        let saved = reading.saved(self.days, self.span.as_ref());
+        if !refresh
+            && (reading.pending.is_some()
+                || saved
+                    .and_then(|saved| saved.settled_at)
+                    .is_some_and(|at| at.elapsed() < RECENT))
+        {
+            return;
+        }
+        let read = if refresh {
+            UsageRead::Fresh
+        } else if saved.is_none_or(|saved| saved.report.is_none()) {
+            UsageRead::Provisional
+        } else {
+            UsageRead::Recent
+        };
+        self.ask(env, commands, read, false);
+    }
+
+    fn watch_limits(
+        &mut self,
+        env: &Environment,
+        commands: &Sender<(Owner, Command)>,
+        fresh: bool,
+    ) {
         // Pull-to-refresh reuses the active subscription, including changes already
         // in transit. A new selection or connection gets a new generation.
-        let generation = reading.limits_generation.unwrap_or_else(|| {
-            self.generation += 1;
-            self.generation
-        });
-        let epoch = env.access.epoch;
-        let command = if self.metric == Metric::Limits {
-            Command::Limits {
-                generation,
-                epoch,
-                fresh: refresh,
-            }
-        } else {
-            Command::Usage {
-                generation,
-                epoch,
-                span: self.span.clone(),
-                await_refresh: refresh,
-            }
+        let generation = self.readings[&env.id]
+            .limits_generation
+            .unwrap_or_else(|| self.next_generation());
+        let command = Command::Limits {
+            generation,
+            epoch: env.access.epoch,
+            fresh,
         };
-        if commands.try_send((env.id, command)).is_ok() {
-            reading.pending = Some((generation, refresh));
-            reading.limits_generation = (self.metric == Metric::Limits).then_some(generation);
-            reading.error = None;
+        let sent = commands.try_send((env.id, command)).is_ok();
+        let reading = self.readings.entry(env.id).or_default();
+        if sent {
+            reading.limits_generation = Some(generation);
+            reading.limits_pending = Some(fresh);
         } else {
-            reading.pending = None;
-            reading.error = Some("Unable to reach this server.".into());
+            reading.limits_failed = true;
         }
     }
 
+    fn ask(
+        &mut self,
+        env: &Environment,
+        commands: &Sender<(Owner, Command)>,
+        read: UsageRead,
+        wait: bool,
+    ) {
+        let generation = self.next_generation();
+        let command = Command::Usage {
+            generation,
+            epoch: env.access.epoch,
+            span: self.span.clone(),
+            read,
+            await_refresh: wait,
+        };
+        let sent = commands.try_send((env.id, command)).is_ok();
+        let reading = self.readings.entry(env.id).or_default();
+        reading.pending = sent.then_some(Pending {
+            generation,
+            read,
+            wait,
+        });
+        reading.error = (!sent).then(|| "Unable to reach this server.".into());
+    }
+
     fn cancel(&mut self, env: &Environment, commands: &Sender<(Owner, Command)>) {
-        if let Some(generation) = self
-            .readings
-            .remove(&env.id)
-            .and_then(|r| r.limits_generation.or(r.pending.map(|(id, _)| id)))
-        {
+        let Some(reading) = self.readings.get_mut(&env.id) else {
+            return;
+        };
+        let pending = reading.pending.take().map(|pending| pending.generation);
+        let limits = reading.limits_generation.take();
+        reading.limits_pending = None;
+        // One command ends both the totals and the limits of this environment.
+        if let Some(generation) = pending.or(limits) {
             let _ = commands.try_send((
                 env.id,
                 Command::Usage {
                     generation,
                     epoch: env.access.epoch,
                     span: None,
+                    read: UsageRead::Recent,
                     await_refresh: false,
                 },
             ));
         }
     }
 
-    fn reply(&mut self, owner: Owner, generation: u64) -> Option<(&mut Reading, bool)> {
-        let reading = self.readings.get_mut(&owner)?;
-        let (expected, refresh) = reading.pending?;
-        if expected != generation {
-            return None;
+    // Shows what an earlier launch saved for this window until the server answers.
+    fn restore(&mut self, env: &Environment) {
+        let Some(span) = &self.span else { return };
+        let reading = self.readings.entry(env.id).or_default();
+        if reading.saved(self.days, Some(span)).is_none() {
+            reading.summaries.insert(
+                self.days,
+                Saved {
+                    span: span.clone(),
+                    report: crate::saved_usage::load(&env.base, span).map(Rc::new),
+                    settled_at: None,
+                },
+            );
         }
-        reading.pending = None;
-        Some((reading, refresh))
     }
 
-    fn rebuild(&mut self, environments: &[Environment]) {
-        let name = |id: Owner| {
-            environments
-                .iter()
-                .find(|e| e.id == id)
-                .map(thread_filters::name)
-                .unwrap_or_default()
-        };
+    fn show_limits(&mut self, cards: Vec<LimitCard>) {
         let mut top = self.scroll.logical_scroll_top();
-        if self.metric == Metric::Limits {
-            let mut providers = Vec::new();
-            let mut sources = Vec::new();
-            let mut notices = Vec::new();
-            let mut loaded = false;
-            for (&id, reading) in &self.readings {
-                let native = reading.limits.as_deref().unwrap_or_default();
-                loaded |= reading.limits.is_some()
-                    || !reading.sources.accounts.is_empty()
-                    || !reading.sources.quotas.is_empty()
-                    || !reading.sources.notices.is_empty();
-                notices.extend(
-                    limits::collect_notices(native)
-                        .into_iter()
-                        .chain(reading.sources.notices.iter().cloned())
-                        .map(|text| {
-                            if self.readings.len() > 1 {
-                                format!("{}: {text}", name(id))
-                            } else {
-                                text
-                            }
-                        }),
-                );
-                providers.extend_from_slice(native);
-                sources.extend_from_slice(&reading.sources.accounts);
-            }
-            let accounts = limits::collect_accounts_with_sources(&providers, &sources);
-            let quotas = quotas::collect(
-                self.readings.len(),
-                self.readings.iter().flat_map(|(&id, reading)| {
-                    let environment = name(id);
-                    reading
-                        .sources
-                        .quotas
-                        .iter()
-                        .map(move |quota| (environment, quota))
-                }),
-            );
-            let links = limits::collect_external_links_by(&providers, |provider| {
-                let Some((owner, id)) = account::instance(&provider.instance_id) else {
-                    return provider.driver.clone();
-                };
-                let account = provider.display_name.as_deref().unwrap_or(id);
-                format!("{account} on {}", name(owner))
-            });
-            let mut cards = quotas
-                .into_iter()
-                .map(LimitCard::Quota)
-                .chain(
-                    limits::collect_pools(&accounts, now_ms())
-                        .into_iter()
-                        .map(LimitCard::Provider),
-                )
-                .chain(
-                    links
-                        .into_iter()
-                        .filter(|link| usage_limit_cards::web_link(&link.url))
-                        .map(LimitCard::External),
-                )
-                .collect::<Vec<_>>();
-            if !notices.is_empty() {
-                cards.push(LimitCard::Notices(notices));
-            }
-            let previous = match &self.content {
-                Some(Content::Limits(cards)) => cards.as_slice(),
-                _ => &[],
-            };
-            if previous.len() == cards.len()
-                && previous.iter().zip(&cards).all(|(a, b)| a.same_card(b))
-            {
-                self.scroll.remeasure_items(0..1);
-                for (ix, (old, new)) in previous.iter().zip(&cards).enumerate() {
-                    if old != new {
-                        self.scroll.remeasure_items(ix + 1..ix + 2);
-                    }
-                }
-            } else {
-                // Provider and hub updates arrive independently. Keep the same
-                // card at the same offset if another one appears above it.
-                if let Some(index) = top.item_ix.checked_sub(1)
-                    && let Some(anchor) = previous.get(index)
-                    && let Some(next) = cards.iter().position(|c| c.same_card(anchor))
-                {
-                    top.item_ix = next + 1;
-                }
-                self.scroll.reset(1 + cards.len());
-                if top.item_ix < self.scroll.item_count() {
-                    self.scroll.scroll_to(top);
+        let (listed, previous) = match &self.content {
+            Some(Content::Limits(cards)) => (true, cards.as_slice()),
+            _ => (false, [].as_slice()),
+        };
+        if listed
+            && previous.len() == cards.len()
+            && previous.iter().zip(&cards).all(|(a, b)| a.same_card(b))
+        {
+            self.scroll.remeasure_items(0..1);
+            for (ix, (old, new)) in previous.iter().zip(&cards).enumerate() {
+                if old != new {
+                    self.scroll.remeasure_items(ix + 1..ix + 2);
                 }
             }
-            self.content = loaded.then_some(Content::Limits(cards));
         } else {
-            let mut reports = self
-                .readings
-                .iter()
-                .filter_map(|(&id, r)| r.summary.as_ref().map(|report| (name(id), report)))
-                .peekable();
-            let report = reports.next().map(|first| {
-                if reports.peek().is_none() {
-                    return Rc::clone(first.1);
-                }
-                let inputs: Vec<_> = std::iter::once(first)
-                    .chain(reports)
-                    .map(|(name, report)| (name, report.as_ref()))
-                    .collect();
-                Rc::new(UsageReport::combine(&inputs))
-            });
-            let count = report
-                .as_ref()
-                .map_or(0, |report| report.merged.models.len());
-            self.scroll.reset_with_uniform_height(1 + count, px(75.));
+            // Provider and hub updates arrive independently. Keep the same
+            // card at the same offset if another one appears above it.
+            if let Some(index) = top.item_ix.checked_sub(1)
+                && let Some(anchor) = previous.get(index)
+                && let Some(next) = cards.iter().position(|c| c.same_card(anchor))
+            {
+                top.item_ix = next + 1;
+            }
+            self.scroll.reset(1 + cards.len());
             if top.item_ix < self.scroll.item_count() {
                 self.scroll.scroll_to(top);
             }
-            self.content = report.map(|report| {
-                let models = &report.merged.models;
-                let mut by_tokens: Vec<_> = (0..models.len()).collect();
-                by_tokens.sort_by(|&a, &b| models[b].tokens.total_cmp(&models[a].tokens));
-                Content::Summary(report, by_tokens)
-            });
         }
+        self.content = Some(Content::Limits(cards));
+    }
+
+    fn show_summary(&mut self, report: Option<Rc<UsageReport>>) {
+        let top = self.scroll.logical_scroll_top();
+        let count = report
+            .as_ref()
+            .map_or(0, |report| report.merged.models.len());
+        self.scroll.reset_with_uniform_height(1 + count, px(75.));
+        if top.item_ix < self.scroll.item_count() {
+            self.scroll.scroll_to(top);
+        }
+        self.content = report.map(|report| {
+            let models = &report.merged.models;
+            let mut by_tokens: Vec<_> = (0..models.len()).collect();
+            by_tokens.sort_by(|&a, &b| models[b].tokens.total_cmp(&models[a].tokens));
+            Content::Summary(report, by_tokens)
+        });
     }
 }
 
 impl App {
+    fn usage_environments(&self) -> impl Iterator<Item = &Environment> {
+        self.environments
+            .iter()
+            .filter(|env| self.usage.includes(env.id))
+    }
+
+    fn rebuild_usage(&mut self) {
+        if self.usage.metric == Metric::Limits {
+            let cards = self.limit_cards();
+            self.usage.show_limits(cards);
+        } else {
+            let report = self.usage_totals();
+            self.usage.show_summary(report);
+        }
+    }
+
+    fn usage_totals(&self) -> Option<Rc<UsageReport>> {
+        let reports: Vec<_> = self
+            .usage_environments()
+            .filter_map(|env| Some((thread_filters::name(env), self.usage.report(env.id)?)))
+            .collect();
+        match reports.as_slice() {
+            [] => None,
+            [(_, report)] => Some(Rc::clone(report)),
+            _ => {
+                let inputs: Vec<_> = reports
+                    .iter()
+                    .map(|(name, report)| (*name, report.as_ref()))
+                    .collect();
+                Some(Rc::new(UsageReport::combine(&inputs)))
+            }
+        }
+    }
+
+    fn limit_cards(&self) -> Vec<LimitCard> {
+        let environments: Vec<_> = self.usage_environments().collect();
+        let several = environments.len() > 1;
+        let mut providers = Vec::new();
+        let mut sources = Vec::new();
+        let mut notices = Vec::new();
+        let mut failed = Vec::new();
+        for env in &environments {
+            let name = thread_filters::name(env);
+            let native = self.usage.natives(env);
+            let mut messages = limits::collect_notices(&native);
+            if env.status == Status::Connected && !env.access.read {
+                messages.push(self.local("This connection cannot read provider limits."));
+            }
+            if let Some(reading) = self.usage.reading(env.id) {
+                messages.extend(reading.sources.notices.iter().cloned());
+                sources.extend_from_slice(&reading.sources.accounts);
+                if reading.limits_failed {
+                    failed.push(name);
+                }
+            }
+            notices.extend(messages.into_iter().map(|text| {
+                if several {
+                    format!("{name}: {text}")
+                } else {
+                    text
+                }
+            }));
+            providers.extend(native);
+        }
+        if !failed.is_empty() {
+            notices.push(
+                self.local("{labels} could not refresh limits. Showing the last known values.")
+                    .replace("{labels}", &failed.join(", ")),
+            );
+        }
+        let quotas = quotas::collect(
+            environments.len(),
+            environments.iter().flat_map(|env| {
+                let name = thread_filters::name(env);
+                self.usage
+                    .reading(env.id)
+                    .into_iter()
+                    .flat_map(|reading| &reading.sources.quotas)
+                    .map(move |quota| (name, quota))
+            }),
+        );
+        let accounts = limits::collect_accounts_with_sources(&providers, &sources);
+        quotas
+            .into_iter()
+            .map(LimitCard::Quota)
+            .chain(
+                limits::collect_pools(&accounts, now_ms())
+                    .into_iter()
+                    .map(LimitCard::Provider),
+            )
+            .chain(
+                self.usage_links(&providers)
+                    .into_iter()
+                    .filter(|link| usage_limit_cards::web_link(&link.url))
+                    .map(LimitCard::External),
+            )
+            .chain((!notices.is_empty()).then_some(LimitCard::Notices(notices)))
+            .collect()
+    }
+
+    fn usage_links(&self, providers: &[Native]) -> Vec<limits::Link> {
+        limits::collect_external_links_by(providers, |provider| {
+            let Some((owner, id)) = account::instance(&provider.instance_id) else {
+                return provider.driver.clone();
+            };
+            let account = provider.display_name.as_deref().unwrap_or(id);
+            let name = self
+                .environments
+                .iter()
+                .find(|env| env.id == owner)
+                .map(thread_filters::name)
+                .unwrap_or_default();
+            format!("{account} on {name}")
+        })
+    }
+
     pub(super) fn open_usage(&mut self) {
         self.load_usage(false);
     }
 
-    pub(super) fn close_usage(&mut self) {
+    fn cancel_usage(&mut self) {
         for env in &self.environments {
             self.usage.cancel(env, &self.commands);
         }
-        self.usage.picker = false;
-        self.usage.pull = None;
-        self.usage.content = None;
-        self.usage.scroll.reset(1);
+    }
+
+    pub(super) fn close_usage(&mut self) {
+        self.cancel_usage();
+        let state = &mut self.usage;
+        for reading in state.readings.values_mut() {
+            reading.limits_failed = false;
+        }
+        state.picker = false;
+        state.pull = None;
+        state.content = None;
+        state.motion = view::Motion::default();
+        state.scroll.reset(1);
     }
 
     pub(super) fn usage_connection_changed(&mut self, owner: Owner) {
         self.usage.account.disconnected(owner);
+        if let Some(reading) = self.usage.readings.get_mut(&owner) {
+            reading.pending = None;
+            reading.limits_pending = None;
+            reading.limits_generation = None;
+            reading.error = None;
+        }
         if !matches!(self.screen, Screen::Usage | Screen::UsageAccount(_))
             || !self.usage.includes(owner)
         {
             return;
         }
-        self.usage.readings.remove(&owner);
         if let Some(env) = self.environments.iter().find(|env| env.id == owner) {
+            self.usage.restore(env);
             self.usage.request(env, &self.commands, false);
         }
-        self.usage.rebuild(&self.environments);
+        self.rebuild_usage();
     }
 
     pub(super) fn forget_usage_environment(&mut self, owner: Owner) {
@@ -367,18 +515,13 @@ impl App {
             }
         }
         if matches!(self.screen, Screen::Usage | Screen::UsageAccount(_)) {
-            self.usage.rebuild(&self.environments);
+            self.rebuild_usage();
         }
     }
 
     fn load_usage(&mut self, refresh: bool) {
         let state = &mut self.usage;
         state.pull = None;
-        if !refresh {
-            state.readings.clear();
-            state.content = None;
-            state.scroll.reset(1);
-        }
         state.zone = iana_time_zone::get_timezone()
             .map(Zone::Local)
             .unwrap_or(Zone::Utc);
@@ -390,10 +533,17 @@ impl App {
         ));
         for env in &self.environments {
             if state.includes(env.id) {
+                state.restore(env);
                 state.request(env, &self.commands, refresh);
             }
         }
-        state.scroll.remeasure_items(0..1);
+        self.rebuild_usage();
+    }
+
+    #[cfg(all(test, target_os = "macos", feature = "headless-screenshots"))]
+    pub(super) fn usage_generation(&self, owner: Owner) -> u64 {
+        let reading = &self.usage.readings[&owner];
+        reading.pending.expect("a usage read").generation
     }
 
     pub(super) fn receive_usage(
@@ -403,23 +553,53 @@ impl App {
         result: Result<Box<UsageReport>, String>,
     ) {
         let state = &mut self.usage;
-        if state.metric == Metric::Limits {
-            return;
-        }
-        let Some((reading, refresh)) = state.reply(owner, generation) else {
+        let Some(env) = self.environments.iter().find(|env| env.id == owner) else {
             return;
         };
-        match result {
-            Err(message) => reading.error = Some(message),
+        let Some(reading) = state.readings.get_mut(&owner) else {
+            return;
+        };
+        let Some(pending) = reading.pending.filter(|p| p.generation == generation) else {
+            return;
+        };
+        reading.pending = None;
+        // The server answers with what it has first, then reads the logs that changed,
+        // and is only asked to wait for them when some are still being read.
+        let next = match result {
             Ok(report) => {
-                let retry = report.refreshing && !refresh;
-                reading.summary = Some(Rc::from(report));
-                if retry && let Some(env) = self.environments.iter().find(|e| e.id == owner) {
-                    state.request(env, &self.commands, true);
+                let settled = report.updating.is_empty();
+                if let Some(span) = state.span.clone() {
+                    reading.summaries.insert(
+                        state.days,
+                        Saved {
+                            span,
+                            settled_at: settled.then(Instant::now),
+                            report: Some(Rc::from(report)),
+                        },
+                    );
+                }
+                match pending.read {
+                    _ if settled || pending.wait => None,
+                    UsageRead::Provisional => Some((UsageRead::Recent, false)),
+                    read => Some((read, true)),
                 }
             }
+            Err(message) if message == SERVER_BEHIND || message == CLIENT_BEHIND => {
+                reading.summaries.remove(&state.days);
+                reading.error = Some(message);
+                None
+            }
+            Err(_) if pending.read == UsageRead::Provisional => Some((UsageRead::Recent, false)),
+            Err(_) if pending.wait => None,
+            Err(message) => {
+                reading.error = Some(message);
+                None
+            }
+        };
+        if let Some((read, wait)) = next {
+            state.ask(env, &self.commands, read, wait);
         }
-        state.rebuild(&self.environments);
+        self.rebuild_usage();
     }
 
     pub(super) fn receive_limits(
@@ -428,9 +608,6 @@ impl App {
         generation: u64,
         result: Result<Change, String>,
     ) {
-        if self.usage.metric != Metric::Limits {
-            return;
-        }
         let Some(reading) = self
             .usage
             .readings
@@ -440,14 +617,13 @@ impl App {
             return;
         };
         match result {
-            Err(message) => {
-                reading.pending = None;
-                reading.error = Some(message);
+            Err(_) => {
+                reading.limits_pending = None;
+                reading.limits_failed = true;
             }
             Ok(Change::Refreshed) => {
-                reading.pending = None;
-                self.usage.scroll.remeasure_items(0..1);
-                return;
+                reading.limits_pending = None;
+                reading.limits_failed = false;
             }
             Ok(Change::Providers(providers)) => {
                 if reading.limits.as_ref() == Some(&providers) {
@@ -462,7 +638,7 @@ impl App {
                 reading.sources = sources;
             }
         }
-        self.usage.rebuild(&self.environments);
+        self.rebuild_usage();
     }
 
     fn pull_usage(&mut self, event: &gpui::ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -474,19 +650,16 @@ impl App {
             return;
         }
         let delta = event.delta.pixel_delta(px(20.)).y;
+        let available = !self.usage.refreshing()
+            && self.usage_environments().any(|env| {
+                env.status == Status::Connected
+                    && (self.usage.metric == Metric::Limits || env.access.diagnostics)
+            });
         let state = &mut self.usage;
         // Only a pull that began at the top can refresh. Momentum emits more
         // Moved events after Ended, so it cannot start a second pull.
         let distance = match event.touch_phase {
-            TouchPhase::Started
-                if !state.pending()
-                    && self
-                        .environments
-                        .iter()
-                        .any(|env| state.includes(env.id) && state.unavailable(env).is_none()) =>
-            {
-                delta
-            }
+            TouchPhase::Started if available => delta,
             _ => {
                 let Some(previous) = state.pull.take() else {
                     return;
@@ -504,289 +677,34 @@ impl App {
         cx.notify();
     }
 
-    pub(super) fn usage_screen(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = &self.usage;
-        let header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .h(px(52.))
-            .px(px(20.))
-            .child(
-                div()
-                    .text_size(px(17.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.local("Usage")),
-            )
-            .when(!self.environments.is_empty(), |d| {
-                d.child(self.usage_filter_button(cx))
-            });
-        let body = list(
-            state.scroll.clone(),
-            cx.processor(|this, index, _, cx| this.usage_item(index, cx).into_any_element()),
-        )
-        .w_full()
-        .min_h_0()
-        .flex_1()
-        .pb(px(TAB_BAR_HEIGHT + 32.));
-        div()
-            .size_full()
-            .bg(rgb(if state.metric == Metric::Limits {
-                usage_limit_cards::BACKGROUND
-            } else {
-                BG
-            }))
-            .text_color(rgb(TEXT))
-            .flex()
-            .flex_col()
-            .relative()
-            .child(header)
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .on_scroll(cx.listener(Self::pull_usage))
-                    .when_some(
-                        state.pull.filter(|distance| *distance >= px(32.)),
-                        |d, distance| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .top(px(10.))
-                                    .w_full()
-                                    .flex()
-                                    .justify_center()
-                                    .text_color(rgb(if distance >= PULL_TO_REFRESH {
-                                        TEXT
-                                    } else {
-                                        MUTED
-                                    }))
-                                    .child(crate::icons::Icon::Refresh.render().size(px(20.))),
-                            )
-                        },
-                    )
-                    .child(
-                        body.relative()
-                            .top((state.pull.unwrap_or_default() * 0.55).min(px(50.))),
-                    ),
-            )
+    fn show_usage_metric(&mut self, metric: Metric, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.usage.metric, metric);
+        if old == metric {
+            return;
+        }
+        if old == Metric::Limits || metric == Metric::Limits {
+            self.usage
+                .motion
+                .switch_view(cx.background_executor().now());
+            self.usage.scroll.scroll_to(Default::default());
+            self.load_usage(false);
+        } else {
+            self.usage.scroll.remeasure();
+        }
+        cx.notify();
     }
 
-    fn usage_item(&self, index: usize, cx: &mut Context<Self>) -> Div {
-        let state = &self.usage;
-        if index > 0 {
-            let row = index - 1;
-            let content = match &state.content {
-                Some(Content::Summary(report, by_tokens)) => {
-                    let tokens = state.metric == Metric::Tokens;
-                    let models = &report.merged.models;
-                    let model = &models[if tokens { by_tokens[row] } else { row }];
-                    usage_cards::model_row(model, tokens, row, models.len())
-                }
-                Some(Content::Limits(cards)) => {
-                    div().w_full().pt(px(21.)).child(match &cards[row] {
-                        LimitCard::Provider(pool) => usage_limit_cards::card(self, pool, cx),
-                        LimitCard::Quota(source) => self.quota_card(source),
-                        LimitCard::External(link) => self.external_usage_card(link, row),
-                        LimitCard::Notices(notices) => div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .children(notices.iter().map(|s| notice(s))),
-                    })
-                }
-                None => unreachable!("only the controls are present without a report"),
-            };
-            return div().w_full().min_w_0().px(px(17.5)).child(content);
-        }
-        // List items measure to their contents. Keep the controls at the viewport
-        // width even when the only other child is a short loading message.
-        let mut body = div()
-            .w_full()
-            .min_w_0()
-            .px(px(17.5))
-            .pt(px(14.))
-            .flex()
-            .flex_col()
-            .gap(px(21.));
-        body = body.child(
-            segments(METRIC_HEIGHT).children(
-                [
-                    ("usage-cost-tab", "Cost", Metric::Cost),
-                    ("usage-tokens-tab", "Tokens", Metric::Tokens),
-                    ("usage-limits-tab", "Limits", Metric::Limits),
-                ]
-                .into_iter()
-                .map(|(id, title, metric)| {
-                    pill(
-                        id.into(),
-                        &self.local(title),
-                        state.metric == metric,
-                        METRIC_HEIGHT,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let old = this.usage.metric;
-                        this.usage.metric = metric;
-                        if old != metric {
-                            this.usage.scroll.remeasure();
-                        }
-                        if old != metric && (old == Metric::Limits || metric == Metric::Limits) {
-                            this.close_usage();
-                            this.load_usage(false);
-                        }
-                        cx.notify();
-                    }))
-                }),
-            ),
-        );
-        if state.metric != Metric::Limits {
-            body = body.child(
-                segments(PERIOD_HEIGHT).children(
-                    [(1, "24h"), (7, "7d"), (30, "30d"), (90, "90d")]
-                        .into_iter()
-                        .map(|(days, title)| {
-                            pill(
-                                format!("usage-days-{days}"),
-                                &self.local(title),
-                                days == state.days,
-                                PERIOD_HEIGHT,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if this.usage.days != days {
-                                        this.usage.days = days;
-                                        this.load_usage(false);
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                        }),
-                ),
-            );
-        }
-        if state.pending() {
-            body = body.child(notice(&self.local(if state.metric == Metric::Limits {
-                "Checking provider limits…"
-            } else if state.content.is_some() {
-                "Updating usage…"
-            } else {
-                "Scanning provider transcripts…"
-            })));
-        }
-        if state.readings.is_empty() {
-            body = body.child(notice(&self.local(if self.environments.is_empty() {
-                "Connect an environment to see usage."
-            } else if state.metric == Metric::Limits {
-                "Select an environment to see limits."
-            } else {
-                "Select an environment to see usage."
-            })));
-        }
-        for env in &self.environments {
-            if let Some(message) = state.readings.get(&env.id).and_then(|r| r.error.as_deref()) {
-                let mut text = self.local(message);
-                if state.readings.len() > 1 {
-                    text = format!("{}: {text}", thread_filters::name(env));
-                }
-                body = body.child(notice(&text).debug_selector(|| "usage-message".into()));
+    fn show_usage_days(&mut self, days: u32, cx: &mut Context<Self>) {
+        if self.usage.days != days {
+            self.usage.days = days;
+            for reading in self.usage.readings.values_mut() {
+                reading.pending = None;
+                reading.error = None;
             }
+            self.load_usage(false);
+            cx.notify();
         }
-        match &state.content {
-            Some(Content::Summary(report, _)) => {
-                body = body.children(report.notices.iter().map(|text| notice(text)));
-                if let Some(span) = &state.span {
-                    body = body.child(usage_cards::cards(
-                        &report.merged,
-                        state.metric,
-                        span,
-                        &state.zone,
-                    ));
-                }
-            }
-            Some(Content::Limits(cards))
-                if cards.is_empty()
-                    && !state.pending()
-                    && state
-                        .readings
-                        .values()
-                        .all(|reading| reading.error.is_none()) =>
-            {
-                body = body.child(notice(&self.local(
-                    "No provider on the selected environments reports subscription limits.",
-                )));
-            }
-            Some(Content::Limits(_)) | None => {}
-        }
-        body
     }
-}
-
-fn notice(message: &str) -> Div {
-    div()
-        .flex_none()
-        .text_color(rgb(MUTED))
-        .text_size(px(14.))
-        .line_height(px(20.))
-        .child(message.to_owned())
-}
-
-const METRIC_HEIGHT: f32 = 36.;
-const PERIOD_HEIGHT: f32 = 32.;
-
-fn segments(height: f32) -> Div {
-    div()
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(px(44.))
-        .my(px((height - 44.) / 2.))
-        .px(px(2.))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(px((44. - height) / 2.))
-                .h(px(height))
-                .bg(rgb(0x2d2d30))
-                .rounded_full(),
-        )
-}
-
-fn pill(id: String, title: &str, selected: bool, height: f32) -> gpui::Stateful<Div> {
-    div()
-        .id(id.clone())
-        .debug_selector(|| id)
-        .role(gpui::Role::Tab)
-        .aria_selected(selected)
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .items_center()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .w_full()
-                .h(px(height - 4.))
-                .rounded_full()
-                .text_size(px(13.))
-                .text_color(rgb(0xc4c4c9))
-                .when(selected, |d| {
-                    d.bg(rgb(0x4b4b4e))
-                        .text_color(rgb(TEXT))
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
-                .child(title.to_owned()),
-        )
 }
 
 #[cfg(test)]
@@ -863,7 +781,7 @@ mod tests {
         let link = cx.debug_bounds("usage-manage").unwrap();
         assert!(quota.bottom() <= link.top() && quota.right() < px(320.));
         assert!(
-            link.size.height >= px(44.) && link.bottom() < cx.debug_bounds("usage").unwrap().top()
+            link.size.height >= px(38.) && link.bottom() < cx.debug_bounds("usage").unwrap().top()
         );
         tap(cx, "usage-manage");
         assert_eq!(cx.opened_url().as_deref(), Some(dashboard));
@@ -978,7 +896,7 @@ mod tests {
             );
             assert_eq!(pools[1].windows[0].members.len(), 1);
             assert_eq!(pools[2].windows[0].remaining_percent, 70);
-            assert!(!app.usage.pending());
+            assert!(!app.usage.refreshing());
         });
         draw(cx);
         for (i, selector) in [

@@ -2,13 +2,20 @@ use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub struct Info {
+    pub environment_id: Option<String>,
+    pub file_limit: u64,
+    pub scratch_workspace_root: Option<String>,
     pub hides_tags: bool,
+    pub settles: bool,
+    pub snoozes: bool,
+    pub snooze_presets: Vec<crate::snooze::Preset>,
     pub threads: crate::thread_controls::Values,
     pub name: Option<String>,
     pub machine_symbol: &'static str,
     pub version: Option<String>,
     pub routes: Vec<Route>,
     pub providers: Vec<Provider>,
+    pub limits: Vec<crate::usage_limits::Native>,
 }
 
 pub struct Route {
@@ -24,6 +31,7 @@ pub struct Provider {
     pub version: Option<String>,
     pub latest: Option<String>,
     pub update_available: bool,
+    pub asks_usage: bool,
     pub badge: Option<ProviderBadge>,
 }
 
@@ -216,13 +224,22 @@ impl Info {
                         .map(str::to_owned),
                     latest: text(&advisory["latestVersion"]).map(str::to_owned),
                     update_available: advisory["status"] == "behind_latest",
+                    asks_usage: p["enabled"] == true && instance_settings["usageAccess"].is_null(),
                 })
             })
             .collect();
         Self {
+            environment_id: text(&environment["environmentId"]).map(str::to_owned),
+            file_limit: environment["capabilities"]["fileAttachments"]["maxUploadBytes"]
+                .as_u64()
+                .unwrap_or(0),
+            scratch_workspace_root: text(&config["scratchWorkspaceRoot"]).map(str::to_owned),
             hides_tags: crate::shell_model::hidden_tags(&config["settings"])
                 .next()
                 .is_some(),
+            settles: environment["capabilities"]["threadSettlement"] == true,
+            snoozes: environment["capabilities"]["threadSnooze"] == true,
+            snooze_presets: crate::snooze::presets(&config["settings"]),
             threads: crate::thread_controls::Values::decode(config),
             name: text(&environment["label"]).map(str::to_owned),
             machine_symbol: match text(&config["settings"]["environmentIcon"])
@@ -239,6 +256,7 @@ impl Info {
             version: text(&environment["serverVersion"]).map(str::to_owned),
             routes,
             providers,
+            limits: crate::provider_limits::decode_limits(config).unwrap_or_default(),
         }
     }
 }

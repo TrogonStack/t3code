@@ -16,11 +16,16 @@ mod native {
             finish: extern "C" fn(*mut c_void, bool),
         );
         fn t3_activity_alert();
+        fn t3_selection_tick();
         fn t3_reduce_motion() -> bool;
+        fn t3_twelve_hour() -> bool;
         fn t3_language() -> *const c_char;
     }
     pub(crate) fn reduce_motion() -> bool {
         unsafe { t3_reduce_motion() }
+    }
+    pub fn twelve_hour() -> bool {
+        unsafe { t3_twelve_hour() }
     }
     pub fn language() -> &'static str {
         static LANGUAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -67,11 +72,17 @@ mod native {
             t3_activity_alert();
         }
     }
+    pub fn selection_tick() {
+        unsafe { t3_selection_tick() }
+    }
 }
 #[cfg(any(not(target_os = "ios"), test))]
 mod native {
     pub(crate) fn reduce_motion() -> bool {
         false
+    }
+    pub fn twelve_hour() -> bool {
+        true
     }
     pub fn language() -> &'static str {
         "en"
@@ -80,5 +91,6 @@ mod native {
         async_channel::bounded(1).1
     }
     pub fn notify() {}
+    pub fn selection_tick() {}
 }
 pub use native::*;

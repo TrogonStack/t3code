@@ -1,5 +1,6 @@
 //! The thread list read model: a plain reduction of `orchestration.subscribeShell` items.
 
+use crate::search::{Opens, PullRequest, Subject, Use};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -7,9 +8,11 @@ use std::sync::Arc;
 mod inbox;
 mod state;
 pub use inbox::{Delegations, Section, partition};
+pub use state::search_pull_requests;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThreadRow {
+    pub running: bool,
     pub id: String,
     pub title: String,
     pub project_id: String,
@@ -24,8 +27,14 @@ pub struct ThreadRow {
     pub working_since_ms: Option<i64>,
     pub working_until_ms: Option<i64>,
     pub snoozed_until_ms: Option<i64>,
+    pub snoozable: bool,
+    /// When a message was sent that no run has picked up yet.
+    pub queued_ms: Option<i64>,
     pub settled_ms: Option<i64>,
     pub provider: String,
+    /// The provider instance and model slug the next run uses.
+    pub model: Option<(String, String)>,
+    pub runtime: String,
     pub provider_history: Vec<String>,
     pub branch: Option<String>,
     pub is_worktree: bool,
@@ -36,6 +45,49 @@ pub struct ThreadRow {
     pub pinned: bool,
     pub state: Option<&'static str>,
     pub(crate) placement: inbox::Placement,
+    pub(crate) search: Arc<SearchData>,
+}
+
+/// What thread search reads beyond the visible row.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct SearchData {
+    scratch: bool,
+    pull_requests: Vec<PullRequest>,
+    opens: Option<Opens>,
+    untouched_automated: bool,
+}
+
+impl ThreadRow {
+    /// A thread that needs an answer or is about to run stays in view.
+    pub(crate) fn can_snooze(&self, now: i64) -> bool {
+        self.snoozable
+            && self
+                .queued_ms
+                .is_none_or(|sent| (now - sent).abs() >= 120_000)
+    }
+
+    pub(crate) fn usage(&self) -> Use {
+        Use {
+            activity_ms: self.updated_ms,
+            opens: self.search.opens,
+            untouched_automated: self.search.untouched_automated,
+            settled: self.placement.settled,
+            pinned: self.pinned,
+        }
+    }
+
+    pub(crate) fn subject<'a>(&'a self, environment: Option<&'a str>) -> Subject<'a> {
+        Subject {
+            id: &self.id,
+            title: &self.title,
+            branch: self.branch.as_deref(),
+            // "No project" names no work, so it never matches.
+            project: (!self.search.scratch).then_some(self.project.as_str()),
+            environment,
+            pull_requests: &self.search.pull_requests,
+            usage: self.usage(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +167,10 @@ impl PullRequestBadge {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Project {
+    pub scratch: bool,
+    pub default_worktree: Option<bool>,
+    pub tracks_folders: bool,
+    pub auto_selectable: bool,
     pub id: String,
     pub title: String,
     pub root: String,
@@ -158,6 +214,12 @@ impl Project {
         let model = &project["defaultModelSelection"];
         let root = text(project, "workspaceRoot").unwrap_or_default();
         Some(Self {
+            auto_selectable: listed(project) && project["isScratch"] != true,
+            scratch: project["isScratch"] == true,
+            default_worktree: text(project, "defaultThreadEnvMode").map(|mode| mode == "worktree"),
+            tracks_folders: project["trackedFolders"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty()),
             id: text(project, "id")?.into(),
             title: text(project, "title")?.into(),
             root: root.into(),
@@ -231,6 +293,10 @@ impl Shell {
                 .any(|tag| self.hidden_tags.contains(tag))
     }
 
+    pub fn environment_id(&self) -> Option<&str> {
+        self.environment_id.as_deref()
+    }
+
     pub fn set_environment_id(&mut self, id: String) -> bool {
         if id.is_empty() || self.environment_id.as_deref() == Some(&id) {
             return false;
@@ -245,8 +311,24 @@ impl Shell {
         projects
     }
 
+    pub fn draft_project_root(&self, id: &str) -> Option<&str> {
+        self.projects
+            .get(id)
+            .filter(|p| p.auto_selectable && !p.root.trim().is_empty())
+            .map(|p| p.root.as_str())
+    }
     pub fn has_project(&self, id: &str) -> bool {
         self.projects.contains_key(id)
+    }
+
+    pub fn has_live_thread(&self, id: &str) -> bool {
+        self.threads.get(id).is_some_and(listed)
+    }
+
+    pub fn archive_visible(&self, thread: &Value) -> bool {
+        !self.hidden(thread)
+            && !present(thread, "deletedAt")
+            && text(thread, "id").is_some_and(|id| !self.has_live_thread(id))
     }
 
     pub fn message_running(&self, id: &str) -> Option<bool> {

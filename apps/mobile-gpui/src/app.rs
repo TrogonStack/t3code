@@ -5,7 +5,7 @@ use crate::thread::{Entry, Kind};
 use crate::{
     compose::Model,
     qr,
-    search::{self, History, Results},
+    search::{self, Results},
 };
 use async_channel::Sender;
 use gpui::{
@@ -15,27 +15,42 @@ use gpui::{
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod appearance;
+mod artifact;
+mod controls;
+mod conversation;
+mod draft;
+mod draft_uploads;
+mod draft_voice;
 mod environment_settings;
 mod favicons;
+mod gallery;
 mod glass;
+#[cfg(all(test, target_os = "macos", feature = "headless-screenshots"))]
+mod headless_screenshots;
 mod inbox;
+mod media;
 mod messaging;
 mod motion;
 #[cfg(all(target_os = "ios", not(test)))]
 mod native_controls;
 mod navigation;
+mod outgoing;
+mod queue;
+mod requests;
 mod scheduled;
 mod servers;
 mod settings;
+mod swipe;
 mod thread_empty;
 mod thread_filters;
 mod thread_header;
+mod transcript;
 mod usage_cards;
 mod usage_limit_cards;
 mod usage_screen;
+mod work;
 
 const PANEL: u32 = 0x1a2234;
-const LINE: u32 = 0x232d44;
 const TEXT: u32 = 0xf5f7ff;
 const MUTED: u32 = 0x8b96b0;
 const ACCENT: u32 = 0x246bfd;
@@ -60,7 +75,11 @@ enum SearchStatus {
 struct Environment {
     id: Owner,
     base: String,
+    /// Outlives `info`, so an environment keeps its name while disconnected.
+    name: Option<String>,
     session_saved: bool,
+    queued_drafts: Option<Vec<crate::outbox::Entry>>,
+    draining: Option<crate::outbox::Ticket>,
     status: Status,
     access: Access,
     projects: Vec<Project>,
@@ -70,7 +89,6 @@ struct Environment {
     models: Vec<Model>,
     results: Results,
     search_status: SearchStatus,
-    history: History,
 }
 
 impl Environment {
@@ -78,7 +96,10 @@ impl Environment {
         Self {
             id,
             base,
+            name: None,
             session_saved: true,
+            queued_drafts: None,
+            draining: None,
             status: Status::Connecting,
             access: Access::default(),
             projects: vec![],
@@ -88,7 +109,6 @@ impl Environment {
             models: vec![],
             results: Results::default(),
             search_status: SearchStatus::Ready,
-            history: History::default(),
         }
     }
 }
@@ -130,9 +150,12 @@ impl ScanReview {
 }
 
 pub struct App {
+    incoming: draft::shares::Inbox,
     active: bool,
     visit: inbox::VisitTracker,
     transition: Option<motion::Transition>,
+    #[cfg(all(target_os = "ios", not(test)))]
+    status_light: Option<bool>,
     screen: Screen,
     status: Status,
     url: Entity<TextInput>,
@@ -147,13 +170,16 @@ pub struct App {
     servers: servers::Servers,
     save_warning: Option<String>,
     thread_menu: Option<thread_filters::Menu>,
+    swipe: swipe::State,
     filter: Option<Owner>,
     project: Option<String>,
     input: Entity<TextInput>,
     pending: Option<Owner>,
     send_error: Option<String>,
     model: Option<Model>,
-    show_models: bool,
+    replies: std::collections::HashMap<(Owner, String), draft::Reply>,
+    draft: draft::Draft,
+    draft_voice: Option<draft_voice::Capture>,
     generation: u64,
     search_task: Option<gpui::Task<()>>,
     search: Option<Entity<TextInput>>,
@@ -165,13 +191,24 @@ pub struct App {
     scheduled: scheduled::State,
     environment_settings: environment_settings::State,
     usage: usage_screen::State,
+    queue: queue::Editor,
+    requests: requests::State,
+    conversation: conversation::State,
+    outgoing: outgoing::State,
+    follow_up: messaging::FollowUp,
     transcript: Option<Vec<Entry>>,
+    media: media::State,
+    markdown: transcript::Cache,
     thread_error: Option<String>,
     scroll: ListState,
     commands: Sender<(Owner, Command)>,
 }
 
 fn now_ms() -> i64 {
+    #[cfg(all(test, target_os = "macos", feature = "headless-screenshots"))]
+    if let Some(now) = headless_screenshots::fixed_now() {
+        return now;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -199,10 +236,13 @@ impl App {
         cx.observe_window_activation(window, |this, window, cx| {
             this.active = window.is_window_active();
             if this.active {
+                this.refresh_shares(cx);
                 this.record_visit(cx);
                 return;
             }
+            this.save_draft(cx);
             this.cancel_drag(cx);
+            this.close_swipes(cx);
             if let Some(review) = &mut this.scanned
                 && review.reveal_token
             {
@@ -222,9 +262,12 @@ impl App {
         appearance::register_fonts(cx);
         let auto = launch_value("T3CODE_GPUI_AUTOCONNECT").is_some();
         let mut app = Self {
+            incoming: Default::default(),
             active: window.is_window_active(),
             visit: Default::default(),
             transition: None,
+            #[cfg(all(target_os = "ios", not(test)))]
+            status_light: None,
             screen: Screen::Connect,
             status: Status::Idle,
             url,
@@ -239,13 +282,16 @@ impl App {
             next_owner: 1,
             connecting: None,
             thread_menu: None,
+            swipe: Default::default(),
             filter: None,
             project: None,
             input: cx.new(|cx| TextInput::new("Message", "", cx)),
             pending: None,
             send_error: None,
             model: None,
-            show_models: false,
+            replies: Default::default(),
+            draft: Default::default(),
+            draft_voice: None,
             generation: 0,
             search_task: None,
             search: None,
@@ -257,11 +303,19 @@ impl App {
             scheduled: Default::default(),
             environment_settings: Default::default(),
             usage: usage_screen::State::default(),
+            queue: Default::default(),
+            requests: Default::default(),
+            conversation: Default::default(),
+            outgoing: Default::default(),
+            follow_up: Default::default(),
             transcript: None,
+            media: Default::default(),
+            markdown: Default::default(),
             thread_error: None,
-            scroll: ListState::new(0, ListAlignment::Top, px(300.)),
+            scroll: ListState::new(1, ListAlignment::Bottom, px(300.)),
             commands,
         };
+        app.refresh_shares(cx);
         if auto {
             app.submit_connection(window, cx);
         } else {
@@ -271,6 +325,13 @@ impl App {
     }
 
     pub fn apply(&mut self, owner: Owner, update: Update, cx: &mut Context<Self>) {
+        if matches!(self.screen,Screen::New{owner:id,..} if id==owner) {
+            match update {
+                Update::Failed(_) => self.suspend_draft(cx),
+                Update::Threads(..) if self.draft_is_offline() => self.save_draft(cx),
+                _ => {}
+            }
+        }
         let Some(env) = self.environments.iter_mut().find(|e| e.id == owner) else {
             return;
         };
@@ -303,10 +364,14 @@ impl App {
                 if self.search.is_some() {
                     self.refresh_search(cx);
                 }
+                self.remember_open(owner);
             }
             #[cfg(any(target_os = "ios", test))]
             Update::SessionNotSaved => {
                 env.session_saved = false;
+                if matches!(self.screen, Screen::Thread { owner: id, .. } if id == owner) {
+                    self.draft.forget_reply_slot();
+                }
                 self.servers.forget(&env.base);
                 self.save_warning = Some(
                     "iPhone Keychain could not save this pairing. You may need to pair again."
@@ -329,16 +394,35 @@ impl App {
                     self.save_warning = Some(format!("{base}: {message}"));
                 }
             }
+            Update::Queue(id, state) => {
+                if matches!(&self.screen, Screen::Thread {owner:current,id:open,..} if *current==owner && *open==id)
+                {
+                    self.queue.receive(state);
+                    self.sync_requests(cx);
+                }
+            }
             Update::Failed(message) => {
+                self.outgoing.disconnected(owner);
+                if matches!(self.screen, Screen::Thread {owner:current,..} if current==owner) {
+                    self.queue.disconnected();
+                    self.requests.disconnected();
+                }
+                env.queued_drafts = None;
+                env.draining = None;
                 if let Screen::Thread {
                     owner: current, id, ..
                 } = &self.screen
                     && *current == owner
                 {
+                    self.draft.uploads.clear();
                     self.visit
                         .disconnected(env.rows.iter().find(|row| row.id == *id));
                 }
                 env.icons = Default::default();
+                if matches!(self.screen,Screen::New{owner:id,..} | Screen::Thread{owner:id,..} if id==owner)
+                {
+                    self.draft_voice = None;
+                }
                 env.status = Status::Failed(message.clone());
                 env.access = Access::default();
                 env.models.clear();
@@ -351,9 +435,11 @@ impl App {
                 env.rows.clear();
                 self.list_dirty = true;
                 env.projects.clear();
+                self.archive_disconnected(owner);
+                self.swipe.disconnected(owner);
                 self.usage_connection_changed(owner);
                 if matches!(self.screen, Screen::Thread {owner: id,..} if id == owner) {
-                    self.transcript = None;
+                    self.conversation.missing = false;
                     self.thread_error = Some(message.clone());
                 }
                 if self.pending == Some(owner) {
@@ -382,10 +468,39 @@ impl App {
                 self.list_dirty = true;
                 env.models = models;
                 env.info = info;
+                if let Some(name) = env.info.as_ref().and_then(|info| info.name.clone())
+                    && !name.is_empty()
+                    && env.name.as_ref() != Some(&name)
+                {
+                    self.servers.rename(&env.base, &name);
+                    env.name = Some(name);
+                }
                 self.environment_settings
                     .refreshed(owner, env.info.is_some());
                 self.settings.refreshed(owner, env.info.is_some());
+                if matches!(self.screen, Screen::Thread { owner: id, .. } if id == owner) {
+                    self.restore_reply(cx);
+                    self.remember_open(owner);
+                }
+                self.recover_draft(cx);
+                self.resume_outbox(owner, cx);
+                self.remember_focused_project(cx);
             }
+            Update::Upload(change) => {
+                if env.access.epoch != change.epoch
+                    || !matches!(self.screen, Screen::New{owner:id,..} | Screen::Thread{owner:id,..} if id==owner)
+                {
+                    return;
+                }
+                self.upload_changed(change);
+            }
+            Update::Branches(reply) => self.draft_branches(owner, reply),
+            Update::DraftDefaults(reply) => self.draft_defaults(owner, reply),
+            Update::DraftFolders(reply) => self.draft_folders(owner, reply),
+            Update::DraftFiles(reply) => self.draft_files(owner, reply),
+            Update::Inspect(reply) => self.receive_inspect(owner, *reply),
+            Update::Archive(reply) => self.receive_archive(owner, reply, cx),
+            Update::Lifecycle(reply) => self.receive_lifecycle(owner, reply, cx),
             Update::SettingSaved(success) => self.setting_saved(owner, success),
             Update::Scheduled(reply) => self.receive_scheduled(owner, reply, cx),
             Update::Usage(generation, result) => {
@@ -394,27 +509,31 @@ impl App {
             Update::Limits(generation, result) => {
                 self.receive_limits(owner, generation, result);
             }
+            Update::UsageAccessSaved(result) => self.usage_access_saved(owner, result, cx),
             Update::ResetCredit { request, result } => self.reset_reply(owner, request, result),
+            Update::Sent(result) if env.draining.is_some() => {
+                self.finish_queued(owner, result, cx);
+                self.resume_outbox(owner, cx);
+            }
+            Update::Sent(result) if self.outgoing.sending(owner) => {
+                self.finish_reply(owner, result, cx);
+                self.resume_outbox(owner, cx);
+            }
             Update::Sent(result) if self.pending == Some(owner) => {
                 self.pending = None;
+                self.resolve_draft(&result);
                 match result {
                     Ok(launched) => {
                         if let Some(id) = launched {
-                            if let Screen::New {
-                                owner: current,
-                                project,
-                            } = &self.screen
-                                && *current == owner
-                            {
-                                self.remember_project(owner, project.clone(), cx);
-                            }
                             self.open(owner, id, "New thread".into(), cx);
                         } else {
                             self.reset_input(cx);
+                            self.prepare_next_reply();
                         }
                     }
                     Err(message) => self.send_error = Some(message),
                 }
+                self.resume_outbox(owner, cx);
             }
             Update::Sent(_) => return,
             Update::Matches(generation, matches) => {
@@ -426,7 +545,11 @@ impl App {
                 } else {
                     SearchStatus::Failed
                 };
-                env.results = matches.unwrap_or_default();
+                let query = self.search.as_ref().map(|input| input.read(cx).text());
+                env.results = matches
+                    .unwrap_or_default()
+                    .answering(&query.unwrap_or_default());
+                self.inbox.answered(now_ms());
                 self.list_dirty = true;
             }
             Update::Threads(projects, mut rows) => {
@@ -458,6 +581,19 @@ impl App {
                         crate::phone::notify();
                     }
                 }
+                let reload_workspace = if let Screen::New {
+                    owner: current,
+                    project,
+                } = &self.screen
+                    && *current == owner
+                {
+                    let before = env.projects.iter().find(|p| p.id == *project);
+                    let after = projects.iter().find(|p| p.id == *project);
+                    before.map(|p| (&p.root, p.tracks_folders))
+                        != after.map(|p| (&p.root, p.tracks_folders))
+                } else {
+                    false
+                };
                 env.projects = projects;
                 env.rows = rows;
                 self.list_dirty = true;
@@ -469,35 +605,58 @@ impl App {
                     && *current == owner
                     && let Some(row) = env.rows.iter().find(|row| row.id == *id)
                 {
+                    if !row.writable {
+                        self.draft_voice = None;
+                    }
                     title.clone_from(&row.title);
+                    if self
+                        .media
+                        .zen
+                        .as_ref()
+                        .is_some_and(|(running, _)| *running != row.running)
+                        && let Some((_, entries)) = self.media.zen.take()
+                    {
+                        self.present_entries(entries);
+                    }
+                    self.restore_reply(cx);
                     self.record_visit(cx);
                 }
+                if reload_workspace {
+                    let previous = self.active_slot();
+                    if self.draft_is_offline() {
+                        self.input.update(cx, |input, cx| input.reset("", cx));
+                    }
+                    self.discard_draft_uploads();
+                    self.draft.clear();
+                    self.load_draft(cx);
+                    self.select_slot(previous);
+                    self.recover_draft(cx);
+                }
+                self.remember_open(owner);
+                self.resume_outbox(owner, cx);
+                self.remember_focused_project(cx);
             }
-            Update::Transcript(id, mut entries) => {
-                entries.retain(|entry| {
-                    entry.kind != Kind::Work
-                        || self.settings.prefs.appearance.shows_work(&entry.text)
-                });
+            Update::Media(thread, media) => {
+                if env.access.read
+                    && matches!(&self.screen,Screen::Thread{owner:current,id,..} if *current==owner && id==&thread)
+                {
+                    self.media.receive(media);
+                }
+                return;
+            }
+            Update::Transcript(id, entries) => {
                 if matches!(&self.screen, Screen::Thread { owner: current, id: open, .. } if *current == owner && *open == id)
                 {
                     let just_opened = self.transcript.is_none() || self.thread_error.is_some();
-                    if let Some(old) = &self.transcript {
-                        let shared = old.len().min(entries.len());
-                        if let Some(first) = old.iter().zip(&entries).position(|(a, b)| a != b) {
-                            self.scroll.remeasure_items(first..shared);
-                        }
-                        if old.len() != entries.len() {
-                            self.scroll
-                                .splice(shared..old.len(), entries.len() - shared);
-                        }
-                    } else {
-                        self.scroll
-                            .reset_with_uniform_height(entries.len(), px(60.));
-                        self.scroll.set_follow_mode(gpui::FollowMode::Tail);
-                    }
-                    self.transcript = Some(entries);
+                    self.observe_stream(&entries, just_opened);
+                    self.settle_replies();
+                    self.present_entries(entries);
                     self.thread_error = None;
+                    self.conversation.missing = false;
                     if just_opened {
+                        if !self.draft.attachments.is_empty() && self.draft.uploads.is_empty() {
+                            self.sync_draft_uploads();
+                        }
                         self.record_visit(cx);
                     }
                 }
@@ -506,6 +665,7 @@ impl App {
                 if matches!(&self.screen, Screen::Thread { owner: current, id: open, .. } if *current == owner && *open == id)
                 {
                     self.thread_error = Some(message);
+                    self.conversation.missing = true;
                 }
             }
         }
@@ -595,8 +755,9 @@ impl App {
     fn start_connection(&mut self, base: String, token: Option<String>) -> Owner {
         let owner = self.next_owner;
         self.next_owner += 1;
-        self.environments
-            .push(Environment::new(owner, base.clone()));
+        let mut env = Environment::new(owner, base.clone());
+        env.name = self.servers.name(&base);
+        self.environments.push(env);
         let _ = self
             .commands
             .try_send((owner, Command::Connect(Target { base, token })));
@@ -612,11 +773,14 @@ impl App {
 
     fn remove_environment(&mut self, owner: Owner, cx: &mut Context<Self>) {
         self.thread_menu = None;
+        self.swipe.disconnected(owner);
         self.environment_settings.reset(owner);
         self.scheduled.offline(owner);
         self.settings.offline(owner);
+        self.archive_disconnected(owner);
         if self.settings.owner == Some(owner) {
             self.settings.owner = None;
+            self.settings.project = None;
         }
         if self.screen == Screen::SettingsPage(settings::Page::Environment(owner)) {
             self.screen = Screen::SettingsPage(settings::Page::Environments);
@@ -634,16 +798,25 @@ impl App {
         if self.pending == Some(owner) {
             self.pending = None;
         }
+        self.replies.retain(|(machine, _), _| *machine != owner);
+        self.requests.forget(owner);
+        self.outgoing.forget(owner);
         self.forget_usage_environment(owner);
         if matches!(self.screen, Screen::Thread {owner: id,..} | Screen::New {owner: id,..} if id == owner)
         {
-            self.transcript = None;
+            self.reset_transcript();
             self.reset_input(cx);
             self.screen = Screen::List;
         }
     }
 
     fn open(&mut self, owner: Owner, id: String, title: String, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.queue = Default::default();
+        self.requests.reopened();
+        self.stash_reply(cx);
         self.visit = Default::default();
         self.show_screen(
             Screen::Thread {
@@ -653,9 +826,14 @@ impl App {
             },
             cx,
         );
+        self.remember_focused_project(cx);
         self.reset_input(cx);
-        self.transcript = None;
+        self.reset_transcript();
         self.thread_error = None;
+        self.conversation.missing = false;
+        self.conversation.opened = None;
+        self.remember_open(owner);
+        self.restore_reply(cx);
         let _ = self.commands.try_send((owner, Command::Open(id)));
         cx.notify();
     }
@@ -666,6 +844,16 @@ impl App {
         }
         window.dismiss_virtual_keyboard();
         window.blur(cx);
+        if matches!(self.screen, Screen::New { .. }) {
+            self.save_draft(cx);
+        } else {
+            self.stash_reply(cx);
+        }
+        if matches!(self.screen, Screen::New { .. } | Screen::Thread { .. }) {
+            self.draft_voice = None;
+            self.discard_draft_uploads();
+            self.draft.clear();
+        }
         if self.settings_back(cx) {
             return;
         }
@@ -679,7 +867,7 @@ impl App {
         }
         if let Screen::Thread { owner, .. } = self.screen {
             self.visit = Default::default();
-            self.transcript = None;
+            self.reset_transcript();
             let _ = self.commands.try_send((owner, Command::Close));
         }
         if self.screen == Screen::Connect {
@@ -780,14 +968,12 @@ impl App {
             .flex().flex_col().gap_3().px_4().pt_2().pb_6()
             .text_color(rgb(TEXT)).text_size(px(16.))
             .child(div().flex().items_center().flex_none()
-               .map(|d|if self.environments.is_empty(){d.child(div().w(px(44.)))}else{d.child(
-                    div().id("cancel-connect").debug_selector(||"cancel-connect".into()).aria_label("Cancel")
-                      .size(px(44.)).flex().items_center().justify_center().rounded_full().bg(rgb(0x262628))
-                      .on_click(cx.listener(|this,_,window,cx|this.back(window,cx))).child(crate::icons::Icon::Back.render()))})
+               .map(|d|if self.environments.is_empty(){d.child(div().w(px(44.)))}else{
+                    d.child(self.back_button("cancel-connect", "Cancel", cx))})
                .child(div().flex_1().text_center().font_weight(FontWeight::BOLD).child("Add environment"))
-               .child(div().id("connect").debug_selector(||"connect".into()).aria_label("Connect")
-                  .size(px(44.)).flex().items_center().justify_center().rounded_full().bg(rgb(ACCENT))
-                  .on_click(cx.listener(|this,_,window,cx|this.submit_connection(window,cx))).child(crate::icons::Icon::Check.render())))
+               .child(controls::header_button("connect", crate::icons::Icon::Check.render(), self.local("Connect"))
+                  .bg(rgb(ACCENT))
+                  .on_click(cx.listener(|this,_,window,cx|this.submit_connection(window,cx)))))
             .when(
                 cfg!(any(target_os = "ios", test)) && self.status != Status::Connecting,
                 |d| {
@@ -799,11 +985,11 @@ impl App {
                             .id("scan-qr")
                             .debug_selector(|| "scan-qr".into())
                             .flex_none().flex().flex_col().gap_3().items_center().justify_center()
-                            .rounded(px(22.)).bg(rgb(usage_screen::PANEL)).py_5().px_3()
+                            .rounded(px(22.)).bg(rgb(settings::PANEL)).py_5().px_3()
                             .aria_label("Scan QR code")
                             .on_click(cx.listener(|this,_,window,cx|this.scan_qr(window,cx)))
                             .child(div().size(px(if self.scanned.is_some(){58.}else{132.})).border_2().border_color(rgb(0x77777c)).bg(rgb(0x111112)).rounded(px(22.)).flex().items_center().justify_center().child(crate::icons::Icon::Qr.render().size(px(37.))))
-                            .child(div().text_center().text_size(px(14.)).text_color(rgb(usage_screen::MUTED))
+                            .child(div().text_center().text_size(px(14.)).text_color(rgb(settings::MUTED))
                               .child(if self.scanned.is_some(){"Scan again"}else{"Scan the code from t3 pair or desktop Connections settings"})),
                     )
                 },
@@ -811,7 +997,7 @@ impl App {
             .map(|d|match &self.scanned{
                 Some(review)=>d.child(self.scan_review(review,cx)),
                 None=>d.child(label("Or enter it"))
-                 .child(div().flex_none().rounded(px(20.)).bg(rgb(usage_screen::PANEL)).px_3().py_1()
+                 .child(div().flex_none().rounded(px(20.)).bg(rgb(settings::PANEL)).px_3().py_1()
                      .children([("Address",self.url.clone()),("Code",self.token.clone())].into_iter().map(|(name,input)|{
                          div().flex().items_center().min_h(px(48.)).child(div().w(px(72.)).child(name)).child(div().flex_1().min_w_0().child(input))
                      })))
@@ -878,6 +1064,7 @@ impl App {
             .map(|input| input.read(cx).text())
             .unwrap_or_default();
         self.refresh_list_rows(&query, now, cx);
+        self.reconcile_swipes(now);
         let no_results = self.list_rows.is_empty();
         let status = self
             .scoped()
@@ -895,6 +1082,7 @@ impl App {
         let results = content
             .flex_1()
             .min_h_0()
+            .children(self.share_banner(cx))
             .when(self.search.is_some() && query.is_empty(), |d| {
                 d.child(self.recent(cx))
             })
@@ -923,149 +1111,6 @@ impl App {
             .child(self.thread_filters(cx))
             .child(results)
     }
-
-    fn transcript_item(&self, index: usize) -> gpui::Div {
-        let entry = &self.transcript.as_ref().unwrap()[index];
-        let content = match &entry.kind {
-            Kind::HtmlRender(reference) => div()
-                .px_3()
-                .py_2()
-                .rounded_lg()
-                .bg(rgb(self.settings.prefs.appearance.palette().panel))
-                .child(div().truncate().child(reference.title.clone()))
-                .child(label("HTML preview unavailable on iOS"))
-                .into_any_element(),
-            Kind::User => div()
-                .flex()
-                .justify_end()
-                .child(
-                    div()
-                        .max_w(px(300.))
-                        .px_3()
-                        .py_2()
-                        .rounded_lg()
-                        .bg(rgb(self.settings.prefs.appearance.palette().accent))
-                        .text_color(rgb(0xffffff))
-                        .child(SharedString::from(entry.text.clone())),
-                )
-                .into_any_element(),
-            Kind::Assistant => div()
-                .debug_selector(|| format!("message-{}", entry.id))
-                .px_1()
-                .child(SharedString::from(entry.text.clone()))
-                .into_any_element(),
-            Kind::Work => div()
-                .px_1()
-                .text_size(px(12.))
-                .text_color(rgb(self.settings.prefs.appearance.palette().muted))
-                .truncate()
-                .child(SharedString::from(entry.text.clone()))
-                .into_any_element(),
-        };
-        div()
-            .px_4()
-            .pb_3()
-            .when(index == 0, |d| d.pt_4())
-            .child(content)
-    }
-
-    fn thread_screen(
-        &mut self,
-        owner: Owner,
-        title: String,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let server = self
-            .environments
-            .iter()
-            .find(|e| e.id == owner)
-            .map(|e| e.base.clone())
-            .unwrap_or_default();
-        let note = match (&self.thread_error, &self.transcript) {
-            (Some(error), _) => Some((error.clone(), ERROR)),
-            (None, None) => Some(("Loading...".to_owned(), MUTED)),
-            (None, Some(entries)) if entries.is_empty() => Some(("No messages".to_owned(), MUTED)),
-            _ => None,
-        };
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .px_4()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(rgb(self.settings.prefs.appearance.palette().line))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .id("back")
-                            .debug_selector(|| "back".into())
-                            .px_3()
-                            .py_1()
-                            .rounded_lg()
-                            .bg(rgb(self.settings.prefs.appearance.palette().panel))
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.back(window, cx)
-                                }),
-                            )
-                            .child("Back"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(self.settings.prefs.appearance.palette().muted))
-                                    .child(server),
-                            ),
-                    ),
-            )
-            .when(
-                self.transcript
-                    .as_ref()
-                    .is_some_and(|entries| !entries.is_empty()),
-                |d| {
-                    d.child(
-                        list(
-                            self.scroll.clone(),
-                            cx.processor(|this, index, _, _| {
-                                this.transcript_item(index).into_any_element()
-                            }),
-                        )
-                        .w_full()
-                        .flex_1()
-                        .min_h_0(),
-                    )
-                },
-            )
-            .when_some(note, |d, (text, color)| {
-                d.child(
-                    div()
-                        .p_4()
-                        .when(self.transcript.as_ref().is_none_or(Vec::is_empty), |d| {
-                            d.flex_1()
-                        })
-                        .text_color(rgb(color))
-                        .child(text),
-                )
-            })
-            .child(self.composer(cx))
-    }
 }
 
 fn label(text: &'static str) -> impl IntoElement {
@@ -1079,6 +1124,19 @@ impl Render for App {
             window.appearance(),
             gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
         ));
+        #[cfg(all(target_os = "ios", not(test)))]
+        {
+            let light = self.settings.prefs.appearance.is_light();
+            if self.status_light.replace(light) != Some(light) {
+                window.defer(cx, move |_, _| {
+                    gpui_ios::ios::set_status_bar_style(if light {
+                        gpui_ios::StatusBarContentStyle::Dark
+                    } else {
+                        gpui_ios::StatusBarContentStyle::Light
+                    });
+                });
+            }
+        }
         let palette = self.settings.prefs.appearance.palette();
         let size = self.settings.prefs.appearance.text_size();
         let font = self.settings.prefs.appearance.font();
@@ -1088,7 +1146,7 @@ impl Render for App {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(self.screen.background(palette.bg)))
+            .bg(rgb(palette.bg))
             .text_color(rgb(palette.text))
             .font_family(font)
             .text_size(px(size))
@@ -1340,7 +1398,7 @@ mod tests {
                         ..
                     } => {
                         assert_eq!(bounds.bottom(), px(844.));
-                        Some((*visible, *selected, compose.is_some()))
+                        Some((*visible, *selected, !compose.is_empty()))
                     }
                     _ => None,
                 });
@@ -1360,11 +1418,11 @@ mod tests {
         press(cx, 1);
         assert_eq!(dock(cx), Some((0b1101, 0, true)));
         press(cx, 3);
-        assert_eq!(dock(cx), Some((0b1101, 3, false)));
+        assert_eq!(dock(cx), Some((0b1101, 3, true)));
         view.update(cx, |app, _| assert!(!app.shows_native_thread_controls()));
         press(cx, 2);
         advance_motion(cx, 300);
-        assert_eq!(dock(cx), Some((0b1101, 2, false)));
+        assert_eq!(dock(cx), Some((0b1101, 2, true)));
         tap(cx, "usage-server");
         assert!(dock(cx).is_none());
         press(cx, 0);
@@ -1381,22 +1439,18 @@ mod tests {
         };
         swipe(cx, BackGesturePhase::Started, 0.);
         swipe(cx, BackGesturePhase::Committed, 0.8);
-        assert_eq!(dock(cx), Some((0b1101, 2, false)));
+        assert_eq!(dock(cx), Some((0b1101, 2, true)));
         swipe(cx, BackGesturePhase::Started, 0.);
         swipe(cx, BackGesturePhase::Progressed, 0.4);
         assert!(dock(cx).is_none());
         press(cx, 3);
         swipe(cx, BackGesturePhase::Cancelled, 0.4);
         advance_motion(cx, 300);
-        assert_eq!(dock(cx), Some((0b1101, 2, false)));
+        assert_eq!(dock(cx), Some((0b1101, 2, true)));
         press(cx, 0);
         view.update(cx, |app, _| {
-            assert!(app.transition.is_some() && app.shows_native_thread_controls());
-            app.environments[0].access.operate = false;
+            assert!(app.transition.is_some() && app.shows_native_thread_controls())
         });
-        press(cx, 4);
-        assert_eq!(dock(cx), Some((0b1101, 0, false)));
-        view.update(cx, |app, _| app.environments[0].access.operate = true);
         press(cx, 4);
         view.update(cx, |app, _| assert!(!app.shows_native_thread_controls()));
         advance_motion(cx, 300);
@@ -1634,7 +1688,7 @@ mod tests {
     fn usage_tabs_follow_their_own_filter_and_ignore_outdated_windows(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::net::UsageReport;
+        use crate::net::{UsageRead, UsageReport};
         use serde_json::json;
         let (commands, calls) = async_channel::unbounded();
         let (view, cx) = cx.add_window_view(|window, cx| {
@@ -1649,6 +1703,8 @@ mod tests {
                         settings_write: false,
                         providers_manage: false,
                         epoch: id,
+                        files_read: false,
+                        git_write: false,
                         diagnostics: id == 1,
                         read: true,
                         operate: true,
@@ -1662,6 +1718,29 @@ mod tests {
         });
         draw(cx);
         tap(cx, "usage");
+        assert!(matches!(calls.try_recv(), Ok((1, Command::Limits { .. }))));
+        let summary = |read, wait| {
+            let Ok((
+                1,
+                Command::Usage {
+                    generation,
+                    span: Some(span),
+                    epoch: 1,
+                    read: asked,
+                    await_refresh,
+                },
+            )) = calls.try_recv()
+            else {
+                panic!("expected a usage query")
+            };
+            assert_eq!((asked, await_refresh), (read, wait));
+            (generation, span)
+        };
+        let (generation, span) = summary(UsageRead::Provisional, false);
+        assert!(matches!(calls.try_recv(), Ok((2, Command::Limits { .. }))));
+        tap(cx, "usage-tokens-tab");
+        tap(cx, "usage-cost-tab");
+        assert!(calls.is_empty());
         for target in ["usage", "usage-server", "usage-tokens-tab", "usage-days-30"] {
             let bounds = cx.debug_bounds(target).unwrap();
             assert!(
@@ -1669,18 +1748,6 @@ mod tests {
                 "{target} {bounds:?}"
             );
         }
-        let (
-            1,
-            Command::Usage {
-                generation,
-                span: Some(span),
-                epoch: 1,
-                ..
-            },
-        ) = calls.try_recv().unwrap()
-        else {
-            panic!("expected a usage query")
-        };
         assert_eq!(
             crate::usage_data::enumerate_days(&span.since_day, &span.until_day).len(),
             30
@@ -1704,19 +1771,14 @@ mod tests {
             app.apply(1, Update::Usage(generation, report()), cx)
         });
         draw(cx);
-        let (
-            1,
-            Command::Usage {
-                generation: next,
-                await_refresh: true,
-                span: Some(same),
-                ..
-            },
-        ) = calls.try_recv().unwrap()
-        else {
-            panic!("expected refreshed summary")
-        };
+        let (next, same) = summary(UsageRead::Recent, false);
         assert_eq!(span, same);
+        view.update(cx, |app, cx| {
+            app.apply(1, Update::Usage(next, report()), cx)
+        });
+        let (next, same) = summary(UsageRead::Recent, true);
+        assert_eq!(span, same);
+        draw(cx);
         for section in [
             "usage-chart",
             "usage-providers",
@@ -1769,6 +1831,9 @@ mod tests {
             cx.notify();
         });
         draw(cx);
+        tap(cx, "usage-limits-tab");
+        tap(cx, "usage-tokens-tab");
+        while calls.try_recv().is_ok() {}
         tap(cx, "usage-days-1");
         assert!(
             matches!(calls.try_recv(),Ok((1,Command::Usage{span:Some(hours),..})) if hours.hourly)
@@ -1831,7 +1896,10 @@ mod tests {
             assert_eq!(rows[0]["selected"], false);
             assert_eq!(rows[1]["selected"], false);
             assert_eq!(rows[2]["selected"], true);
-            assert_eq!(rows[2]["subtitle"], "Usage up to date");
+            assert_eq!(
+                rows[2]["subtitle"],
+                "This connection does not have access to diagnostics and usage."
+            );
         });
         for (phase, distance) in [
             (gpui::TouchPhase::Started, 0.),
@@ -1865,18 +1933,23 @@ mod tests {
         assert!(cx.debug_bounds("usage-limit-card").is_none());
         tap(cx, "usage-server");
         tap(cx, "usage-all");
-        for expected in [1, 2] {
-            assert!(
-                matches!(calls.try_recv(), Ok((owner, Command::Limits { epoch, .. })) if epoch == expected && owner == expected)
-            );
-        }
+        assert!(matches!(
+            calls.try_recv(),
+            Ok((1, Command::Limits { epoch: 1, .. }))
+        ));
+        summary(UsageRead::Provisional, false);
+        assert!(matches!(
+            calls.try_recv(),
+            Ok((2, Command::Limits { epoch: 2, .. }))
+        ));
         view.update(cx, |app, cx| {
             app.apply(2, Update::Limits(stale, Err("stale".into())), cx);
             let rows: Vec<serde_json::Value> =
                 serde_json::from_str(&app.native_usage_options()).unwrap();
             assert!(rows.iter().all(|row| row["selected"] == true));
-            assert_eq!(rows[2]["subtitle"], "Loading usage…");
         });
+        draw(cx);
+        assert!(cx.debug_bounds("limits-notices").is_none());
         tap(cx, "threads-tab");
         view.update(cx, |app, _| assert_eq!(app.filter, Some(1)));
     }
@@ -2137,6 +2210,8 @@ mod tests {
                         settings_write: false,
                         providers_manage: false,
                         epoch: 5,
+                        files_read: false,
+                        git_write: false,
                         diagnostics: false,
                         read: true,
                         operate: owner == 2,
@@ -2218,13 +2293,14 @@ mod tests {
             app.apply(1, Update::Transcript("a".into(), vec![]), cx)
         });
         draw(cx);
-        assert!(cx.debug_bounds("send").is_none());
+        tap(cx, "message-input");
+        cx.simulate_input("reply");
+        draw(cx);
+        tap(cx, "send");
+        assert!(calls.is_empty());
         view.update(cx, |app, cx| {
             app.apply(2, Update::Transcript("a".into(), vec![]), cx)
         });
-        draw(cx);
-        tap(cx, "message-input");
-        cx.simulate_input("reply");
         draw(cx);
         tap(cx, "send");
         assert!(
@@ -2232,7 +2308,8 @@ mod tests {
         );
         view.update(cx, |app, cx| app.apply(1, Update::Sent(Ok(None)), cx));
         draw(cx);
-        assert!(cx.debug_bounds("send").is_none());
+        tap(cx, "send");
+        assert!(calls.is_empty());
         view.update(cx, |app, cx| {
             app.apply(2, Update::Sent(Err("Retry".into())), cx)
         });
@@ -2247,10 +2324,12 @@ mod tests {
         assert!(matches!(calls.try_recv(), Ok((2, Command::Close))));
         tap(cx, "clear-search");
         tap(cx, "recent-0");
+        tap(cx, "clear-search");
+        tap(cx, "clear-search-history");
+        assert!(cx.debug_bounds("recent-0").is_none());
         tap(cx, "cancel-search");
         tap(cx, "settings");
         tap(cx, "settings-environments");
-        tap(cx, "clear-history-2");
         tap(cx, "disconnect-2");
         tap(cx, "settings-back");
         assert!(matches!(calls.try_recv(), Ok((2, Command::Disconnect))));
@@ -2260,7 +2339,6 @@ mod tests {
         tap(cx, "threads-tab");
         assert!(cx.debug_bounds("thread-2-a").is_none());
         assert!(cx.debug_bounds("thread-1-a").is_some());
-        assert!(cx.debug_bounds("new-thread").is_none());
     }
 
     #[gpui::test]
@@ -2280,6 +2358,8 @@ mod tests {
                     settings_write: false,
                     providers_manage: false,
                     epoch: 3,
+                    files_read: false,
+                    git_write: false,
                     diagnostics: false,
                     read: true,
                     operate: true,
@@ -2290,6 +2370,10 @@ mod tests {
                 1,
                 Update::Threads(
                     vec![Project {
+                        scratch: false,
+                        default_worktree: None,
+                        tracks_folders: false,
+                        auto_selectable: true,
                         id: "p".into(),
                         title: "Empty".into(),
                         root: "/fixture".into(),
@@ -2329,7 +2413,7 @@ mod tests {
         draw(cx);
         tap(cx, "send");
         assert!(
-            matches!(calls.try_recv(), Ok((1,Command::Send{epoch:3,destination:Destination::New{project,model},text})) if project=="p" && model.slug=="second" && text=="hello")
+            matches!(calls.try_recv(), Ok((1,Command::Send{epoch:3,destination:Destination::New{project,model,..},text})) if project=="p" && model.slug=="second" && text=="hello")
         );
         assert!(calls.is_empty());
         view.update(cx, |app, cx| {
@@ -2363,6 +2447,8 @@ mod tests {
                     settings_write: false,
                     providers_manage: false,
                     epoch: 1,
+                    files_read: false,
+                    git_write: false,
                     diagnostics: false,
                     read: false,
                     operate: false,
@@ -2437,6 +2523,8 @@ mod tests {
                     settings_write: false,
                     providers_manage: false,
                     epoch: 1,
+                    files_read: false,
+                    git_write: false,
                     diagnostics: false,
                     read: false,
                     operate: false,

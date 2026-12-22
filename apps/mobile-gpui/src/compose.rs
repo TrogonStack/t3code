@@ -1,8 +1,8 @@
-//! Text messages for the mobile client's orchestration v2 connection.
+//! Message payloads for the mobile client's orchestration v2 connection.
 
 use serde_json::{Value, json};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Model {
     pub instance_id: String,
     pub slug: String,
@@ -15,7 +15,60 @@ pub struct Plan {
     pub payload: Value,
 }
 
-const RUNTIME: &str = "approval-required";
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LaunchOptions {
+    #[serde(default)]
+    pub context: Vec<Value>,
+    pub worktree: bool,
+    pub existing: Option<String>,
+    pub repositories: Option<Vec<String>>,
+    pub base_branch: Option<String>,
+    pub remote: bool,
+    pub runtime: String,
+}
+
+impl Default for LaunchOptions {
+    fn default() -> Self {
+        Self {
+            context: Vec::new(),
+            worktree: false,
+            existing: None,
+            repositories: None,
+            base_branch: None,
+            remote: true,
+            runtime: "approval-required".into(),
+        }
+    }
+}
+
+impl LaunchOptions {
+    fn workspace(&self) -> Result<Value, String> {
+        let branch = self.base_branch.as_deref().map(str::trim_ascii);
+        if branch.is_some_and(|name| {
+            name.is_empty() || name.starts_with('-') || name.chars().any(char::is_control)
+        }) {
+            return Err("Choose branch".into());
+        }
+        Ok(if self.worktree {
+            let mut strategy = json!({"type":"worktree", "baseRef":branch.unwrap_or("HEAD"), "startFromOrigin": self.remote});
+            if let Some(paths) = &self.repositories {
+                strategy["repositories"] =
+                    Value::Array(paths.iter().map(|path| json!({"path":path})).collect());
+            }
+            strategy
+        } else if let Some(path) = &self.existing {
+            let mut strategy = json!({"type":"existing_worktree", "worktreePath":path});
+            if let Some(branch) = branch {
+                strategy["branch"] = json!(branch);
+            }
+            strategy
+        } else if let Some(branch) = branch {
+            json!({"type":"root", "branch":branch})
+        } else {
+            json!({"type":"root"})
+        })
+    }
+}
 
 fn contains(values: &Value, target: &str) -> bool {
     values
@@ -82,9 +135,8 @@ pub fn models(config: &Value) -> Vec<Model> {
             || provider["availability"] == "unavailable"
             || instance["enabled"] == false
             || instance["config"]["enabled"] == false
-            || provider
-                .get("supportedRuntimeModes")
-                .is_some_and(|modes| !contains(modes, RUNTIME))
+            || crate::thread_controls::supported_modes(provider, &config["managedPolicy"])
+                .is_empty()
             || (!allowed.is_null()
                 && !name(&provider["driver"]).is_some_and(|driver| contains(allowed, driver)))
         {
@@ -150,16 +202,21 @@ fn message(text: &str) -> Result<(&str, String), String> {
     Ok((text, title))
 }
 
-pub fn launch(project_id: &str, model: &Model, text: &str) -> Result<Plan, String> {
+pub fn launch(
+    project_id: &str,
+    model: &Model,
+    options: &LaunchOptions,
+    text: &str,
+) -> Result<Plan, String> {
     if project_id.trim().is_empty()
         || model.instance_id.trim().is_empty()
         || model.slug.trim().is_empty()
     {
-        return Err("Choose a project and a model.".into());
+        return Err("Choose an available project and model.".into());
     }
     let (text, title) = message(text)?;
     let thread_id = new_id()?;
-    let payload = json!({
+    let mut payload = json!({
         "commandId": new_id()?,
         "creationSource": "mobile",
         "threadId": thread_id,
@@ -167,20 +224,22 @@ pub fn launch(project_id: &str, model: &Model, text: &str) -> Result<Plan, Strin
         "title": title,
         "generateTitle": true,
         "modelSelection": {"instanceId": model.instance_id, "model": model.slug},
-        "runtimeMode": RUNTIME,
+        "runtimeMode": options.runtime,
         "interactionMode": "default",
-        "workspaceStrategy": {"type": "root"},
+        "workspaceStrategy": options.workspace()?,
         "initialMessage": {"messageId": new_id()?, "text": text, "attachments": []},
     });
+    let records = crate::composer_context::retained(text, &options.context);
+    crate::composer_context::bind(&mut payload, records)?;
     Ok(Plan { thread_id, payload })
 }
 
-pub fn dispatch(thread_id: &str, running: bool, text: &str) -> Result<Plan, String> {
+pub fn reply(thread_id: &str, running: bool, queue: bool, text: &str) -> Result<Plan, String> {
     if thread_id.trim().is_empty() {
         return Err("Choose a thread.".into());
     }
     let (text, title) = message(text)?;
-    let payload = json!({
+    let mut payload = json!({
         "type": "message.dispatch",
         "commandId": new_id()?,
         "createdBy": "user",
@@ -193,6 +252,10 @@ pub fn dispatch(thread_id: &str, running: bool, text: &str) -> Result<Plan, Stri
         "deliveryIntent": if running { "steer" } else { "auto" },
         "dispatchMode": {"type": "start_immediately"},
     });
+    if queue && running {
+        payload.as_object_mut().unwrap().remove("deliveryIntent");
+        payload["dispatchMode"] = json!({"type":"queue_after_active"});
+    }
     Ok(Plan {
         thread_id: thread_id.to_owned(),
         payload,
@@ -272,7 +335,8 @@ mod tests {
         assert_eq!(selected.instance_id, "two");
         assert_eq!(selected.slug, "second");
         assert_eq!(choices[1].slug, "first");
-        let plan = launch("project", selected, "  Hello\n world!  ").unwrap();
+        let options = LaunchOptions::default();
+        let plan = launch("project", selected, &options, "  Hello\n world!  ").unwrap();
         let payload = &plan.payload;
         assert_eq!(payload["threadId"], plan.thread_id);
         assert_eq!(payload["projectId"], "project");
@@ -285,18 +349,60 @@ mod tests {
             payload["modelSelection"],
             config["settings"]["defaultModelSelection"]
         );
-        assert!(launch("", selected, "x").is_err());
-        assert!(launch("project", selected, "   ").is_err());
+        assert!(launch("", selected, &options, "x").is_err());
+        assert!(launch("project", selected, &options, "   ").is_err());
         config["providers"][1]["enabled"] = json!(false);
         assert_eq!(models(&config)[0].slug, "first");
         config["providers"][0]["supportedRuntimeModes"] = json!(["full-access"]);
+        assert_eq!(models(&config).len(), 2);
+        config["managedPolicy"] = json!({"limits":{"maxRuntimeMode":"auto"}});
         assert!(models(&config).is_empty());
     }
 
     #[test]
+    fn workspace_selection_distinguishes_root_from_fresh_checkout() {
+        let mut options = LaunchOptions {
+            worktree: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            options.workspace().unwrap(),
+            json!({"type":"worktree","baseRef":"HEAD","startFromOrigin":true})
+        );
+        options.remote = false;
+        options.base_branch = Some(" topic/one\u{3000} ".into());
+        assert_eq!(
+            options.workspace().unwrap(),
+            json!({"type":"worktree","baseRef":"topic/one\u{3000}","startFromOrigin":false})
+        );
+        options.worktree = false;
+        assert_eq!(
+            options.workspace().unwrap(),
+            json!({"type":"root","branch":"topic/one\u{3000}"})
+        );
+        options.base_branch = Some(" ".into());
+        assert!(options.workspace().is_err());
+        options.base_branch = Some("feature".into());
+        options.existing = Some("/wt".into());
+        options.repositories = Some(vec!["/one".into(), "/two".into()]);
+        assert_eq!(
+            options.workspace().unwrap(),
+            json!({"type":"existing_worktree","worktreePath":"/wt","branch":"feature"})
+        );
+        options.existing = None;
+        options.worktree = true;
+        assert_eq!(
+            options.workspace().unwrap()["repositories"],
+            json!([{"path":"/one"},{"path":"/two"}])
+        );
+        options.repositories = Some(vec![]);
+        assert_eq!(options.workspace().unwrap()["repositories"], json!([]));
+    }
+
+    #[test]
     fn follow_ups_keep_the_thread_model_and_steer_only_a_running_turn() {
-        let reply = dispatch("existing", false, " hello ").unwrap();
-        let steer = dispatch("existing", true, "continue").unwrap();
+        let reply = reply("existing", false, false, " hello ").unwrap();
+        let steer = self::reply("existing", true, false, "continue").unwrap();
         assert_eq!(reply.thread_id, "existing");
         assert_eq!(reply.payload["threadId"], "existing");
         assert_eq!(reply.payload["text"], "hello");
@@ -309,7 +415,7 @@ mod tests {
         for field in ["modelSelection", "runtimeMode", "workspaceStrategy"] {
             assert!(reply.payload.get(field).is_none());
         }
-        assert!(dispatch("", false, "a").is_err());
-        assert!(dispatch("existing", false, "\n").is_err());
+        assert!(self::reply("", false, false, "a").is_err());
+        assert!(self::reply("existing", false, false, "\n").is_err());
     }
 }

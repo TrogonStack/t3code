@@ -10,7 +10,7 @@ pub(super) enum Layer {
         selected: i32,
         accent: u32,
         light: bool,
-        compose: Option<String>,
+        compose: String,
     },
     Dock {
         light: bool,
@@ -22,6 +22,10 @@ pub(super) enum Layer {
         selected: bool,
     },
     Compose {
+        light: bool,
+        tint: u32,
+    },
+    Back {
         light: bool,
         tint: u32,
     },
@@ -121,7 +125,6 @@ pub(super) mod native {
             selected: i32,
             accent: u32,
             light: bool,
-            compose: bool,
             compose_label: *const c_char,
         );
         fn t3_tab_bar_hide(host: *mut c_void);
@@ -202,7 +205,7 @@ pub(super) mod native {
                     light,
                     compose,
                 } => {
-                    let label = compose.map(|s| CString::new(s).unwrap_or_default());
+                    let label = CString::new(compose).unwrap_or_default();
                     t3_tab_bar(
                         host,
                         bounds.bottom().into(),
@@ -210,8 +213,7 @@ pub(super) mod native {
                         selected,
                         accent,
                         light,
-                        label.is_some(),
-                        label.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+                        label.as_ptr(),
                     );
                 }
                 Layer::Dock { light } => t3_glass_surface(host, 0, x, y, w, h, light),
@@ -224,6 +226,10 @@ pub(super) mod native {
                 Layer::Compose { light, tint } => {
                     t3_glass_surface(host, 1, x, y, w, h, light);
                     t3_glass_icon(host, 4, tint, x, y, w, h, 0., false);
+                }
+                Layer::Back { light, tint } => {
+                    t3_glass_surface(host, 3, x, y, w, h, light);
+                    t3_glass_icon(host, 5, tint, x, y, w, h, 0., false);
                 }
                 Layer::Menu { light } => t3_glass_surface(host, 2, x, y, w, h, light),
                 Layer::Heading(text) => label(-1, text, false),

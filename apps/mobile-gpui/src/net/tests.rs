@@ -52,6 +52,8 @@ async fn scoped_socket_confirms_writes_and_ignores_old_connection_commands() {
         diagnostics: false,
         settings_write: true,
         providers_manage: false,
+        files_read: false,
+        git_write: false,
     })
     .await;
     tokio::time::timeout(Duration::from_secs(3),async {
@@ -62,10 +64,13 @@ async fn scoped_socket_confirms_writes_and_ignores_old_connection_commands() {
         let chunk = json!({"_tag":"Chunk","requestId":shell["id"],"values":[snapshot]});
         peer.send(Message::text(chunk.to_string())).await.unwrap();
         assert!(matches!(rx.recv().await,Ok((4, Update::Threads(..)))));
-        reply(&mut peer,&config,json!({"shellOlderSettled":true,"settings":{"autoResumeLimitedThreads":false},"providers":[{
-            "instanceId":"example","status":"ready","enabled":true,"models":[{"slug":"model"}]
+        reply(&mut peer,&config,json!({"shellOlderSettled":true,
+            "managedPolicy":{"limits":{"maxRuntimeMode":"auto"}},
+            "settings":{"autoResumeLimitedThreads":false,"projectSettingsOverrides":{"p":{"defaultThreadEnvMode":"worktree","defaultRuntimeMode":"auto"}}},"providers":[{
+            "instanceId":"example","status":"ready","enabled":true,"models":[{"slug":"model"}],
+            "supportedRuntimeModes":["approval-required","auto","full-access"]
         }]})).await;
-        let (4,Update::Models(models,_)) = rx.recv().await.unwrap() else {panic!("models")};
+        let (4,Update::Models(models,Some(info))) = rx.recv().await.unwrap() else {panic!("models")};
         for epoch in [1,2] {
             tx.try_send(Command::ThreadSetting{epoch, change:crate::thread_controls::Change{
                 key: crate::thread_controls::Key::Resume, value:json!(true)
@@ -81,16 +86,27 @@ async fn scoped_socket_confirms_writes_and_ignores_old_connection_commands() {
             input: ResetCreditInput::Instance { instance_id: "example".into(), credit_id: None },
         }).unwrap();
         assert!(matches!(rx.recv().await, Ok((4,Update::ResetCredit { request:1, result:Err(_) }))));
+        let mut options=info.threads.launch_options("p",&models[0]);
+        options.base_branch=Some("main".into());
+        for denied in ["full-access","auto-accept-edits"] {
+            tx.try_send(Command::Send{epoch:2,destination:Destination::New{ticket:None,
+                project:"p".into(),model:models[0].clone(),files:vec![],
+                options:Box::new(compose::LaunchOptions{runtime:denied.into(),..options.clone()})
+            },text:"invalid".into()}).unwrap();
+            assert!(matches!(rx.recv().await,Ok((4,Update::Sent(Err(_))))));
+        }
         for epoch in [1,2] {
-            tx.try_send(Command::Send{epoch,destination:Destination::New{project:"p".into(),model:models[0].clone()},text:format!("message {epoch}")}).unwrap();
+            tx.try_send(Command::Send{epoch,destination:Destination::New{ticket:None,project:"p".into(),model:models[0].clone(),options:Box::new(options.clone()),files:vec![]},text:format!("message {epoch}")}).unwrap();
         }
         let launch = request(&mut peer,"orchestration.launchThread").await;
         assert_eq!(launch["payload"]["initialMessage"]["text"], "message 2");
+        assert_eq!(launch["payload"]["runtimeMode"],"auto");
+        assert_eq!(launch["payload"]["workspaceStrategy"],json!({"type":"worktree","baseRef":"main","startFromOrigin":true}));
         reply(&mut peer,&launch,json!({"threadId":"other"})).await;
         assert!(matches!(rx.recv().await,Ok((4,Update::Sent(Err(_))))));
-        tx.try_send(Command::Search{generation:9,query:"find".into(),project:Some("p".into())}).unwrap();
+        tx.try_send(Command::Search{generation:9,query:"find".into(),projects:Some(vec!["p".into(),"q".into()])}).unwrap();
         let search = request(&mut peer,"orchestration.searchThreads").await;
-        assert_eq!(search["payload"]["projectIds"], json!(["p"]));
+        assert_eq!(search["payload"]["projectIds"], json!(["p", "q"]));
         reply(&mut peer,&search,json!({"matches":[]})).await;
         assert!(matches!(rx.recv().await,Ok((4,Update::Matches(9,Ok(_))))));
         tx.try_send(Command::Open("t".into())).unwrap();
@@ -175,10 +191,10 @@ async fn usage_reset_credit_is_scoped_to_the_confirmed_account_and_keeps_limits_
         let default = request(&mut peer, "provider.consumeResetCredit").await;
         assert_eq!(default["payload"], json!({"instanceId":"native"}));
         let failure = json!({"_tag":"Exit","requestId":default["id"],"exit":{
-            "_tag":"Failure","cause":[{"_tag":"Fail","error":{"message":"private failure detail"}}]
+            "_tag":"Failure","cause":[{"_tag":"Fail","error":{"message":"The provider did not answer."}}]
         }});
         peer.send(Message::text(failure.to_string())).await.unwrap();
-        assert!(matches!(rx.recv().await, Ok((4, Update::ResetCredit { request:5, result: Err(message) })) if !message.contains("private")));
+        assert!(matches!(rx.recv().await, Ok((4, Update::ResetCredit { request:5, result: Err(message) })) if message == "The provider did not answer."));
         drop(tx);
         assert!(matches!(task.await.unwrap(), Ended::Closed));
     }).await.unwrap();
@@ -247,12 +263,15 @@ async fn usage_limits_stream_survives_empty_refreshes_and_stops_when_leaving_lim
         let summary = request(&mut peer, "server.getUsageSummary").await;
         peer.send(chunk(json!([{"type":"providerStatuses","payload":{"providers":[]}}]))).await.unwrap();
         reply(&mut peer, &summary, Value::Null).await;
+        assert!(matches!(rx.recv().await, Ok((4, Update::Limits(12, Ok(Change::Providers(_)))))));
         assert!(matches!(rx.recv().await, Ok((4, Update::Usage(13, Err(_))))));
+        tx.try_send(Command::Usage { generation: 13, epoch: 2, span: None, read: UsageRead::Recent, await_refresh: false }).unwrap();
+        expect_interrupt(&mut peer, &stream).await;
         tx.try_send(Command::Limits { epoch: 2, generation: 14, fresh: false }).unwrap();
         let resumed = request(&mut peer, "subscribeServerConfig").await;
         assert_ne!(stream["id"], resumed["id"]);
         assert!(matches!(rx.recv().await, Ok((4, Update::Limits(14, Ok(Change::Refreshed))))));
-        tx.try_send(Command::Usage { generation: 14, epoch: 2, span: None, await_refresh: false }).unwrap();
+        tx.try_send(Command::Usage { generation: 14, epoch: 2, span: None, read: UsageRead::Recent, await_refresh: false }).unwrap();
         expect_interrupt(&mut peer, &resumed).await;
         drop(tx);
         assert!(matches!(task.await.unwrap(), Ended::Closed));
@@ -269,6 +288,7 @@ fn usage(generation: u64, epoch: u64) -> Command {
             true,
             &usage_data::Zone::Utc,
         )),
+        read: UsageRead::Fresh,
         await_refresh: true,
     }
 }
@@ -277,7 +297,7 @@ async fn expect_interrupt(peer: &mut WebSocketStream<DuplexStream>, request: &Va
     loop {
         let frame = peer.next().await.unwrap().unwrap();
         let value: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
-        if value["_tag"] != "Ping" {
+        if value["_tag"] != "Ping" && value["_tag"] != "Ack" {
             assert_eq!(
                 value,
                 json!({"_tag":"Interrupt", "requestId":request["id"]})
@@ -315,6 +335,7 @@ async fn usage_only_session_keeps_the_latest_window_and_rejects_stale_commands()
             generation: 4,
             epoch: 2,
             span: None,
+            read: UsageRead::Recent,
             await_refresh: false,
         })
         .unwrap();
@@ -347,7 +368,10 @@ fn usage_timeout_and_failure_are_scoped_and_keep_server_details_private() {
     let mut calls = Calls {
         usage: Some(UsageCall {
             request_id: "summary".into(),
-            query: UsageQuery::Summary(10),
+            query: UsageQuery::Summary {
+                generation: 10,
+                hourly: true,
+            },
             deadline: now + USAGE_TIMEOUT,
         }),
         ..Calls::default()

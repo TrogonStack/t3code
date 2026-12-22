@@ -598,15 +598,12 @@ impl App {
                 })
         {
             right = right.child(
-                control("new-scheduled")
-                    .aria_label("New scheduled task")
-                    .w_full()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(rgb(0x282829))
-                    .text_size(px(24.))
-                    .child("+")
-                    .on_click(cx.listener(move |this, _, _, cx| this.edit_task(owner, None, cx))),
+                controls::header_button(
+                    "new-scheduled",
+                    crate::icons::Icon::Plus.render(),
+                    self.local("New scheduled task"),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.edit_task(owner, None, cx))),
             );
         }
         right
@@ -693,7 +690,7 @@ impl App {
                                     d.child(caption(text).text_color(rgb(0xff5a52)))
                                 }),
                         )
-                        .child(div().flex_none().px_2().child("•••"))
+                        .child(div().flex_none().px_2().child(crate::icons::more(TEXT)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(task) = this
                                 .scheduled
@@ -747,7 +744,7 @@ fn row(
     picker: Option<Picker>,
     cx: &Context<App>,
 ) -> gpui::Stateful<Div> {
-    use crate::icons::Icon;
+    use crate::icons::Chevron;
 
     control(format!("scheduled-field-{title}"))
         .py_1()
@@ -755,18 +752,13 @@ fn row(
         .child(caption(value.to_owned()).flex_1().min_w_0().text_right())
         .when_some(picker, |d, p| {
             let icon = match p {
-                Picker::Model | Picker::Thread => Icon::Next,
+                Picker::Model | Picker::Thread => Chevron::PickerDetail,
                 Picker::Server | Picker::Project | Picker::Destination | Picker::Workspace => {
-                    Icon::ChevronDown
+                    Chevron::Picker
                 }
             };
-            d.child(
-                icon.render()
-                    .size(px(14.))
-                    .flex_none()
-                    .text_color(rgb(0x555559)),
-            )
-            .on_click(change(move |draft| draft.picker = Some(p), cx))
+            d.child(icon.render(controls::ICON_MUTED))
+                .on_click(change(move |draft| draft.picker = Some(p), cx))
         })
 }
 
@@ -928,18 +920,11 @@ impl App {
         };
         schedule = schedule.child(
             control("scheduled-enabled")
+                .role(gpui::Role::Switch)
+                .aria_toggled(d.enabled.into())
                 .justify_between()
                 .child("Enabled")
-                .child(
-                    div()
-                        .flex()
-                        .w(px(54.))
-                        .rounded_full()
-                        .p(px(3.))
-                        .bg(rgb(if d.enabled { BLUE } else { 0x555557 }))
-                        .when(d.enabled, |r| r.justify_end())
-                        .child(div().w(px(30.)).h(px(23.)).rounded_full().bg(rgb(0xffffff))),
-                )
+                .child(controls::switch_track(d.enabled, BLUE))
                 .on_click(change(|draft| draft.enabled = !draft.enabled, cx)),
         );
         body.child(card().child(row(
@@ -1198,6 +1183,10 @@ mod tests {
                     ..Default::default()
                 };
                 env.projects.push(Project {
+                    scratch: false,
+                    default_worktree: None,
+                    tracks_folders: false,
+                    auto_selectable: true,
                     id: "p".into(),
                     title: "Application build and deployment tools for the mobile release team"
                         .into(),

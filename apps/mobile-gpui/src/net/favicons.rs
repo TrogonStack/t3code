@@ -99,7 +99,7 @@ impl Calls {
         let client = self.client.clone();
         self.downloads.push(Box::pin(async move {
             let image = match url {
-                Some(url) => download(client, url).await,
+                Some(url) => download::<SIZE>(client, url).await,
                 None => None,
             };
             Reply { request, image }
@@ -117,7 +117,7 @@ impl Calls {
 
 // A signed asset belongs to one paired route. Never forward it across redirects
 // or let URL normalization turn a filename into another endpoint.
-fn resolve(base: &Url, path: &str) -> Option<Url> {
+pub(super) fn resolve(base: &Url, path: &str) -> Option<Url> {
     let (ticket, file) = path.strip_prefix("/api/assets/")?.split_once('/')?;
     if path.len() > 8192
         || ticket.is_empty()
@@ -141,7 +141,7 @@ fn resolve(base: &Url, path: &str) -> Option<Url> {
     .then_some(url)
 }
 
-async fn download(client: Client, url: Url) -> Option<Image> {
+pub(super) async fn download<const SIDE: u32>(client: Client, url: Url) -> Option<Image> {
     let mut response = client.get(url).send().await.ok()?;
     if response.status() != reqwest::StatusCode::OK
         || response
@@ -157,12 +157,12 @@ async fn download(client: Client, url: Url) -> Option<Image> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    tokio::task::spawn_blocking(move || thumbnail(&bytes))
+    tokio::task::spawn_blocking(move || thumbnail::<SIDE>(&bytes))
         .await
         .ok()?
 }
 
-fn thumbnail(bytes: &[u8]) -> Option<Image> {
+fn thumbnail<const SIDE: u32>(bytes: &[u8]) -> Option<Image> {
     let png = if let Ok(format) = image::guess_format(bytes) {
         use image::ImageFormat::*;
         if !matches!(format, Png | Jpeg | Ico | WebP | Bmp | Gif) {
@@ -174,7 +174,7 @@ fn thumbnail(bytes: &[u8]) -> Option<Image> {
         limits.max_alloc = Some(32 * 1024 * 1024);
         let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
         reader.limits(limits);
-        let bitmap = reader.decode().ok()?.thumbnail(SIZE, SIZE);
+        let bitmap = reader.decode().ok()?.thumbnail(SIDE, SIDE);
         let mut output = Cursor::new(Vec::new());
         bitmap.write_to(&mut output, Png).ok()?;
         output.into_inner()
@@ -193,12 +193,12 @@ fn thumbnail(bytes: &[u8]) -> Option<Image> {
         };
         let tree = usvg::Tree::from_str(std::str::from_utf8(bytes).ok()?, &options).ok()?;
         let size = tree.size();
-        let scale = SIZE as f32 / size.width().max(size.height());
+        let scale = SIDE as f32 / size.width().max(size.height());
         let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(
-            (SIZE as f32 - size.width() * scale) / 2.,
-            (SIZE as f32 - size.height() * scale) / 2.,
+            (SIDE as f32 - size.width() * scale) / 2.,
+            (SIDE as f32 - size.height() * scale) / 2.,
         );
-        let mut canvas = tiny_skia::Pixmap::new(SIZE, SIZE)?;
+        let mut canvas = tiny_skia::Pixmap::new(SIDE, SIDE)?;
         resvg::render(&tree, transform, &mut canvas.as_mut());
         if canvas.pixels().iter().all(|p| p.alpha() == 0) {
             return None;
@@ -267,11 +267,11 @@ mod tests {
     #[test]
     fn a_remote_icon_is_a_bounded_static_image_without_external_resources() {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="20000"><rect width="100%" height="100%"/></svg>"#;
-        let png = thumbnail(svg).unwrap();
+        let png = thumbnail::<SIZE>(svg).unwrap();
         let raster = image::load_from_memory(png.bytes()).unwrap();
         assert_eq!((raster.width(), raster.height()), (SIZE, SIZE));
-        assert!(thumbnail(png.bytes()).is_some());
+        assert!(thumbnail::<SIZE>(png.bytes()).is_some());
         let external = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><image href="missing.png" width="16" height="16"/></svg>"#;
-        assert!(thumbnail(external).is_none());
+        assert!(thumbnail::<SIZE>(external).is_none());
     }
 }

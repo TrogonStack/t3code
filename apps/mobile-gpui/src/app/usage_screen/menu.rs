@@ -18,28 +18,10 @@ impl App {
             subtitle: None,
         }];
         for env in &self.environments {
-            let reading = self.usage.readings.get(&env.id);
-            let subtitle = if env.status != Status::Connected {
-                Some("Waiting for connection…")
-            } else if let Some(r) = reading {
-                if let Some(error) = r.error.as_deref() {
-                    Some(error)
-                } else if r.loading() {
-                    Some(if r.summary.is_some() || r.limits.is_some() {
-                        "Updating usage…"
-                    } else {
-                        "Loading usage…"
-                    })
-                } else {
-                    Some("Usage up to date")
-                }
-            } else {
-                None
-            };
             rows.push(OptionRow {
                 id: format!("usage-server-{}", env.id),
                 label: thread_filters::name(env).to_owned(),
-                subtitle: subtitle.map(|text| self.local(text)),
+                subtitle: self.usage_status(env),
                 selected: self.usage.includes(env.id),
             });
         }
@@ -82,32 +64,36 @@ impl App {
         if self.usage.selected == next {
             return;
         }
-        self.usage.selected = next;
+        let old = std::mem::replace(&mut self.usage.selected, next);
         for env in &self.environments {
             if !self.usage.includes(env.id) {
                 self.usage.cancel(env, &self.commands);
-            } else if !self.usage.readings.contains_key(&env.id) {
+            } else if old.as_ref().is_some_and(|ids| !ids.contains(&env.id)) {
+                self.usage.restore(env);
                 self.usage.request(env, &self.commands, false);
             }
         }
         self.usage.scroll.scroll_to(Default::default());
-        self.usage.rebuild(&self.environments);
+        self.rebuild_usage();
+    }
+
+    #[cfg(all(target_os = "ios", not(test)))]
+    pub(in crate::app) fn shows_native_usage_header(&self) -> bool {
+        self.screen == Screen::Usage && self.transition.is_none() && !self.usage.picker
     }
 
     #[cfg(all(target_os = "ios", not(test)))]
     pub(in crate::app) fn shows_native_usage_filter(&self) -> bool {
-        self.screen == Screen::Usage
-            && self.transition.is_none()
-            && !self.usage.picker
-            && !self.environments.is_empty()
+        self.shows_native_usage_header() && !self.environments.is_empty()
     }
 
     pub(super) fn usage_filter_button(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let p = self.settings.prefs.appearance.palette();
         let heading = self.local("Filter usage environments");
         let filtered = self.usage.selected.is_some();
         #[cfg(all(target_os = "ios", not(test)))]
         if self.shows_native_usage_filter() {
-            return native_controls::usage_filter_button(heading, filtered);
+            return native_controls::usage_filter_button(heading, filtered, p.light);
         }
         div()
             .id("usage-server")
@@ -120,12 +106,19 @@ impl App {
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(rgb(0x252527))
+            .bg(rgb(p.panel))
             .border_1()
-            .border_color(gpui::rgba(0xffffff22))
-            .child(Icon::Filter.render().size(px(24.)).when(filtered, |d| {
-                d.rounded_full().bg(rgb(TEXT)).text_color(rgb(BG))
-            }))
+            .border_color(rgb(p.line))
+            .text_color(rgb(p.text))
+            .child(
+                Icon::Filter
+                    .render()
+                    .size(px(24.))
+                    .text_color(rgb(p.text))
+                    .when(filtered, |d| {
+                        d.rounded_full().bg(rgb(p.text)).text_color(rgb(p.bg))
+                    }),
+            )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.usage.picker = !this.usage.picker;
                 this.usage.pull = None;
@@ -134,6 +127,7 @@ impl App {
     }
 
     pub(in crate::app) fn usage_menu(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.settings.prefs.appearance.palette();
         let rows = self.usage_options().into_iter().map(|row| {
             let id = row.id;
             let selector = id.clone();
@@ -150,7 +144,7 @@ impl App {
                 .py(px(6.))
                 .gap(px(7.))
                 .child(div().w(px(17.)).flex_none().when(row.selected, |d| {
-                    d.child(Icon::Check.render().size(px(15.)))
+                    d.child(Icon::Check.render().size(px(15.)).text_color(rgb(p.text)))
                 }))
                 .child(
                     div()
@@ -160,7 +154,10 @@ impl App {
                         .min_w_0()
                         .child(div().text_size(px(16.)).child(row.label))
                         .children(row.subtitle.map(|text| {
-                            div().text_size(px(13.)).text_color(rgb(MUTED)).child(text)
+                            div()
+                                .text_size(px(13.))
+                                .text_color(rgb(p.muted))
+                                .child(text)
                         })),
                 )
                 .on_click(cx.listener(move |app, _, _, cx| app.choose_usage_option(&id, cx)))
@@ -192,9 +189,10 @@ impl App {
                     .flex()
                     .flex_col()
                     .rounded(px(32.))
-                    .bg(gpui::rgba(0x272729f9))
+                    .bg(appearance::tint(p.card, 0.976))
                     .border_1()
-                    .border_color(rgb(0x414143))
+                    .border_color(rgb(p.line))
+                    .text_color(rgb(p.text))
                     .shadow_lg()
                     .p_2()
                     .child(
@@ -202,7 +200,7 @@ impl App {
                             .pl(px(36.))
                             .py(px(7.))
                             .text_size(px(13.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(p.muted))
                             .child(self.local("Filter usage environments")),
                     )
                     .child(

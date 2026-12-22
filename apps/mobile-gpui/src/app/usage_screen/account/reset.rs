@@ -1,3 +1,4 @@
+use super::super::parts::caption;
 use super::*;
 use crate::net::ResetCreditInput;
 use crate::usage::{ResetCredits, format_duration};
@@ -39,7 +40,10 @@ struct Choice {
 
 // A hub reset also clears its routing cooldown. The freshest balance may
 // instead come from a native instance signed into the same login.
-fn route(account: &Account) -> Option<(Owner, ResetCreditInput)> {
+fn route(
+    account: &Account,
+    connected: impl Fn(Owner) -> bool,
+) -> Option<(Owner, ResetCreditInput)> {
     let mut hub = None;
     for origin in &account.origins {
         if let Origin::Source {
@@ -50,6 +54,7 @@ fn route(account: &Account) -> Option<(Owner, ResetCreditInput)> {
             checked_at,
             ..
         } = origin
+            && connected(*owner)
             && hub.as_ref().is_none_or(
                 |(previous, _)| matches!((*checked_at, *previous), (Some(a), Some(b)) if a > b),
             )
@@ -80,9 +85,9 @@ fn route(account: &Account) -> Option<(Owner, ResetCreditInput)> {
     ))
 }
 
-fn choices(account: &Account) -> Option<(Owner, Vec<Choice>)> {
+fn choices(account: &Account, connected: impl Fn(Owner) -> bool) -> Option<(Owner, Vec<Choice>)> {
     let credits = account.limits.reset_credits.as_ref()?;
-    let (owner, input) = route(account)?;
+    let (owner, input) = route(account, connected)?;
     if let (ResetCreditInput::Instance { instance_id, .. }, Some(options)) =
         (&input, &credits.options)
     {
@@ -136,6 +141,12 @@ impl Choice {
 }
 
 impl App {
+    fn connected(&self, owner: Owner) -> bool {
+        self.environments
+            .iter()
+            .any(|e| e.id == owner && e.status == Status::Connected)
+    }
+
     fn reset_epoch(&self, owner: Owner) -> Option<u64> {
         self.environments
             .iter()
@@ -151,20 +162,21 @@ impl App {
 
     pub(super) fn account_credits(&self, account: &Account, cx: &Context<Self>) -> Option<Div> {
         let credits = account.limits.reset_credits.as_ref()?;
-        let (owner, options) = choices(account)?;
+        let (owner, options) = choices(account, |owner| self.connected(owner))?;
         let epoch = self.reset_epoch(owner);
         let pending = &self.usage.account.reset.pending;
         let now = now_ms();
-        let mut card = group()
-            .debug_selector(|| "usage-reset-credits".into())
-            .child(label(self.local("Reset credits")).font_weight(FontWeight::MEDIUM));
+        let p = self.settings.prefs.appearance.palette();
+        let mut rows = column().gap(px(3.5));
         for (index, choice) in options.into_iter().enumerate() {
             let (summary, action) = choice.summary(credits, now);
-            let mut row = div().flex().flex_wrap().items_center().gap(px(7.)).child(
-                muted(self.local(&summary))
-                    .text_size(px(12.))
-                    .line_height(px(17.)),
-            );
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(10.5))
+                .gap_y(px(3.5))
+                .child(caption(self.local(&summary), p.tertiary));
             if choice.available > 0 {
                 let id = format!("usage-reset-{index}");
                 let title = self.local(if matches!(pending, Some(Pending::Request(..))) {
@@ -180,16 +192,18 @@ impl App {
                         .aria_label(title.clone())
                         .min_h(px(44.))
                         .min_w(px(44.))
-                        .px(px(11.))
+                        .px(px(10.5))
+                        .py(px(5.25))
                         .rounded_full()
-                        .bg(rgb(0x303032))
+                        .bg(rgb(p.subtle_strong))
                         .flex()
                         .justify_center()
                         .items_center()
-                        .child(label(title).font_weight(FontWeight::MEDIUM))
-                        .when(epoch.is_none() || pending.is_some(), |button| {
-                            button.opacity(0.45)
-                        })
+                        .child(small(title, p.text).font_weight(crate::MEDIUM))
+                        .when(
+                            epoch.is_none() || matches!(pending, Some(Pending::Request(..))),
+                            |button| button.opacity(0.45),
+                        )
                         .when_some(epoch.filter(|_| pending.is_none()), |button, epoch| {
                             button.on_click(cx.listener(move |app, _, window, cx| {
                                 app.confirm_reset(epoch, choice.clone(), window, cx);
@@ -197,14 +211,32 @@ impl App {
                         }),
                 );
             }
-            card = card.child(row);
+            rows = rows.child(row);
         }
-        Some(card.when(epoch.is_none(), |d| {
-            d.child(
-                muted(self.local("This connection cannot manage provider accounts."))
+        let rows = rows
+            .when(epoch.is_none(), |d| {
+                d.child(
+                    caption(
+                        self.local("This connection cannot manage provider accounts."),
+                        p.tertiary,
+                    )
                     .debug_selector(|| "usage-reset-denied".into()),
-            )
-        }))
+                )
+            })
+            .children(self.reset_status());
+        Some(
+            group(&p)
+                .debug_selector(|| "usage-reset-credits".into())
+                .child(small(self.local("Reset credits"), p.text).font_weight(crate::MEDIUM))
+                .child(rows),
+        )
+    }
+
+    pub(super) fn reset_status(&self) -> Option<Div> {
+        let p = self.settings.prefs.appearance.palette();
+        self.usage.account.reset.message.as_deref().map(|message| {
+            small(self.local(message), p.text).debug_selector(|| "usage-reset-status".into())
+        })
     }
 
     fn can_reset(&self, epoch: u64, choice: &Choice) -> bool {
@@ -215,7 +247,7 @@ impl App {
             && self.reset_epoch(choice.owner) == Some(epoch)
             && selection
                 .report(&self.usage)
-                .and_then(|report| choices(report.account))
+                .and_then(|report| choices(report.account, |owner| self.connected(owner)))
                 .is_some_and(|(_, options)| options.contains(choice))
     }
 

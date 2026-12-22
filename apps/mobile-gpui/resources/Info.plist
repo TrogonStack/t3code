@@ -4,6 +4,21 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>New thread attachment</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array><string>public.data</string></array>
+		</dict>
+	</array>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
 	<key>CFBundleExecutable</key>
 	<string>t3-mobile-gpui</string>
 	<key>CFBundleIdentifier</key>
@@ -40,11 +55,11 @@
 		</dict>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan a T3 Code pairing QR code to connect to your server.</string>
+	<string>Scan a pairing QR code or take a photo to attach to your message.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Use the microphone when you tap Dictate to enter a scheduled task prompt.</string>
+	<string>Use the microphone when you dictate a message or scheduled task.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Turn your speech into scheduled task text on this device.</string>
+	<string>Turn your speech into message or scheduled task text on this device.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to your T3 Code server on your local network.</string>
 	<key>NSAppTransportSecurity</key>
