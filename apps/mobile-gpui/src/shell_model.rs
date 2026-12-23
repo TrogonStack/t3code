@@ -59,6 +59,7 @@ pub(crate) struct SearchData {
     /// The thread's own checkout, when it does not run in the project's folder.
     pub(crate) folder: Option<String>,
     pub(crate) ran: bool,
+    activity_ms: Option<i64>,
     opens: Option<Opens>,
     untouched_automated: bool,
 }
@@ -74,7 +75,7 @@ impl ThreadRow {
 
     pub(crate) fn usage(&self) -> Use {
         Use {
-            activity_ms: self.updated_ms,
+            activity_ms: self.search.activity_ms,
             opens: self.search.opens,
             untouched_automated: self.search.untouched_automated,
             settled: self.placement.settled,

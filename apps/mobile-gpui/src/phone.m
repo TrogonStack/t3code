@@ -11,6 +11,11 @@ bool t3_twelve_hour(void) {
     return [hour containsString:@"a"];
 }
 
+const char *t3_day_pattern(bool year) {
+    NSString *pattern = [NSDateFormatter dateFormatFromTemplate:year ? @"yMd" : @"Md" options:0 locale:NSLocale.currentLocale];
+    return pattern.UTF8String;
+}
+
 void t3_selection_tick(void) {
     if (!NSThread.isMainThread || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     static UISelectionFeedbackGenerator *feedback;
